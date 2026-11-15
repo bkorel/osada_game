@@ -9,6 +9,11 @@ var _groups := {}       # модель -> {"mm": MultiMesh, "xf": Array}
 var _ref := {}          # id ресурсной точки -> [модель, индекс]
 var _fallback := {}
 var _lights: Array = []
+var _veins := {}        # id залежи кристаллов -> запись [свет, яркость, фаза]
+
+# Чуть слабее алтаря руин (1.6 и 9 м): жила читается ночью, но не спорит с алтарём.
+const VEIN_ENERGY := 1.4
+const VEIN_REACH := 7.0
 
 
 func build(p_state: GameState, p_fx: Fx) -> void:
@@ -55,7 +60,7 @@ func build(p_state: GameState, p_fx: Fx) -> void:
 		if n.left <= 0:
 			_hide(n, true)
 		elif n.kind == "crystal":
-			_glow(n.pos + Vector3(0, 1.2, 0), Color(0.4, 0.9, 1.0), 1.4, 7.0)
+			_add_vein(n)
 
 
 func _light_for(model: String, pos: Vector3) -> void:
@@ -78,10 +83,38 @@ func _glow(pos: Vector3, color: Color, energy: float, reach: float) -> void:
 	_lights.append([light, energy])
 
 
+## Холодный свет жилы. Фаза от номера, чтобы соседние залежи не мерцали в такт.
+func _add_vein(n: GameState.ResNode) -> void:
+	_glow(n.pos + Vector3(0, 1.2, 0), Color(0.4, 0.9, 1.0), VEIN_ENERGY, VEIN_REACH)
+	var item: Array = _lights[_lights.size() - 1]
+	item.append(float(n.id) * 1.7)
+	_veins[n.id] = item
+
+
+## Гасит жилу при left == 0 и зажигает снова, если остаток вернулся.
+func _sync_vein(n: GameState.ResNode) -> void:
+	if n.kind != "crystal":
+		return
+	if not _veins.has(n.id):
+		if n.left > 0:
+			_add_vein(n)
+		return
+	var item: Array = _veins[n.id]
+	var on := n.left > 0
+	item[1] = VEIN_ENERGY if on else 0.0
+	(item[0] as OmniLight3D).visible = on
+
+
 ## Огни горят в полную силу ночью и приглушены днём.
+## Мерцание жилы считается здесь: отдельный обход каждый кадр не нужен, этот и так есть.
 func set_night(n: float) -> void:
+	var t := Time.get_ticks_msec() * 0.001
 	for item in _lights:
-		(item[0] as OmniLight3D).light_energy = float(item[1]) * lerpf(0.3, 1.25, n)
+		var rec: Array = item
+		var pulse := 1.0
+		if rec.size() > 2:
+			pulse = 1.0 + 0.12 * sin(t * 1.6 + float(rec[2]))
+		(rec[0] as OmniLight3D).light_energy = float(rec[1]) * lerpf(0.3, 1.25, n) * pulse
 
 
 ## Простая заглушка, пока настоящей модели нет в assets/models.
@@ -125,6 +158,7 @@ func _stand_in(model: String) -> Mesh:
 
 func node_changed(id: int, show_fx: bool) -> void:
 	var n := st.nodes[id]
+	_sync_vein(n)
 	if n.left <= 0:
 		_hide(n, not show_fx)
 	elif show_fx and _ref.has(id):
