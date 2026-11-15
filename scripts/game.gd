@@ -35,6 +35,7 @@ var _aim := Vector3.ZERO
 var _cam_at := Vector3.ZERO
 var _zoom := 30.0
 var _night := 0.0
+var _dusk := 0.0
 var _face_lock := 0.0
 var _dodge := 0.0
 var _dodge_dir := Vector3.ZERO
@@ -212,7 +213,7 @@ func _process(dt: float) -> void:
 		get_tree().quit()
 
 
-## Сценарий без игрока — только для проверочных снимков (ключ auto=catapult|ballista|chop|mine|fight|keys).
+## Сценарий без игрока — только для проверочных снимков (ключ auto=catapult|ballista|chop|mine|fight|keys|horn).
 func _auto() -> void:
 	var h: GameState.Hero = st.heroes.get(my_id)
 	if h == null or sim == null:
@@ -258,6 +259,11 @@ func _auto() -> void:
 		h.pos = Vector3(0, 0, 31.0)
 		sim.command(my_id, ["atk", Vector3(0, 0, 1)])
 		h.hp = Defs.HERO_HP
+	elif what == "horn":
+		# Один раз через две секунды — для снимка перехода от рога.
+		if _clock >= 2.0 and not has_meta("horn_done"):
+			set_meta("horn_done", true)
+			sim.command(my_id, ["horn"])
 
 
 func _tick_sim(dt: float) -> void:
@@ -749,9 +755,20 @@ func _update_fog(dt: float) -> void:
 func _update_light(dt: float) -> void:
 	_night = move_toward(_night, 1.0 if st.is_night() else 0.0, dt / 5.0)
 	var n := smoothstep(0.0, 1.0, _night)
-	var dusk := 0.0
-	if not st.is_night():
-		dusk = 1.0 - smoothstep(0.0, 28.0, st.phase_left)
+	# Вечер копим отдельно: из фазы его брать нельзя. Рог за кадр ставит phase_left
+	# в 6 с, и цель прыгает почти к единице — догоняем её со скоростью 0.35/с,
+	# это около 2.5 с. Обычный закат медленнее, поэтому его кривая не отстаёт.
+	# В начале ночи вечер не обнуляем: _night ещё около нуля, и с вечером 0 вышел
+	# бы чистый день. В полной ночи цвет от вечера уже не зависит — сбрасываем его,
+	# чтобы рассвет шёл в день, а не через оранжевый.
+	if st.is_night() and _night >= 1.0:
+		_dusk = 0.0
+	else:
+		var dusk_target := _dusk
+		if not st.is_night():
+			dusk_target = 1.0 - smoothstep(0.0, 28.0, st.phase_left)
+		_dusk = move_toward(_dusk, dusk_target, dt * 0.35)
+	var dusk := _dusk
 	var day_col := Color(1.0, 0.96, 0.88).lerp(Color(1.0, 0.62, 0.36), dusk)
 	sun.light_color = day_col.lerp(Color(0.5, 0.63, 1.0), n)
 	sun.light_energy = lerpf(lerpf(1.08, 0.85, dusk), 0.5, n)
