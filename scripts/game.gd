@@ -192,7 +192,7 @@ func _process(dt: float) -> void:
 		get_tree().quit()
 
 
-## Сценарий без игрока — только для проверочных снимков (ключ auto=catapult|ballista|chop|fight).
+## Сценарий без игрока — только для проверочных снимков (ключ auto=catapult|ballista|chop|mine|fight).
 func _auto() -> void:
 	var h: GameState.Hero = st.heroes.get(my_id)
 	if h == null or sim == null:
@@ -213,10 +213,10 @@ func _auto() -> void:
 			_aim = target
 			h.aim = target
 			sim.command(my_id, ["fire", target])
-	elif what == "chop":
+	elif what == "chop" or what == "mine":
 		var tree: GameState.ResNode = null
 		for n in st.nodes:
-			if n.left > 0 and n.kind == "tree" and (tree == null or n.pos.distance_to(Vector3(0, 0, 40)) < tree.pos.distance_to(Vector3(0, 0, 40))):
+			if n.left > 0 and n.kind == ("tree" if what == "chop" else "rock") and (tree == null or n.pos.distance_to(Vector3(0, 0, 40)) < tree.pos.distance_to(Vector3(0, 0, 40))):
 				tree = n
 		if tree != null:
 			h.pos = tree.pos + Vector3(1.6, 0, 0.6)

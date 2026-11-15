@@ -51,6 +51,8 @@ func _paint_base() -> void:
 	for n in st.nodes:
 		var cell := WorldMap.cell_of(n.pos.x, n.pos.z)
 		var c := Color(0.2, 0.36, 0.2)
+		if n.kind == "rock":
+			continue
 		if n.kind == "stone":
 			c = Color(0.78, 0.78, 0.76)
 		elif n.kind == "iron":

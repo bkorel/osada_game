@@ -546,16 +546,7 @@ func _sword_hit(h: GameState.Hero) -> void:
 		if d > 0.7 and to.dot(dir) / d < Defs.SWORD_ARC:
 			continue
 		_damage_enemy(e, dmg, "sword")
-	var best: GameState.ResNode = null
-	var best_d := 3.4
-	for n in st.nodes:
-		if n.left <= 0:
-			continue
-		var to := Vector3(n.pos.x - h.pos.x, 0, n.pos.z - h.pos.z)
-		var d := to.length()
-		if d < best_d and (d < 1.0 or to.dot(dir) / d > 0.1):
-			best_d = d
-			best = n
+	var best := st.node_in_reach(h, dir)
 	if best != null:
 		var info: Dictionary = Defs.NODES[best.kind]
 		var room := st.carry_cap() - h.carried()

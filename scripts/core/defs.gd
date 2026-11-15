@@ -49,6 +49,7 @@ const DODGE_CD := 1.6
 const DODGE_TIME := 0.28
 const DODGE_SPEED := 22.0
 const REACH := 4.2                # дальность взаимодействия
+const GATHER_REACH := 3.4         # дальность удара по дереву или залежи
 const REPAIR_RATE := 90.0         # ед. прочности в секунду
 const REPAIR_PER_RES := 30.0      # ед. прочности за единицу ресурса
 
@@ -87,6 +88,7 @@ const WATCH_SIGHT := 30.0
 const NODES := {
 	"tree": {"res": "wood", "hits": 3, "gain": 3},
 	"stone": {"res": "stone", "hits": 6, "gain": 3},
+	"rock": {"res": "stone", "hits": 2, "gain": 2},      # валуны по всей карте: камня мало, зато рядом
 	"iron": {"res": "iron", "hits": 6, "gain": 2},
 	"crystal": {"res": "crystal", "hits": 3, "gain": 1},
 }

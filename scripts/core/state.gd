@@ -226,6 +226,21 @@ func hero_fits(x: float, z: float) -> bool:
 	return true
 
 
+## Залежь или дерево, по которым попадёт удар героя в сторону dir. Одно правило для сервера и подсказки.
+func node_in_reach(h: Hero, dir: Vector3) -> ResNode:
+	var best: ResNode = null
+	var best_d := Defs.GATHER_REACH
+	for n in nodes:
+		if n.left <= 0:
+			continue
+		var to := Vector3(n.pos.x - h.pos.x, 0, n.pos.z - h.pos.z)
+		var d := to.length()
+		if d < best_d and (d < 1.0 or to.dot(dir) / d > 0.1):
+			best_d = d
+			best = n
+	return best
+
+
 func inside_walls(p: Vector3) -> bool:
 	return absf(p.x) < Defs.WALL - 1.0 and absf(p.z) < Defs.WALL - 1.0
 

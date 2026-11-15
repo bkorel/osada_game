@@ -292,8 +292,8 @@ func _build_sites() -> void:
 		elif kind == "iron" and int(site["n"]) > 3:
 			_deco("mine_entrance", at.x, at.y - 12, PI, 1.0, 4.0)
 		elif kind == "stone" and int(site["n"]) > 3:
-			_deco("rock_c", at.x - 9, at.y - 6, 0.7, 1.3, 3.5)
-			_deco("rock_c", at.x - 10, at.y + 5, 2.1, 1.0, 3.0)
+			_node("rock", "rock_c", at.x - 9, at.y - 6, 1.3)
+			_node("rock", "rock_c", at.x - 10, at.y + 5, 1.0)
 			_deco("cart", at.x + 6, at.y + 6, 1.0, 1.0, 1.5)
 		_taken.append(Vector3(at.x, at.y, 3.0))
 
@@ -374,7 +374,7 @@ func _build_decor() -> void:
 		if not _free_spot(x, z, 2.0):
 			continue
 		var model: String = rocks[_rng.randi() % rocks.size()]
-		_deco(model, x, z, _rng.randf() * TAU, _rng.randf_range(0.7, 1.4), 1.4 if model != "rock_c" else 2.6)
+		_node("rock", model, x, z, _rng.randf_range(0.7, 1.4))
 		count += 1
 	count = 0
 	guard = 0
