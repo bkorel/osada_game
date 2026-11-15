@@ -52,5 +52,44 @@ func _initialize() -> void:
 	var ms := Time.get_ticks_msec() - t0
 	print("итог: %s за %d тиков, пик врагов %d, %.3f мс на тик" % [st.over, ticks, peak, float(ms) / ticks])
 	ok = ok and st.over == "defeat"
+	# залипание: в любую ночь каждый враг должен дойти до дела, а не стоять на месте
+	for day in [1, 2, 3, 4, 6, 7, 9]:
+		ok = _night_flow(day) and ok
 	print("SIM %s" % ("ok" if ok else "FAIL"))
 	quit(0 if ok else 1)
+
+
+## Ночь без героя и с неуязвимым камнем души. Враг «залип», если 25 секунд не сдвинулся,
+## ни разу не ударил и при этом стоит не в толпе у самого камня.
+func _night_flow(day: int) -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7 + day)
+	st.day = day
+	st.phase_left = 0.1
+	var mark := {}
+	var total := 0
+	for tick in 30 * 210:
+		sim.tick(Defs.TICK)
+		sim.events.clear()
+		st.sanctuary.hp = st.sanctuary.max_hp
+		for e: GameState.Enemy in st.enemies.values():
+			if e.camp >= 0 or not e.alive:
+				continue
+			if not mark.has(e.id):
+				mark[e.id] = [e.pos, e.act_seq, st.time]
+				total += 1
+			var m: Array = mark[e.id]
+			if e.act_seq != int(m[1]) or Vector2(e.pos.x - m[0].x, e.pos.z - m[0].z).length() > 1.0:
+				mark[e.id] = [e.pos, e.act_seq, st.time]
+	var stuck := 0
+	for e: GameState.Enemy in st.enemies.values():
+		if e.camp >= 0 or not e.alive or st.time - float(mark[e.id][2]) < 25.0:
+			continue
+		if Vector2(e.pos.x - st.sanctuary.pos.x, e.pos.z - st.sanctuary.pos.z).length() < 10.0:
+			continue
+		stuck += 1
+		if stuck <= 4:
+			var cell := WorldMap.cell_of(e.pos.x, e.pos.z)
+			print("    залип %s в (%.1f, %.1f): клетка %d, цена пути %d" % [e.kind, e.pos.x, e.pos.z, st.map.cells[cell], sim._field[cell]])
+	print("  ночь %d: врагов %d, залипло %d" % [day, total, stuck])
+	return stuck == 0

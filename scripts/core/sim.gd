@@ -404,6 +404,8 @@ func spawn_enemy(kind: String, pos: Vector3, camp: int = -1) -> GameState.Enemy:
 	e.id = _next_id
 	_next_id += 1
 	e.kind = kind
+	if d["move"] != "fly":
+		pos = _open_spot(pos)
 	e.pos = Vector3(pos.x, st.ground(pos.x, pos.z), pos.z)
 	e.home = e.pos
 	e.camp = camp
@@ -414,6 +416,37 @@ func spawn_enemy(kind: String, pos: Vector3, camp: int = -1) -> GameState.Enemy:
 	e.cd = rng.randf_range(0.0, 0.6)
 	st.enemies[e.id] = e
 	return e
+
+
+## Ближайшее к точке место, где враг может стоять и откуда есть путь к замку.
+## Без этого враг, рождённый в скале у края карты или в воде, не мог сделать ни шага.
+func _open_spot(pos: Vector3) -> Vector3:
+	var g := Defs.GRID
+	var cell := WorldMap.cell_of(pos.x, pos.z)
+	if _enemy_can_enter(cell, false) and _field[cell] < INF:
+		return pos
+	var cx := cell % g
+	var cz := cell / g
+	var best := -1
+	var best_d := 1e9
+	for dz in range(-6, 7):
+		for dx in range(-6, 7):
+			var nx := cx + dx
+			var nz := cz + dz
+			if nx < 0 or nz < 0 or nx >= g or nz >= g:
+				continue
+			var n := nz * g + nx
+			if not _enemy_can_enter(n, false) or _field[n] >= INF:
+				continue
+			var c := WorldMap.cell_center(n)
+			var dist := Vector2(c.x - pos.x, c.z - pos.z).length()
+			if dist < best_d:
+				best_d = dist
+				best = n
+	if best < 0:
+		return pos
+	var out := WorldMap.cell_center(best)
+	return Vector3(clampf(pos.x, out.x - 0.8, out.x + 0.8), 0, clampf(pos.z, out.z - 0.8, out.z + 0.8))
 
 
 func _spawn_camps() -> void:
@@ -821,13 +854,19 @@ func _best_neighbor(field: PackedInt32Array, cell: int) -> int:
 			if v >= INF:
 				continue
 			if dx != 0 and dz != 0:
-				if field[cz * g + nx] >= INF or field[nz * g + cx] >= INF or st.block[cz * g + nx] > 0 or st.block[nz * g + cx] > 0:
+				if field[cz * g + nx] >= INF or field[nz * g + cx] >= INF or _solid(cz * g + nx) or _solid(nz * g + cx):
 					continue
 				v += 4
 			if v < best_v:
 				best_v = v
 				best = n
 	return best
+
+
+## Стоит ли в клетке целая преграда. Разрушенная стена и пустое место под постройку преградой не считаются.
+func _solid(cell: int) -> bool:
+	var s := st.struct_at(cell)
+	return s != null and s.blocks and s.alive() and s.kind != "sanctuary"
 
 
 func _siege_target(e: GameState.Enemy, d: Dictionary) -> int:
@@ -894,7 +933,9 @@ func _steer(e: GameState.Enemy, d: Dictionary, target: Vector3, dt: float, mul: 
 	var climb: bool = d["move"] == "climb"
 	var step := v * speed * dt
 	var np := e.pos + step
-	if not _enemy_can_enter(WorldMap.cell_of(np.x, np.z), climb):
+	# Упор в преграду. Если враг уже стоит в запретной клетке (мост рухнул под ногами,
+	# постройку возвели прямо на нём), упора нет — иначе он не выйдет оттуда никогда.
+	if _enemy_can_enter(cell, climb) and not _enemy_can_enter(WorldMap.cell_of(np.x, np.z), climb):
 		if _enemy_can_enter(WorldMap.cell_of(e.pos.x + step.x, e.pos.z), climb):
 			np = e.pos + Vector3(step.x, 0, 0)
 		elif _enemy_can_enter(WorldMap.cell_of(e.pos.x, e.pos.z + step.z), climb):
