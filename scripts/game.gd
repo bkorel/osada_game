@@ -615,7 +615,8 @@ func _sync_enemies(dt: float) -> void:
 			_enemies[id] = view
 		view.visible = fog.seen(e.pos.x, e.pos.z)
 		view.follow(e.pos + Vector3(0, e.lift, 0), e.yaw, e.moving, dt)
-		view.set_hp(e.hp / e.max_hp)
+		var show_bar: bool = Defs.ENEMIES[e.kind].get("bar", false)
+		view.set_hp(e.hp / e.max_hp, show_bar)
 		if e.act_seq != int(view.get_meta("seq")):
 			view.set_meta("seq", e.act_seq)
 			var d: Dictionary = Defs.ENEMIES[e.kind]
