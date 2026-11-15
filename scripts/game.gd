@@ -58,7 +58,9 @@ func start(p_mode: String, seed_value: int) -> void:
 	map = WorldMap.new(seed_value)
 	st = GameState.new(map)
 	sim = Sim.new(st, seed_value)
-	if args.has("army"):
+	if args.has("army2"):
+		sim.fill_army2()
+	elif args.has("army"):
 		sim.fill_barracks(true)
 	if args.has("workers"):
 		sim.fill_hut()

@@ -105,7 +105,7 @@ class Enemy:
 class Soldier:
 	var id := 0
 	var kind := ""                 # вид: ключ Defs.SOLDIERS
-	var squad := 0                 # отряд казармы; второй отряд даст улучшение
+	var squad := 0                 # отряд мечников, 0 или 1; лучники делятся между ними
 	var home := -1                 # id казармы
 	var slot_i := 0
 	var slot := Vector3.ZERO       # место в строю перед казармой
@@ -433,30 +433,60 @@ func soldiers_alive(home: int) -> int:
 	return n
 
 
-func _soldier_kind(home: int, kind: String) -> bool:
+func _count_squad(home: int, squad: int, kind: String) -> int:
+	var n := 0
 	for u: Soldier in soldiers.values():
-		if u.alive and u.home == home and u.kind == kind:
-			return true
-	return false
+		if u.alive and u.home == home and u.squad == squad and u.kind == kind:
+			n += 1
+	return n
+
+
+## Живой предел. До улучшения это cap, после — cap2. Ярус не сбрасывается починкой.
+func train_cap(s: Struct) -> int:
+	var info: Dictionary = Defs.STRUCT.get(s.kind, {})
+	if s.tier >= 2 and info.has("cap2"):
+		return int(info["cap2"])
+	return int(info.get("cap", 0))
+
+
+## Сколько отрядов мечников ведёт казарма. Лучники и работяги всегда один список.
+func squad_count(s: Struct) -> int:
+	if s.kind == "barracks_sword" and s.tier >= 2:
+		return 2
+	return 1
+
+
+## Кого и в какой отряд готовить следующим. Пустой словарь — предел или не казарма.
+## Сначала добивается отряд 0, потом 1. В отряде сперва командир, если живого нет.
+## Погибшего восполняют в первый недобор: при равной нехватке это тоже первый.
+func recruit_plan(s: Struct) -> Dictionary:
+	var info: Dictionary = Defs.STRUCT.get(s.kind, {})
+	if not info.has("train"):
+		return {}
+	var roster: Array = info["train"]
+	if roster.is_empty():
+		return {}
+	if soldiers_alive(s.id) >= train_cap(s):
+		return {}
+	if roster.size() < 2:
+		return {"kind": String(roster[0]), "squad": 0}
+	var leader := String(roster[0])
+	var second := String(roster[1])
+	var per := int(info["cap"])
+	for squad in squad_count(s):
+		var leads := _count_squad(s.id, squad, leader)
+		var men := _count_squad(s.id, squad, second)
+		if leads + men >= per:
+			continue
+		if leads < 1:
+			return {"kind": leader, "squad": squad}
+		return {"kind": second, "squad": squad}
+	return {}
 
 
 ## Кого казарма готовит следующим. Пустая строка — предел или казарма этого не делает.
-## Первый в списке train ведёт отряд: пока его нет живого, готовят его, иначе рядового.
 func recruit_kind(s: Struct) -> String:
-	var info: Dictionary = Defs.STRUCT.get(s.kind, {})
-	if not info.has("train"):
-		return ""
-	var roster: Array = info["train"]
-	if roster.is_empty():
-		return ""
-	if soldiers_alive(s.id) >= int(info["cap"]):
-		return ""
-	var leader := String(roster[0])
-	if not _soldier_kind(s.id, leader):
-		return leader
-	if roster.size() >= 2:
-		return String(roster[1])
-	return leader
+	return String(recruit_plan(s).get("kind", ""))
 
 
 func shortage_text(cost: Dictionary) -> String:
@@ -476,15 +506,36 @@ func barracks_line(s: Struct) -> String:
 	var name := String(info["name"])
 	if not s.alive():
 		return "%s: производство стоит — казарма разрушена" % name
-	var cap := int(info["cap"])
+	var cap := train_cap(s)
 	var n := soldiers_alive(s.id)
+	var line := "%s: %d из %d" % [name, n, cap]
+	if s.kind == "barracks_sword" and s.tier >= 2:
+		line += ", отрядов два"
 	var kind := recruit_kind(s)
 	if kind == "":
-		return "%s: %d из %d" % [name, n, cap]
+		return line
 	var cost: Dictionary = Defs.SOLDIERS[kind]["cost"]
 	if not Defs.can_pay(stock, cost):
-		return "%s: %d из %d — не хватает %s" % [name, n, cap, shortage_text(cost)]
-	return "%s: %d из %d" % [name, n, cap]
+		return "%s — не хватает %s" % [line, shortage_text(cost)]
+	return line
+
+
+## Покупка улучшения казармы: пустой словарь — нельзя. Текст подсказки и цена одни и те же для сервера.
+func barracks_upgrade(s: Struct) -> Dictionary:
+	if not s.built or not s.alive() or s.tier >= 2:
+		return {}
+	var info: Dictionary = Defs.STRUCT.get(s.kind, {})
+	if not info.has("upgrade"):
+		return {}
+	var cost: Dictionary = info["upgrade"]
+	var text := ""
+	if s.kind == "barracks_sword":
+		text = "Улучшить казарму: второй отряд (%s)" % Defs.cost_text(cost)
+	elif s.kind == "barracks_bow":
+		text = "Улучшить казарму: до %d лучников (%s)" % [int(info["cap2"]), Defs.cost_text(cost)]
+	else:
+		return {}
+	return {"cost": cost, "text": text}
 
 
 ## Подсказка у построенной хижины: что добывают и сколько работяг живо.
@@ -500,21 +551,34 @@ static func struct_forward(s: Struct) -> Vector3:
 
 
 ## Площадка перед фасадом: от неё меряют 12 м агро и 16 м поводка.
-func muster_point(s: Struct) -> Vector3:
-	var p := s.pos + struct_forward(s) * 6.4
+## Второй отряд — с обратной стороны той же казармы, чтобы строи не встали друг в друга
+## и не сели на проходы вдоль двора (клетки x=−23/−21 и x=−13).
+func muster_point(s: Struct, squad: int = 0) -> Vector3:
+	var forward := struct_forward(s)
+	if squad != 0:
+		forward = -forward
+	var p := s.pos + forward * 6.4
 	p.y = ground(p.x, p.z)
 	return p
 
 
 ## Место в строю. 0 — командир на шаг впереди, остальные шеренгой.
-func formation_slot(s: Struct, index: int) -> Vector3:
+## Индекс больше 5 — вторая шеренга той же ширины: так десятый лучник не упирается в стену.
+func formation_slot(s: Struct, index: int, squad: int = 0) -> Vector3:
 	var forward := struct_forward(s)
+	if squad != 0:
+		forward = -forward
 	var right := Vector3(forward.z, 0.0, -forward.x)
 	var lateral := 0.0
 	var ahead := 0.9
 	if index > 0:
-		lateral = float(index - 3) * 1.35
-		ahead = -0.4
+		var col := index
+		var rank := 0
+		if index > 5:
+			col = index - 5
+			rank = 1
+		lateral = float(col - 3) * 1.35
+		ahead = -0.4 - float(rank) * 1.5
 	var p := s.pos + forward * (6.4 + ahead) + right * lateral
 	p.y = ground(p.x, p.z)
 	return p
@@ -597,6 +661,10 @@ func options_for(h: Hero) -> Dictionary:
 			best_use = d
 			var cost: Dictionary = cut["cost"]
 			out["use"] = {"what": "gate", "s": s, "cost": cost, "text": "Прорубить %s (%s)" % [String(cut["title"]), Defs.cost_text(cost)]}
+		var offer := barracks_upgrade(s)
+		if not offer.is_empty() and d < best_use:
+			best_use = d
+			out["use"] = {"what": "barracks", "s": s, "cost": offer["cost"], "text": offer["text"]}
 		if s.built and s.breakable() and s.hp < s.max_hp and Defs.STRUCT[s.kind].has("repair") and s.kind != "bridge" and d < best_rep:
 			best_rep = d
 			out["repair"] = s

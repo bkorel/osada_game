@@ -229,6 +229,26 @@ func fill_barracks(bows: bool = false) -> void:
 	st.stock["stone"] = maxi(int(st.stock.get("stone", 0)), 80)
 
 
+## Ключ запуска army2: обе казармы улучшены, отряды и лучники уже набраны.
+func fill_army2() -> void:
+	for s in st.structs:
+		if s.kind != "barracks_sword" and s.kind != "barracks_bow":
+			continue
+		s.built = true
+		s.blocks = true
+		s.hp = s.max_hp
+		s.tier = 2
+		for _i in 24:
+			var kind := st.recruit_kind(s)
+			if kind == "":
+				break
+			_spawn_soldier(s, kind)
+		_dirty = true
+	st.stock["wood"] = maxi(int(st.stock.get("wood", 0)), 80)
+	st.stock["stone"] = maxi(int(st.stock.get("stone", 0)), 80)
+	st.stock["iron"] = maxi(int(st.stock.get("iron", 0)), 40)
+
+
 ## Ключ запуска workers: хижина стоит, трое уже готовы.
 func fill_hut() -> void:
 	for s in st.structs:
@@ -396,6 +416,11 @@ func _use(h: GameState.Hero) -> void:
 		"hut":
 			s.mode = (s.mode + 1) % Defs.HUT_MODE.size()
 			_struct_changed(s)
+		"barracks":
+			var offer := st.barracks_upgrade(s)
+			if not offer.is_empty() and _pay(h.id, offer["cost"]):
+				s.tier = 2
+				_struct_changed(s)
 
 
 ## Строение стало преградой (построили, подняли из руин): героев, оказавшихся внутри, ставим рядом снаружи.
@@ -2679,10 +2704,11 @@ func _spawn_soldier(s: GameState.Struct, kind: String) -> GameState.Soldier:
 	u.id = _next_id
 	_next_id += 1
 	u.kind = kind
-	u.squad = 0
+	var plan := st.recruit_plan(s)
+	u.squad = int(plan.get("squad", 0))
 	u.home = s.id
-	u.slot_i = _free_slot(s, kind)
-	u.slot = _stand_at(s, u.slot_i)
+	u.slot_i = _free_slot(s, kind, u.squad)
+	u.slot = _stand_at(s, u.slot_i, u.squad)
 	u.pos = u.slot
 	u.max_hp = float(spec["hp"])
 	u.hp = u.max_hp
@@ -2696,26 +2722,29 @@ func _spawn_soldier(s: GameState.Struct, kind: String) -> GameState.Soldier:
 	return u
 
 
-func _free_slot(s: GameState.Struct, kind: String) -> int:
+func _free_slot(s: GameState.Struct, kind: String, squad: int) -> int:
 	var used := {}
 	for u: GameState.Soldier in st.soldiers.values():
-		if u.alive and u.home == s.id:
+		if u.alive and u.home == s.id and u.squad == squad:
 			used[u.slot_i] = true
-	var roster: Array = Defs.STRUCT[s.kind]["train"]
+	var info: Dictionary = Defs.STRUCT[s.kind]
+	var roster: Array = info["train"]
 	# Первый вид ведёт отряд и стоит на месте 0. Казарма из одного вида командира не имеет:
 	# иначе все лучники сели бы в одну точку.
 	if roster.size() >= 2 and kind == String(roster[0]):
 		return 0
-	var cap := int(Defs.STRUCT[s.kind]["cap"])
+	var limit := int(info["cap"])
+	if roster.size() < 2:
+		limit = st.train_cap(s)
 	var start := 1 if roster.size() >= 2 else 0
-	for i in range(start, cap):
+	for i in range(start, limit):
 		if not used.has(i):
 			return i
 	return start
 
 
-func _stand_at(s: GameState.Struct, index: int) -> Vector3:
-	var p := st.formation_slot(s, index)
+func _stand_at(s: GameState.Struct, index: int, squad: int = 0) -> Vector3:
+	var p := st.formation_slot(s, index, squad)
 	if st.hero_fits(p.x, p.z):
 		return p
 	for ring in range(1, 8):
@@ -3250,7 +3279,7 @@ func _move_soldier(u: GameState.Soldier, dt: float) -> void:
 ## Стоят у своей казармы и бьют того, кто подошёл к площадке.
 func _move_yard(u: GameState.Soldier, spec: Dictionary, dt: float) -> void:
 	var home := st.structs[u.home]
-	var muster := st.muster_point(home)
+	var muster := st.muster_point(home, _yard_squad(u))
 	var foe := _soldier_foe(u, muster)
 	if foe != null:
 		var dist := _xz(u.pos, foe.pos)
@@ -3701,7 +3730,7 @@ func _archer_spot(u: GameState.Soldier, band: Band) -> Vector3:
 	var mates: Array[GameState.Soldier] = []
 	for other in st.soldiers.values():
 		var mate: GameState.Soldier = other
-		if mate.alive and mate.squad == u.squad and _shoots(mate) and not st.on_post(mate):
+		if _archer_splits(mate) and mate.squad == u.squad:
 			mates.append(mate)
 	mates.sort_custom(func(a: GameState.Soldier, b: GameState.Soldier) -> bool: return a.slot_i < b.slot_i or (a.slot_i == b.slot_i and a.id < b.id))
 	var index := 0
@@ -3956,10 +3985,19 @@ func _dial_yard(goal: int, home: int) -> PackedInt32Array:
 	return dist
 
 
+## Площадка своего отряда. Лучник и работяга живут не в казарме мечников — у них одна площадка.
+func _yard_squad(u: GameState.Soldier) -> int:
+	if u.squad <= 0 or u.home < 0 or u.home >= st.structs.size():
+		return 0
+	if st.structs[u.home].kind != "barracks_sword":
+		return 0
+	return u.squad
+
+
 func _on_yard(u: GameState.Soldier) -> bool:
 	if u.home < 0 or u.home >= st.structs.size():
 		return false
-	return _xz(u.pos, st.muster_point(st.structs[u.home])) <= 8.0
+	return _xz(u.pos, st.muster_point(st.structs[u.home], _yard_squad(u))) <= 8.0
 
 
 func _is_leader(u: GameState.Soldier) -> bool:
@@ -4070,7 +4108,128 @@ func _keep_dir(cur: int, weights: PackedFloat32Array) -> int:
 	return cur
 
 
+## Второй отряд берёт самое тяжёлое из направлений, которые не занял первый.
+## Своего не бросает, пока другое не станет заметно тяжелее. Нет иных врагов — идёт за первым.
+func _keep_dir_rest(cur: int, weights: PackedFloat32Array, avoid: int) -> int:
+	var masked := PackedFloat32Array()
+	masked.resize(weights.size())
+	for i in weights.size():
+		masked[i] = 0.0 if i == avoid else weights[i]
+	var best := _best_dir(masked)
+	if best < 0:
+		return avoid if avoid >= 0 else _keep_dir(cur, weights)
+	if cur < 0 or cur >= weights.size() or cur == avoid or weights[cur] <= 0.001:
+		return best
+	if best != cur and weights[best] >= weights[cur] * Defs.SORTIE_BIAS:
+		return best
+	return cur
+
+
+## То же направление, но вдоль стены: два отряда не встают в одну точку.
+func _meet_aside(meet: Vector3, dir_i: int) -> Vector3:
+	var spawn: Vector3 = Defs.SPAWNS[dir_i]
+	var out := _outward(spawn)
+	var along := Vector3(-out.z, 0.0, out.x)
+	var dist := Defs.SORTIE_ASIDE
+	while dist <= Defs.SORTIE_ASIDE + 8.0:
+		for raw in [1.0, -1.0]:
+			var sign := float(raw)
+			var p := meet + along * sign * dist
+			p.y = st.ground(p.x, p.z)
+			if st.inside_walls(p) or not st.hero_fits(p.x, p.z):
+				continue
+			if _xz(p, meet) < 4.0:
+				continue
+			return p
+		dist += 2.0
+	var fallback := meet + along * Defs.SORTIE_ASIDE
+	fallback.y = st.ground(fallback.x, fallback.z)
+	return fallback
+
+
+## Кто из лучников делится между отрядами. Расчёт орудия сюда не входит:
+## он закреплён за башней и к стене с отрядом не идёт.
+func _archer_splits(u: GameState.Soldier) -> bool:
+	return u.alive and u.kind == "archer" and not st.on_post(u)
+
+
+func _commanded_squads() -> Array[int]:
+	var has0 := false
+	var has1 := false
+	for u: GameState.Soldier in st.soldiers.values():
+		if not u.alive or not _is_leader(u):
+			continue
+		if u.squad == 0:
+			has0 = true
+		elif u.squad == 1:
+			has1 = true
+	var out: Array[int] = []
+	if has0:
+		out.append(0)
+	if has1:
+		out.append(1)
+	return out
+
+
+## Разница больше одного — переводим лишних, и только их. Уже поровну — никого не трогаем,
+## иначе лучник каждый тик бегал бы от стены к стене.
+func _assign_archers() -> void:
+	var led := _commanded_squads()
+	var archers: Array[GameState.Soldier] = []
+	for u: GameState.Soldier in st.soldiers.values():
+		if _archer_splits(u):
+			archers.append(u)
+	if archers.is_empty() or led.is_empty():
+		return
+	if led.size() == 1:
+		var only := led[0]
+		for u in archers:
+			if u.squad != only:
+				u.squad = only
+		return
+	var want0 := (archers.size() + 1) >> 1
+	var c0 := 0
+	var c1 := 0
+	var loose: Array[GameState.Soldier] = []
+	for u in archers:
+		if u.squad == 0:
+			c0 += 1
+		elif u.squad == 1:
+			c1 += 1
+		else:
+			loose.append(u)
+	if loose.is_empty() and absi(c0 - c1) <= 1:
+		return
+	var need0 := want0 - c0
+	if need0 > 0:
+		_shift_archers(archers, 1, 0, need0)
+	elif need0 < 0:
+		_shift_archers(archers, 0, 1, -need0)
+		c0 += need0
+	for u in loose:
+		if c0 < want0:
+			u.squad = 0
+			c0 += 1
+		else:
+			u.squad = 1
+
+
+func _shift_archers(archers: Array[GameState.Soldier], from: int, to: int, n: int) -> void:
+	var pool: Array[GameState.Soldier] = []
+	for u in archers:
+		if u.squad == from:
+			pool.append(u)
+	pool.sort_custom(func(a: GameState.Soldier, b: GameState.Soldier) -> bool: return a.id > b.id)
+	var moved := 0
+	for u in pool:
+		if moved >= n:
+			break
+		u.squad = to
+		moved += 1
+
+
 func _prepare_bands() -> void:
+	_assign_archers()
 	var groups := {}
 	for u: GameState.Soldier in st.soldiers.values():
 		if not u.alive or u.kind == "worker":
@@ -4082,15 +4241,29 @@ func _prepare_bands() -> void:
 		list.append(u)
 	var seen := {}
 	var pending := _wave_pending()
+	# Сначала первый отряд: второй смотрит, какое направление тот уже взял.
+	var order: Array[int] = []
+	if groups.has(0):
+		order.append(0)
+	if groups.has(1):
+		order.append(1)
 	for key in groups:
-		var squad := int(key)
-		var units: Array[GameState.Soldier] = groups[key] as Array[GameState.Soldier]
+		var extra := int(key)
+		if extra != 0 and extra != 1:
+			order.append(extra)
+	var primary_dir := -1
+	var primary_alive := false
+	for squad in order:
+		var units: Array[GameState.Soldier] = groups[squad] as Array[GameState.Soldier]
 		var band: Band = _bands.get(squad) as Band
 		if band == null:
 			band = Band.new()
 			_bands[squad] = band
 		seen[squad] = true
-		_drive_band(band, units, pending)
+		_drive_band(band, units, pending, squad, primary_dir, primary_alive)
+		if squad == 0:
+			primary_alive = band.leader != null
+			primary_dir = band.dir
 	var drop: Array = []
 	for key in _bands.keys():
 		if not seen.has(int(key)):
@@ -4099,7 +4272,7 @@ func _prepare_bands() -> void:
 		_bands.erase(key)
 
 
-func _drive_band(band: Band, units: Array[GameState.Soldier], pending: bool) -> void:
+func _drive_band(band: Band, units: Array[GameState.Soldier], pending: bool, squad: int = 0, primary_dir: int = -1, primary_alive: bool = false) -> void:
 	var followers: Array[GameState.Soldier] = []
 	var leader: GameState.Soldier = null
 	var home := -1
@@ -4114,7 +4287,7 @@ func _drive_band(band: Band, units: Array[GameState.Soldier], pending: bool) -> 
 	followers.sort_custom(func(a: GameState.Soldier, b: GameState.Soldier) -> bool: return a.slot_i < b.slot_i)
 	band.leader = leader
 	band.followers = followers
-	var muster := st.muster_point(st.structs[home]) if home >= 0 else Vector3.ZERO
+	var muster := st.muster_point(st.structs[home], squad) if home >= 0 else Vector3.ZERO
 	var away := false
 	for u in units:
 		if _marches(u) and _xz(u.pos, muster) > 6.5:
@@ -4134,6 +4307,9 @@ func _drive_band(band: Band, units: Array[GameState.Soldier], pending: bool) -> 
 			if band.dir < 0 or st.time >= band.review:
 				var weights := _dir_weights()
 				var nxt := _keep_dir(band.dir, weights)
+				# Нет своего командира у первого — второй выбирает как единственный.
+				if squad > 0 and primary_alive:
+					nxt = _keep_dir_rest(band.dir, weights, primary_dir)
 				if nxt != band.dir:
 					band.arrived = false
 				band.dir = nxt
@@ -4143,6 +4319,8 @@ func _drive_band(band: Band, units: Array[GameState.Soldier], pending: bool) -> 
 				band.goal = muster
 			else:
 				var meet := _meet_point(band.dir)
+				if squad > 0 and primary_alive and primary_dir >= 0 and band.dir == primary_dir:
+					meet = _meet_aside(meet, band.dir)
 				# Место встречи сдвинулось вместе с проломом — старый «уже на месте» держит у стены.
 				if _xz(meet, band.post) > Defs.SORTIE_POST + 1.5:
 					band.arrived = false
