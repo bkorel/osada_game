@@ -88,6 +88,12 @@ const STRUCT := {
 const WALL2_COST := {"stone": 12, "wood": 6, "iron": 4}
 const WALL2_HP := 2000.0
 const BRIDGE_COST := {"wood": 20}
+# Готовую стену можно один раз прорубить воротами. Запись — центр сегмента, цена,
+# портал на его место и текст подсказки. Створки южных ворот без надвратных башен
+# не закрывают сегмент: портал цитадели как раз шириной в один сегмент, 4 м.
+const GATE_CUTS := [
+	{"at": Vector3(0, 0, -WALL), "cost": {"wood": 60, "stone": 40, "iron": 15}, "model": "cgate", "title": "северные ворота"},
+]
 const SOUL_HEAL_COST := {"crystal": 1}
 const SOUL_HEAL := 300.0
 const WATCH_SIGHT := 30.0

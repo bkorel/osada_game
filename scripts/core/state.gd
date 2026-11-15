@@ -463,6 +463,19 @@ func is_night() -> bool:
 	return phase == "night"
 
 
+## Запись Defs.GATE_CUTS, если этот сегмент ещё стена и его можно прорубить.
+## Пустой словарь — нельзя: уже ворота, руины или не то место.
+func gate_cut_for(s: Struct) -> Dictionary:
+	if s.kind != "wall" or not s.alive():
+		return {}
+	for i in Defs.GATE_CUTS.size():
+		var cut: Dictionary = Defs.GATE_CUTS[i]
+		var at: Vector3 = cut["at"]
+		if absf(s.pos.x - at.x) < 0.2 and absf(s.pos.z - at.z) < 0.2:
+			return cut
+	return {}
+
+
 ## Что герой может сделать прямо сейчас с тем, что рядом. Одна логика для сервера и подсказок.
 ## Возвращает {"use": {...}, "repair": Struct, "upgrade": Struct, "weapons": Struct}
 func options_for(h: Hero) -> Dictionary:
@@ -510,6 +523,11 @@ func options_for(h: Hero) -> Dictionary:
 		elif s.kind == "sanctuary" and s.hp < s.max_hp and d < best_use:
 			best_use = d
 			out["use"] = {"what": "heal", "s": s, "cost": Defs.SOUL_HEAL_COST, "text": "Исцелить камень души (%s)" % Defs.cost_text(Defs.SOUL_HEAL_COST)}
+		var cut := gate_cut_for(s)
+		if not cut.is_empty() and d < best_use:
+			best_use = d
+			var cost: Dictionary = cut["cost"]
+			out["use"] = {"what": "gate", "s": s, "cost": cost, "text": "Прорубить %s (%s)" % [String(cut["title"]), Defs.cost_text(cost)]}
 		if s.built and s.breakable() and s.hp < s.max_hp and Defs.STRUCT[s.kind].has("repair") and s.kind != "bridge" and d < best_rep:
 			best_rep = d
 			out["repair"] = s
@@ -534,6 +552,10 @@ func apply(ev: Array) -> void:
 			s.user = ev[7]
 			s.blocks = ev[8]
 			s.burn = float(ev[9])
+			# Вид меняется, когда стену прорубают воротами. Модель портала — вместе с ним,
+			# иначе клиент оставит каменный сегмент или чужие створки.
+			s.kind = String(ev[10])
+			s.model = String(ev[11])
 		"node":
 			nodes[ev[1]].left = ev[2]
 			_rebuild_node_block()
@@ -564,7 +586,7 @@ func apply(ev: Array) -> void:
 
 
 func struct_event(s: Struct) -> Array:
-	return ["struct", s.id, s.hp, s.max_hp, s.tier, s.built, s.weapon, s.user, s.blocks, s.burn]
+	return ["struct", s.id, s.hp, s.max_hp, s.tier, s.built, s.weapon, s.user, s.blocks, s.burn, s.kind, s.model]
 
 
 # ---------- зеркалирование: подвижные сущности ----------

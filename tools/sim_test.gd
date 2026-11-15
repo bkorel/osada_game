@@ -159,6 +159,7 @@ func _initialize() -> void:
 	ok = _army_ranged() and ok
 	ok = _army_gate() and ok
 	ok = _army_snap() and ok
+	ok = _north_gate() and ok
 	print("SIM %s" % ("ok" if ok else "FAIL"))
 	quit(0 if ok else 1)
 
@@ -1720,3 +1721,251 @@ func _army_snap() -> bool:
 		same = got_kind == kind and int(got.home) == home and int(got.squad) == squad
 	print("  снимок: было %d, стало %d, вид %s, место %.2f, здоровье %.1f" % [n, back.size(), got_kind, place, hp])
 	return n == 1 and back.size() == 1 and same and place <= 0.02 and absf(hp - 73.5) <= 0.02
+
+
+# ---------- северные ворота: прорубка среднего сегмента ----------
+
+## Средний сегмент наружной стены на линии −WALL. До покупки это стена.
+func _north_segment(st: GameState) -> GameState.Struct:
+	for s: GameState.Struct in st.structs:
+		if absf(s.pos.x) < 0.2 and absf(s.pos.z + Defs.WALL) < 0.2:
+			return s
+	return null
+
+
+func _north_place(st: GameState, h: GameState.Hero, seg: GameState.Struct, side: float) -> void:
+	var z := seg.pos.z + side
+	h.pos = Vector3(seg.pos.x, st.ground(seg.pos.x, z), z)
+	h.alive = true
+	h.mount = -1
+
+
+## Герой проходит сегмент, только если встаёт на его клетки. Враг — если клетка ему открыта.
+func _north_hero_through(st: GameState, seg: GameState.Struct) -> bool:
+	if not st.hero_fits(seg.pos.x, seg.pos.z):
+		return false
+	for c in seg.cells:
+		if not st.hero_can_enter(int(c)):
+			return false
+	return true
+
+
+func _north_enemy_through(sim: Sim, seg: GameState.Struct) -> bool:
+	for c in seg.cells:
+		if sim._enemy_can_enter(int(c), false):
+			return true
+	return false
+
+
+func _north_buy_at(sim: Sim) -> GameState.Struct:
+	var st := sim.st
+	var h := sim.add_hero(1)
+	var seg := _north_segment(st)
+	st.stock = {"wood": 200, "stone": 200, "iron": 200, "crystal": 20}
+	_north_place(st, h, seg, 3.2)
+	sim.command(1, ["use"])
+	return seg
+
+
+func _north_gate() -> bool:
+	var ok := true
+	ok = _north_buy() and ok
+	ok = _north_pass() and ok
+	ok = _north_rules() and ok
+	ok = _north_paths() and ok
+	ok = _north_net() and ok
+	return ok
+
+
+## Полный склад списывает ровно 60/40/15. Повторно купить нельзя. Без дерева — ноль списаний.
+func _north_buy() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	var seg := _north_segment(st)
+	if seg == null:
+		print("  северные ворота, покупка: сегмент не найден, списано 0/0/0, повторно 0, без ресурсов 0")
+		return false
+	st.stock = {"wood": 100, "stone": 80, "iron": 40, "crystal": 3}
+	_north_place(st, h, seg, -3.2)
+	var hint_out := 1 if st.options_for(h).has("use") else 0
+	_north_place(st, h, seg, 3.2)
+	var hint_in := 1 if st.options_for(h).has("use") else 0
+	sim.command(1, ["use"])
+	var wood := 100 - int(st.stock["wood"])
+	var stone := 80 - int(st.stock["stone"])
+	var iron := 40 - int(st.stock["iron"])
+	var crystal := 3 - int(st.stock["crystal"])
+	var left_w := int(st.stock["wood"])
+	var left_s := int(st.stock["stone"])
+	var left_i := int(st.stock["iron"])
+	sim.command(1, ["use"])
+	var again: int = absi(int(st.stock["wood"]) - left_w) + absi(int(st.stock["stone"]) - left_s) + absi(int(st.stock["iron"]) - left_i)
+	var gates := 0
+	for s: GameState.Struct in st.structs:
+		if s.kind == "gate":
+			gates += 1
+	var st0 := GameState.new(WorldMap.new(7))
+	var sim0 := Sim.new(st0, 7)
+	var h0 := sim0.add_hero(1)
+	var seg0 := _north_segment(st0)
+	st0.stock = {"wood": 59, "stone": 40, "iron": 15, "crystal": 0}
+	_north_place(st0, h0, seg0, 3.2)
+	var broke_hint := 1 if st0.options_for(h0).has("use") else 0
+	sim0.command(1, ["use"])
+	var broke: int = absi(int(st0.stock["wood"]) - 59) + absi(int(st0.stock["stone"]) - 40) + absi(int(st0.stock["iron"]) - 15)
+	print("  северные ворота, покупка: списано %d/%d/%d (ждали 60/40/15), кристаллы %d, повторно %d, ворот %d, подсказка снаружи/внутри %d/%d, без ресурсов %d (подсказка %d), вид %s/%s" % [wood, stone, iron, crystal, again, gates, hint_out, hint_in, broke, broke_hint, seg.kind, seg0.kind])
+	return wood == 60 and stone == 40 and iron == 15 and crystal == 0 and again == 0 and gates == 2 and hint_out == 1 and hint_in == 1 and broke == 0 and broke_hint == 1 and seg.kind == "gate" and seg0.kind == "wall" and seg.hp == float(Defs.STRUCT["gate"]["hp"]) and seg.max_hp == seg.hp
+
+
+## До покупки герой на клетках сегмента не стоит, после — стоит. Враг не входит ни до, ни после.
+func _north_pass() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var seg := _north_segment(st)
+	if seg == null:
+		print("  проход: герой до 0 после 0, враг до 0 после 0")
+		return false
+	var hero_before := 1 if _north_hero_through(st, seg) else 0
+	var foe_before := 1 if _north_enemy_through(sim, seg) else 0
+	seg = _north_buy_at(sim)
+	var hero_after := 1 if _north_hero_through(st, seg) else 0
+	var foe_after := 1 if _north_enemy_through(sim, seg) else 0
+	print("  проход: герой до %d после %d, враг до %d после %d" % [hero_before, hero_after, foe_before, foe_after])
+	return hero_before == 0 and hero_after == 1 and foe_before == 0 and foe_after == 0
+
+
+## После покупки сегмент чинится деревом, огненная стрела его жжёт, болт героя сквозь него не летит.
+func _north_rules() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var seg := _north_buy_at(sim)
+	if seg == null:
+		print("  ворота во всём: дерево 0 камень 0, горение 0.00, орк 0/0")
+		return false
+	var h: GameState.Hero = st.heroes[1]
+	seg.hp = seg.max_hp - 120.0
+	st.stock["wood"] = 30
+	st.stock["stone"] = 30
+	_north_place(st, h, seg, 3.2)
+	for _i in 20:
+		sim.command(1, ["repair"])
+		sim.tick(Defs.TICK)
+		sim.events.clear()
+	var wood := 30 - int(st.stock["wood"])
+	var stone := 30 - int(st.stock["stone"])
+	h.pos = Vector3(0, st.ground(0, 0), 0)
+	var e := sim.spawn_enemy("fire_archer", seg.pos + Vector3(0, 0, -8))
+	e.cd = 0.0
+	var burn := 0.0
+	for _i in int(8.0 / Defs.TICK):
+		sim.tick(Defs.TICK)
+		sim.events.clear()
+		if seg.burn > 0.0:
+			burn = seg.burn
+			e.alive = false
+			break
+	_north_place(st, h, seg, 4.0)
+	h.shoot_cd = 0.0
+	var orc := _plant(sim, "orc", Vector3(seg.pos.x, 0, seg.pos.z - 6.0))
+	var full := orc.hp
+	sim.command(1, ["shoot", Vector3(0, 0, -1)])
+	_fly_shots(sim, 1.0)
+	print("  ворота во всём: дерево %d камень %d, горение %.2f, орк %.0f/%.0f, прочность %.0f" % [wood, stone, burn, orc.hp, full, seg.max_hp])
+	return seg.kind == "gate" and wood > 0 and stone == 0 and burn > 0.0 and orc.hp == full and seg.max_hp == float(Defs.STRUCT["gate"]["hp"])
+
+
+## После покупки с севера есть путь к камню души, и ночь оттуда идёт без залипших.
+func _north_paths() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var seg := _north_buy_at(sim)
+	if seg == null or seg.kind != "gate":
+		print("  пути: с северо-запада -1, с северо-востока -1, залипло -1")
+		return false
+	for _i in 20:
+		sim.tick(Defs.TICK)
+		sim.events.clear()
+	var pen := sim._penalty(seg)
+	var price: Array[int] = []
+	var names: Array[String] = []
+	for i in Defs.SPAWNS.size():
+		var p: Vector3 = Defs.SPAWNS[i]
+		if p.z > -40.0:
+			continue
+		price.append(sim._field[WorldMap.cell_of(p.x, p.z)])
+		names.append(Defs.SPAWN_NAME[i])
+	sim.remove_hero(1)
+	st.day = 6
+	st.phase = "day"
+	st.phase_left = 0.0
+	sim.tick(Defs.TICK)
+	sim.events.clear()
+	var north: Array[Vector3] = []
+	for i in Defs.SPAWNS.size():
+		var p: Vector3 = Defs.SPAWNS[i]
+		if p.z < -40.0:
+			north.append(p)
+	for i in sim._queue.size():
+		var rec: Dictionary = sim._queue[i]
+		rec["pos"] = north[i % north.size()]
+	var mark := {}
+	var total := 0
+	var off_north := 0
+	for _tick in 30 * 210:
+		sim.tick(Defs.TICK)
+		sim.events.clear()
+		st.sanctuary.hp = st.sanctuary.max_hp
+		for e: GameState.Enemy in st.enemies.values():
+			if e.camp >= 0 or not e.alive:
+				continue
+			if not mark.has(e.id):
+				mark[e.id] = [e.pos, e.act_seq, st.time]
+				total += 1
+				if e.home.z >= -40.0:
+					off_north += 1
+			var m: Array = mark[e.id]
+			if e.act_seq != int(m[1]) or Vector2(e.pos.x - m[0].x, e.pos.z - m[0].z).length() > 1.0:
+				mark[e.id] = [e.pos, e.act_seq, st.time]
+	var stuck := 0
+	for e: GameState.Enemy in st.enemies.values():
+		if e.camp >= 0 or not e.alive or st.time - float(mark[e.id][2]) < 25.0:
+			continue
+		if Vector2(e.pos.x - st.sanctuary.pos.x, e.pos.z - st.sanctuary.pos.z).length() < 10.0:
+			continue
+		stuck += 1
+		if stuck <= 4:
+			var cell := WorldMap.cell_of(e.pos.x, e.pos.z)
+			print("    залип %s в (%.1f, %.1f): клетка %d, цена пути %d" % [e.kind, e.pos.x, e.pos.z, st.map.cells[cell], sim._field[cell]])
+	var reach := price.size() == 2
+	for v in price:
+		reach = reach and v < Sim.INF
+	print("  пути: %s %d, %s %d, штраф %d, врагов %d, залипло %d" % [names[0], price[0], names[1], price[1], pen, total, stuck])
+	return reach and stuck == 0 and total > 0 and pen == 150 and off_north == 0
+
+
+## Полный снимок и событие покупки приносят ворота в чистое состояние.
+func _north_net() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var seg := _north_buy_at(sim)
+	if seg == null:
+		print("  сеть: полный wall проход 0, событие wall проход 0")
+		return false
+	var cell := int(seg.cells[0])
+	var client := GameState.new(WorldMap.new(7))
+	client.unpack_full(st.pack_full())
+	var got := client.structs[seg.id]
+	var full_pass := 1 if client.hero_can_enter(cell) and got.kind == "gate" else 0
+	var ev: Array = []
+	for item in sim.events:
+		var row: Array = item
+		if String(row[0]) == "struct" and int(row[1]) == seg.id:
+			ev = row
+	var fresh := GameState.new(WorldMap.new(7))
+	if ev.size() > 1:
+		fresh.apply(ev)
+	var back := fresh.structs[seg.id]
+	var ev_pass := 1 if fresh.hero_can_enter(cell) and back.kind == "gate" else 0
+	print("  сеть: полный %s проход %d, событие %s проход %d" % [got.kind, full_pass, back.kind, ev_pass])
+	return seg.kind == "gate" and full_pass == 1 and ev_pass == 1 and got.model == seg.model and back.model == seg.model

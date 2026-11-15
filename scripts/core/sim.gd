@@ -123,6 +123,33 @@ func remove_hero(id: int) -> void:
 	players = maxi(st.heroes.size(), 1)
 
 
+## Ключ запуска northgate: записанные в Defs прорубки уже сделаны.
+func open_gate_cuts() -> void:
+	for s in st.structs:
+		var cut := st.gate_cut_for(s)
+		if cut.is_empty():
+			continue
+		_apply_gate(s, cut)
+		_dirty = true
+
+
+## Сегмент стены становится воротами: дальше его ведёт обычный вид gate.
+func _apply_gate(s: GameState.Struct, cut: Dictionary) -> void:
+	var info: Dictionary = Defs.STRUCT["gate"]
+	s.kind = "gate"
+	s.max_hp = float(info["hp"])
+	s.hp = s.max_hp
+	s.tier = 1
+	s.model = String(cut["model"])
+
+
+func _become_gate(s: GameState.Struct, cut: Dictionary) -> void:
+	_apply_gate(s, cut)
+	_dirty = true
+	_struct_changed(s)
+	_fx("built", s.pos, s.id)
+
+
 ## Ключ запуска army: казарма уже стоит, склад полон, шестёрка в строю.
 func fill_barracks() -> void:
 	for s in st.structs:
@@ -249,6 +276,10 @@ func _use(h: GameState.Hero) -> void:
 				s.hp = minf(s.hp + Defs.SOUL_HEAL, s.max_hp)
 				_struct_changed(s)
 				_fx("heal", s.pos + Vector3(0, 2.5, 0), s.id)
+		"gate":
+			var cut := st.gate_cut_for(s)
+			if not cut.is_empty() and _pay(h.id, opt["cost"]):
+				_become_gate(s, cut)
 
 
 ## Строение стало преградой (построили, подняли из руин): героев, оказавшихся внутри, ставим рядом снаружи.

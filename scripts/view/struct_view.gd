@@ -38,6 +38,7 @@ var _rng := RandomNumberGenerator.new()
 var _burn_root: Node3D
 var _burn_light: OmniLight3D
 var _burn_phase := 0.0
+var _gate_ready := false
 
 
 func setup(p_struct: GameState.Struct, p_state: GameState, p_fx: Fx) -> void:
@@ -57,8 +58,6 @@ func setup(p_struct: GameState.Struct, p_state: GameState, p_fx: Fx) -> void:
 		"sanctuary":
 			_static = _add_model("sanctuary")
 			_make_soul()
-		"gate":
-			_make_doors("gate", Vector3(0, 0, -0.6))
 		"cdoor":
 			_static = _add_model("cgate")
 			_make_doors("cdoor", Vector3.ZERO)
@@ -76,6 +75,9 @@ func _add_model(model: String) -> Node3D:
 # ---------- обновление по состоянию ----------
 
 func refresh() -> void:
+	# Ворота собираются здесь, а не в setup: сегмент может стать ими уже после старта.
+	if s.kind == "gate" and not _gate_ready:
+		_mount_gate()
 	match s.kind:
 		"wall", "cwall":
 			var model := "cwall" if s.kind == "cwall" else ("wall_t2" if s.tier == 2 else "wall_t1")
@@ -223,6 +225,35 @@ func _apply_chunks() -> void:
 
 
 # ---------- ворота из досок ----------
+
+## Южные ворота — только створки: они стоят в проёме надвратной башни.
+## Прорубленный сегмент — портал цитадели и узкие створки: портал ровно 4 м,
+## как сегмент стены, и закрывает то, что одни створки оставили бы дырой.
+func _mount_gate() -> void:
+	_drop_masonry()
+	if s.model == "cgate":
+		_static = _add_model("cgate")
+		_make_doors("cdoor", Vector3.ZERO)
+	else:
+		_make_doors("gate", Vector3(0, 0, -0.6))
+	_gate_ready = true
+
+
+func _drop_masonry() -> void:
+	if _whole != null:
+		_whole.visible = false
+		_whole.queue_free()
+		_whole = null
+	for p in _pieces:
+		if p != null:
+			p.queue_free()
+	_pieces.clear()
+	if _rubble != null:
+		_rubble.visible = false
+		_rubble.queue_free()
+		_rubble = null
+	_kind_model = ""
+
 
 func _make_doors(model: String, offset: Vector3) -> void:
 	var root := Models.make(model)

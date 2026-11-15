@@ -60,6 +60,8 @@ func start(p_mode: String, seed_value: int) -> void:
 	sim = Sim.new(st, seed_value)
 	if args.has("army"):
 		sim.fill_barracks()
+	if args.has("northgate"):
+		sim.open_gate_cuts()
 	if args.has("day"):
 		st.day = clampi(int(args["day"]), 1, Defs.NIGHTS)
 	if args.has("night"):
