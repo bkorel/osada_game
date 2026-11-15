@@ -3903,6 +3903,9 @@ func _touch_foe(u: GameState.Soldier, spec: Dictionary) -> GameState.Enemy:
 
 
 func _waiting(band: Band) -> bool:
+	# Только вылазка. Домой мечники уже на площадке, и те же 12 м держат командира вдали от лазарета.
+	if band.mode != "out":
+		return false
 	var leader: GameState.Soldier = band.leader
 	if leader == null:
 		return false
