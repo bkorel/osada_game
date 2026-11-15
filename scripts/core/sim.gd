@@ -23,6 +23,8 @@ var _hash := {}
 var _sent_hp := {}
 var _say_wait := {}
 var _wall_bump: GameState.Struct = null  # стена, в которую лазающий упёрся на этом ходу
+var _mend_ready := {}  # шаман: момент, когда снова можно лечить
+var _mend_dry := {}    # шаман: сколько секунд рядом не было раненых
 
 
 func _init(p_state: GameState, p_seed: int) -> void:
@@ -625,6 +627,8 @@ func _tick_enemy(e: GameState.Enemy, dt: float) -> void:
 	if not e.alive:
 		e.cd -= dt
 		if e.cd <= 0.0:
+			_mend_ready.erase(e.id)
+			_mend_dry.erase(e.id)
 			st.enemies.erase(e.id)
 		return
 	_wall_bump = null
@@ -637,6 +641,8 @@ func _tick_enemy(e: GameState.Enemy, dt: float) -> void:
 func _move_enemy(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
 	e.cd = maxf(e.cd - dt, 0.0)
 	e.repath -= dt
+	if d["role"] == "healer":
+		_shaman_tend(e, d, dt)
 	if e.attack_t >= 0.0:
 		e.attack_t += dt
 		var alen := float(d.get("alen", 0.7))
@@ -676,6 +682,9 @@ func _move_enemy(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
 			_face(e, st.structs[e.target_struct].pos, dt)
 			_begin(e, -1, e.target_struct)
 			return
+	if d["role"] == "healer":
+		_shaman_follow(e, d, dt)
+		return
 	_follow(e, d, dt)
 
 
@@ -692,6 +701,9 @@ func _pick_hero(e: GameState.Enemy, d: Dictionary) -> GameState.Hero:
 		aggro = float(d["range"])
 	elif role == "siege":
 		aggro = 4.5
+	elif role == "healer":
+		# Посох бьёт, только если герой уже вплотную: сам шаман за ним не идёт.
+		aggro = float(d["reach"]) + Defs.HERO_RADIUS
 	var best: GameState.Hero = null
 	var best_d := aggro
 	var ranged: bool = role == "shooter" or d["move"] == "fly"
@@ -708,6 +720,114 @@ func _pick_hero(e: GameState.Enemy, d: Dictionary) -> GameState.Hero:
 		best_d = dist
 		best = h
 	return best
+
+
+## Лечит готовым зарядом. Нет раненых — заряд не тратится и остаётся готов:
+## как только раненый появится в радиусе, лечение пройдёт сразу.
+func _shaman_tend(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
+	var spec: Dictionary = d["heal"]
+	var radius: float = spec["range"]
+	var wounded: Array[GameState.Enemy] = []
+	for o: GameState.Enemy in st.enemies.values():
+		if _shaman_patient(e, o, radius):
+			wounded.append(o)
+	if wounded.is_empty():
+		_mend_dry[e.id] = float(_mend_dry.get(e.id, 0.0)) + dt
+		return
+	_mend_dry[e.id] = 0.0
+	# Взмах посохом уже идёт — лечение дождётся его конца, заряд не сгорает.
+	if e.attack_t >= 0.0 or st.time < float(_mend_ready.get(e.id, 0.0)):
+		return
+	var amount: float = spec["hp"]
+	var pts: Array = []
+	for o: GameState.Enemy in wounded:
+		o.hp = minf(o.hp + amount, o.max_hp)
+		pts.append(o.pos + Vector3(0, 1.1, 0))
+	e.act_seq += 1
+	_mend_ready[e.id] = st.time + float(spec["every"])
+	_fx("mend", e.pos + Vector3(0, 1.4, 0), pts)
+
+
+func _shaman_patient(e: GameState.Enemy, o: GameState.Enemy, radius: float) -> bool:
+	if o == e or not o.alive or o.camp >= 0:
+		return false
+	var od: Dictionary = Defs.ENEMIES[o.kind]
+	if od.get("machine", false):
+		return false
+	if o.hp >= o.max_hp:
+		return false
+	return _xz(e.pos, o.pos) <= radius
+
+
+## Боец штурма, за которым шаман может прятаться. Машины, лекари и стоянки — нет.
+func _shaman_fighter(o: GameState.Enemy) -> bool:
+	if not o.alive or o.camp >= 0:
+		return false
+	var od: Dictionary = Defs.ENEMIES[o.kind]
+	if od.get("machine", false):
+		return false
+	return od["role"] != "healer"
+
+
+func _shaman_front(e: GameState.Enemy) -> int:
+	var best := INF
+	var found := false
+	for o: GameState.Enemy in st.enemies.values():
+		if o == e or not _shaman_fighter(o):
+			continue
+		found = true
+		var cost := _field[WorldMap.cell_of(o.pos.x, o.pos.z)]
+		if cost < best:
+			best = cost
+	return best if found else INF
+
+
+## Стоит, пока впереди в радиусе rear нет бойца или пока он не ближе gap к переднему.
+## Нет бойцов вовсе или lone секунд некого лечить — идёт сам.
+func _shaman_waits(e: GameState.Enemy, d: Dictionary) -> bool:
+	if float(_mend_dry.get(e.id, 0.0)) >= float(d["lone"]):
+		return false
+	var rear: float = d["rear"]
+	var gap: float = d["gap"]
+	var my := _field[WorldMap.cell_of(e.pos.x, e.pos.z)]
+	var any := false
+	var ahead := false
+	var front_pos := Vector3.ZERO
+	var front_cost := INF
+	for o: GameState.Enemy in st.enemies.values():
+		if not _shaman_fighter(o):
+			continue
+		any = true
+		var cost := _field[WorldMap.cell_of(o.pos.x, o.pos.z)]
+		if cost < front_cost:
+			front_cost = cost
+			front_pos = o.pos
+		if cost < my and _xz(e.pos, o.pos) <= rear:
+			ahead = true
+	if not any:
+		return false
+	if not ahead:
+		return true
+	return _xz(e.pos, front_pos) < gap
+
+
+## Идёт за строем. Шаг, который впервые выводит на клетку ближе к замку, чем передний
+## боец, отменяется. Если шаман уже ближе всех (строй впереди погиб) — идёт дальше,
+## иначе так и останется стоять за спиной у того, кто сам к стене не идёт.
+func _shaman_follow(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
+	if _shaman_waits(e, d):
+		e.moving = false
+		return
+	var front := _shaman_front(e)
+	var back := e.pos
+	var was := _field[WorldMap.cell_of(back.x, back.z)]
+	_follow(e, d, dt)
+	if front >= INF:
+		return
+	var now := _field[WorldMap.cell_of(e.pos.x, e.pos.z)]
+	if was >= front and now < front:
+		e.pos = back
+		e.moving = false
 
 
 func _begin(e: GameState.Enemy, hero_id: int, struct_id: int) -> void:

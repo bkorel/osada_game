@@ -571,6 +571,15 @@ func _on_fx(kind: String, pos: Vector3, a: Variant, b: Variant) -> void:
 		"heal":
 			fx.burst(pos, Color(0.45, 0.9, 1.0), 26, 7.0, 0.16, 1.0, 1.0, 180.0, false, 2.2)
 			fx.flash(pos, Color(0.45, 0.9, 1.0), 6.0, 16.0, 0.6)
+		"mend":
+			if seen:
+				fx.flash(pos, Color(0.35, 0.95, 0.42), 4.0, 7.0, 0.4)
+				fx.burst(pos, Color(0.3, 0.9, 0.38), 14, 3.2, 0.12, 0.5, 1.4, 180.0, false, 1.6)
+			if a is Array:
+				for p in a:
+					var at: Vector3 = p
+					if fog.seen(at.x, at.z):
+						fx.burst(at, Color(0.55, 1.0, 0.6), 5, 2.4, 0.07, 0.22, 1.8, 140.0, false, 1.5)
 		"hero_hit":
 			if a == my_id:
 				hud.hurt()

@@ -99,7 +99,11 @@ const NODES := {
 # Враги.
 #  move: ground — идёт по земле и ломает преграды; climb — перелезает стены; fly — летит.
 #  role: melee — бьёт вблизи; hunter — охотится на героев; siege — стреляет по строениям издали;
-#        shooter — стреляет по героям; bomber — подрывает преграду и гибнет.
+#        shooter — стреляет по героям; bomber — подрывает преграду и гибнет;
+#        healer — держится позади бойцов и лечит раненых союзников.
+#  heal — лечение лекаря: hp за раз, range (м), every (с). Нет раненых в радиусе — заряд не тратится.
+#  rear — ждёт, если в этом радиусе нет бойца ближе к цели; gap — не подходит к переднему ближе, м;
+#        lone — секунд без раненых рядом, после которых идёт бить сам.
 #  light — свой свет на кости: bone, off (смещение от кости в осях фигуры: вверх +Y, вперёд −Z; поворачивается вместе с ней), color, range,
 #          atten, day и night (яркость), flick (hz, base, a, b, k: base + a·sin(ωt) + b·sin(k·ωt)).
 #          shadow: false — тень этому свету не нужна (огонёк у самого тела: тень от своей же фигуры съест половину пятна).
@@ -114,6 +118,7 @@ const ENEMIES := {
 	"orc": {"h": 2.1, "name": "Орк", "faction": "horde", "hp": 100.0, "speed": 3.5, "r": 0.55, "dmg": 14.0, "struct": 16.0, "cd": 1.2, "reach": 1.9, "hit": 0.5, "alen": 0.67, "pace": 1.7, "move": "ground", "role": "melee", "cost": 2.5},
 	"troll": {"h": 3.0, "name": "Тролль", "faction": "horde", "hp": 280.0, "speed": 2.5, "r": 0.9, "dmg": 26.0, "struct": 60.0, "cd": 4.2, "reach": 2.6, "hit": 0.5, "alen": 1.27, "pace": 2.07, "move": "ground", "role": "siege", "range": 24.0, "shot": "boulder", "splash": 2.6, "cost": 8.0, "anim_attack": "throw", "bar": true},
 	"ogre": {"h": 3.9, "name": "Огр", "faction": "horde", "hp": 560.0, "speed": 2.0, "r": 1.2, "dmg": 40.0, "struct": 95.0, "cd": 2.3, "reach": 3.0, "hit": 0.5, "alen": 1.13, "pace": 1.48, "move": "ground", "role": "melee", "cost": 14.0, "bar": true},
+	"shaman": {"h": 1.9, "name": "Шаман", "faction": "horde", "hp": 70.0, "speed": 3.4, "r": 0.45, "dmg": 8.0, "struct": 4.0, "cd": 1.2, "reach": 1.7, "hit": 0.5, "alen": 0.67, "pace": 1.7, "move": "ground", "role": "healer", "cost": 5.0, "heal": {"hp": 16.0, "range": 7.0, "every": 3.0}, "rear": 10.0, "gap": 4.0, "lone": 8.0, "light": {"bone": "hand_r", "shadow": false, "off": Vector3(0, 1.05, -0.2), "color": Color(0.28, 0.95, 0.38), "range": 7.0, "atten": 1.6, "day": 0.3, "night": 1.6, "flick": {"hz": 1.6, "base": 0.92, "a": 0.08, "b": 0.0, "k": 2.0}}},
 	"wolf": {"h": 1.3, "name": "Лютоволк", "faction": "beasts", "hp": 48.0, "speed": 7.6, "r": 0.55, "dmg": 9.0, "struct": 3.0, "cd": 0.85, "reach": 1.8, "hit": 0.6, "alen": 0.55, "pace": 3.5, "move": "ground", "role": "hunter", "cost": 1.5},
 	"spider": {"h": 1.5, "name": "Паук", "faction": "beasts", "hp": 75.0, "speed": 4.8, "r": 0.8, "dmg": 12.0, "struct": 10.0, "cd": 1.1, "reach": 2.1, "hit": 0.58, "alen": 0.7, "pace": 2.0, "move": "climb", "role": "melee", "cost": 3.0},
 	"wyvern": {"h": 2.0, "name": "Виверна", "faction": "beasts", "hp": 170.0, "speed": 6.5, "r": 1.3, "dmg": 16.0, "struct": 22.0, "cd": 2.2, "reach": 3.0, "hit": 0.5, "alen": 0.8, "pace": 6.5, "move": "fly", "role": "hunter", "cost": 9.0, "alt": 7.0, "bar": true},
@@ -132,12 +137,12 @@ const NIGHT_PLAN := [
 	{"faction": "horde", "budget": 22.0, "mix": {"goblin": 5, "orc": 1}, "dirs": 1},
 	{"faction": "beasts", "budget": 30.0, "mix": {"wolf": 4, "spider": 1, "bat": 3}, "dirs": 2},
 	{"faction": "humans", "budget": 42.0, "mix": {"knight": 3, "crossbowman": 2}, "dirs": 2},
-	{"faction": "horde", "budget": 60.0, "mix": {"goblin": 5, "orc": 3, "troll": 1}, "dirs": 2},
+	{"faction": "horde", "budget": 60.0, "mix": {"goblin": 5, "orc": 3, "troll": 1, "shaman": 1}, "dirs": 2},
 	{"faction": "beasts", "budget": 74.0, "mix": {"wolf": 4, "spider": 3, "wyvern": 1, "bat": 4}, "dirs": 3},
 	{"faction": "humans", "budget": 92.0, "mix": {"knight": 4, "crossbowman": 3, "sapper": 2, "ram": 1}, "dirs": 2},
-	{"faction": "horde", "budget": 116.0, "mix": {"goblin": 5, "orc": 4, "troll": 1, "ogre": 1}, "dirs": 3},
+	{"faction": "horde", "budget": 116.0, "mix": {"goblin": 5, "orc": 4, "troll": 1, "ogre": 1, "shaman": 1}, "dirs": 3},
 	{"faction": "humans", "budget": 140.0, "mix": {"knight": 4, "crossbowman": 3, "sapper": 2, "ram": 1, "trebuchet": 1}, "dirs": 3},
-	{"faction": "all", "budget": 190.0, "mix": {"goblin": 4, "orc": 4, "troll": 1, "ogre": 1, "wolf": 3, "spider": 3, "wyvern": 1, "bat": 3, "knight": 4, "crossbowman": 3, "sapper": 2, "ram": 1, "trebuchet": 1}, "dirs": 4},
+	{"faction": "all", "budget": 190.0, "mix": {"goblin": 4, "orc": 4, "troll": 1, "ogre": 1, "shaman": 1, "wolf": 3, "spider": 3, "wyvern": 1, "bat": 3, "knight": 4, "crossbowman": 3, "sapper": 2, "ram": 1, "trebuchet": 1}, "dirs": 4},
 ]
 
 const SPAWNS := [Vector3(0, 0, 84), Vector3(-84, 0, 10), Vector3(84, 0, 24), Vector3(-28, 0, -84), Vector3(40, 0, -84)]

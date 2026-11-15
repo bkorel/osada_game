@@ -127,6 +127,9 @@ func _initialize() -> void:
 	ok = _spider_crests(2) and ok
 	ok = _bat_one_hit() and ok
 	ok = _bat_swarm() and ok
+	ok = _shaman_heals() and ok
+	ok = _shaman_behind() and ok
+	ok = _shaman_alone() and ok
 	print("SIM %s" % ("ok" if ok else "FAIL"))
 	quit(0 if ok else 1)
 
@@ -402,3 +405,109 @@ func _bat_sep(bats: Array[GameState.Enemy]) -> float:
 			if dist < best:
 				best = dist
 	return best
+
+
+## Раненый в радиусе получает ровно heal.hp и не выше max_hp.
+## Орк за радиусом и таран в радиусе не лечатся. Лечение растит act_seq.
+func _shaman_heals() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var spec: Dictionary = Defs.ENEMIES["shaman"]["heal"]
+	var amount: float = spec["hp"]
+	var radius: float = spec["range"]
+	var at := Vector3(0, 0, 50)
+	var shaman := sim.spawn_enemy("shaman", at)
+	var deep := sim.spawn_enemy("orc", at + Vector3(2, 0, 0))
+	var shallow := sim.spawn_enemy("orc", at + Vector3(-2, 0, 0))
+	var far := sim.spawn_enemy("orc", at + Vector3(radius + 5.0, 0, 0))
+	var ram := sim.spawn_enemy("ram", at + Vector3(0, 0, 3))
+	deep.hp = deep.max_hp - amount - 10.0
+	var deep_before := deep.hp
+	shallow.hp = shallow.max_hp - amount * 0.4
+	var far_before := far.max_hp * 0.5
+	far.hp = far_before
+	var ram_before := ram.max_hp * 0.6
+	ram.hp = ram_before
+	var seq := shaman.act_seq
+	for _i in 8:
+		sim.tick(Defs.TICK)
+		sim.events.clear()
+	var gain := deep.hp - deep_before
+	print("  шаман лечит: +%.0f при %.0f, потолок %.0f из %.0f, снаружи %.0f, таран %.0f, действий %d" % [gain, amount, shallow.hp, shallow.max_hp, far.hp, ram.hp, shaman.act_seq - seq])
+	var capped := is_equal_approx(shallow.hp, shallow.max_hp)
+	return is_equal_approx(gain, amount) and capped and is_equal_approx(far.hp, far_before) and is_equal_approx(ram.hp, ram_before) and shaman.act_seq > seq
+
+
+## Шаман и три орка с южного входа. После двух секунд он ни разу не ближе к замку
+## по полю путей, чем передний орк. До истечения lone он ещё и минимум на клетку позади:
+## иначе проверка прошла бы и без «держаться сзади» — шаман просто медленнее орка.
+func _shaman_behind() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 11)
+	var spawn: Vector3 = Defs.SPAWNS[0]
+	var shaman := sim.spawn_enemy("shaman", spawn)
+	var orcs: Array[GameState.Enemy] = []
+	for _i in 3:
+		orcs.append(sim.spawn_enemy("orc", spawn))
+	var ahead := 0
+	var checked := 0
+	var early_min := Sim.INF
+	var early_n := 0
+	var lone: float = Defs.ENEMIES["shaman"]["lone"]
+	var ticks := 0
+	while ticks < int(50.0 / Defs.TICK):
+		sim.tick(Defs.TICK)
+		sim.events.clear()
+		ticks += 1
+		var best := Sim.INF
+		var living := 0
+		for o: GameState.Enemy in orcs:
+			if not o.alive:
+				continue
+			living += 1
+			best = mini(best, sim._field[WorldMap.cell_of(o.pos.x, o.pos.z)])
+		if living == 0:
+			break
+		var t := float(ticks) * Defs.TICK
+		if t < 2.0:
+			continue
+		checked += 1
+		var gap := sim._field[WorldMap.cell_of(shaman.pos.x, shaman.pos.z)] - best
+		if gap < 0:
+			ahead += 1
+		if t < lone:
+			early_n += 1
+			if gap < early_min:
+				early_min = gap
+	if early_n == 0:
+		early_min = -1
+	print("  шаман позади: обгонов %d из %d, отрыв до своего хода %d" % [ahead, checked, early_min])
+	return ahead == 0 and checked > 0 and early_min >= 10
+
+
+## Без союзников шаман доходит до ворот и бьёт их. Герой стоит в стороне:
+## близко для обычной погони, далеко для удара посохом. Иначе старый код
+## и так дойдёт до преграды, потому что неизвестная роль бьёт как ближний бой.
+func _shaman_alone() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var gate: GameState.Struct = null
+	for s: GameState.Struct in st.structs:
+		if s.kind == "gate":
+			gate = s
+			break
+	if gate == null:
+		print("  шаман один: ворота не найдены, действий %d, прочность %.0f из %.0f" % [0, 0.0, 0.0])
+		return false
+	var h := sim.add_hero(1)
+	var shaman := sim.spawn_enemy("shaman", gate.pos + Vector3(0, 0, 8))
+	h.pos = Vector3(shaman.pos.x + 6.5, st.ground(shaman.pos.x + 6.5, shaman.pos.z), shaman.pos.z)
+	var hp0 := gate.hp
+	var seq0 := shaman.act_seq
+	for _i in int(12.0 / Defs.TICK):
+		sim.tick(Defs.TICK)
+		sim.events.clear()
+		if shaman.act_seq > seq0 and gate.hp < hp0:
+			break
+	print("  шаман один: действий %d, прочность %.0f из %.0f" % [shaman.act_seq - seq0, gate.hp, hp0])
+	return shaman.act_seq > seq0 and gate.hp < hp0
