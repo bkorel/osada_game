@@ -195,6 +195,13 @@ func _initialize() -> void:
 	ok = _worker_repair() and ok
 	ok = _worker_busy() and ok
 	ok = _worker_day() and ok
+	ok = _hut_buy() and ok
+	ok = _hut_cap() and ok
+	ok = _hut_wall() and ok
+	ok = _hut_both() and ok
+	ok = _hut_spread() and ok
+	ok = _hut_fix() and ok
+	ok = _hut_day6() and ok
 	ok = _bow_produce() and ok
 	ok = _bow_wall() and ok
 	ok = _bow_arc() and ok
@@ -4146,6 +4153,407 @@ func _worker_day() -> bool:
 	var stone := int(st.stock["stone"]) - stone0
 	print("  работяги, день: дерево +%d, камень +%d, в руках %d/%d, кадр %.0f,%.0f цель %.0f,%.0f" % [wood, stone, hands_w, hands_s, spot.x, spot.z, aim.x, aim.z])
 	return wood > 0 and stone > 0
+
+
+## Текст подсказки F. Пока улучшение — стена, в словаре его нет, строка пустая.
+func _upgrade_text(st: GameState, h: GameState.Hero) -> String:
+	var opt: Dictionary = st.options_for(h)
+	if not opt.has("upgrade"):
+		return ""
+	var raw: Variant = opt["upgrade"]
+	if raw is Dictionary:
+		var offer: Dictionary = raw
+		return String(offer.get("text", ""))
+	return ""
+
+
+func _hut_place(h: GameState.Hero, st: GameState, hut: GameState.Struct) -> void:
+	var p := hut.pos + GameState.struct_forward(hut) * 4.5
+	h.pos = Vector3(p.x, st.ground(p.x, p.z), p.z)
+	h.alive = true
+	h.mount = -1
+
+
+## Покупка у хижины: цена один раз, пустой склад не списывает, клиент видит тот же ярус.
+func _hut_buy() -> bool:
+	var pack := _worker_world()
+	var hut: GameState.Struct = pack["hut"]
+	if hut == null:
+		print("  хижина, покупка: нет хижины")
+		return false
+	var st: GameState = pack["st"]
+	var sim: Sim = pack["sim"]
+	var hero: GameState.Hero = pack["hero"]
+	st.stock = {"wood": 400, "stone": 200, "iron": 40, "crystal": 0}
+	for n in st.nodes:
+		n.left = 0
+	st._rebuild_node_block()
+	hero.pos = hut.pos
+	hero.pos.y = st.ground(hero.pos.x, hero.pos.z)
+	sim.command(1, ["use"])
+	_hut_place(hero, st, hut)
+	var hint := _upgrade_text(st, hero)
+	var wood0 := int(st.stock["wood"])
+	var stone0 := int(st.stock["stone"])
+	sim.events.clear()
+	sim.command(1, ["upgrade"])
+	var wood := wood0 - int(st.stock["wood"])
+	var stone := stone0 - int(st.stock["stone"])
+	var again_w := int(st.stock["wood"])
+	var again_s := int(st.stock["stone"])
+	sim.command(1, ["upgrade"])
+	var again := absi(int(st.stock["wood"]) - again_w) + absi(int(st.stock["stone"]) - again_s)
+	var ev: Array = []
+	for item in sim.events:
+		var row: Array = item
+		if String(row[0]) == "struct" and int(row[1]) == hut.id:
+			ev = row
+	var fresh := GameState.new(WorldMap.new(7))
+	if ev.size() > 4:
+		fresh.apply(ev)
+	var echoed := int(fresh.structs[hut.id].tier)
+	hut.hp = 0.0
+	hut.hp = hut.max_hp
+	var ruins := int(hut.tier)
+	var info: Dictionary = Defs.STRUCT["hut"]
+	var price: Dictionary = info.get("upgrade", {})
+	var want_w := int(price.get("wood", -1))
+	var want_s := int(price.get("stone", -1))
+	var named := 1 if hint.find("Улучшить хижину") >= 0 and hint.find("6") >= 0 else 0
+	var st0 := GameState.new(WorldMap.new(7))
+	var sim0 := Sim.new(st0, 7)
+	var hut0 := _of_kind(st0, "hut")
+	var h0 := sim0.add_hero(1)
+	var build: Dictionary = Defs.STRUCT["hut"]["cost"]
+	st0.stock = {"wood": int(build["wood"]), "stone": int(build["stone"]), "iron": 0, "crystal": 0}
+	h0.pos = hut0.pos
+	h0.pos.y = st0.ground(h0.pos.x, h0.pos.z)
+	sim0.command(1, ["use"])
+	_hut_place(h0, st0, hut0)
+	sim0.command(1, ["upgrade"])
+	var drained := int(st0.stock["wood"]) + int(st0.stock["stone"])
+	print("  хижина, покупка: ярус %d, дерево −%d (ждали %d), камень −%d (ждали %d), повторно %d, пустой %d/%d, событие %d, руины %d, подсказка %d" % [hut.tier, wood, want_w, stone, want_s, again, hut0.tier, drained, echoed, ruins, named])
+	return hut.built and hut.tier == 2 and wood == want_w and stone == want_s and again == 0 and hut0.tier == 1 and drained == 0 and echoed == 2 and ruins == 2 and named == 1
+
+
+## До покупки трое, после — шестеро, каждый за свою цену, седьмого нет.
+func _hut_cap() -> bool:
+	var pack := _worker_world()
+	var hut: GameState.Struct = pack["hut"]
+	if hut == null:
+		print("  хижина, набор: до 0, после 0")
+		return false
+	var st: GameState = pack["st"]
+	var sim: Sim = pack["sim"]
+	st.phase_left = 100000.0
+	st.stock = {"wood": 400, "stone": 200, "iron": 0, "crystal": 0}
+	for n in st.nodes:
+		n.left = 0
+	st._rebuild_node_block()
+	var hero: GameState.Hero = pack["hero"]
+	hero.pos = hut.pos
+	hero.pos.y = st.ground(hero.pos.x, hero.pos.z)
+	sim.command(1, ["use"])
+	_hut_place(hero, st, hut)
+	var every := float(Defs.STRUCT["hut"]["every"])
+	var cost := int(Defs.SOLDIERS["worker"]["cost"]["wood"])
+	var cap := int(Defs.STRUCT["hut"]["cap"])
+	var wood0 := int(st.stock["wood"])
+	var stone0 := int(st.stock["stone"])
+	_army_ticks(sim, every * float(cap) + 0.4)
+	var before := _worker_list(st).size()
+	var spent1 := wood0 - int(st.stock["wood"])
+	var stone1 := stone0 - int(st.stock["stone"])
+	_hut_place(hero, st, hut)
+	sim.command(1, ["upgrade"])
+	var wood1 := int(st.stock["wood"])
+	_army_ticks(sim, every * float(cap) + 0.4)
+	var after := _worker_list(st).size()
+	var spent2 := wood1 - int(st.stock["wood"])
+	_army_ticks(sim, every + 0.4)
+	var later := _worker_list(st).size()
+	var cap2 := int(Defs.STRUCT["hut"].get("cap2", cap))
+	print("  хижина, набор: до %d (ждали %d), после %d (ждали %d), ещё %d, дерево −%d/−%d (ждали %d), камень %d" % [before, cap, after, cap2, later, spent1, spent2, cost * cap, stone1])
+	return before == cap and after == cap2 and later == after and cap2 == cap * 2 and spent1 == cost * cap and spent2 == cost * cap and stone1 == 0
+
+
+func _hut_far_wall(st: GameState) -> GameState.Struct:
+	for s in st.structs:
+		if s.kind == "wall" and s.pos.z > 20.0 and s.pos.x > 10.0:
+			return s
+	return null
+
+
+## Стена вдали от хижины надстраивается по-прежнему: кузница и прежняя цена.
+func _hut_wall() -> bool:
+	var pack := _worker_world()
+	var hut: GameState.Struct = pack["hut"]
+	var wall := _hut_far_wall(pack["st"])
+	if hut == null or wall == null:
+		print("  хижина, стена: нет цели")
+		return false
+	var st: GameState = pack["st"]
+	var sim: Sim = pack["sim"]
+	var hero: GameState.Hero = pack["hero"]
+	hut.built = true
+	hut.blocks = true
+	hut.hp = hut.max_hp
+	var forge := _of_kind(st, "forge")
+	forge.built = true
+	forge.blocks = true
+	forge.hp = forge.max_hp
+	st.stock = {"wood": 50, "stone": 50, "iron": 20, "crystal": 0}
+	var p := wall.pos + Vector3(0, 0, -3.0)
+	hero.pos = Vector3(p.x, st.ground(p.x, p.z), p.z)
+	var far := _xy(hero.pos, hut.pos)
+	sim.command(1, ["upgrade"])
+	var wood := 50 - int(st.stock["wood"])
+	var stone := 50 - int(st.stock["stone"])
+	var iron := 20 - int(st.stock["iron"])
+	var cost: Dictionary = Defs.WALL2_COST
+	print("  хижина, стена: ярус %d, прочность %d, дерево −%d, камень −%d, железо −%d, хижина %d, далеко %.0f м" % [wall.tier, int(wall.max_hp), wood, stone, iron, hut.tier, far])
+	return wall.tier == 2 and wall.max_hp == Defs.WALL2_HP and wood == int(cost["wood"]) and stone == int(cost["stone"]) and iron == int(cost["iron"]) and hut.tier == 1 and far > 20.0
+
+
+## Герой между хижиной и стеной: покупается то, что назвала подсказка.
+func _hut_both() -> bool:
+	var pack := _worker_world()
+	var hut: GameState.Struct = pack["hut"]
+	if hut == null:
+		print("  хижина, рядом: нет хижины")
+		return false
+	var st: GameState = pack["st"]
+	var sim: Sim = pack["sim"]
+	var hero: GameState.Hero = pack["hero"]
+	hut.built = true
+	hut.blocks = true
+	hut.hp = hut.max_hp
+	var forge := _of_kind(st, "forge")
+	forge.built = true
+	forge.blocks = true
+	forge.hp = forge.max_hp
+	st.stock = {"wood": 400, "stone": 200, "iron": 40, "crystal": 0}
+	hero.pos = Vector3(hut.pos.x, st.ground(hut.pos.x, hut.pos.z - 2.5), hut.pos.z - 2.5)
+	var d_hut := _xy(hero.pos, hut.pos)
+	var wall: GameState.Struct = null
+	var d_wall := 1.0e9
+	for s in st.structs:
+		if s.kind != "wall" or s.tier != 1 or not s.alive():
+			continue
+		var d := _xy(hero.pos, s.pos)
+		if d < d_wall:
+			d_wall = d
+			wall = s
+	var reach_hut := 6.5 if hut.cells.size() >= 9 else Defs.REACH
+	var near := wall != null and d_hut <= reach_hut and d_wall <= Defs.REACH
+	var hint := _upgrade_text(st, hero)
+	sim.command(1, ["upgrade"])
+	var hut_up := hut.tier == 2
+	var wall_up := wall != null and wall.tier == 2
+	var named_hut := hint.find("хижин") >= 0
+	var named_wall := hint.find("стен") >= 0 or hint.find("ярус") >= 0
+	var agree := (named_hut and hut_up and not wall_up) or (named_wall and wall_up and not hut_up)
+	print("  хижина, рядом: «%s» хижина %d стена %d, оба в зоне %d (%.1f/%.1f м)" % [hint, 1 if hut_up else 0, 1 if wall_up else 0, 1 if near else 0, d_hut, d_wall])
+	return near and hint != "" and agree
+
+
+func _workers_min_gap(list: Array) -> float:
+	var n := list.size()
+	if n < 2:
+		return 0.0
+	var best := 1.0e9
+	for i in n:
+		var a: GameState.Soldier = list[i]
+		for j in range(i + 1, n):
+			var b: GameState.Soldier = list[j]
+			best = minf(best, _xy(a.pos, b.pos))
+	return best
+
+
+func _workers_near(list: Array, at: Vector3, dist: float) -> int:
+	var n := 0
+	for u in list:
+		var man: GameState.Soldier = u
+		if _xy(man.pos, at) <= dist:
+			n += 1
+	return n
+
+
+func _workers_reset(list: Array) -> void:
+	for u in list:
+		var man: GameState.Soldier = u
+		man.job = ""
+		man.node_id = -1
+		man.fix_id = -1
+		man.carry_n = 0
+		man.carry_res = ""
+		man.aim_pos = Vector3.ZERO
+		man.hidden = false
+
+
+func _workers_plant(st: GameState, list: Array) -> int:
+	var n := 0
+	for u in list:
+		var man: GameState.Soldier = u
+		if man.aim_pos.y < -100.0:
+			continue
+		man.pos = Vector3(man.aim_pos.x, st.ground(man.aim_pos.x, man.aim_pos.z), man.aim_pos.z)
+		n += 1
+	return n
+
+
+## Шестеро не стоят друг в друге у двери, у залежи и у забоя.
+func _hut_spread() -> bool:
+	var pack := _worker_world()
+	var hut: GameState.Struct = pack["hut"]
+	var q := _of_kind(pack["st"], "quarry")
+	if hut == null or q == null:
+		print("  хижина, места: нет площадки")
+		return false
+	var st: GameState = pack["st"]
+	var sim: Sim = pack["sim"]
+	st.phase_left = 100000.0
+	hut.built = true
+	hut.blocks = true
+	hut.hp = hut.max_hp
+	hut.mode = 1
+	var node: GameState.ResNode = null
+	for n in st.nodes:
+		if n.kind == "stone":
+			node = n
+			break
+	if node == null:
+		print("  хижина, места: нет залежи")
+		return false
+	for n in st.nodes:
+		n.left = 0
+	st._rebuild_node_block()
+	for _i in 6:
+		sim._spawn_soldier(hut, "worker")
+	var crew := _worker_list(st)
+	_army_ticks(sim, 8.0)
+	var door_n := _workers_near(crew, hut.pos, 5.6)
+	var door_gap := _workers_min_gap(crew)
+	var spot := _quarry_spot(st)
+	node.pos = spot
+	node.left = 99
+	st._index_nodes()
+	_workers_reset(crew)
+	_army_ticks(sim, 6.0)
+	var at_node := 0
+	for u in crew:
+		var man: GameState.Soldier = u
+		if int(man.node_id) == node.id:
+			at_node += 1
+	var planted := _workers_plant(st, crew)
+	_army_ticks(sim, 2.0)
+	var node_gap := _workers_min_gap(crew)
+	node.left = 0
+	st._rebuild_node_block()
+	q.built = true
+	q.hp = q.max_hp
+	q.blocks = false
+	_workers_reset(crew)
+	_army_ticks(sim, 6.0)
+	var at_pit := 0
+	for u in crew:
+		var man: GameState.Soldier = u
+		if int(man.node_id) == Sim.QUARRY_NODE:
+			at_pit += 1
+	_workers_plant(st, crew)
+	_army_ticks(sim, 2.0)
+	var pit_gap := _workers_min_gap(crew)
+	var alive := _worker_list(st).size()
+	print("  хижина, места: дверь %d чел зазор %.2f, залежь %d/%d зазор %.2f, каменоломня %d зазор %.2f, живых %d" % [door_n, door_gap, at_node, planted, node_gap, at_pit, pit_gap, alive])
+	return alive == 6 and door_n == 6 and door_gap >= 0.8 and at_node == 6 and node_gap >= 0.8 and at_pit == 6 and pit_gap >= 0.8
+
+
+## При шести живых чинить выходят не больше троих.
+func _hut_fix() -> bool:
+	var pack := _worker_world()
+	var hut: GameState.Struct = pack["hut"]
+	if hut == null:
+		print("  хижина, починка: нет хижины")
+		return false
+	var st: GameState = pack["st"]
+	var sim: Sim = pack["sim"]
+	var hero: GameState.Hero = pack["hero"]
+	st.phase_left = 100000.0
+	st.stock = {"wood": 400, "stone": 200, "iron": 40, "crystal": 0}
+	for n in st.nodes:
+		n.left = 0
+	st._rebuild_node_block()
+	hero.pos = hut.pos
+	hero.pos.y = st.ground(hero.pos.x, hero.pos.z)
+	sim.command(1, ["use"])
+	_hut_place(hero, st, hut)
+	sim.command(1, ["upgrade"])
+	var n := 0
+	for _i in 12:
+		if st.recruit_kind(hut) == "":
+			break
+		sim._spawn_soldier(hut, "worker")
+		n += 1
+	var wall: GameState.Struct = null
+	var wall_d := 1.0e9
+	for s in st.structs:
+		if s.kind != "wall":
+			continue
+		var d := _xy(s.pos, hut.pos)
+		if d < wall_d:
+			wall_d = d
+			wall = s
+	if wall != null:
+		wall.hp = 0.0
+	_workers_reset(_worker_list(st))
+	_army_ticks(sim, 1.0)
+	var fixing := 0
+	for u in _worker_list(st):
+		var man: GameState.Soldier = u
+		if man.job == "fix":
+			fixing += 1
+	var cap := sim._worker_fix_cap()
+	print("  хижина, починка: чинят %d из %d, предел %d" % [fixing, n, cap])
+	return n == 6 and fixing == 3 and cap == 3 and fixing * 2 <= n
+
+
+## Шестеро за первый день на зерне 7. Число для сравнения с тройкой из «работяги, день».
+func _hut_day6() -> bool:
+	var pack := _worker_world()
+	var hut: GameState.Struct = pack["hut"]
+	if hut == null:
+		print("  хижина, день шестерых: нет хижины")
+		return false
+	var st: GameState = pack["st"]
+	var sim: Sim = pack["sim"]
+	var hero: GameState.Hero = pack["hero"]
+	st.stock = {"wood": 400, "stone": 200, "iron": 40, "crystal": 0}
+	hero.pos = hut.pos
+	hero.pos.y = st.ground(hero.pos.x, hero.pos.z)
+	sim.command(1, ["use"])
+	_hut_place(hero, st, hut)
+	sim.command(1, ["upgrade"])
+	if st.train_cap(hut) != 6:
+		print("  хижина, день шестерых: предел %d (ждали 6)" % st.train_cap(hut))
+		return false
+	for _i in 12:
+		if st.recruit_kind(hut) == "":
+			break
+		sim._spawn_soldier(hut, "worker")
+	st.stock["wood"] = 80
+	st.stock["stone"] = 40
+	hero.pos = hut.pos + Vector3(0, 0, 4)
+	hero.pos.y = st.ground(hero.pos.x, hero.pos.z)
+	sim.command(1, ["use"])
+	sim.command(1, ["use"])
+	var wood0 := int(st.stock["wood"])
+	var stone0 := int(st.stock["stone"])
+	_army_ticks(sim, Defs.FIRST_DAY)
+	var wood := int(st.stock["wood"]) - wood0
+	var stone := int(st.stock["stone"]) - stone0
+	var alive := _worker_list(st).size()
+	print("  хижина, день шестерых: дерево +%d, камень +%d, живых %d" % [wood, stone, alive])
+	return alive == 6 and wood > 0 and stone > 0
 
 
 # ---------- второй отряд ----------

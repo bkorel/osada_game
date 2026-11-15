@@ -729,8 +729,7 @@ func hut_line(s: Struct) -> String:
 			tail = " · к шахте нет пути"
 		elif why == "camp":
 			tail = " · у шахты твари"
-	var info: Dictionary = Defs.STRUCT[s.kind]
-	return "Хижина работяг: добывают %s%s · E — сменить на %s · работяг %d из %d" % [label, tail, nxt, soldiers_alive(s.id), int(info["cap"])]
+	return "Хижина работяг: добывают %s%s · E — сменить на %s · работяг %d из %d" % [label, tail, nxt, soldiers_alive(s.id), train_cap(s)]
 
 
 ## Куда смотрит постройка. Модель смотрит в −Z, yaw крутит её в мир.
@@ -789,8 +788,51 @@ func gate_cut_for(s: Struct) -> Dictionary:
 	return {}
 
 
+## Дистанция, с которой герой достаёт до строения. Башни, мост, камень души и крупный двор — дальше.
+func _use_reach(s: Struct) -> float:
+	if s.kind == "tower" or s.kind == "gatetower":
+		return 6.5
+	if s.kind == "bridge":
+		return 9.0
+	if s.kind == "sanctuary":
+		return 6.0
+	if s.cells.size() >= 9:
+		return 6.5
+	return Defs.REACH
+
+
+## Ближайшее, что берёт клавиша F: стена первого яруса или целая хижина.
+## Пустой словарь — не у чего. Текст и выбор одни для сервера и для подсказки.
+## Кузница стене по-прежнему нужна, но это проверяет уже Sim: здесь стена остаётся кандидатом.
+func upgrade_offer(h: Hero) -> Dictionary:
+	if not h.alive or h.mount >= 0:
+		return {}
+	var best_d := 1.0e9
+	var best: Struct = null
+	var best_what := ""
+	for s in structs:
+		var d := Vector2(s.pos.x - h.pos.x, s.pos.z - h.pos.z).length()
+		if d > _use_reach(s) or d >= best_d:
+			continue
+		if s.kind == "wall" and s.tier == 1 and s.alive():
+			best_d = d
+			best = s
+			best_what = "wall"
+		elif s.kind == "hut" and s.built and s.alive() and s.tier < 2:
+			best_d = d
+			best = s
+			best_what = "hut"
+	if best == null:
+		return {}
+	if best_what == "wall":
+		return {"s": best, "what": "wall", "cost": Defs.WALL2_COST, "text": "Надстроить второй ярус стены (%s)" % Defs.cost_text(Defs.WALL2_COST)}
+	var info: Dictionary = Defs.STRUCT["hut"]
+	var cost: Dictionary = info["upgrade"]
+	return {"s": best, "what": "hut", "cost": cost, "text": "Улучшить хижину: до %d работяг (%s)" % [int(info["cap2"]), Defs.cost_text(cost)]}
+
+
 ## Что герой может сделать прямо сейчас с тем, что рядом. Одна логика для сервера и подсказок.
-## Возвращает {"use": {...}, "repair": Struct, "upgrade": Struct, "weapons": Struct}
+## Возвращает {"use": {...}, "repair": Struct, "upgrade": {...}, "weapons": Struct}
 func options_for(h: Hero) -> Dictionary:
 	var out := {}
 	if not h.alive:
@@ -800,21 +842,12 @@ func options_for(h: Hero) -> Dictionary:
 		return out
 	var best_use := 1e9
 	var best_rep := 1e9
-	var best_up := 1e9
 	var best_train := 1e9
 	var best_crew := 1e9
 	var crew_s: Struct = null
 	for s in structs:
 		var d := Vector2(s.pos.x - h.pos.x, s.pos.z - h.pos.z).length()
-		var reach := Defs.REACH
-		if s.kind == "tower" or s.kind == "gatetower":
-			reach = 6.5
-		elif s.kind == "bridge":
-			reach = 9.0
-		elif s.kind == "sanctuary":
-			reach = 6.0
-		elif s.cells.size() >= 9:
-			reach = 6.5
+		var reach := _use_reach(s)
 		if d > reach:
 			continue
 		if s.built and s.kind != "hut" and Defs.STRUCT[s.kind].has("train") and d < best_train:
@@ -856,11 +889,11 @@ func options_for(h: Hero) -> Dictionary:
 		if s.built and s.breakable() and s.hp < s.max_hp and Defs.STRUCT[s.kind].has("repair") and s.kind != "bridge" and d < best_rep:
 			best_rep = d
 			out["repair"] = s
-		if s.kind == "wall" and s.tier == 1 and s.alive() and d < best_up:
-			best_up = d
-			out["upgrade"] = s
 	if crew_s != null:
 		out["crew"] = crew_prompt(crew_s)
+	var up := upgrade_offer(h)
+	if not up.is_empty():
+		out["upgrade"] = up
 	return out
 
 

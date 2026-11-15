@@ -62,7 +62,9 @@ func start(p_mode: String, seed_value: int) -> void:
 		sim.fill_army2()
 	elif args.has("army"):
 		sim.fill_barracks(true)
-	if args.has("workers"):
+	if args.has("workers6"):
+		sim.fill_hut6()
+	elif args.has("workers"):
 		sim.fill_hut()
 	if args.has("crew"):
 		sim.fill_crew()
@@ -78,13 +80,13 @@ func start(p_mode: String, seed_value: int) -> void:
 		st.stock["stone"] = maxi(int(st.stock.get("stone", 0)), 80)
 	if args.has("quarry"):
 		sim.fill_quarry()
-	if args.has("workers") and args.has("quarry"):
+	if (args.has("workers") or args.has("workers6")) and args.has("quarry"):
 		for s in st.structs:
 			if s.kind == "hut" and s.built:
 				s.mode = 1
 	if args.has("mine"):
 		sim.fill_mine()
-	if args.has("workers") and args.has("mine"):
+	if (args.has("workers") or args.has("workers6")) and args.has("mine"):
 		for s in st.structs:
 			if s.kind == "hut" and s.built:
 				s.mode = 3

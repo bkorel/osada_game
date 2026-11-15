@@ -271,6 +271,26 @@ func fill_hut() -> void:
 	st.stock["stone"] = maxi(int(st.stock.get("stone", 0)), 40)
 
 
+## Ключ запуска workers6: хижина стоит и улучшена, шестеро уже готовы.
+func fill_hut6() -> void:
+	for s in st.structs:
+		if s.kind != "hut":
+			continue
+		s.built = true
+		s.blocks = true
+		s.hp = s.max_hp
+		s.tier = 2
+		s.mode = 0
+		for _i in 12:
+			var kind := st.recruit_kind(s)
+			if kind == "":
+				break
+			_spawn_soldier(s, kind)
+		_dirty = true
+	st.stock["wood"] = maxi(int(st.stock.get("wood", 0)), 80)
+	st.stock["stone"] = maxi(int(st.stock.get("stone", 0)), 40)
+
+
 ## Ключ запуска crew: казарма лучников полна, на обеих надвратных башнях расчёт уже наверху.
 func fill_crew() -> void:
 	for s: GameState.Struct in st.structs:
@@ -486,17 +506,25 @@ func _build_weapon(h: GameState.Hero, kind: String) -> void:
 
 
 func _upgrade(h: GameState.Hero) -> void:
-	var s: GameState.Struct = st.options_for(h).get("upgrade")
-	if s == null:
+	var offer: Dictionary = st.upgrade_offer(h)
+	if offer.is_empty():
 		return
-	if not st.has_building("forge"):
-		_say(h.id, "Для второго яруса нужна кузница")
+	var s: GameState.Struct = offer["s"]
+	var cost: Dictionary = offer["cost"]
+	if String(offer["what"]) == "wall":
+		if not st.has_building("forge"):
+			_say(h.id, "Для второго яруса нужна кузница")
+			return
+		if _pay(h.id, cost):
+			s.hp += Defs.WALL2_HP - s.max_hp
+			s.max_hp = Defs.WALL2_HP
+			s.tier = 2
+			_dirty = true
+			_struct_changed(s)
+			_fx("built", s.pos, s.id)
 		return
-	if _pay(h.id, Defs.WALL2_COST):
-		s.hp += Defs.WALL2_HP - s.max_hp
-		s.max_hp = Defs.WALL2_HP
+	if _pay(h.id, cost):
 		s.tier = 2
-		_dirty = true
 		_struct_changed(s)
 		_fx("built", s.pos, s.id)
 
@@ -2804,7 +2832,7 @@ func _move_worker(u: GameState.Soldier, dt: float) -> void:
 		else:
 			u.hidden = false
 			u.job = ""
-			var door := _hut_door(home)
+			var door := _hut_door_for(home, u)
 			if st.hero_fits(door.x, door.z):
 				u.pos = door
 	if u.carry_n > 0 and st.inside_walls(u.pos):
@@ -2834,12 +2862,12 @@ func _move_worker(u: GameState.Soldier, dt: float) -> void:
 		if u.job == "go" or u.job == "chop" or u.job == "haul":
 			return
 	if u.job == "wait" and st.time < u.task_at + 2.0:
-		_worker_travel(u, _hut_door(home), dt)
+		_worker_travel(u, _hut_door_for(home, u), dt)
 		return
 	if u.job == "" or u.job == "wait":
 		_worker_assign(u)
 	if u.job == "" or u.job == "wait":
-		_worker_travel(u, _hut_door(home), dt)
+		_worker_travel(u, _hut_door_for(home, u), dt)
 
 
 func _worker_flee(u: GameState.Soldier, home: GameState.Struct, dt: float) -> void:
@@ -2850,7 +2878,7 @@ func _worker_flee(u: GameState.Soldier, home: GameState.Struct, dt: float) -> vo
 	if not home.alive():
 		u.moving = false
 		return
-	var door := _hut_door(home)
+	var door := _hut_door_for(home, u)
 	if _xz(u.pos, home.pos) <= Defs.WORKER_HIDE or _xz(u.pos, door) <= 1.15:
 		u.hidden = true
 		u.moving = false
@@ -3001,7 +3029,7 @@ func _worker_do_node(u: GameState.Soldier, dt: float) -> void:
 		_worker_chop(u, n, dt)
 		return
 	if u.aim_pos.y < -100.0 or u.aim_pos == Vector3.ZERO:
-		u.aim_pos = _node_stand(n, u.pos)
+		u.aim_pos = _node_stand(n, u.pos, u)
 	if u.aim_pos.y < -100.0:
 		u.node_id = -1
 		u.job = "haul" if u.carry_n > 0 else ""
@@ -3116,7 +3144,7 @@ func _worker_claim(u: GameState.Soldier) -> void:
 	for n in st.nodes:
 		if n.left <= 0 or not _worker_wants(n, res) or _worker_camp(n):
 			continue
-		var stand := _node_stand(n, u.pos)
+		var stand := _node_stand(n, u.pos, u)
 		if stand.y < -100.0:
 			continue
 		var cell := WorldMap.cell_of(stand.x, stand.z)
@@ -3171,16 +3199,49 @@ func _worker_claim(u: GameState.Soldier) -> void:
 	u.fix_id = -1
 
 
-func _node_stand(n: GameState.ResNode, from: Vector3) -> Vector3:
-	var best := Vector3(0, -999, 0)
-	var best_d := 1.0e9
+## Точка у залежи. Пока в хижине не больше трёх — ближайшая, как раньше:
+## иначе у троих меняется выбор залежи и дневная добыча.
+## С четырьмя и больше занятую точку пропускаем и берём следующую не ближе 0.85 м.
+func _node_stand(n: GameState.ResNode, from: Vector3, who: GameState.Soldier = null) -> Vector3:
 	var rad := st.node_radius(n) + Defs.HERO_RADIUS + 0.35
 	rad = minf(rad, Defs.GATHER_REACH - 0.25)
+	if who == null or _workers_at(who.home) <= 3:
+		return _node_ring(n, from, rad, [], 0.0)
+	var taken: Array[Vector3] = []
+	for o in st.soldiers.values():
+		var other: GameState.Soldier = o
+		if other == who or not other.alive or other.kind != "worker":
+			continue
+		if other.node_id != n.id or (other.job != "go" and other.job != "chop"):
+			continue
+		if other.aim_pos.y < -100.0:
+			continue
+		taken.append(other.aim_pos)
+	var closest := _node_ring(n, from, rad, [], 0.0)
+	if closest.y < -100.0 or _stand_clear(closest, taken, 0.8):
+		return closest
+	var best := _node_ring(n, from, rad, taken, 0.85)
+	if best.y > -100.0:
+		return best
+	var wide := rad
+	while wide + 0.4 <= Defs.GATHER_REACH - 0.25:
+		wide += 0.4
+		best = _node_ring(n, from, wide, taken, 0.85)
+		if best.y > -100.0:
+			return best
+	return closest
+
+
+func _node_ring(n: GameState.ResNode, from: Vector3, rad: float, taken: Array, gap: float) -> Vector3:
+	var best := Vector3(0, -999, 0)
+	var best_d := 1.0e9
 	for k in 12:
 		var a := TAU * float(k) / 12.0
 		var x := n.pos.x + cos(a) * rad
 		var z := n.pos.z + sin(a) * rad
 		if not st.hero_fits(x, z):
+			continue
+		if gap > 0.0 and not _stand_clear(Vector3(x, 0, z), taken, gap):
 			continue
 		var d := Vector2(x - from.x, z - from.z).length()
 		if d < best_d:
@@ -3190,6 +3251,14 @@ func _node_stand(n: GameState.ResNode, from: Vector3) -> Vector3:
 		return best
 	best.y = st.ground(best.x, best.z)
 	return best
+
+
+func _stand_clear(at: Vector3, taken: Array, gap: float) -> bool:
+	for p in taken:
+		var spot: Vector3 = p
+		if Vector2(at.x - spot.x, at.z - spot.z).length() < gap:
+			return false
+	return true
 
 
 ## Место у забоя и цена уже посчитанного обхода. Пустой словарь — источника нет, он занят тварью или до него не дойти.
@@ -3338,6 +3407,43 @@ func _hut_door(s: GameState.Struct) -> Vector3:
 			p.y = st.ground(p.x, p.z)
 			return p
 	return _open_near(s.pos)
+
+
+func _workers_at(home: int) -> int:
+	var n := 0
+	for o in st.soldiers.values():
+		var other: GameState.Soldier = o
+		if other.alive and other.kind == "worker" and other.home == home:
+			n += 1
+	return n
+
+
+## Своя точка у двери. Пока работяг трое — все в прежнюю дверь, добыча не едет.
+## С четырьмя и больше первая точка та же, остальные вдоль фасада, не ближе 1.2 м.
+## С грузом все идут в общую дверь: сдают, едва зайдя за стену.
+func _hut_door_for(s: GameState.Struct, u: GameState.Soldier) -> Vector3:
+	var base := _hut_door(s)
+	if _workers_at(u.home) <= 3:
+		return base
+	var rank := 0
+	for o in st.soldiers.values():
+		var other: GameState.Soldier = o
+		if other.alive and other.kind == "worker" and other.home == u.home and other.id < u.id:
+			rank += 1
+	if rank == 0:
+		return base
+	var fwd := GameState.struct_forward(s)
+	var right := Vector3(fwd.z, 0.0, -fwd.x)
+	var shifts: Array[float] = [0.0, 1.2, -1.2, 2.4, -2.4, 3.6]
+	var first := rank % shifts.size()
+	for step in shifts.size():
+		var shift: float = shifts[(first + step) % shifts.size()]
+		var p := base + right * shift
+		if not st.hero_fits(p.x, p.z):
+			continue
+		p.y = st.ground(p.x, p.z)
+		return p
+	return base
 
 
 func _open_near(at: Vector3) -> Vector3:

@@ -359,8 +359,12 @@ func _update_prompts(h: GameState.Hero) -> void:
 		if s.hp > 0.0:
 			text = "Держи, чтобы чинить: %s %d%% (тратит %s)" % [name, int(100.0 * s.hp / s.max_hp), spend]
 		lines.append(["R", text, int(st.stock[res]) > 0])
-	if opts.has("upgrade") and st.has_building("forge"):
-		lines.append(["F", "Надстроить второй ярус стены (%s)" % Defs.cost_text(Defs.WALL2_COST), Defs.can_pay(st.stock, Defs.WALL2_COST)])
+	if opts.has("upgrade"):
+		var offer: Dictionary = opts["upgrade"]
+		var what := String(offer.get("what", ""))
+		if what != "wall" or st.has_building("forge"):
+			var cost: Dictionary = offer.get("cost", {})
+			lines.append(["F", String(offer.get("text", "")), Defs.can_pay(st.stock, cost)])
 	while _prompts.get_child_count() < lines.size():
 		var label := _label(19, INK)
 		label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER

@@ -48,6 +48,7 @@ var _soul: Node3D
 var _soul_light: OmniLight3D
 var _soul_mat: StandardMaterial3D
 var _form := ""                  # plot — площадка, house — здание, ruins — руины
+var _house := ""                 # модель дома: у улучшенной хижины это hut_big
 var _alive := true
 var _tier := 0
 var _rng := RandomNumberGenerator.new()
@@ -152,24 +153,32 @@ func _ruins_model() -> String:
 	return "ruins_small"
 
 
+## Улучшенная хижина больше. Остальные дворы — по своему имени или по model.
+func _yard_model() -> String:
+	if s.kind == "hut" and s.tier >= 2:
+		return "hut_big"
+	if s.model != "" and s.model != "?":
+		return s.model
+	return s.kind
+
+
 func _refresh_yard() -> void:
 	var form := _yard_form()
-	if _static != null and form == _form:
+	var house := _yard_model() if form == "house" else ""
+	if _static != null and form == _form and house == _house:
 		return
 	if _static != null:
 		_static.visible = false
 		_static.queue_free()
 		_static = null
 	_form = form
+	_house = house
 	if form == "plot":
 		_static = _make_plot()
 		return
 	if form == "ruins":
 		_static = _add_model(_ruins_model())
 		return
-	var house := s.kind
-	if s.model != "" and s.model != "?":
-		house = s.model
 	_static = _add_model(house)
 	if not quiet:
 		_static.scale = Vector3(1, 0.05, 1)
