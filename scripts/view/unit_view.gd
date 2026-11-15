@@ -3,10 +3,12 @@ extends Node3D
 ## Фигура героя или врага: модель, анимации, полоска здоровья, вспышка при ударе.
 
 static var _looped := {}
-static var _overlay: ShaderMaterial
 static var _bar_mesh: QuadMesh
 static var _bar_mat: ShaderMaterial
 static var night := 0.0            # 0 — день, 1 — ночь; выставляет Game, от этого зависит яркость огоньков
+# Все фигуры пишут в трафарет один номер. Накладка одна на всех.
+static var _writers := {}
+static var _overlay: ShaderMaterial
 
 var model: Node3D
 var player: AnimationPlayer
@@ -94,12 +96,7 @@ func setup(model_name: String, tint: Color, bar_color: Color, fallback_height: f
 		_bar_mesh.size = Vector2(1.5, 0.17)
 		_bar_mat = ShaderMaterial.new()
 		_bar_mat.shader = load("res://shaders/bar.gdshader")
-		_overlay = ShaderMaterial.new()
-		_overlay.shader = load("res://shaders/unit_overlay.gdshader")
-	for mi: MeshInstance3D in _meshes:
-		mi.material_overlay = _overlay
-		mi.set_instance_shader_parameter("xray", _xray)
-		mi.set_instance_shader_parameter("flash", 0.0)
+	_bind_shell()
 	_bar = MeshInstance3D.new()
 	_bar.mesh = _bar_mesh
 	_bar.material_override = _bar_mat
@@ -112,6 +109,50 @@ func setup(model_name: String, tint: Color, bar_color: Color, fallback_height: f
 	if player != null:
 		player.animation_finished.connect(_on_finished)
 		_play("idle", 1.0)
+
+
+## Одна копия на исходный материал, не на фигуру. Номер 1 — тот же, что в шейдерах накладки.
+static func _writer_for(src: Material) -> Material:
+	var key := src.get_instance_id()
+	if _writers.has(key):
+		var cached: Material = _writers[key]
+		return cached
+	var mat: StandardMaterial3D = src.duplicate() as StandardMaterial3D
+	mat.stencil_mode = BaseMaterial3D.STENCIL_MODE_CUSTOM
+	mat.stencil_flags = BaseMaterial3D.STENCIL_FLAG_WRITE
+	mat.stencil_compare = BaseMaterial3D.STENCIL_COMPARE_ALWAYS
+	mat.stencil_reference = 1
+	_writers[key] = mat
+	return mat
+
+
+static func _ensure_overlay() -> void:
+	if _overlay != null:
+		return
+	var xray := ShaderMaterial.new()
+	xray.shader = load("res://shaders/unit_overlay.gdshader")
+	_overlay = ShaderMaterial.new()
+	_overlay.shader = load("res://shaders/unit_flash.gdshader")
+	_overlay.next_pass = xray
+
+
+## Базовый проход отмечает видимые пиксели любой фигуры, накладка рисует силуэт в остальных.
+func _bind_shell() -> void:
+	if _meshes.is_empty():
+		return
+	_ensure_overlay()
+	for mi: MeshInstance3D in _meshes:
+		var mesh := mi.mesh
+		if mesh == null:
+			continue
+		for s in mesh.get_surface_count():
+			var src: Material = mesh.surface_get_material(s)
+			if src == null:
+				continue
+			mi.set_surface_override_material(s, _writer_for(src))
+		mi.material_overlay = _overlay
+		mi.set_instance_shader_parameter("xray", _xray)
+		mi.set_instance_shader_parameter("flash", 0.0)
 
 
 ## Свет из записи Defs: висит на кости и мерцает. Тень включает Game, и только у ближайших.
@@ -469,10 +510,7 @@ func revive() -> void:
 	_busy = ""
 	_flash = 0.0
 	_lean.rotation.x = 0.0
-	for mi: MeshInstance3D in _meshes:
-		mi.material_overlay = _overlay
-		mi.set_instance_shader_parameter("xray", _xray)
-		mi.set_instance_shader_parameter("flash", 0.0)
+	_bind_shell()
 	if player != null:
 		player.play("idle")
 
