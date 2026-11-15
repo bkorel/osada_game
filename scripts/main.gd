@@ -10,6 +10,9 @@ extends Node
 ## train (казарма мечников, казарма лучников и хижина построены, людей нет, склад полон),
 ## northgate (средний сегмент северной стены уже прорублен воротами),
 ## nettest (клиент печатает полученное состояние и выходит).
+## menu (показать меню даже вместе с shot= и at=, снять кадр и выйти).
+
+const _TitleScene := preload("res://scripts/view/title_scene.gd")
 
 var _game: Game
 var _net: NetSession
@@ -17,13 +20,17 @@ var _menu: Control
 var _status: Label
 var _address: LineEdit
 var _args := {}
+var _menu_time := 0.0
+var _menu_shot := false
 
 
 func _ready() -> void:
 	for a in OS.get_cmdline_user_args():
 		var kv := a.trim_prefix("--").split("=", true, 1)
 		_args[kv[0]] = kv[1] if kv.size() > 1 else "1"
-	if _args.has("server"):
+	if _args.has("menu"):
+		_build_menu()
+	elif _args.has("server"):
 		_start("server")
 	elif _args.has("host"):
 		_start("host")
@@ -114,31 +121,47 @@ func _restart() -> void:
 	get_tree().reload_current_scene()
 
 
+func _process(dt: float) -> void:
+	if _menu == null or _menu_shot or not _args.has("menu") or not _args.has("shot"):
+		return
+	_menu_time += dt
+	if _menu_time < float(_args.get("at", "3")):
+		return
+	_menu_shot = true
+	await Game.save_shot(self, String(_args["shot"]))
+
+
 func _build_menu() -> void:
 	_menu = Control.new()
 	_menu.set_anchors_preset(Control.PRESET_FULL_RECT)
 	add_child(_menu)
-	var back := ColorRect.new()
-	back.set_anchors_preset(Control.PRESET_FULL_RECT)
-	back.color = Color(0.07, 0.08, 0.1)
-	_menu.add_child(back)
+	# Сцена — дочерняя меню: queue_free в _start и _on_welcome забирает её вместе с кнопками.
+	# _restart перезагружает сцену целиком, заставка собирается заново.
+	var scene: Node3D = _TitleScene.new()
+	scene.name = "TitleScene"
+	_menu.add_child(scene)
+	_menu.add_child(_menu_veil())
+	var panel := _menu_panel()
+	_menu.add_child(panel)
 	var box := VBoxContainer.new()
-	box.set_anchors_preset(Control.PRESET_CENTER)
-	box.grow_horizontal = Control.GROW_DIRECTION_BOTH
-	box.grow_vertical = Control.GROW_DIRECTION_BOTH
-	box.custom_minimum_size = Vector2(420, 0)
+	box.custom_minimum_size = Vector2(440, 0)
 	box.add_theme_constant_override("separation", 14)
-	_menu.add_child(box)
+	panel.add_child(box)
 	var title := Label.new()
 	title.text = "ОСАДА"
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	title.add_theme_font_size_override("font_size", 72)
 	title.add_theme_color_override("font_color", Color(0.96, 0.9, 0.76))
+	_menu_outline(title, 10)
 	box.add_child(title)
 	var sub := Label.new()
 	sub.text = "Защити камень души. Днём — вылазки и стройка, ночью — штурм."
 	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	sub.add_theme_color_override("font_color", Color(0.7, 0.68, 0.62))
+	sub.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	sub.custom_minimum_size = Vector2(440, 0)
+	sub.add_theme_font_size_override("font_size", 18)
+	sub.add_theme_color_override("font_color", Color(0.86, 0.82, 0.74))
+	_menu_outline(sub, 5)
 	box.add_child(sub)
 	box.add_child(_button("Играть одному", func() -> void: _start("solo")))
 	box.add_child(_button("Создать игру на двоих", func() -> void: _start("host")))
@@ -151,7 +174,53 @@ func _build_menu() -> void:
 	_status = Label.new()
 	_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_status.add_theme_color_override("font_color", Color(1.0, 0.75, 0.45))
+	_menu_outline(_status, 4)
 	box.add_child(_status)
+
+
+func _menu_outline(label: Label, size: int) -> void:
+	label.add_theme_color_override("font_outline_color", Color(0.03, 0.025, 0.02, 0.92))
+	label.add_theme_constant_override("outline_size", size)
+
+
+func _menu_veil() -> TextureRect:
+	var n := 96
+	var img := Image.create(n, n, false, Image.FORMAT_RGBA8)
+	for y in n:
+		for x in n:
+			var u := (float(x) + 0.5) / float(n) * 2.0 - 1.0
+			var v := (float(y) + 0.5) / float(n) * 2.0 - 1.0
+			var d := sqrt(u * u * 0.7 + v * v)
+			var a := lerpf(0.52, 0.06, smoothstep(0.02, 1.12, d))
+			img.set_pixel(x, y, Color(0.015, 0.018, 0.028, a))
+	var rect := TextureRect.new()
+	rect.set_anchors_preset(Control.PRESET_FULL_RECT)
+	rect.texture = ImageTexture.create_from_image(img)
+	rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	rect.stretch_mode = TextureRect.STRETCH_SCALE
+	rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	return rect
+
+
+func _menu_panel() -> PanelContainer:
+	var panel := PanelContainer.new()
+	panel.set_anchors_preset(Control.PRESET_CENTER)
+	panel.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	panel.grow_vertical = Control.GROW_DIRECTION_BOTH
+	var style := StyleBoxFlat.new()
+	style.bg_color = Color(0.04, 0.045, 0.06, 0.58)
+	style.set_corner_radius_all(12)
+	style.content_margin_left = 32
+	style.content_margin_right = 32
+	style.content_margin_top = 20
+	style.content_margin_bottom = 22
+	style.border_color = Color(0.8, 0.68, 0.42, 0.4)
+	style.border_width_left = 1
+	style.border_width_top = 1
+	style.border_width_right = 1
+	style.border_width_bottom = 1
+	panel.add_theme_stylebox_override("panel", style)
+	return panel
 
 
 func _button(text: String, action: Callable) -> Button:

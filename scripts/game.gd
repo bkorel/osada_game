@@ -201,6 +201,15 @@ func _build_view() -> void:
 
 # ---------- кадр ----------
 
+## Кадр уже нарисованного вьюпорта в png и выход. tail дописывается в строку «СНИМОК».
+## Меню зовёт то же самое: второй копии снимка нет.
+static func save_shot(from: Node, path: String, tail: String = "") -> void:
+	await RenderingServer.frame_post_draw
+	from.get_viewport().get_texture().get_image().save_png(path)
+	print("СНИМОК ", path, "  кадров/с: ", Engine.get_frames_per_second(), tail)
+	from.get_tree().quit()
+
+
 func _process(dt: float) -> void:
 	if st == null:
 		return
@@ -239,10 +248,7 @@ func _process(dt: float) -> void:
 		get_tree().quit()
 	if args.has("shot") and not _shot_done and _clock >= float(args.get("at", "3")):
 		_shot_done = true
-		await RenderingServer.frame_post_draw
-		get_viewport().get_texture().get_image().save_png(args["shot"])
-		print("СНИМОК ", args["shot"], "  кадров/с: ", Engine.get_frames_per_second(), "  врагов: ", st.enemies.size())
-		get_tree().quit()
+		await save_shot(self, String(args["shot"]), "  врагов: %d" % st.enemies.size())
 
 
 ## Сценарий без игрока — только для проверочных снимков (ключ auto=catapult|ballista|chop|mine|fight|keys|horn|die).
