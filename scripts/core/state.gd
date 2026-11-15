@@ -94,7 +94,7 @@ class Enemy:
 	var target_soldier := -1       # свой солдат, если цель не герой; вместе с target_hero не ставится
 	var next_cell := -1
 	var repath := 0.0
-	var stuck := 0.0
+	var pose := false              # держит позу удара: фигура замирает на последнем кадре attack
 
 
 ## Свой боец. Не враг: чужие циклы его не видят. Отряд и дом нужны следующим шагам
@@ -625,7 +625,8 @@ func pack_dynamic() -> Array:
 			buf.put_16(clampi(int(round(e.pos.z * 100.0)), -32767, 32767))
 			buf.put_u8(int(fposmod(e.yaw, TAU) / TAU * 255.0))
 			buf.put_u8(int(clampf(e.hp / e.max_hp, 0.0, 1.0) * 255.0))
-			buf.put_u8((1 if e.alive else 0) | (2 if e.moving else 0))
+			# биты флагов: 1 — жив, 2 — идёт, 4 — держит позу удара
+			buf.put_u8((1 if e.alive else 0) | (2 if e.moving else 0) | (4 if e.pose else 0))
 			buf.put_u8(e.act_seq & 0xff)
 			buf.put_u8(int(clampf(e.lift, 0.0, 25.0) * 10.0))
 		var troops := _pack_soldiers() if part == 0 else PackedByteArray()
@@ -729,6 +730,7 @@ func unpack_dynamic(data: Array, own_id: int) -> void:
 		e.hp = hp
 		e.alive = (flags & 1) != 0
 		e.moving = (flags & 2) != 0
+		e.pose = (flags & 4) != 0
 		e.act_seq = act
 		e.lift = lift
 	if data[1] == data[2] - 1:

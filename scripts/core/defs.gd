@@ -44,10 +44,13 @@ const FORGE_DMG_MUL := 1.4        # кузница: множитель урон�
 const SWORD_RANGE := 2.9
 const SWORD_ARC := 0.25           # косинус половины дуги удара
 const SWORD_CD := 0.42
+const SWORD_LIFT := 3.6          # выше этой высоты над землёй меч не достаёт
 const BOLT_DMG := 20.0
 const BOLT_CD := 0.8
 const BOLT_SPEED := 38.0
 const BOLT_RANGE := 26.0
+const SHOT_LIFT := 4.0           # выше этой высоты над землёй попадание снаряда врага не задевает
+const SPLASH_FALLOFF := 0.55     # доля урона взрыва, которая теряется к краю радиуса
 const DODGE_CD := 1.6
 const DODGE_TIME := 0.28
 const DODGE_SPEED := 22.0
@@ -192,6 +195,19 @@ const SORTIE_FORM_SIDE := 1.55    # шаг шеренги в стороны
 const SORTIE_PATH_EVERY := 1.0    # секунд между пересчётами пути одного отряда
 const SORTIE_HEAL := 3.0          # лечение раненого на площадке, если лазарет построен, ед/с
 const SORTIE_BACK_FIGHT := 3.2    # без командира отбиваются в упор и не гонятся дальше
+
+# С какого расстояния враг замечает героя или солдата, м.
+const AGGRO := 7.5
+const AGGRO_CAMP := 14.0         # стоянка диких тварей
+const AGGRO_HUNTER := 30.0
+const AGGRO_FLY := 60.0          # летающий охотник
+const AGGRO_SIEGE := 4.5
+const CLIMB_UP := 6.5            # лазающий набирает высоту, м/с
+const CLIMB_DOWN := 9.0          # и сбрасывает её, м/с
+
+# Второй игрок: волна толще и враги крепче. При одном игроке добавка нулевая.
+const PARTY_BUDGET := 0.65
+const PARTY_HP := 0.35
 
 # Ночи: фракция, бюджет, из кого набирается волна (тип: вес).
 const NIGHT_PLAN := [

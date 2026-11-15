@@ -141,6 +141,8 @@ func _initialize() -> void:
 	ok = _fire_douse() and ok
 	ok = _fire_bridge() and ok
 	ok = _tower_docks() and ok
+	ok = _wave_fill() and ok
+	ok = _tower_pose() and ok
 	ok = _tower_deploys() and ok
 	ok = _tower_wrecked() and ok
 	ok = _tower_night() and ok
@@ -992,8 +994,15 @@ func _tower_docks() -> bool:
 	var stable := 0.0
 	var anchor := tower.pos
 	var docked := false
+	var slow_us := 0
+	var slow_s := 0.0
 	for _i in int(100.0 / Defs.TICK):
+		var t0 := Time.get_ticks_usec()
 		sim.tick(Defs.TICK)
+		var spent := Time.get_ticks_usec() - t0
+		if spent > slow_us:
+			slow_us = spent
+			slow_s = st.time
 		sim.events.clear()
 		if not tower.alive:
 			break
@@ -1013,7 +1022,65 @@ func _tower_docks() -> bool:
 			break
 	var hp1 := _break_hp(st)
 	print("  башня доехала: зазор %.2f м, держалась %.1f с, прочность %.0f из %.0f, жива %s" % [gap, stable, hp1, hp0, tower.alive])
+	print("  башня, долгий тик: %.2f мс на %.2f с, поисков %d" % [float(slow_us) / 1000.0, slow_s, sim._tower_builds])
 	return docked and tower.alive and absf(hp1 - hp0) < 0.1
+
+
+## После набора остаток меньше самого дешёвого в составе ночи: дорогой жребий не обрывает волну.
+func _wave_fill() -> bool:
+	var st := GameState.new(WorldMap.new(1))
+	var sim := Sim.new(st, 1)
+	var days: Array[int] = [3, 6, 8, 9]
+	var ok := true
+	var line := ""
+	for day in days:
+		var plan: Dictionary = Defs.NIGHT_PLAN[day - 1]
+		var mix: Dictionary = plan["mix"]
+		var cheap := 1e9
+		for kind in mix:
+			cheap = minf(cheap, float(Defs.ENEMIES[kind]["cost"]))
+		var worst := 0.0
+		var worst_seed := 0
+		for seed in 10:
+			sim.rng.seed = seed * 31 + 5
+			st.day = day
+			sim._start_night()
+			sim.events.clear()
+			if sim.wave_rest > worst:
+				worst = sim.wave_rest
+				worst_seed = seed
+			if sim.wave_rest >= cheap:
+				ok = false
+		line += " ночь %d остаток %.3f (дешёвый %.1f, зерно %d)" % [day, worst, cheap, worst_seed]
+	print("  набор волны:%s" % line)
+	return ok
+
+
+## После стыковки башня держит позу удара до гибели, и признак доходит снимком.
+func _tower_pose() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var tower := sim.spawn_enemy("siege_tower", Defs.SPAWNS[0])
+	var docked := false
+	var sent := false
+	var held := true
+	for _i in int(120.0 / Defs.TICK):
+		sim.tick(Defs.TICK)
+		sim.events.clear()
+		if not docked and tower.pose:
+			docked = true
+			var client := GameState.new(WorldMap.new(7))
+			for packet in st.pack_dynamic():
+				client.unpack_dynamic(packet, -1)
+			var copy: GameState.Enemy = client.enemies.get(tower.id)
+			sent = copy != null and copy.pose and copy.alive
+		if docked and tower.alive and not tower.pose:
+			held = false
+		if docked and not tower.alive:
+			break
+	var until_death := docked and held and not tower.alive
+	print("  башня держит позу: стыковка %s, снимок %s, до гибели %s" % [docked, sent, until_death])
+	return docked and sent and until_death
 
 
 ## После стыковки во дворе ровно отряд из записи: рыцари и арбалетчики, все за линией стен.

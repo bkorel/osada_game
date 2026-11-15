@@ -44,6 +44,8 @@ var players := 1
 
 var _field := PackedInt32Array()
 var _field_climb := PackedInt32Array()
+var _route_stamp := 0   # растёт с пересборкой преград: нитка башни после этого устарела
+var _tower_builds := 0  # сколько раз башня искала путь; проверка смотрит, что не на каждом шаге
 var _dirty := true
 var _field_wait := 0.0
 var _nodes_dirty := false
@@ -59,6 +61,7 @@ var _mend_dry := {}    # шаман: сколько секунд рядом не
 var _wood_next := PackedInt32Array()  # клетка → шаг к ближайшему дереву для incendiary; -1 — пути нет
 var _wood_wait := 0.0                  # поле общее на всех лучников, чаще 0.5 с его не пересобираем
 var _drop := {}        # осадная башня: стыковка и очередь высадки
+var wave_rest := 0.0   # остаток бюджета после набора волны; проверка смотрит, что он меньше самого дешёвого
 var _born: Array = []  # отряд башни, появляется после хода — словарь врагов в обходе не меняем
 var _aim := Aim.new()   # одна цель на ход врага, без нового объекта каждый тик
 var _aim_ok := false
@@ -501,10 +504,18 @@ func _tick_phase(dt: float) -> void:
 		_fx("dawn", Vector3.ZERO)
 
 
+## В составе ночи ещё есть враг, который помещается в остаток.
+func _mix_fits(mix: Dictionary, budget: float) -> bool:
+	for kind in mix:
+		if float(Defs.ENEMIES[kind]["cost"]) <= budget:
+			return true
+	return false
+
+
 func _start_night() -> void:
 	st.night_time = 0.0
 	var plan: Dictionary = Defs.NIGHT_PLAN[clampi(st.day - 1, 0, Defs.NIGHT_PLAN.size() - 1)]
-	var budget := float(plan["budget"]) * (1.0 + 0.65 * (players - 1))
+	var budget := float(plan["budget"]) * (1.0 + Defs.PARTY_BUDGET * (players - 1))
 	var mix: Dictionary = plan["mix"]
 	var pool: Array = range(Defs.SPAWNS.size())
 	if st.day > 1:
@@ -534,8 +545,10 @@ func _start_night() -> void:
 			budget -= need
 			units.append(key)
 	var guard := 0
-	while budget > 0.9 and units.size() < 110 and guard < 600:
+	while units.size() < 110 and guard < 600:
 		guard += 1
+		if not _mix_fits(mix, budget):
+			break
 		var roll := rng.randf() * total_w
 		var pick := ""
 		for kind in mix:
@@ -547,11 +560,10 @@ func _start_night() -> void:
 			continue
 		var cost := float(Defs.ENEMIES[pick]["cost"])
 		if cost > budget:
-			if cost > 3.5:
-				continue
-			break
+			continue
 		budget -= cost
 		units.append(pick)
+	wave_rest = budget
 	units.sort_custom(func(a: String, b: String) -> bool: return float(Defs.ENEMIES[a]["speed"]) > float(Defs.ENEMIES[b]["speed"]))
 	# Круг i % число направлений режет пачку одной скорости на остатки и может оставить
 	# направление без света. Первым попавшимся per_dir раздаём направления явно.
@@ -605,7 +617,7 @@ func spawn_enemy(kind: String, pos: Vector3, camp: int = -1) -> GameState.Enemy:
 	e.pos = Vector3(pos.x, st.ground(pos.x, pos.z), pos.z)
 	e.home = e.pos
 	e.camp = camp
-	e.max_hp = float(d["hp"]) * (1.0 + 0.35 * (players - 1))
+	e.max_hp = float(d["hp"]) * (1.0 + Defs.PARTY_HP * (players - 1))
 	e.hp = e.max_hp
 	e.lift = float(d.get("alt", 0.0))
 	e.yaw = atan2(e.pos.x, e.pos.z)
@@ -709,7 +721,7 @@ func _sword_hit(h: GameState.Hero) -> void:
 	var dir := h.swing_dir
 	var dmg := Defs.SWORD_DMG * _forge()
 	for e: GameState.Enemy in st.enemies.values():
-		if not e.alive or e.lift > 3.6:
+		if not e.alive or e.lift > Defs.SWORD_LIFT:
 			continue
 		var to := Vector3(e.pos.x - h.pos.x, 0, e.pos.z - h.pos.z)
 		var d := to.length()
@@ -946,15 +958,15 @@ func _pick_aim(e: GameState.Enemy, d: Dictionary) -> void:
 	if d.get("machine", false) or d["role"] == "bomber":
 		return
 	var role: String = d["role"]
-	var aggro := 7.5
+	var aggro := Defs.AGGRO
 	if e.camp >= 0:
-		aggro = 14.0
+		aggro = Defs.AGGRO_CAMP
 	elif role == "hunter":
-		aggro = 30.0 if d["move"] != "fly" else 60.0
+		aggro = Defs.AGGRO_HUNTER if d["move"] != "fly" else Defs.AGGRO_FLY
 	elif role == "shooter":
 		aggro = float(d["range"])
 	elif role == "siege":
-		aggro = 4.5
+		aggro = Defs.AGGRO_SIEGE
 	elif role == "healer":
 		# Посох бьёт, только если цель уже вплотную: сам шаман за ней не идёт.
 		aggro = float(d["reach"]) + Defs.HERO_RADIUS
@@ -1492,8 +1504,17 @@ func _tower(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
 		if wall_id >= 0 and st.structs[wall_id].alive():
 			keep = _dist_to_cells(e.pos, st.structs[wall_id].cells) - float(d["r"]) < 3.0
 		if not keep:
+			var wall_was := wall_id
+			var breach_was := bool(job["breach"])
+			var at_was: Vector3 = job["at"]
 			_tower_plan(e, job)
-			e.next_cell = -1
+			# Цель та же — едем по уже посчитанной нитке, карту заново не обходим.
+			var at_moved := bool(job["breach"]) and breach_was and _xz(at_was, job["at"]) > 0.5
+			if int(job["wall"]) != wall_was or bool(job["breach"]) != breach_was or at_moved:
+				e.next_cell = -1
+			else:
+				# Цель прежняя: свериться с ниткой, но не искать путь заново.
+				job["resync"] = true
 	if _tower_ready(e, d, job):
 		_tower_dock(e, d, job)
 		return
@@ -1530,6 +1551,7 @@ func _tower_dock(e: GameState.Enemy, d: Dictionary, job: Dictionary) -> void:
 	job["sent"] = 0
 	job["next"] = st.time + float(spec["wait"])
 	e.moving = false
+	e.pose = true
 	e.act_seq += 1
 	var wall_id := int(job["wall"])
 	if wall_id >= 0:
@@ -1626,13 +1648,18 @@ func _tower_drive(e: GameState.Enemy, d: Dictionary, dt: float, job: Dictionary)
 	var here := WorldMap.cell_of(e.pos.x, e.pos.z)
 	var dest := goal
 	if _xz(e.pos, goal) > 1.15:
+		if e.next_cell >= 0 and not _enemy_can_enter(e.next_cell, false):
+			e.next_cell = -1
+		if int(job.get("route_stamp", -1)) != _route_stamp:
+			e.next_cell = -1
 		var goal_cell := _open_cell_near(goal)
-		var refresh := e.next_cell < 0
+		var refresh := e.next_cell < 0 or bool(job.get("resync", false))
+		job["resync"] = false
 		if not refresh:
 			var step_at := WorldMap.cell_center(e.next_cell)
 			refresh = _xz(e.pos, step_at) < 0.4
 		if refresh:
-			e.next_cell = _toward(here, goal_cell) if goal_cell >= 0 else -1
+			e.next_cell = _tower_next(job, here, goal_cell)
 			if e.next_cell < 0:
 				var along := _best_neighbor(_field, here)
 				if along >= 0 and _enemy_can_enter(along, false):
@@ -1699,14 +1726,17 @@ func _open_cell_near(p: Vector3) -> int:
 	return best
 
 
-## Первый шаг к цели в обход преград. Поле путей ведёт в ворота, башне этого мало.
-func _toward(start: int, goal: int) -> int:
-	if start == goal:
-		return goal
+## Нитка клеток до цели. Те же правила шага, что были у поиска на каждом ходе,
+## но считается, когда меняется цель или преграды, а не на каждом шаге.
+func _tower_route(start: int, goal: int) -> PackedInt32Array:
+	var out := PackedInt32Array()
 	var g := Defs.GRID
 	var n := g * g
 	if start < 0 or goal < 0 or start >= n or goal >= n:
-		return -1
+		return out
+	if start == goal:
+		out.append(start)
+		return out
 	var prev := PackedInt32Array()
 	prev.resize(n)
 	prev.fill(-1)
@@ -1743,13 +1773,77 @@ func _toward(start: int, goal: int) -> int:
 				prev[nc] = c
 				q.append(nc)
 	if not found:
-		return -1
+		return out
+	var chain: Array[int] = []
 	var step := goal
 	var guard := 0
-	while prev[step] != start and guard < n:
+	while guard < n:
+		chain.append(step)
+		if step == start:
+			break
 		step = prev[step]
 		guard += 1
-	return step
+	if chain.is_empty() or int(chain[chain.size() - 1]) != start:
+		return out
+	chain.reverse()
+	out.resize(chain.size())
+	for i in chain.size():
+		out[i] = int(chain[i])
+	return out
+
+
+func _route_ok(job: Dictionary, goal_cell: int) -> bool:
+	if not job.has("route"):
+		return false
+	return int(job["route_goal"]) == goal_cell and int(job["route_stamp"]) == _route_stamp
+
+
+func _tower_store(job: Dictionary, here: int, goal_cell: int) -> void:
+	job["route"] = _tower_route(here, goal_cell)
+	job["route_goal"] = goal_cell
+	job["route_stamp"] = _route_stamp
+	job["route_at"] = 0
+	_tower_builds += 1
+
+
+func _route_find(route: PackedInt32Array, here: int, hint: int) -> int:
+	if hint >= 0 and hint < route.size() and int(route[hint]) == here:
+		return hint
+	var nxt := hint + 1
+	if nxt >= 0 and nxt < route.size() and int(route[nxt]) == here:
+		return nxt
+	for i in route.size():
+		if int(route[i]) == here:
+			return i
+	return -1
+
+
+## Следующая клетка нитки. -2 значит, что нитка не про этот шаг и её надо пересчитать.
+func _route_step(job: Dictionary, here: int) -> int:
+	var route: PackedInt32Array = job["route"]
+	var at := _route_find(route, here, int(job.get("route_at", 0)))
+	if at < 0:
+		return -2
+	if at + 1 >= route.size():
+		job["route_at"] = at
+		return here
+	var nxt := int(route[at + 1])
+	if not _enemy_can_enter(nxt, false):
+		return -2
+	job["route_at"] = at
+	return nxt
+
+
+func _tower_next(job: Dictionary, here: int, goal_cell: int) -> int:
+	if goal_cell < 0:
+		return -1
+	if _route_ok(job, goal_cell):
+		var kept := _route_step(job, here)
+		if kept >= 0:
+			return kept
+	_tower_store(job, here, goal_cell)
+	var step := _route_step(job, here)
+	return step if step >= 0 else -1
 
 
 func _outward(p: Vector3) -> Vector3:
@@ -1803,11 +1897,11 @@ func _climb_lift(e: GameState.Enemy, dt: float) -> void:
 	if wall != null:
 		var top := _wall_top(wall)
 		if e.lift < top:
-			e.lift = minf(e.lift + 6.5 * dt, top)
+			e.lift = minf(e.lift + Defs.CLIMB_UP * dt, top)
 		elif e.lift > top:
-			e.lift = maxf(e.lift - 9.0 * dt, top)
+			e.lift = maxf(e.lift - Defs.CLIMB_DOWN * dt, top)
 	elif e.lift > 0.0:
-		e.lift = maxf(e.lift - 9.0 * dt, 0.0)
+		e.lift = maxf(e.lift - Defs.CLIMB_DOWN * dt, 0.0)
 
 
 func _wall_top(s: GameState.Struct) -> float:
@@ -2216,6 +2310,11 @@ func _land_fire(s: GameState.Shot) -> void:
 			_damage_soldier(u, s.dmg)
 
 
+## Множитель урона взрыва: в центре единица, к краю радиуса спадает на SPLASH_FALLOFF.
+func _splash_mul(dist: float, radius: float) -> float:
+	return 1.0 - Defs.SPLASH_FALLOFF * dist / radius
+
+
 ## Свои люди в радиусе взрыва. Герой у орудия не получает урон, как и от вражеского валуна.
 ## Солдаты и работяги добавляются в этот же проход.
 func _splash_own_people(at: Vector3, radius: float, dmg: float) -> bool:
@@ -2229,7 +2328,7 @@ func _splash_own_people(at: Vector3, radius: float, dmg: float) -> bool:
 		if dist > radius:
 			continue
 		var before := h.hp
-		_damage_hero(h, dmg * (1.0 - 0.55 * dist / radius))
+		_damage_hero(h, dmg * _splash_mul(dist, radius))
 		if h.hp < before:
 			hit = true
 	if st.soldiers.is_empty():
@@ -2241,7 +2340,7 @@ func _splash_own_people(at: Vector3, radius: float, dmg: float) -> bool:
 		if gap > radius:
 			continue
 		var was := u.hp
-		_damage_soldier(u, dmg * (1.0 - 0.55 * gap / radius))
+		_damage_soldier(u, dmg * _splash_mul(gap, radius))
 		if u.hp < was:
 			hit = true
 	return hit
@@ -2260,12 +2359,12 @@ func _land(s: GameState.Shot) -> void:
 			_emit(["crater", at.x, at.z, 1.7, 0.45])
 		return
 	for e: GameState.Enemy in st.enemies.values():
-		if not e.alive or e.lift > 4.0:
+		if not e.alive or e.lift > Defs.SHOT_LIFT:
 			continue
 		var dist := _xz(e.pos, at)
 		var r := s.radius + float(Defs.ENEMIES[e.kind]["r"])
 		if dist <= r:
-			_damage_enemy(e, s.dmg * (1.0 - 0.55 * dist / r), "boulder")
+			_damage_enemy(e, s.dmg * _splash_mul(dist, r), "boulder")
 	var own := false
 	var hp_before := 0.0
 	for piece: GameState.Struct in st.structs:
@@ -2282,7 +2381,7 @@ func _land(s: GameState.Shot) -> void:
 		if gap > s.radius:
 			continue
 		hp_before = piece.hp
-		_damage_struct(piece, s.dmg * (1.0 - 0.55 * gap / s.radius), piece.pos + Vector3(0, 1.2, 0))
+		_damage_struct(piece, s.dmg * _splash_mul(gap, s.radius), piece.pos + Vector3(0, 1.2, 0))
 		if piece.hp < hp_before:
 			own = true
 	for b: GameState.Struct in st.structs:
@@ -3304,6 +3403,7 @@ func _rebuild_fields() -> void:
 	_pass_gen += 1
 	_field = _dial(false)
 	_field_climb = _dial(true)
+	_route_stamp += 1
 
 
 ## Кратчайшая «цена пути» от каждой клетки до камня души. Ломаемые преграды проходимы,

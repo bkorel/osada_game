@@ -699,6 +699,7 @@ func _sync_enemies(dt: float) -> void:
 			view.set_meta("seq", e.act_seq)
 			var d: Dictionary = Defs.ENEMIES[e.kind]
 			view.act(d.get("anim_attack", "attack"), float(d.get("alen", 0.7)))
+		view.set_pose(e.pose)
 		if not e.alive:
 			view.die()
 			_enemies.erase(id)

@@ -16,6 +16,9 @@ var height := 2.0
 var walk_speed := 1.0
 
 var _busy := ""
+var _pose := false
+var _frozen := false
+var _freeze_lock := false
 var _dead := false
 var _bar: MeshInstance3D
 var _meshes: Array = []
@@ -476,15 +479,52 @@ func set_hp(frac: float, show_full: bool = false) -> void:
 
 
 ## Разовая анимация. seconds > 0 растягивает её на заданное время.
+## Пока фигура держит позу, повторный attack не сбрасывает уже опущенный кадр.
 func act(name: String, seconds: float = -1.0) -> void:
 	if _dead or player == null or not player.has_animation(name):
+		return
+	if _pose and name == "attack" and (_frozen or _busy == "attack"):
 		return
 	var speed := 1.0
 	if seconds > 0.0:
 		speed = player.get_animation(name).length / seconds
 	_busy = name
+	_frozen = false
 	player.stop()
 	player.play(name, 0.06, speed)
+
+
+## Держать позу удара: attack доигрывается и замирает на последнем кадре, пока признак стоит.
+func set_pose(hold: bool) -> void:
+	if hold == _pose:
+		if hold and not _frozen and _busy != "attack":
+			_freeze_attack()
+		return
+	_pose = hold
+	if not hold:
+		_frozen = false
+		if _busy == "attack":
+			_busy = ""
+		return
+	if _busy != "attack":
+		_freeze_attack()
+
+
+func _freeze_attack() -> void:
+	if _freeze_lock or _dead or player == null or not player.has_animation("attack"):
+		return
+	_freeze_lock = true
+	var anim := player.get_animation("attack")
+	if player.current_animation != "attack":
+		player.play("attack", 0.0, 1.0)
+	var end := anim.length
+	if end > 0.001:
+		end -= 0.001
+	player.seek(end, true)
+	player.pause()
+	_frozen = true
+	_busy = "attack"
+	_freeze_lock = false
 
 
 ## bury — утопить фигуру и удалить. Так уходят враги; герой остаётся лежать до revive().
@@ -492,6 +532,9 @@ func die(bury: bool = true) -> void:
 	if _dead:
 		return
 	_dead = true
+	_frozen = false
+	_pose = false
+	_busy = ""
 	_bar.visible = false
 	_douse_fire()
 	if _light != null:
@@ -515,6 +558,8 @@ func die(bury: bool = true) -> void:
 func revive() -> void:
 	_dead = false
 	_busy = ""
+	_frozen = false
+	_pose = false
 	_flash = 0.0
 	_lean.rotation.x = 0.0
 	_bind_shell()
@@ -547,6 +592,10 @@ func _play(name: String, speed: float) -> void:
 		player.play(name, -1.0, speed)
 
 
-func _on_finished(_name: StringName) -> void:
-	if not _dead:
-		_busy = ""
+func _on_finished(name: StringName) -> void:
+	if _dead or _freeze_lock:
+		return
+	if _pose and String(name) == "attack":
+		_freeze_attack()
+		return
+	_busy = ""
