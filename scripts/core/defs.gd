@@ -97,9 +97,10 @@ const NODES := {
 #  move: ground — идёт по земле и ломает преграды; climb — перелезает стены; fly — летит.
 #  role: melee — бьёт вблизи; hunter — охотится на героев; siege — стреляет по строениям издали;
 #        shooter — стреляет по героям; bomber — подрывает преграду и гибнет.
+#  torch — кость руки с факелом: отрисовка вешает на неё источник света.
 #  struct — урон строениям за удар, dmg — урон героям, hit — доля анимации атаки, когда наносится удар.
 const ENEMIES := {
-	"goblin": {"h": 1.3, "name": "Гоблин", "faction": "horde", "hp": 34.0, "speed": 5.4, "r": 0.4, "dmg": 6.0, "struct": 5.0, "cd": 0.85, "reach": 1.5, "hit": 0.43, "alen": 0.45, "pace": 2.0, "move": "ground", "role": "melee", "cost": 1.0, "wood_bonus": 1.6},
+	"goblin": {"h": 1.3, "name": "Гоблин", "faction": "horde", "hp": 34.0, "speed": 5.4, "r": 0.4, "dmg": 6.0, "struct": 5.0, "cd": 0.85, "reach": 1.5, "hit": 0.43, "alen": 0.45, "pace": 2.0, "move": "ground", "role": "melee", "cost": 1.0, "wood_bonus": 1.6, "torch": "hand_l"},
 	"orc": {"h": 2.1, "name": "Орк", "faction": "horde", "hp": 100.0, "speed": 3.5, "r": 0.55, "dmg": 14.0, "struct": 16.0, "cd": 1.2, "reach": 1.9, "hit": 0.5, "alen": 0.67, "pace": 1.7, "move": "ground", "role": "melee", "cost": 2.5},
 	"troll": {"h": 3.0, "name": "Тролль", "faction": "horde", "hp": 280.0, "speed": 2.5, "r": 0.9, "dmg": 26.0, "struct": 60.0, "cd": 4.2, "reach": 2.6, "hit": 0.5, "alen": 1.27, "pace": 2.07, "move": "ground", "role": "siege", "range": 24.0, "shot": "boulder", "splash": 2.6, "cost": 8.0, "anim_attack": "throw"},
 	"ogre": {"h": 3.9, "name": "Огр", "faction": "horde", "hp": 560.0, "speed": 2.0, "r": 1.2, "dmg": 40.0, "struct": 95.0, "cd": 2.3, "reach": 3.0, "hit": 0.5, "alen": 1.13, "pace": 1.48, "move": "ground", "role": "melee", "cost": 14.0},

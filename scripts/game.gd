@@ -603,6 +603,8 @@ func _sync_enemies(dt: float) -> void:
 			view.setup(e.kind, Color(0.7, 0.2, 0.2), Color(0.86, 0.2, 0.15), float(d.get("h", 1.8)), Color(1.0, 0.25, 0.2, 0.0 if big else 0.26), true)
 			view.walk_speed = clampf(float(d["speed"]) / float(d.get("pace", 1.3 * pow(view.height, 0.7))), 0.45, 2.3)
 			view.set_meta("seq", e.act_seq)
+			if d.has("torch"):
+				view.add_torch(d["torch"])
 			view.place(e.pos + Vector3(0, e.lift, 0), e.yaw)
 			_enemies[id] = view
 		view.visible = fog.seen(e.pos.x, e.pos.z)
@@ -754,3 +756,4 @@ func _update_light(dt: float) -> void:
 	env.fog_light_color = Color(0.7, 0.78, 0.84).lerp(Color(0.95, 0.7, 0.5), dusk).lerp(Color(0.1, 0.14, 0.26), n)
 	_hero_light.light_energy = 1.7 * n
 	nature.set_night(n)
+	UnitView.night = n

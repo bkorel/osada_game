@@ -6,6 +6,7 @@ static var _looped := {}
 static var _overlay: ShaderMaterial
 static var _bar_mesh: QuadMesh
 static var _bar_mat: ShaderMaterial
+static var night := 0.0            # 0 — день, 1 — ночь; выставляет Game, от этого зависит яркость факелов
 
 var model: Node3D
 var player: AnimationPlayer
@@ -21,6 +22,9 @@ var _goal := Vector3.ZERO
 var _goal_yaw := 0.0
 var _placed := false
 var _lean: Node3D
+var _torch: OmniLight3D
+var _torch_hold: Node3D
+var _torch_phase := 0.0
 
 
 func setup(model_name: String, tint: Color, bar_color: Color, fallback_height: float = 1.8, xray: Color = Color(1.0, 0.25, 0.2, 0.26), forced_height: bool = false) -> void:
@@ -85,6 +89,29 @@ func setup(model_name: String, tint: Color, bar_color: Color, fallback_height: f
 		_play("idle", 1.0)
 
 
+## Факел в руке: свет идёт за костью, чтобы качался вместе с рукой.
+func add_torch(bone: String) -> void:
+	_torch = OmniLight3D.new()
+	_torch.light_color = Color(1.0, 0.6, 0.26)
+	_torch.omni_range = 9.0
+	_torch.omni_attenuation = 1.3
+	_torch.shadow_enabled = false
+	_torch.light_energy = 0.0
+	_torch.position = Vector3(0, height * 0.95, 0)
+	_torch_phase = randf() * TAU
+	add_child(_torch)
+	if model == null:
+		return
+	for item in model.find_children("*", "Skeleton3D", true, false):
+		var skeleton: Skeleton3D = item
+		if skeleton.find_bone(bone) >= 0:
+			var hold := BoneAttachment3D.new()
+			skeleton.add_child(hold)
+			hold.bone_name = bone
+			_torch_hold = hold
+			break
+
+
 func place(pos: Vector3, yaw: float) -> void:
 	_goal = pos
 	_goal_yaw = yaw
@@ -108,6 +135,12 @@ func follow(pos: Vector3, yaw: float, moving: bool, dt: float) -> void:
 	rotation.y = lerp_angle(rotation.y, _goal_yaw, minf(dt * 14.0, 1.0))
 	if _busy == "":
 		_play("walk" if moving else "idle", walk_speed if moving else 1.0)
+	if _torch != null:
+		if _torch_hold != null:
+			_torch.global_position = _torch_hold.global_position + Vector3(0, 0.45, 0)
+		_torch_phase += dt * 13.0
+		var flicker := 0.86 + 0.1 * sin(_torch_phase) + 0.06 * sin(_torch_phase * 2.7)
+		_torch.light_energy = lerpf(0.5, 2.4, night) * flicker
 	if _flash > 0.0:
 		_flash -= dt
 		if _flash <= 0.0:
@@ -137,6 +170,8 @@ func die() -> void:
 		return
 	_dead = true
 	_bar.visible = false
+	if _torch != null:
+		create_tween().tween_property(_torch, "light_energy", 0.0, 0.5)
 	for mi: MeshInstance3D in _meshes:
 		mi.material_overlay = null
 	if player != null and player.has_animation("death"):
