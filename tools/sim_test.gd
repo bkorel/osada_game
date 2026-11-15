@@ -137,6 +137,10 @@ func _initialize() -> void:
 	ok = _fire_stone() and ok
 	ok = _fire_douse() and ok
 	ok = _fire_bridge() and ok
+	ok = _tower_docks() and ok
+	ok = _tower_deploys() and ok
+	ok = _tower_wrecked() and ok
+	ok = _tower_night() and ok
 	print("SIM %s" % ("ok" if ok else "FAIL"))
 	quit(0 if ok else 1)
 
@@ -903,3 +907,172 @@ func _fire_bridge() -> bool:
 			break
 	print("  мост не цель: прочность %.0f из %.0f, горение %.2f, герой %.0f→%.0f, удар с %.1f м" % [bridge.hp, bridge.max_hp, bridge.burn, hp0, h.hp, gap])
 	return far and bridge.hp == bridge.max_hp and bridge.burn <= 0.0
+
+
+func _crew_counts(st: GameState) -> Dictionary:
+	var knights := 0
+	var bows := 0
+	var inside := 0
+	var outside := 0
+	for e: GameState.Enemy in st.enemies.values():
+		if not e.alive or (e.kind != "knight" and e.kind != "crossbowman"):
+			continue
+		if e.kind == "knight":
+			knights += 1
+		else:
+			bows += 1
+		if st.inside_walls(e.pos):
+			inside += 1
+		else:
+			outside += 1
+	return {"knight": knights, "bow": bows, "in": inside, "out": outside}
+
+
+func _dist_cells(p: Vector3, cells: PackedInt32Array) -> float:
+	var best := 1e9
+	var h := Defs.CELL * 0.5
+	for c in cells:
+		var ctr := WorldMap.cell_center(int(c))
+		var dx := maxf(absf(p.x - ctr.x) - h, 0.0)
+		var dz := maxf(absf(p.z - ctr.z) - h, 0.0)
+		var d := sqrt(dx * dx + dz * dz)
+		if d < best:
+			best = d
+	return best
+
+
+func _break_hp(st: GameState) -> float:
+	var sum := 0.0
+	for s: GameState.Struct in st.structs:
+		if s.breakable():
+			sum += s.hp
+	return sum
+
+
+## От южного входа до наружной стены. Встаёт вплотную к живой стене и не трогает прочность.
+func _tower_docks() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var tower := sim.spawn_enemy("siege_tower", Defs.SPAWNS[0])
+	var hp0 := _break_hp(st)
+	var r := float(Defs.ENEMIES["siege_tower"]["r"])
+	var gap := 1e9
+	var stable := 0.0
+	var anchor := tower.pos
+	var docked := false
+	for _i in int(100.0 / Defs.TICK):
+		sim.tick(Defs.TICK)
+		sim.events.clear()
+		if not tower.alive:
+			break
+		gap = 1e9
+		for s: GameState.Struct in st.structs:
+			if s.kind != "wall" or not s.alive():
+				continue
+			gap = minf(gap, _dist_cells(tower.pos, s.cells) - r)
+		var step := Vector2(tower.pos.x - anchor.x, tower.pos.z - anchor.z).length()
+		if step > 0.35:
+			anchor = tower.pos
+			stable = 0.0
+		else:
+			stable += Defs.TICK
+		if gap <= 0.7 and stable >= 1.0 and not st.inside_walls(tower.pos):
+			docked = true
+			break
+	var hp1 := _break_hp(st)
+	print("  башня доехала: зазор %.2f м, держалась %.1f с, прочность %.0f из %.0f, жива %s" % [gap, stable, hp1, hp0, tower.alive])
+	return docked and tower.alive and absf(hp1 - hp0) < 0.1
+
+
+## После стыковки во дворе ровно отряд из записи: рыцари и арбалетчики, все за линией стен.
+func _tower_deploys() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	sim.spawn_enemy("siege_tower", Defs.SPAWNS[0])
+	var spec: Dictionary = Defs.ENEMIES["siege_tower"]["drop"]
+	var crew: Array = spec["crew"]
+	var want_k := 0
+	var want_b := 0
+	for kind in crew:
+		if String(kind) == "knight":
+			want_k += 1
+		elif String(kind) == "crossbowman":
+			want_b += 1
+	var counts: Dictionary = _crew_counts(st)
+	for _i in int(110.0 / Defs.TICK):
+		sim.tick(Defs.TICK)
+		sim.events.clear()
+		counts = _crew_counts(st)
+		if int(counts["knight"]) >= want_k and int(counts["bow"]) >= want_b:
+			for _k in int(2.0 / Defs.TICK):
+				sim.tick(Defs.TICK)
+				sim.events.clear()
+			counts = _crew_counts(st)
+			break
+	print("  башня высадила: рыцарей %d, арбалетчиков %d, внутри %d, снаружи %d" % [int(counts["knight"]), int(counts["bow"]), int(counts["in"]), int(counts["out"])])
+	return int(counts["knight"]) == want_k and int(counts["bow"]) == want_b and int(counts["in"]) == want_k + want_b and int(counts["out"]) == 0
+
+
+## До стыковки башню ломают — отряд не появляется. Стоит у ворот: без правила стыковки
+## она успевает ударить по ним, и проверка падает на прочности.
+func _tower_wrecked() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var gate := _of_kind(st, "gate")
+	var hp0 := gate.hp
+	var tower := sim.spawn_enemy("siege_tower", Vector3(0, 0, 27.2))
+	tower.cd = 0.0
+	var r := float(Defs.ENEMIES["siege_tower"]["r"])
+	for _i in int(1.2 / Defs.TICK):
+		sim.tick(Defs.TICK)
+		sim.events.clear()
+	var gap := 1e9
+	for s: GameState.Struct in st.structs:
+		if s.kind == "wall" and s.alive():
+			gap = minf(gap, _dist_cells(tower.pos, s.cells) - r)
+	# Удар по воротам виден по счётчику, а не по прочности: у башни урон строениям нулевой.
+	var seq := tower.act_seq
+	sim._damage_enemy(tower, tower.hp, "sword")
+	for _i in int(8.0 / Defs.TICK):
+		sim.tick(Defs.TICK)
+		sim.events.clear()
+	var counts: Dictionary = _crew_counts(st)
+	var crew := int(counts["knight"]) + int(counts["bow"])
+	print("  башня разбита в пути: вышло %d, действий %d, ворота %.0f из %.0f, зазор %.1f м" % [crew, seq, gate.hp, hp0, gap])
+	return crew == 0 and seq == 0 and gate.hp == hp0 and gap > 1.0
+
+
+## Высадив всех, башня сама разваливается. Когда отряд перебит, волна кончается.
+func _tower_night() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	st.phase = "night"
+	st.night_time = Defs.NIGHT_MIN
+	var tower := sim.spawn_enemy("siege_tower", Defs.SPAWNS[0])
+	var spec: Dictionary = Defs.ENEMIES["siege_tower"]["drop"]
+	var need := (spec["crew"] as Array).size()
+	var full_at := -1.0
+	var died_at := -1.0
+	for _i in int(120.0 / Defs.TICK):
+		sim.tick(Defs.TICK)
+		sim.events.clear()
+		if st.over != "":
+			break
+		var counts: Dictionary = _crew_counts(st)
+		var n := int(counts["knight"]) + int(counts["bow"])
+		if n >= need and full_at < 0.0:
+			full_at = st.time
+		if full_at >= 0.0 and not tower.alive and died_at < 0.0:
+			died_at = st.time
+			break
+	var delay := -1.0
+	if died_at >= 0.0:
+		delay = died_at - full_at
+		for e: GameState.Enemy in st.enemies.values():
+			if e.alive and e.camp < 0 and (e.kind == "knight" or e.kind == "crossbowman"):
+				sim._damage_enemy(e, e.hp, "sword")
+		for _i in 4:
+			sim.tick(Defs.TICK)
+			sim.events.clear()
+	print("  башня не держит ночь: сама через %.2f с, волна %d, фаза %s" % [delay, st.wave_left, st.phase])
+	return delay >= 2.7 and delay <= 3.4 and st.wave_left == 0 and st.phase == "day" and st.over == ""

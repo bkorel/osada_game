@@ -1,7 +1,7 @@
-"""Звери и осадные машины: wolf, spider, wyvern, bat, trebuchet, ram.
+"""Звери и осадные машины: wolf, spider, wyvern, bat, trebuchet, ram, siege_tower.
 
 Blender -b --factory-startup -P tools/blender/build_beasts.py [-- [preview] [имя ...]]
-Без имён собирает все шесть; "preview" дополнительно снимает картинки в .preview/.
+Без имён собирает все семь; "preview" дополнительно снимает картинки в .preview/.
 """
 
 import importlib
@@ -17,6 +17,7 @@ MODELS = {
     "bat": "beast_bat",
     "trebuchet": "siege_trebuchet",
     "ram": "siege_ram",
+    "siege_tower": "siege_tower",
 }
 
 args = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []

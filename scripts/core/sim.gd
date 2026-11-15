@@ -29,6 +29,8 @@ var _mend_ready := {}  # шаман: момент, когда снова мож�
 var _mend_dry := {}    # шаман: сколько секунд рядом не было раненых
 var _wood_next := PackedInt32Array()  # клетка → шаг к ближайшему дереву для incendiary; -1 — пути нет
 var _wood_wait := 0.0                  # поле общее на всех лучников, чаще 0.5 с его не пересобираем
+var _drop := {}        # осадная башня: стыковка и очередь высадки
+var _born: Array = []  # отряд башни, появляется после хода — словарь врагов в обходе не меняем
 
 
 func _init(p_state: GameState, p_seed: int) -> void:
@@ -357,6 +359,11 @@ func tick(dt: float) -> void:
 			_hash[cell].append(e)
 	for e: GameState.Enemy in st.enemies.values():
 		_tick_enemy(e, dt)
+	for item in _born:
+		var born: Array = item
+		var at: Vector3 = born[1]
+		spawn_enemy(String(born[0]), at)
+	_born.clear()
 	_tick_shots(dt)
 	_tick_burn(dt)
 	for s in st.structs:
@@ -682,6 +689,7 @@ func _tick_enemy(e: GameState.Enemy, dt: float) -> void:
 		if e.cd <= 0.0:
 			_mend_ready.erase(e.id)
 			_mend_dry.erase(e.id)
+			_drop.erase(e.id)
 			st.enemies.erase(e.id)
 		return
 	_wall_bump = null
@@ -694,6 +702,10 @@ func _tick_enemy(e: GameState.Enemy, dt: float) -> void:
 func _move_enemy(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
 	e.cd = maxf(e.cd - dt, 0.0)
 	e.repath -= dt
+	# Башня не бьёт: сама стыкуется со стеной и выпускает отряд.
+	if d["role"] == "deploy":
+		_tower(e, d, dt)
+		return
 	if d["role"] == "healer":
 		_shaman_tend(e, d, dt)
 	if e.attack_t >= 0.0:
@@ -1202,6 +1214,317 @@ func _follow(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
 			_begin(e, -1, s.id)
 			return
 	_steer(e, d, WorldMap.cell_center(next), dt, 0.5 if (climb and on_wall) else 1.0)
+
+
+## Стыковка и высадка. Пока башня жива, невысаженные не существуют: гибель обрывает очередь.
+func _tower(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
+	if not _drop.has(e.id):
+		_drop[e.id] = {"docked": false, "sent": 0, "next": 0.0, "wall": -1, "breach": false, "at": e.pos, "still": 0.0, "mark": e.pos}
+	var job: Dictionary = _drop[e.id]
+	if bool(job["docked"]):
+		_tower_land(e, d, job)
+		return
+	if e.repath <= 0.0:
+		e.repath = 0.45
+		var keep := false
+		var wall_id := int(job["wall"])
+		if wall_id >= 0 and st.structs[wall_id].alive():
+			keep = _dist_to_cells(e.pos, st.structs[wall_id].cells) - float(d["r"]) < 3.0
+		if not keep:
+			_tower_plan(e, job)
+			e.next_cell = -1
+	if _tower_ready(e, d, job):
+		_tower_dock(e, d, job)
+		return
+	_tower_drive(e, d, dt, job)
+	var mark: Vector3 = job["mark"]
+	if _xz(e.pos, mark) < 0.12:
+		job["still"] = float(job["still"]) + dt
+	else:
+		job["still"] = 0.0
+		job["mark"] = e.pos
+
+
+func _tower_ready(e: GameState.Enemy, d: Dictionary, job: Dictionary) -> bool:
+	var wall_id := int(job["wall"])
+	if wall_id >= 0:
+		var wall := st.structs[wall_id]
+		if not wall.alive():
+			return false
+		var gap := _dist_to_cells(e.pos, wall.cells) - float(d["r"])
+		# Вплотную — сразу. Если у самой стены толпа и шаг погас, стыкуемся чуть дальше,
+		# иначе башня простоит до проверки залипания и так и не высадит отряд.
+		if gap <= 0.5:
+			return true
+		return gap <= 1.15 and float(job["still"]) >= 1.6
+	if bool(job["breach"]):
+		var at: Vector3 = job["at"]
+		return _xz(e.pos, at) <= 1.5 and _ring_at(e.pos) > -1.2
+	return false
+
+
+func _tower_dock(e: GameState.Enemy, d: Dictionary, job: Dictionary) -> void:
+	var spec: Dictionary = d["drop"]
+	job["docked"] = true
+	job["sent"] = 0
+	job["next"] = st.time + float(spec["wait"])
+	e.moving = false
+	e.act_seq += 1
+	var wall_id := int(job["wall"])
+	if wall_id >= 0:
+		_face(e, st.structs[wall_id].pos, 1.0)
+	else:
+		_face(e, st.sanctuary.pos, 1.0)
+
+
+func _tower_land(e: GameState.Enemy, d: Dictionary, job: Dictionary) -> void:
+	e.moving = false
+	var spec: Dictionary = d["drop"]
+	var crew: Array = spec["crew"]
+	var sent := int(job["sent"])
+	if sent >= crew.size():
+		if st.time >= float(job["next"]):
+			_damage_enemy(e, e.hp, "siege")
+			_drop.erase(e.id)
+		return
+	if st.time < float(job["next"]):
+		return
+	_born.append([String(crew[sent]), _tower_spot(e, int(job["wall"]), sent)])
+	sent += 1
+	job["sent"] = sent
+	e.act_seq += 1
+	if sent >= crew.size():
+		job["next"] = st.time + float(spec["leave"])
+	else:
+		job["next"] = st.time + float(spec["every"])
+
+
+## Точка сразу за стеной, у места стыковки. По ней _open_spot ищет свободную клетку двора.
+func _tower_spot(e: GameState.Enemy, wall_id: int, index: int) -> Vector3:
+	var inward := Vector3.ZERO
+	var origin := e.pos
+	if wall_id >= 0:
+		var wall := st.structs[wall_id]
+		inward = -_outward(wall.pos)
+		origin = wall.pos
+	else:
+		inward = -_outward(e.pos)
+	var along := Vector3(-inward.z, 0.0, inward.x)
+	var at := origin + inward * 3.4 + along * (float(index) - 2.0) * 1.35
+	var spot := _open_spot(at)
+	if st.inside_walls(spot):
+		return spot
+	return _open_spot(origin + inward * 5.2 + along * (float(index) - 2.0) * 1.35)
+
+
+## Куда ехать: первая живая наружная стена по полю путей. Ворота и башни — не стыковка,
+## берём соседний живой участок. Дыра в стене — остановка на линии, без заезда во двор.
+func _tower_plan(e: GameState.Enemy, job: Dictionary) -> void:
+	var cell := WorldMap.cell_of(e.pos.x, e.pos.z)
+	var seen := {}
+	for _i in 80:
+		if seen.has(cell):
+			break
+		seen[cell] = true
+		var nxt := _best_neighbor(_field, cell)
+		if nxt < 0:
+			break
+		var s := st.struct_at(nxt)
+		if s != null and s.kind == "wall" and s.blocks and s.alive():
+			job["wall"] = s.id
+			job["breach"] = false
+			return
+		if s != null and s.blocks and s.alive() and (s.kind == "gate" or s.kind == "gatetower" or s.kind == "tower"):
+			var near := _nearest_wall(s.pos, e.id)
+			if near != null:
+				job["wall"] = near.id
+				job["breach"] = false
+			else:
+				job["wall"] = -1
+				job["breach"] = true
+				job["at"] = _line_point(s.pos)
+			return
+		if _ring_at(WorldMap.cell_center(cell)) >= -0.5 and _ring_at(WorldMap.cell_center(nxt)) < -0.5:
+			job["wall"] = -1
+			job["breach"] = true
+			job["at"] = WorldMap.cell_center(cell)
+			return
+		cell = nxt
+	var fallback := _nearest_wall(e.pos, e.id)
+	if fallback != null:
+		job["wall"] = fallback.id
+		job["breach"] = false
+	else:
+		job["wall"] = -1
+		job["breach"] = true
+		job["at"] = _line_point(e.pos)
+
+
+func _tower_drive(e: GameState.Enemy, d: Dictionary, dt: float, job: Dictionary) -> void:
+	var goal := _tower_goal(job)
+	var here := WorldMap.cell_of(e.pos.x, e.pos.z)
+	var dest := goal
+	if _xz(e.pos, goal) > 1.15:
+		var goal_cell := _open_cell_near(goal)
+		var refresh := e.next_cell < 0
+		if not refresh:
+			var step_at := WorldMap.cell_center(e.next_cell)
+			refresh = _xz(e.pos, step_at) < 0.4
+		if refresh:
+			e.next_cell = _toward(here, goal_cell) if goal_cell >= 0 else -1
+			if e.next_cell < 0:
+				var along := _best_neighbor(_field, here)
+				if along >= 0 and _enemy_can_enter(along, false):
+					e.next_cell = along
+		if e.next_cell >= 0 and e.next_cell != here:
+			dest = WorldMap.cell_center(e.next_cell)
+	_steer(e, d, dest, dt, 1.0)
+
+
+func _tower_goal(job: Dictionary) -> Vector3:
+	var wall_id := int(job["wall"])
+	if wall_id >= 0 and st.structs[wall_id].alive():
+		return _tower_stand(st.structs[wall_id], float(Defs.ENEMIES["siege_tower"]["r"]))
+	var at: Vector3 = job["at"]
+	return at
+
+
+## Чуть снаружи грани стены: круг башни касается кладки, а не въезжает в неё.
+func _tower_stand(wall: GameState.Struct, radius: float) -> Vector3:
+	return wall.pos + _outward(wall.pos) * (1.0 + radius * 0.85)
+
+
+func _nearest_wall(at: Vector3, salt: int) -> GameState.Struct:
+	var side := _side_of(at)
+	var best: GameState.Struct = null
+	var best_d := 1e9
+	for s: GameState.Struct in st.structs:
+		if s.kind != "wall" or not s.alive():
+			continue
+		if _side_of(s.pos) != side:
+			continue
+		var dist := _xz(s.pos, at)
+		if (s.id + salt) % 2 == 0:
+			dist += 0.4
+		if dist < best_d:
+			best_d = dist
+			best = s
+	return best
+
+
+func _open_cell_near(p: Vector3) -> int:
+	var g := Defs.GRID
+	var cell := WorldMap.cell_of(p.x, p.z)
+	if _enemy_can_enter(cell, false):
+		return cell
+	var cx := cell % g
+	var cz := int(cell / g)
+	var best := -1
+	var best_d := 1e9
+	for dz in range(-3, 4):
+		for dx in range(-3, 4):
+			var nx: int = cx + dx
+			var nz: int = cz + dz
+			if nx < 0 or nz < 0 or nx >= g or nz >= g:
+				continue
+			var n := nz * g + nx
+			if not _enemy_can_enter(n, false):
+				continue
+			var c := WorldMap.cell_center(n)
+			var dist := Vector2(c.x - p.x, c.z - p.z).length()
+			if dist < best_d:
+				best_d = dist
+				best = n
+	return best
+
+
+## Первый шаг к цели в обход преград. Поле путей ведёт в ворота, башне этого мало.
+func _toward(start: int, goal: int) -> int:
+	if start == goal:
+		return goal
+	var g := Defs.GRID
+	var n := g * g
+	if start < 0 or goal < 0 or start >= n or goal >= n:
+		return -1
+	var prev := PackedInt32Array()
+	prev.resize(n)
+	prev.fill(-1)
+	prev[start] = start
+	var q: Array[int] = [start]
+	var head := 0
+	var found := false
+	while head < q.size():
+		var c: int = q[head]
+		head += 1
+		if c == goal:
+			found = true
+			break
+		var cx := c % g
+		var cz := int(c / g)
+		for dz in [-1, 0, 1]:
+			var nz: int = cz + dz
+			if nz < 0 or nz >= g:
+				continue
+			for dx in [-1, 0, 1]:
+				if dx == 0 and dz == 0:
+					continue
+				var nx: int = cx + dx
+				if nx < 0 or nx >= g:
+					continue
+				var nc := nz * g + nx
+				if prev[nc] != -1:
+					continue
+				if not _enemy_can_enter(nc, false):
+					continue
+				if dx != 0 and dz != 0:
+					if not _enemy_can_enter(cz * g + nx, false) or not _enemy_can_enter(nz * g + cx, false):
+						continue
+				prev[nc] = c
+				q.append(nc)
+	if not found:
+		return -1
+	var step := goal
+	var guard := 0
+	while prev[step] != start and guard < n:
+		step = prev[step]
+		guard += 1
+	return step
+
+
+func _outward(p: Vector3) -> Vector3:
+	if absf(p.x) > absf(p.z):
+		return Vector3(signf(p.x), 0.0, 0.0)
+	return Vector3(0.0, 0.0, signf(p.z) if p.z != 0.0 else 1.0)
+
+
+func _side_of(p: Vector3) -> int:
+	if absf(p.z) >= absf(p.x):
+		return 0 if p.z >= 0.0 else 1
+	return 2 if p.x >= 0.0 else 3
+
+
+func _ring_at(p: Vector3) -> float:
+	return maxf(absf(p.x), absf(p.z)) - Defs.WALL
+
+
+func _line_point(p: Vector3) -> Vector3:
+	var out := _outward(p)
+	if absf(out.z) > 0.5:
+		return Vector3(p.x, 0.0, out.z * (Defs.WALL + 1.0))
+	return Vector3(out.x * (Defs.WALL + 1.0), 0.0, p.z)
+
+
+func _dist_to_cells(p: Vector3, cells: PackedInt32Array) -> float:
+	var best := 1e9
+	var h := Defs.CELL * 0.5
+	for c in cells:
+		var ctr := WorldMap.cell_center(int(c))
+		var dx := maxf(absf(p.x - ctr.x) - h, 0.0)
+		var dz := maxf(absf(p.z - ctr.z) - h, 0.0)
+		var dist := sqrt(dx * dx + dz * dz)
+		if dist < best:
+			best = dist
+	return best
 
 
 func _living_wall(cell: int) -> GameState.Struct:
