@@ -1,6 +1,7 @@
 """Постройки замкового двора: кузница, осадная мастерская, лазарет, склад, стройплощадка,
 казарма мечников, казарма лучников, казарма мушкетёров, хижина работяг и её выросший вид.
 Каждая вписана в участок 6 x 6 м, вход со стороны +Y.
+Руины любого такого дома — ruins_yard на тот же участок; упавшая дозорная вышка — ruins_small.
 Blender -b --factory-startup -P tools/blender/build_buildings.py [-- preview only=a,b]"""
 
 import os
@@ -14,6 +15,14 @@ DK = mix(P.wood, P.wood_dark, 0.55)
 LT = mix(P.wood, P.wood_light, 0.5)
 WOODS = [P.wood, mix(P.wood, P.wood_light, 0.45), mix(P.wood, P.wood_dark, 0.3), mix(P.wood, P.stone, 0.3), mix(P.wood_light, P.thatch, 0.25)]
 YAW = {"+y": 0, "-x": 90, "-y": 180, "+x": -90}
+
+
+def on_ground(ob):
+    """Нижняя точка на землю. Поворот вокруг центра низа утапливает угол, толщина балки висит ниже оси."""
+    lo, _, _ = measure(ob)
+    if abs(lo.z) > 0.002:
+        move(ob, at=(0, 0, -lo.z))
+    return ob
 
 
 def fit_plot(ob, half=3.0):
@@ -1283,6 +1292,147 @@ def hut_big():
 	return fit_plot(join(parts, "hut_big"))
 
 
+# ---------- руины ----------
+
+CHAR = mix(P.wood_dark, C.soot, 0.58)
+TIMBER = mix(P.wood, C.soot, 0.2)
+PLASTER = mix(C.plaster, P.dirt, 0.12)
+STONE = mix(P.stone, C.soot, 0.1)
+
+
+def char_beam(p0, p1, w, h, col=CHAR):
+    return shade(beam(p0, p1, w, h, col=col), 0.07, random.Random(int(p0[0] * 10 + p1[1] * 7) & 0xFFFF))
+
+
+def plaster_wall(size, at, rng):
+    """Обломок стены: низ грязный, верх обгоревший — так читается сломанный фахверк, а не голая плита."""
+    ob = slab(size, at=at, col=PLASTER, base=True)
+    paint_grad(ob, mix(PLASTER, P.dirt, 0.35), mix(PLASTER, C.soot, 0.55))
+    return shade(ob, 0.05, rng)
+
+
+def footing_run(parts, axis, fixed, a, b, outward, hole=None, seed=0):
+    """Ряд цоколя. hole=(от, до) — вместо камня в этом промежутке вываленный обломок снаружи."""
+    rng = random.Random(seed)
+    t = a
+    i = 0
+    while t < b - 0.15:
+        ln = min(rng.uniform(0.62, 0.95), b - t)
+        if b - (t + ln) < 0.32:
+            ln = b - t
+        c = t + ln / 2
+        t += ln
+        i += 1
+        hh = rng.uniform(0.26, 0.38)
+        if axis == "x":
+            size, pos = (ln - 0.02, 0.36, hh), (c, fixed, 0.0)
+        else:
+            size, pos = (0.36, ln - 0.02, hh), (fixed, c, 0.0)
+        col = mix(STONE, rng.choice((P.stone_light, P.stone_dark)), rng.uniform(0.0, 0.35))
+        if hole is not None and hole[0] < c < hole[1]:
+            ob = block(size, col=col, seed=seed + i, bevel=0.04, jit=0.015, vary=0.05)
+            move(ob, rot=(rng.uniform(18, 40) * outward[0], rng.uniform(18, 40) * outward[1], rng.uniform(-25, 25)))
+            move(ob, at=(pos[0] + outward[0] * 0.5, pos[1] + outward[1] * 0.5, 0.0))
+            parts.append(on_ground(ob))
+            continue
+        parts.append(block(size, at=pos, rot=(0, 0, rng.uniform(-3, 3)), col=col, seed=seed + i, bevel=0.04, jit=0.012, vary=0.05))
+
+
+@model("ruins_yard", 6000)
+def ruins_yard():
+    """Руины дома на участок 6×6: цоколь, угол фахверка, упавшие балки, груда камня.
+    Цвета общие, без крыши и вывески конкретной постройки."""
+    rng = random.Random(17)
+    parts = []
+    # прямоугольник бывшего дома, дверь посреди фасада (+Y)
+    footing_run(parts, "x", 1.78, -2.2, 2.2, (0, 1), hole=(-0.15, 0.85), seed=11)
+    footing_run(parts, "x", -1.72, -2.15, 2.1, (0, -1), hole=(-1.5, -0.7), seed=12)
+    footing_run(parts, "y", -2.08, -1.45, 1.5, (-1, 0), seed=13)
+    footing_run(parts, "y", 2.08, -1.45, 1.5, (1, 0), hole=(0.2, 1.0), seed=14)
+
+    # левый передний угол ещё стоит
+    parts.append(plaster_wall((1.25, 0.18, 1.7), (-1.52, 1.46, 0), rng))
+    parts.append(plaster_wall((0.62, 0.18, 0.95), (-0.55, 1.46, 0), rng))
+    parts.append(plaster_wall((0.18, 1.1, 1.55), (-2.02, 0.9, 0), rng))
+    parts.append(plaster_wall((0.18, 0.62, 0.7), (-2.02, 0.02, 0), rng))
+    for at, h in (((-2.08, 1.56), 1.92), ((-0.98, 1.58), 1.55), ((-0.22, 1.58), 0.82), ((-2.1, 0.42), 1.42), ((-2.1, -0.22), 0.62)):
+        parts.append(shade(slab((0.14, 0.14, h), at=(at[0], at[1], 0), col=CHAR, base=True), 0.08, rng))
+    # Обвязка и раскос утоплены в стену: иначе сверху виден зазор и балка кажется висящей.
+    parts.append(char_beam((-2.12, 1.50, 1.62), (-0.95, 1.50, 1.36), 0.18, 0.12))
+    parts.append(char_beam((-1.95, 1.50, 0.4), (-1.12, 1.50, 1.25), 0.14, 0.08, TIMBER))
+    parts.append(slab((0.48, 0.04, 0.52), at=(-1.55, 1.56, 0.98), col=mix(P.black, P.stone_shadow, 0.35)))
+    parts.append(slab((1.05, 0.05, 0.08), at=(-1.5, 1.56, 0.82), col=CHAR))
+
+    # балка с угла легла во двор, вторая — конёк поперёк
+    parts.append(on_ground(char_beam((-1.45, 1.48, 1.45), (0.65, 0.05, 0.1), 0.22, 0.16)))
+    parts.append(on_ground(char_beam((-1.55, -0.25, 0.12), (1.65, 0.4, 0.18), 0.16, 0.13, TIMBER)))
+    # правая часть фасада упала внутрь
+    chunk = slab((1.5, 0.16, 1.2), col=PLASTER, base=True)
+    paint_grad(chunk, mix(PLASTER, P.dirt, 0.25), mix(PLASTER, C.soot, 0.6))
+    move(chunk, rot=(74, 5, -8))
+    move(chunk, at=(1.2, 1.2, 0))
+    parts.append(on_ground(chunk))
+    # притолока выпала перед дверью
+    parts.append(on_ground(char_beam((-0.05, 1.95, 0.1), (0.9, 2.3, 0.14), 0.12, 0.1)))
+
+    # груда камня и обломок трубы — отдельно от балок, чтобы не читалось кашей
+    pile = [
+        ((0.9, 0.7, 0.34), (1.05, -0.85, 0.0), (0, 0, 6), 21),
+        ((0.62, 0.5, 0.3), (1.35, -0.55, 0.0), (0, 0, -12), 22),
+        ((0.55, 0.42, 0.28), (0.7, -0.55, 0.0), (0, 0, 20), 23),
+        ((0.48, 0.4, 0.26), (1.15, -0.75, 0.32), (0, 0, 8), 24),
+        ((0.36, 0.32, 0.22), (0.95, -0.62, 0.58), (8, -6, 14), 25),
+    ]
+    for size, at, rot, seed in pile:
+        ob = block(size, at=at, rot=rot, col=mix(P.stone, P.stone_light, (seed % 3) * 0.12), seed=seed, bevel=0.04, jit=0.012, vary=0.05)
+        lo, _, _ = measure(ob)
+        if lo.z < 0.0:
+            move(ob, at=(0, 0, -lo.z))
+        parts.append(ob)
+    parts.append(block((0.55, 0.55, 0.5), at=(1.65, -1.28, 0), col=mix(P.stone, C.soot, 0.28), seed=31, bevel=0.04, jit=0.01))
+    parts.append(block((0.4, 0.34, 0.2), at=(1.74, -1.2, 0.48), rot=(0, 0, 16), col=mix(P.stone_dark, C.soot, 0.35), seed=32, bevel=0.03))
+
+    for sz, at, rot in (
+        ((1.25, 0.22, 0.06), (-0.4, 0.45, 0), (2, 0, 16)),
+        ((0.95, 0.18, 0.05), (0.2, 0.85, 0), (-3, 0, -10)),
+        ((0.8, 0.16, 0.05), (-0.85, -0.4, 0), (0, 0, 30)),
+        ((1.05, 0.2, 0.05), (0.35, -0.15, 0), (4, 0, -22)),
+    ):
+        parts.append(on_ground(shade(plank(sz, col=CHAR if rot[2] > 0 else TIMBER, bevel=0.01, base=True), 0.06, rng)))
+        move(parts[-1], at=at, rot=rot)
+        on_ground(parts[-1])
+    for r, at, seed in ((0.26, (2.45, 0.35, 0), 41), (0.2, (-2.55, 0.7, 0), 42), (0.16, (2.2, 1.7, 0), 43)):
+        parts.append(boulder(r, at=at, seed=seed, sub=1, cuts=3, scale=(1.15, 0.9, 0.65), col=P.stone, light=P.stone_light, dark=mix(P.stone_dark, C.soot, 0.35)))
+    return fit_plot(join(parts, "ruins_yard"), 2.9)
+
+
+@model("ruins_small", 3000)
+def ruins_small():
+    """Упавшая дозорная вышка: четыре пяты, обломанная стойка, настил пластом и ноги наружу.
+    Приподнятый край без опоры висел бы в воздухе, шалаш из жердей читался бы костром."""
+    rng = random.Random(23)
+    parts = []
+    for i, (x, y) in enumerate(((-0.85, -0.85), (0.85, -0.85), (-0.85, 0.85), (0.85, 0.85))):
+        parts.append(block((0.42, 0.42, 0.16), at=(x, y, 0), col=STONE, seed=i + 1, bevel=0.03, jit=0.008, vary=0.04))
+    parts.append(shade(slab((0.16, 0.16, 1.05), at=(-0.85, -0.85, 0.12), col=CHAR, base=True), 0.08, rng))
+    for i in range(5):
+        y = -0.55 + i * 0.27
+        board = plank((1.45, 0.22, 0.06), at=(0.0, y, 0), rot=(0, 0, 1.5), col=TIMBER if i % 2 == 0 else CHAR, bevel=0.008, base=True)
+        parts.append(on_ground(shade(board, 0.06, rng)))
+    parts.append(on_ground(char_beam((-0.55, -0.62, 0.08), (0.55, -0.62, 0.08), 0.1, 0.08)))
+    parts.append(on_ground(char_beam((-0.55, 0.55, 0.08), (0.55, 0.55, 0.08), 0.1, 0.08)))
+    parts.append(on_ground(char_beam((0.75, -0.75, 0.18), (1.45, -0.15, 0.08), 0.12, 0.11)))
+    parts.append(on_ground(char_beam((-0.7, 0.75, 0.16), (-1.4, 0.25, 0.08), 0.12, 0.11)))
+    parts.append(on_ground(char_beam((0.7, 0.75, 0.16), (0.25, 1.45, 0.08), 0.11, 0.1, TIMBER)))
+    rail = plank((0.16, 0.7, 0.08), col=CHAR, bevel=0.01, base=True)
+    move(rail, rot=(0, 72, 24))
+    move(rail, at=(-0.55, -0.55, 0))
+    parts.append(on_ground(shade(rail, 0.06, rng)))
+    parts.append(boulder(0.16, at=(1.15, 1.1, 0), seed=7, sub=1, cuts=2, col=P.stone, dark=mix(P.stone_dark, C.soot, 0.35)))
+    parts.append(boulder(0.12, at=(-1.2, -1.25, 0), seed=8, sub=1, cuts=2, col=P.stone, dark=P.stone_dark))
+    return fit_plot(join(parts, "ruins_small"), 1.55)
+
+
 SHEETS = [
     ("bld_forge", ["forge"], dict(yaw=28)),
     ("bld_workshop", ["workshop"], dict(yaw=28)),
@@ -1294,6 +1444,7 @@ SHEETS = [
     ("bld_musket", ["barracks_musket"], dict(yaw=28, pitches=(26, 64))),
     ("bld_hut", ["hut"], dict(yaw=28, pitches=(26, 64))),
     ("bld_hut_big", ["hut_big"], dict(yaw=28, pitches=(26, 64))),
+    ("bld_ruins", ["ruins_yard", "ruins_small"], dict(yaw=28, pitches=(26, 56), gap=1.6)),
 ]
 
 run(SHEETS)

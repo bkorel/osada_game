@@ -31,7 +31,7 @@ var _recoil := 0.0
 var _soul: Node3D
 var _soul_light: OmniLight3D
 var _soul_mat: StandardMaterial3D
-var _built := false
+var _form := ""                  # plot — площадка, house — здание, ruins — руины
 var _alive := true
 var _tier := 0
 var _rng := RandomNumberGenerator.new()
@@ -78,6 +78,9 @@ func refresh() -> void:
 	# Ворота собираются здесь, а не в setup: сегмент может стать ими уже после старта.
 	if s.kind == "gate" and not _gate_ready:
 		_mount_gate()
+	# Цена в Defs — это двор или вышка. Новые постройки попадают сюда сами, без списка видов.
+	if _is_yard():
+		_refresh_yard()
 	match s.kind:
 		"wall", "cwall":
 			var model := "cwall" if s.kind == "cwall" else ("wall_t2" if s.tier == 2 else "wall_t1")
@@ -95,23 +98,55 @@ func refresh() -> void:
 						fx.puff(s.pos + Vector3(0, 0.5, 0), Color(0.5, 0.42, 0.3), 14, 3.0, 1.6)
 				_static = _add_model("bridge" if alive else "bridge_broken")
 				_alive = alive
-		"workshop", "forge", "infirmary", "storehouse", "watchtower", "barracks_sword", "barracks_bow", "hut":
-			if _static == null or s.built != _built:
-				if _static != null:
-					_static.queue_free()
-				_built = s.built
-				_static = _add_model(s.kind) if s.built else _make_plot()
-				if s.built and not quiet:
-					_static.scale = Vector3(1, 0.05, 1)
-					create_tween().tween_property(_static, "scale", Vector3.ONE, 0.5).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
-			if s.built:
-				_static.visible = s.hp > 0.0 or s.max_hp <= 0.0
 		"sanctuary":
 			_update_soul()
 	if s.slot and s.weapon != _weapon_kind:
 		_make_weapon()
 	_sync_burn()
 	set_process(_wants_process())
+
+
+## Площадка, которую ставят сами: у неё есть цена. Стены, ворота и мост сюда не входят.
+func _is_yard() -> bool:
+	var info: Dictionary = Defs.STRUCT.get(s.kind, {})
+	return info.has("cost")
+
+
+## Недостроенное место — колья. Ноль прочности при built — руины, не пустая земля.
+func _yard_form() -> String:
+	if not s.built:
+		return "plot"
+	if not s.alive():
+		return "ruins"
+	return "house"
+
+
+## Двор занимает 3×3 клетки. Вышка меньше: модель двора в её масштабе стала бы щепой.
+func _ruins_model() -> String:
+	if s.cells.size() >= 9:
+		return "ruins_yard"
+	return "ruins_small"
+
+
+func _refresh_yard() -> void:
+	var form := _yard_form()
+	if _static != null and form == _form:
+		return
+	if _static != null:
+		_static.visible = false
+		_static.queue_free()
+		_static = null
+	_form = form
+	if form == "plot":
+		_static = _make_plot()
+		return
+	if form == "ruins":
+		_static = _add_model(_ruins_model())
+		return
+	_static = _add_model(s.kind)
+	if not quiet:
+		_static.scale = Vector3(1, 0.05, 1)
+		create_tween().tween_property(_static, "scale", Vector3.ONE, 0.5).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 
 
 func _make_plot() -> Node3D:

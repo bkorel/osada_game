@@ -349,7 +349,13 @@ func _update_prompts(h: GameState.Hero) -> void:
 	if opts.has("repair"):
 		var s: GameState.Struct = opts["repair"]
 		var res: String = Defs.STRUCT[s.kind]["repair"]
-		lines.append(["R", "Держи, чтобы чинить: %s %d%% (тратит %s)" % [String(Defs.STRUCT[s.kind]["name"]).to_lower(), int(100.0 * s.hp / s.max_hp), String(Defs.RES_NAME[res]).to_lower()], int(st.stock[res]) > 0])
+		var name := String(Defs.STRUCT[s.kind]["name"]).to_lower()
+		var spend := String(Defs.RES_NAME[res]).to_lower()
+		# При нуле прочности здания уже нет: «чинить 0%» не говорит, что его можно вернуть.
+		var text := "Держи, чтобы восстановить из руин: %s (тратит %s)" % [name, spend]
+		if s.hp > 0.0:
+			text = "Держи, чтобы чинить: %s %d%% (тратит %s)" % [name, int(100.0 * s.hp / s.max_hp), spend]
+		lines.append(["R", text, int(st.stock[res]) > 0])
 	if opts.has("upgrade") and st.has_building("forge"):
 		lines.append(["F", "Надстроить второй ярус стены (%s)" % Defs.cost_text(Defs.WALL2_COST), Defs.can_pay(st.stock, Defs.WALL2_COST)])
 	while _prompts.get_child_count() < lines.size():
