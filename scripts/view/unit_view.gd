@@ -2,6 +2,9 @@ class_name UnitView
 extends Node3D
 ## Фигура героя или врага: модель, анимации, полоска здоровья, вспышка при ударе.
 
+## Тело, падавшее выше земли, коснулось её в своей точке. Игра вешает пыль.
+signal landed(at: Vector3)
+
 static var _looped := {}
 static var _bar_mesh: QuadMesh
 static var _bar_mat: ShaderMaterial
@@ -20,6 +23,7 @@ var _pose := false
 var _frozen := false
 var _freeze_lock := false
 var _dead := false
+var _fall: Tween
 var _bar: MeshInstance3D
 var _meshes: Array = []
 var _flash := 0.0
@@ -527,8 +531,16 @@ func _freeze_attack() -> void:
 	_freeze_lock = false
 
 
+## Ускорение падения трупа, м/с². С 4 м (нетопырь) до земли ровно 0.5 с: sqrt(2h/g).
+const _FALL_G := 32.0
+## Ниже этого зазора тело уже на земле. Идущая фигура отстаёт от склона
+## на десятки сантиметров — из‑за такого отставания падать она не должна.
+const _FALL_GAP := 0.8
+
+
 ## bury — утопить фигуру и удалить. Так уходят враги; герой остаётся лежать до revive().
-func die(bury: bool = true) -> void:
+## ground_y — высота земли в точке фигуры. Выше неё тело падает сюда же, закапывание считается от земли.
+func die(bury: bool = true, ground_y: float = NAN) -> void:
 	if _dead:
 		return
 	_dead = true
@@ -545,17 +557,44 @@ func die(bury: bool = true) -> void:
 	if player != null and player.has_animation("death"):
 		player.play("death", 0.08, 1.15)
 	else:
-		var tw := create_tween()
-		tw.tween_property(_lean, "rotation:x", -PI / 2, 0.4)
+		var lean := create_tween()
+		lean.tween_property(_lean, "rotation:x", -PI / 2, 0.4)
+	var falling := not is_nan(ground_y) and position.y > ground_y + _FALL_GAP
+	if not bury and not falling:
+		return
+	var from_y := position.y
+	var floor_y := from_y
+	if falling:
+		floor_y = ground_y
+	var tw := create_tween()
+	var wait := 2.6
+	if falling:
+		var dur := sqrt(2.0 * (from_y - ground_y) / _FALL_G)
+		_fall = tw
+		# Квадрат по времени — падение с нуля с постоянным ускорением, анимация гибели уже играет.
+		tw.tween_method(_fall_y.bind(from_y, ground_y), 0.0, 1.0, dur).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+		tw.tween_callback(_fallen.bind(ground_y))
+		wait = maxf(2.6 - dur, 0.0)
 	if not bury:
 		return
-	var sink := create_tween()
-	sink.tween_interval(2.6)
-	sink.tween_property(self, "position:y", position.y - height * 0.5 - 0.6, 1.4)
-	sink.tween_callback(queue_free)
+	tw.tween_interval(wait)
+	tw.tween_property(self, "position:y", floor_y - height * 0.5 - 0.6, 1.4)
+	tw.tween_callback(queue_free)
+
+
+func _fall_y(k: float, from_y: float, ground_y: float) -> void:
+	position.y = lerpf(from_y, ground_y, k)
+
+
+func _fallen(ground_y: float) -> void:
+	position.y = ground_y
+	landed.emit(Vector3(position.x, ground_y, position.z))
 
 
 func revive() -> void:
+	if _fall != null and _fall.is_valid():
+		_fall.kill()
+	_fall = null
 	_dead = false
 	_busy = ""
 	_frozen = false

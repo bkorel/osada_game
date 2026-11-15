@@ -621,6 +621,21 @@ func _on_fx(kind: String, pos: Vector3, a: Variant, b: Variant) -> void:
 
 # ---------- фигуры ----------
 
+## Гибель врага. Высоту земли берём в точке, где он есть: вид сам карту не спрашивает.
+## Свои так не падают: они выше земли только на башне, и тело должно остаться наверху.
+func _figure_die(view: UnitView, bury: bool = true) -> void:
+	if view == null:
+		return
+	if not view.landed.is_connected(_land_dust):
+		view.landed.connect(_land_dust)
+	view.die(bury, st.ground(view.position.x, view.position.z))
+
+
+func _land_dust(at: Vector3) -> void:
+	if fog.seen(at.x, at.z):
+		fx.puff(at + Vector3(0, 0.35, 0), Color(0.5, 0.46, 0.4), 6, 1.0, 0.6)
+
+
 func _sync_heroes(dt: float) -> void:
 	for id in st.heroes:
 		var h: GameState.Hero = st.heroes[id]
@@ -664,6 +679,7 @@ func _sync_heroes(dt: float) -> void:
 		if h.working and not view.busy():
 			view.act("work", 0.55)
 		if not h.alive and not view.is_dead():
+			# Героя у орудия убивают на верху башни: тело остаётся там, а не падает внутрь её модели.
 			view.die(false)
 		if id == my_id:
 			_hero_light.position = pos + Vector3(0, 2.6, 0)
@@ -703,12 +719,13 @@ func _sync_enemies(dt: float) -> void:
 			view.act(d.get("anim_attack", "attack"), float(d.get("alen", 0.7)))
 		view.set_pose(e.pose)
 		if not e.alive:
-			view.die()
+			_figure_die(view)
 			_enemies.erase(id)
 	for id in _enemies.keys():
 		if not st.enemies.has(id):
-			if is_instance_valid(_enemies[id]):
-				_enemies[id].die()
+			var got: Variant = _enemies[id]
+			if is_instance_valid(got):
+				_figure_die(got as UnitView)
 			_enemies.erase(id)
 
 
