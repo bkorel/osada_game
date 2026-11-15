@@ -213,7 +213,7 @@ func _process(dt: float) -> void:
 		get_tree().quit()
 
 
-## Сценарий без игрока — только для проверочных снимков (ключ auto=catapult|ballista|chop|mine|fight|keys|horn).
+## Сценарий без игрока — только для проверочных снимков (ключ auto=catapult|ballista|chop|mine|fight|keys|horn|die).
 func _auto() -> void:
 	var h: GameState.Hero = st.heroes.get(my_id)
 	if h == null or sim == null:
@@ -264,6 +264,42 @@ func _auto() -> void:
 		if _clock >= 2.0 and not has_meta("horn_done"):
 			set_meta("horn_done", true)
 			sim.command(my_id, ["horn"])
+	elif what == "die":
+		# Гибель через секунду после старта и ещё раз через секунду после первого возрождения.
+		if not has_meta("die_n"):
+			set_meta("die_n", 0)
+			set_meta("die_said", 0)
+			set_meta("die_alive", true)
+			set_meta("die_back", -1.0)
+		var deaths := int(get_meta("die_n"))
+		var said := int(get_meta("die_said"))
+		if deaths == 0 and _clock >= 1.0 and h.alive:
+			sim._damage_hero(h, h.hp)
+			deaths = 1
+			set_meta("die_n", deaths)
+		var was_alive := bool(get_meta("die_alive"))
+		if h.alive and not was_alive:
+			set_meta("die_back", _clock)
+		var back := float(get_meta("die_back"))
+		if said < 2 and back >= 0.0 and _clock >= back + 1.0:
+			said += 1
+			set_meta("die_said", said)
+			var got: Variant = _heroes.get(my_id)
+			var here := is_instance_valid(got)
+			var shown := false
+			var lying := false
+			var dist := -1.0
+			if here:
+				var figure: UnitView = got
+				shown = figure.visible
+				lying = figure.is_dead()
+				dist = figure.position.distance_to(h.pos)
+			print("ВОЗРОЖДЕНИЕ %d: фигура есть=%s, видима=%s, лежит=%s, до героя %.1f м" % [said, here, shown, lying, dist])
+			set_meta("die_back", -1.0)
+		if deaths == 1 and said >= 1 and h.alive:
+			sim._damage_hero(h, h.hp)
+			set_meta("die_n", 2)
+		set_meta("die_alive", h.alive)
 
 
 func _tick_sim(dt: float) -> void:
@@ -555,12 +591,13 @@ func _on_fx(kind: String, pos: Vector3, a: Variant, b: Variant) -> void:
 func _sync_heroes(dt: float) -> void:
 	for id in st.heroes:
 		var h: GameState.Hero = st.heroes[id]
-		var view: UnitView = _heroes.get(id)
-		if view != null and (not is_instance_valid(view) or (h.alive and view.is_dead())):
-			if is_instance_valid(view):
-				view.queue_free()
+		# Удалённый узел нельзя класть в типизированную переменную: Godot обрывает функцию.
+		var got: Variant = _heroes.get(id)
+		var view: UnitView = null
+		if is_instance_valid(got):
+			view = got as UnitView
+		elif _heroes.has(id):
 			_heroes.erase(id)
-			view = null
 		if view == null:
 			if not h.alive:
 				continue
@@ -580,6 +617,9 @@ func _sync_heroes(dt: float) -> void:
 			yaw = atan2(-d.x, -d.z)
 		else:
 			pos.y = st.ground(pos.x, pos.z)
+		if h.alive and view.is_dead():
+			view.revive()
+			view.place(pos, yaw)
 		view.follow(pos, yaw, h.moving, dt)
 		view.set_hp(h.hp / Defs.HERO_HP if id != my_id else 1.0)
 		if h.act_seq != int(view.get_meta("seq")):
@@ -591,7 +631,7 @@ func _sync_heroes(dt: float) -> void:
 		if h.working and not view.busy():
 			view.act("work", 0.55)
 		if not h.alive and not view.is_dead():
-			view.die()
+			view.die(false)
 		if id == my_id:
 			_hero_light.position = pos + Vector3(0, 2.6, 0)
 	for id in _heroes.keys():

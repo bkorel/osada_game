@@ -25,10 +25,12 @@ var _lean: Node3D
 var _torch: OmniLight3D
 var _torch_hold: Node3D
 var _torch_phase := 0.0
+var _xray := Color(1.0, 0.25, 0.2, 0.26)
 
 
 func setup(model_name: String, tint: Color, bar_color: Color, fallback_height: float = 1.8, xray: Color = Color(1.0, 0.25, 0.2, 0.26), forced_height: bool = false) -> void:
 	_lean = Node3D.new()
+	_xray = xray
 	add_child(_lean)
 	if Models.has(model_name):
 		model = Models.make(model_name)
@@ -73,7 +75,7 @@ func setup(model_name: String, tint: Color, bar_color: Color, fallback_height: f
 		_overlay.shader = load("res://shaders/unit_overlay.gdshader")
 	for mi: MeshInstance3D in _meshes:
 		mi.material_overlay = _overlay
-		mi.set_instance_shader_parameter("xray", xray)
+		mi.set_instance_shader_parameter("xray", _xray)
 		mi.set_instance_shader_parameter("flash", 0.0)
 	_bar = MeshInstance3D.new()
 	_bar.mesh = _bar_mesh
@@ -165,7 +167,8 @@ func act(name: String, seconds: float = -1.0) -> void:
 	player.play(name, 0.06, speed)
 
 
-func die() -> void:
+## bury — утопить фигуру и удалить. Так уходят враги; герой остаётся лежать до revive().
+func die(bury: bool = true) -> void:
 	if _dead:
 		return
 	_dead = true
@@ -179,6 +182,8 @@ func die() -> void:
 	else:
 		var tw := create_tween()
 		tw.tween_property(_lean, "rotation:x", -PI / 2, 0.4)
+	if not bury:
+		return
 	var sink := create_tween()
 	sink.tween_interval(2.6)
 	sink.tween_property(self, "position:y", position.y - height * 0.5 - 0.6, 1.4)
@@ -188,7 +193,12 @@ func die() -> void:
 func revive() -> void:
 	_dead = false
 	_busy = ""
+	_flash = 0.0
 	_lean.rotation.x = 0.0
+	for mi: MeshInstance3D in _meshes:
+		mi.material_overlay = _overlay
+		mi.set_instance_shader_parameter("xray", _xray)
+		mi.set_instance_shader_parameter("flash", 0.0)
 	if player != null:
 		player.play("idle")
 
