@@ -1,0 +1,26 @@
+"""Звери и осадные машины: wolf, spider, wyvern, trebuchet, ram.
+
+Blender -b --factory-startup -P tools/blender/build_beasts.py [-- [preview] [имя ...]]
+Без имён собирает все пять; "preview" дополнительно снимает картинки в .preview/.
+"""
+
+import importlib
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+MODELS = {
+    "wolf": "beast_wolf",
+    "spider": "beast_spider",
+    "wyvern": "beast_wyvern",
+    "trebuchet": "siege_trebuchet",
+    "ram": "siege_ram",
+}
+
+args = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
+SHOW = "preview" in args
+names = [a for a in args if a in MODELS] or list(MODELS)
+
+for name in names:
+    importlib.import_module(MODELS[name]).build(SHOW)

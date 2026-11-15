@@ -1,0 +1,1124 @@
+class_name Sim
+extends RefCounted
+## Правила игры. Работает только у того, кто ведёт партию (одиночная игра или сервер).
+## Принимает команды игроков, двигает врагов и снаряды, меняет GameState и
+## складывает в events всё, что должно увидеть представление или уйти по сети.
+
+const INF := 1 << 28
+const WALLISH := ["wall", "cwall", "gate", "cdoor"]
+
+var st: GameState
+var map: WorldMap
+var rng := RandomNumberGenerator.new()
+var events: Array = []
+var players := 1
+
+var _field := PackedInt32Array()
+var _field_climb := PackedInt32Array()
+var _dirty := true
+var _field_wait := 0.0
+var _queue: Array = []
+var _next_id := 1
+var _hash := {}
+var _sent_hp := {}
+var _say_wait := {}
+
+
+func _init(p_state: GameState, p_seed: int) -> void:
+	st = p_state
+	map = st.map
+	rng.seed = p_seed * 31 + 5
+	_rebuild_fields()
+	_spawn_camps()
+
+
+# ---------- события ----------
+
+func _emit(ev: Array) -> void:
+	st.apply(ev)
+	events.append(ev)
+
+
+func _fx(kind: String, pos: Vector3, a: Variant = null, b: Variant = null) -> void:
+	events.append(["fx", kind, pos, a, b])
+
+
+func _say(hero_id: int, text: String) -> void:
+	if st.time < float(_say_wait.get(hero_id, 0.0)):
+		return
+	_say_wait[hero_id] = st.time + 1.2
+	events.append(["say", hero_id, text])
+
+
+func _struct_changed(s: GameState.Struct) -> void:
+	_sent_hp[s.id] = s.hp
+	_emit(st.struct_event(s))
+
+
+func _pay(hero_id: int, cost: Dictionary) -> bool:
+	if not Defs.can_pay(st.stock, cost):
+		_say(hero_id, "Не хватает: " + Defs.cost_text(cost))
+		return false
+	var stock: Dictionary = st.stock.duplicate()
+	for key in cost:
+		stock[key] = int(stock[key]) - int(cost[key])
+	_emit(["stock", stock])
+	return true
+
+
+# ---------- игроки ----------
+
+func add_hero(id: int) -> GameState.Hero:
+	var h := GameState.Hero.new()
+	h.id = id
+	var used := {}
+	for other: GameState.Hero in st.heroes.values():
+		used[other.slot] = true
+	h.slot = 0 if not used.has(0) else 1
+	h.pos = _spawn_point(h.slot)
+	st.heroes[id] = h
+	players = maxi(st.heroes.size(), 1)
+	return h
+
+
+func remove_hero(id: int) -> void:
+	var h: GameState.Hero = st.heroes.get(id)
+	if h == null:
+		return
+	if h.mount >= 0:
+		st.structs[h.mount].user = -1
+		_struct_changed(st.structs[h.mount])
+	st.heroes.erase(id)
+	players = maxi(st.heroes.size(), 1)
+
+
+func _spawn_point(slot: int) -> Vector3:
+	var p := Defs.HERO_SPAWN + Vector3(-1.6 if slot == 0 else 1.6, 0, 0)
+	p.y = st.ground(p.x, p.z)
+	return p
+
+
+func command(id: int, cmd: Array) -> void:
+	var h: GameState.Hero = st.heroes.get(id)
+	if h == null or st.over != "":
+		return
+	match cmd[0]:
+		"move":
+			h.aim = cmd[4]
+			if h.alive and h.mount < 0:
+				h.pos = cmd[1]
+				h.yaw = cmd[2]
+				h.moving = cmd[3]
+		"atk":
+			if h.alive and h.mount < 0 and h.attack_cd <= 0.0:
+				h.attack_cd = Defs.SWORD_CD
+				h.swing = 0.14
+				h.swing_dir = _flat(cmd[1])
+				h.yaw = atan2(-h.swing_dir.x, -h.swing_dir.z)
+				h.act = "attack"
+				h.act_seq += 1
+		"shoot":
+			if h.alive and h.mount < 0 and h.shoot_cd <= 0.0:
+				h.shoot_cd = Defs.BOLT_CD
+				var dir := _flat(cmd[1])
+				h.yaw = atan2(-dir.x, -dir.z)
+				h.act = "shoot"
+				h.act_seq += 1
+				var s := _shot("arrow", h.pos + Vector3(0, 1.3, 0) + dir * 0.6)
+				s.dir = dir
+				s.speed = Defs.BOLT_SPEED
+				s.dur = Defs.BOLT_RANGE / Defs.BOLT_SPEED
+				s.dmg = Defs.BOLT_DMG * _forge()
+				s.owner = id
+				_fx("shoot", s.pos)
+		"dodge":
+			if h.alive and h.mount < 0 and h.dodge_cd <= 0.0:
+				h.dodge_cd = Defs.DODGE_CD
+				h.dodge_left = Defs.DODGE_TIME
+		"use":
+			_use(h)
+		"weapon":
+			_build_weapon(h, cmd[1])
+		"upgrade":
+			_upgrade(h)
+		"repair":
+			h.repair_until = st.time + 0.25
+		"fire":
+			_fire(h, cmd[1])
+		"horn":
+			if st.phase == "day" and st.phase_left > 6.0:
+				_emit(["phase", "day", st.day, 6.0])
+				_fx("horn", h.pos)
+
+
+func _flat(v: Vector3) -> Vector3:
+	var d := Vector3(v.x, 0, v.z)
+	return d.normalized() if d.length() > 0.001 else Vector3(0, 0, -1)
+
+
+func _forge() -> float:
+	return 1.4 if st.has_building("forge") else 1.0
+
+
+func _use(h: GameState.Hero) -> void:
+	var opt: Dictionary = st.options_for(h).get("use", {})
+	if opt.is_empty():
+		return
+	var s: GameState.Struct = opt["s"]
+	match opt["what"]:
+		"mount":
+			s.user = h.id
+			h.mount = s.id
+			h.moving = false
+			_struct_changed(s)
+		"dismount":
+			s.user = -1
+			h.mount = -1
+			var inward := Vector3(-signf(s.pos.x), 0, -signf(s.pos.z)) if s.kind == "tower" else Vector3(0, 0, -1)
+			h.pos = s.pos + inward.normalized() * 5.2
+			h.pos.y = st.ground(h.pos.x, h.pos.z)
+			_struct_changed(s)
+			events.append(["warp", h.id, h.pos])
+		"build":
+			if _pay(h.id, opt["cost"]):
+				s.built = true
+				s.blocks = true
+				s.hp = s.max_hp
+				_dirty = true
+				_struct_changed(s)
+				_fx("built", s.pos, s.id)
+		"bridge":
+			if _pay(h.id, opt["cost"]):
+				s.hp = s.max_hp
+				_dirty = true
+				_struct_changed(s)
+				_fx("built", s.pos, s.id)
+		"heal":
+			if _pay(h.id, opt["cost"]):
+				s.hp = minf(s.hp + Defs.SOUL_HEAL, s.max_hp)
+				_struct_changed(s)
+				_fx("heal", s.pos + Vector3(0, 2.5, 0), s.id)
+
+
+func _build_weapon(h: GameState.Hero, kind: String) -> void:
+	var s: GameState.Struct = st.options_for(h).get("weapons")
+	if s == null or not Defs.WEAPONS.has(kind):
+		return
+	if not st.has_building("workshop"):
+		_say(h.id, "Сначала нужна мастерская")
+		return
+	if _pay(h.id, Defs.WEAPONS[kind]["cost"]):
+		s.weapon = kind
+		_struct_changed(s)
+		_fx("built", s.pos + Vector3(0, s.top, 0), s.id)
+
+
+func _upgrade(h: GameState.Hero) -> void:
+	var s: GameState.Struct = st.options_for(h).get("upgrade")
+	if s == null:
+		return
+	if not st.has_building("forge"):
+		_say(h.id, "Для второго яруса нужна кузница")
+		return
+	if _pay(h.id, Defs.WALL2_COST):
+		s.hp += Defs.WALL2_HP - s.max_hp
+		s.max_hp = Defs.WALL2_HP
+		s.tier = 2
+		_dirty = true
+		_struct_changed(s)
+		_fx("built", s.pos, s.id)
+
+
+func _repair(h: GameState.Hero, dt: float) -> void:
+	var s: GameState.Struct = st.options_for(h).get("repair")
+	if s == null:
+		return
+	var res: String = Defs.STRUCT[s.kind]["repair"]
+	var amount := minf(Defs.REPAIR_RATE * dt, s.max_hp - s.hp)
+	h.repair_acc += amount / Defs.REPAIR_PER_RES
+	if h.repair_acc >= 1.0:
+		if int(st.stock[res]) < 1:
+			h.repair_acc = 1.0
+			_say(h.id, "Для починки нужно: " + String(Defs.RES_NAME[res]).to_lower())
+			return
+		h.repair_acc -= 1.0
+		var stock: Dictionary = st.stock.duplicate()
+		stock[res] = int(stock[res]) - 1
+		_emit(["stock", stock])
+	var was_down := s.hp <= 0.0
+	s.hp = minf(s.hp + amount, s.max_hp)
+	h.working = true
+	if was_down:
+		_dirty = true
+	if was_down or s.hp >= s.max_hp or absf(s.hp - float(_sent_hp.get(s.id, -999.0))) > s.max_hp * 0.04:
+		_struct_changed(s)
+		_fx("repair", s.pos + Vector3(0, 1.5, 0), s.id)
+
+
+func _fire(h: GameState.Hero, target: Vector3) -> void:
+	if h.mount < 0 or not h.alive:
+		return
+	var s := st.structs[h.mount]
+	if s.weapon == "" or s.cd > 0.0:
+		return
+	var w: Dictionary = Defs.WEAPONS[s.weapon]
+	var origin := Vector3(s.pos.x, s.top + 1.5, s.pos.z)
+	var flat := Vector3(target.x - origin.x, 0, target.z - origin.z)
+	var dist := flat.length()
+	if dist < 0.5:
+		return
+	var dir := flat / dist
+	s.cd = float(w["cd"])
+	if s.weapon == "ballista":
+		var shot := _shot("bolt", origin + dir * 1.6)
+		var aim := Vector3(target.x, st.ground(target.x, target.z) + 0.9, target.z)
+		shot.dir = (aim - shot.pos).normalized()
+		shot.speed = float(w["speed"])
+		shot.dur = minf((aim - shot.pos).length() + 7.0, float(w["range"])) / shot.speed
+		shot.dmg = float(w["dmg"])
+		shot.pierce = int(w["pierce"])
+		shot.owner = h.id
+	else:
+		dist = clampf(dist, float(w["min"]), float(w["range"]))
+		var land := origin + dir * dist
+		land.y = st.ground(land.x, land.z)
+		var shot := _shot("boulder", origin + Vector3(0, 0.8, 0))
+		shot.from = shot.pos
+		shot.to = land
+		shot.dur = 1.0 + dist / 45.0
+		shot.arc = 5.0 + dist * 0.13
+		shot.dmg = float(w["dmg"])
+		shot.radius = float(w["radius"])
+		shot.owner = h.id
+	events.append(["fire", s.id, dir])
+
+
+# ---------- шаг ----------
+
+func tick(dt: float) -> void:
+	if st.over != "":
+		return
+	st.time += dt
+	_tick_phase(dt)
+	_tick_heroes(dt)
+	_tick_spawns(dt)
+	_field_wait -= dt
+	if _dirty and _field_wait <= 0.0:
+		_rebuild_fields()
+	_hash.clear()
+	for e: GameState.Enemy in st.enemies.values():
+		if e.alive:
+			var cell := WorldMap.cell_of(e.pos.x, e.pos.z)
+			if not _hash.has(cell):
+				_hash[cell] = []
+			_hash[cell].append(e)
+	for e: GameState.Enemy in st.enemies.values():
+		_tick_enemy(e, dt)
+	_tick_shots(dt)
+	for s in st.structs:
+		if s.cd > 0.0:
+			s.cd = maxf(s.cd - dt, 0.0)
+
+
+func _tick_phase(dt: float) -> void:
+	if st.phase == "day":
+		st.phase_left -= dt
+		if st.phase_left <= 0.0:
+			_start_night()
+		return
+	st.night_time += dt
+	var alive := 0
+	for e: GameState.Enemy in st.enemies.values():
+		if e.alive and e.camp < 0:
+			alive += 1
+	st.wave_left = alive + _queue.size()
+	if st.wave_left == 0 and st.night_time >= Defs.NIGHT_MIN:
+		if st.day >= Defs.NIGHTS:
+			_emit(["over", "victory"])
+			return
+		_emit(["phase", "day", st.day + 1, Defs.DAY_LEN])
+		for h: GameState.Hero in st.heroes.values():
+			if h.alive:
+				h.hp = Defs.HERO_HP
+		_fx("dawn", Vector3.ZERO)
+
+
+func _start_night() -> void:
+	st.night_time = 0.0
+	var plan: Dictionary = Defs.NIGHT_PLAN[clampi(st.day - 1, 0, Defs.NIGHT_PLAN.size() - 1)]
+	var budget := float(plan["budget"]) * (1.0 + 0.65 * (players - 1))
+	var mix: Dictionary = plan["mix"]
+	var pool: Array = range(Defs.SPAWNS.size())
+	if st.day > 1:
+		for i in range(pool.size() - 1, 0, -1):
+			var j := rng.randi_range(0, i)
+			var tmp: int = pool[i]
+			pool[i] = pool[j]
+			pool[j] = tmp
+	var dirs: Array = pool.slice(0, mini(int(plan["dirs"]), pool.size()))
+	var total_w := 0.0
+	for kind in mix:
+		total_w += float(mix[kind])
+	var units: Array = []
+	var guard := 0
+	while budget > 0.9 and units.size() < 110 and guard < 600:
+		guard += 1
+		var roll := rng.randf() * total_w
+		var pick := ""
+		for kind in mix:
+			roll -= float(mix[kind])
+			if roll <= 0.0:
+				pick = kind
+				break
+		if pick == "":
+			continue
+		var cost := float(Defs.ENEMIES[pick]["cost"])
+		if cost > budget:
+			if cost > 3.5:
+				continue
+			break
+		budget -= cost
+		units.append(pick)
+	units.sort_custom(func(a: String, b: String) -> bool: return float(Defs.ENEMIES[a]["speed"]) > float(Defs.ENEMIES[b]["speed"]))
+	_queue.clear()
+	var span := minf(50.0, units.size() * 0.9)
+	for i in units.size():
+		var from: Vector3 = Defs.SPAWNS[dirs[i % dirs.size()]]
+		_queue.append({"t": 3.0 + span * i / maxf(units.size(), 1.0), "kind": units[i], "pos": from + Vector3(rng.randf_range(-5, 5), 0, rng.randf_range(-5, 5))})
+	_emit(["phase", "night", st.day, 0.0])
+	_emit(["wave", plan["faction"], dirs, units.size()])
+	_fx("dusk", Vector3.ZERO)
+
+
+func _tick_spawns(_dt: float) -> void:
+	if st.phase != "night":
+		return
+	while not _queue.is_empty() and float(_queue[0]["t"]) <= st.night_time:
+		var item: Dictionary = _queue.pop_front()
+		spawn_enemy(item["kind"], item["pos"])
+
+
+func spawn_enemy(kind: String, pos: Vector3, camp: int = -1) -> GameState.Enemy:
+	var d: Dictionary = Defs.ENEMIES[kind]
+	var e := GameState.Enemy.new()
+	e.id = _next_id
+	_next_id += 1
+	e.kind = kind
+	e.pos = Vector3(pos.x, st.ground(pos.x, pos.z), pos.z)
+	e.home = e.pos
+	e.camp = camp
+	e.max_hp = float(d["hp"]) * (1.0 + 0.35 * (players - 1))
+	e.hp = e.max_hp
+	e.lift = float(d.get("alt", 0.0))
+	e.yaw = atan2(e.pos.x, e.pos.z)
+	e.cd = rng.randf_range(0.0, 0.6)
+	st.enemies[e.id] = e
+	return e
+
+
+func _spawn_camps() -> void:
+	for i in Defs.CAMPS.size():
+		var camp: Dictionary = Defs.CAMPS[i]
+		var at: Vector3 = camp["at"]
+		for k in int(camp["n"]):
+			var a := TAU * k / float(camp["n"])
+			spawn_enemy(camp["kind"], at + Vector3(cos(a), 0, sin(a)) * 4.5, i)
+
+
+# ---------- герои ----------
+
+func _tick_heroes(dt: float) -> void:
+	for h: GameState.Hero in st.heroes.values():
+		h.attack_cd = maxf(h.attack_cd - dt, 0.0)
+		h.shoot_cd = maxf(h.shoot_cd - dt, 0.0)
+		h.dodge_cd = maxf(h.dodge_cd - dt, 0.0)
+		h.dodge_left = maxf(h.dodge_left - dt, 0.0)
+		h.working = false
+		if not h.alive:
+			h.respawn -= dt
+			if h.respawn <= 0.0:
+				h.alive = true
+				h.hp = Defs.HERO_HP
+				h.pos = _spawn_point(h.slot)
+				events.append(["warp", h.id, h.pos])
+				_fx("respawn", h.pos)
+			continue
+		if h.mount >= 0:
+			var tower := st.structs[h.mount]
+			h.pos = Vector3(tower.pos.x, tower.top, tower.pos.z)
+			h.moving = false
+			continue
+		if h.swing >= 0.0:
+			h.swing -= dt
+			if h.swing < 0.0:
+				_sword_hit(h)
+		var inside := st.inside_walls(h.pos)
+		if inside and h.carried() > 0:
+			var stock: Dictionary = st.stock.duplicate()
+			for key in h.carry:
+				stock[key] = int(stock[key]) + int(h.carry[key])
+				h.carry[key] = 0
+			_emit(["stock", stock])
+			_fx("deposit", h.pos)
+		if inside and h.hp < Defs.HERO_HP:
+			h.hp = minf(h.hp + Defs.HERO_REGEN * (3.0 if st.has_building("infirmary") else 1.0) * dt, Defs.HERO_HP)
+		if st.time < h.repair_until:
+			_repair(h, dt)
+		for bag: GameState.Bag in st.bags.values():
+			if Vector2(bag.pos.x - h.pos.x, bag.pos.z - h.pos.z).length() < 1.8:
+				var room := st.carry_cap() - h.carried()
+				for key in bag.carry:
+					var take := mini(int(bag.carry[key]), room)
+					h.carry[key] = int(h.carry[key]) + take
+					room -= take
+				_emit(["bag", bag.id, null, null])
+				_fx("deposit", h.pos)
+				break
+
+
+func _sword_hit(h: GameState.Hero) -> void:
+	var dir := h.swing_dir
+	var dmg := Defs.SWORD_DMG * _forge()
+	for e: GameState.Enemy in st.enemies.values():
+		if not e.alive or e.lift > 3.6:
+			continue
+		var to := Vector3(e.pos.x - h.pos.x, 0, e.pos.z - h.pos.z)
+		var d := to.length()
+		if d - float(Defs.ENEMIES[e.kind]["r"]) > Defs.SWORD_RANGE:
+			continue
+		if d > 0.7 and to.dot(dir) / d < Defs.SWORD_ARC:
+			continue
+		_damage_enemy(e, dmg, "sword")
+	var best: GameState.ResNode = null
+	var best_d := 3.4
+	for n in st.nodes:
+		if n.left <= 0:
+			continue
+		var to := Vector3(n.pos.x - h.pos.x, 0, n.pos.z - h.pos.z)
+		var d := to.length()
+		if d < best_d and (d < 1.0 or to.dot(dir) / d > 0.1):
+			best_d = d
+			best = n
+	if best != null:
+		var info: Dictionary = Defs.NODES[best.kind]
+		var room := st.carry_cap() - h.carried()
+		if room <= 0:
+			_say(h.id, "Мешок полон — отнеси добычу в замок")
+			return
+		var res: String = info["res"]
+		var gain := mini(int(info["gain"]), room)
+		h.carry[res] = int(h.carry[res]) + gain
+		_emit(["node", best.id, best.left - 1])
+		_fx("chop", best.pos, best.id, gain)
+
+
+func _damage_hero(h: GameState.Hero, amount: float) -> void:
+	if not h.alive or h.dodge_left > 0.0:
+		return
+	h.hp -= amount
+	_fx("hero_hit", h.pos + Vector3(0, 1.2, 0), h.id)
+	if h.hp > 0.0:
+		return
+	h.alive = false
+	h.hp = 0.0
+	h.respawn = Defs.HERO_RESPAWN * (0.5 if st.has_building("infirmary") else 1.0)
+	h.moving = false
+	h.act = "death"
+	h.act_seq += 1
+	if h.mount >= 0:
+		var s := st.structs[h.mount]
+		s.user = -1
+		h.mount = -1
+		_struct_changed(s)
+	if h.carried() > 0:
+		_emit(["bag", _next_id, h.pos, h.carry.duplicate()])
+		_next_id += 1
+		for key in h.carry:
+			h.carry[key] = 0
+	_fx("hero_down", h.pos, h.id)
+
+
+# ---------- враги ----------
+
+func _damage_enemy(e: GameState.Enemy, amount: float, how: String) -> void:
+	if not e.alive:
+		return
+	if how == "arrow":
+		amount *= 1.0 - float(Defs.ENEMIES[e.kind].get("armor", 0.0))
+	e.hp -= amount
+	_fx("hit", e.pos + Vector3(0, 1.0 + e.lift, 0), e.id, how)
+	if e.hp <= 0.0:
+		e.alive = false
+		e.hp = 0.0
+		e.moving = false
+		e.cd = 0.6
+		_fx("die", e.pos, e.id, e.kind)
+
+
+func _damage_struct(s: GameState.Struct, amount: float, at: Vector3) -> void:
+	if not s.breakable() or not s.alive():
+		return
+	var before := s.hp / s.max_hp
+	s.hp = maxf(s.hp - amount, 0.0)
+	var after := s.hp / s.max_hp
+	if s.hp <= 0.0 or (before >= 0.4 and after < 0.4):
+		_dirty = true
+	_struct_changed(s)
+	_fx("struct_hit", at, s.id, amount)
+	if s.hp <= 0.0:
+		_fx("collapse", s.pos, s.id)
+		if s.kind == "sanctuary":
+			_emit(["over", "defeat"])
+
+
+func _tick_enemy(e: GameState.Enemy, dt: float) -> void:
+	var d: Dictionary = Defs.ENEMIES[e.kind]
+	if not e.alive:
+		e.cd -= dt
+		if e.cd <= 0.0:
+			st.enemies.erase(e.id)
+		return
+	e.cd = maxf(e.cd - dt, 0.0)
+	e.repath -= dt
+	if e.attack_t >= 0.0:
+		e.attack_t += dt
+		var alen := float(d.get("alen", 0.7))
+		if not e.hit_done and e.attack_t >= alen * float(d["hit"]):
+			e.hit_done = true
+			_strike(e, d)
+		if e.attack_t >= alen:
+			e.attack_t = -1.0
+			e.cd = float(d["cd"])
+		e.moving = false
+		return
+	var hero := _pick_hero(e, d)
+	if e.camp >= 0:
+		_guard(e, d, hero, dt)
+		return
+	var move: String = d["move"]
+	if move == "fly":
+		_fly(e, d, hero, dt)
+		return
+	if hero != null:
+		var dist := _xz(e.pos, hero.pos)
+		var reach := float(d["range"]) if d["role"] == "shooter" else float(d["reach"]) + Defs.HERO_RADIUS
+		if dist <= reach:
+			_face(e, hero.pos, dt)
+			_begin(e, hero.id, -1)
+			return
+		if hero.mount < 0:
+			_steer(e, d, hero.pos, dt, 1.0)
+			return
+	if d["role"] == "siege":
+		if e.repath <= 0.0:
+			e.repath = 1.0
+			e.target_struct = _siege_target(e, d)
+		if e.target_struct >= 0 and st.structs[e.target_struct].alive():
+			_face(e, st.structs[e.target_struct].pos, dt)
+			_begin(e, -1, e.target_struct)
+			return
+	_follow(e, d, dt)
+
+
+func _pick_hero(e: GameState.Enemy, d: Dictionary) -> GameState.Hero:
+	if d.get("machine", false) or d["role"] == "bomber":
+		return null
+	var role: String = d["role"]
+	var aggro := 7.5
+	if e.camp >= 0:
+		aggro = 14.0
+	elif role == "hunter":
+		aggro = 30.0 if d["move"] != "fly" else 60.0
+	elif role == "shooter":
+		aggro = float(d["range"])
+	elif role == "siege":
+		aggro = 4.5
+	var best: GameState.Hero = null
+	var best_d := aggro
+	var ranged: bool = role == "shooter" or d["move"] == "fly"
+	for h: GameState.Hero in st.heroes.values():
+		if not h.alive:
+			continue
+		var dist := _xz(e.pos, h.pos)
+		if dist > best_d:
+			continue
+		if h.mount >= 0 and not ranged:
+			continue
+		if not ranged and e.camp < 0 and not _clear(e.pos, h.pos, d["move"] == "climb"):
+			continue
+		best_d = dist
+		best = h
+	return best
+
+
+func _begin(e: GameState.Enemy, hero_id: int, struct_id: int) -> void:
+	e.moving = false
+	if e.cd > 0.0:
+		return
+	e.attack_t = 0.0
+	e.hit_done = false
+	e.act_seq += 1
+	e.target_hero = hero_id
+	e.target_struct = struct_id
+
+
+func _strike(e: GameState.Enemy, d: Dictionary) -> void:
+	var role: String = d["role"]
+	if e.target_hero >= 0:
+		var h: GameState.Hero = st.heroes.get(e.target_hero)
+		if h == null or not h.alive:
+			return
+		if role == "shooter":
+			var s := _shot("arrow", e.pos + Vector3(0, 1.4, 0))
+			var aim := h.pos + Vector3(0, 1.0, 0)
+			s.dir = (aim - s.pos).normalized()
+			s.speed = 30.0
+			s.dur = (aim - s.pos).length() / s.speed + 0.25
+			s.dmg = float(d["dmg"])
+			s.foe = true
+			return
+		if _xz(e.pos, h.pos) <= float(d["reach"]) + Defs.HERO_RADIUS + 1.2:
+			_damage_hero(h, float(d["dmg"]))
+		return
+	if e.target_struct < 0:
+		return
+	var s := st.structs[e.target_struct]
+	if role == "siege":
+		var shot := _shot("boulder", e.pos + Vector3(0, 3.2 if e.kind == "troll" else 6.0, 0))
+		shot.from = shot.pos
+		shot.to = s.pos + Vector3(rng.randf_range(-1.4, 1.4), 1.5, rng.randf_range(-1.4, 1.4))
+		var dist := _xz(shot.from, shot.to)
+		shot.dur = 1.1 + dist / 32.0
+		shot.arc = 4.0 + dist * 0.16
+		shot.dmg = float(d["dmg"])
+		shot.struct_dmg = float(d["struct"])
+		shot.radius = float(d["splash"])
+		shot.foe = true
+		shot.target_struct = s.id
+		return
+	var hit_at := (e.pos + s.pos) * 0.5 + Vector3(0, 1.2, 0)
+	if role == "bomber":
+		_blast(s.pos, float(d["splash"]), float(d["dmg"]), float(d["struct"]), s.id)
+		e.alive = false
+		e.cd = 0.0
+		_fx("boom", e.pos, 1.3)
+		return
+	var amount := float(d["struct"])
+	if Defs.STRUCT[s.kind].get("repair", "") == "wood":
+		amount *= float(d.get("wood_bonus", 1.0))
+	_damage_struct(s, amount, hit_at)
+
+
+## Взрыв вражеского снаряда или бочки: бьёт строения и героев.
+func _blast(at: Vector3, radius: float, hero_dmg: float, struct_dmg: float, main_id: int) -> void:
+	for s in st.structs:
+		if not s.breakable() or not s.alive() or s.kind == "sanctuary" and s.id != main_id:
+			continue
+		if s.id == main_id:
+			_damage_struct(s, struct_dmg, at)
+		elif _xz(s.pos, at) <= radius + 1.0:
+			_damage_struct(s, struct_dmg * 0.4, s.pos + Vector3(0, 1.5, 0))
+	for h: GameState.Hero in st.heroes.values():
+		if h.alive and h.mount < 0 and _xz(h.pos, at) <= radius:
+			_damage_hero(h, hero_dmg)
+
+
+func _guard(e: GameState.Enemy, d: Dictionary, hero: GameState.Hero, dt: float) -> void:
+	var from_home := _xz(e.pos, e.home)
+	if hero != null and from_home < 34.0 and hero.mount < 0:
+		var dist := _xz(e.pos, hero.pos)
+		if dist <= float(d["reach"]) + Defs.HERO_RADIUS:
+			_face(e, hero.pos, dt)
+			_begin(e, hero.id, -1)
+		else:
+			_steer(e, d, hero.pos, dt, 1.0)
+		return
+	if from_home > 1.5:
+		_steer(e, d, e.home, dt, 0.7)
+	else:
+		e.moving = false
+
+
+func _fly(e: GameState.Enemy, d: Dictionary, hero: GameState.Hero, dt: float) -> void:
+	var alt := float(d.get("alt", 7.0))
+	var target := st.sanctuary.pos
+	var reach := float(d["reach"]) + 1.5
+	if hero != null:
+		target = hero.pos
+		reach = float(d["reach"]) + Defs.HERO_RADIUS
+	var dist := _xz(e.pos, target)
+	var want := alt
+	if dist < 12.0:
+		want = maxf(2.2, (target.y - st.ground(e.pos.x, e.pos.z)) + 2.0) if hero != null else 3.0
+	e.lift = move_toward(e.lift, want, 6.0 * dt)
+	if dist <= reach:
+		_face(e, target, dt)
+		_begin(e, hero.id if hero != null else -1, -1 if hero != null else st.sanctuary.id)
+		return
+	var dir := Vector3(target.x - e.pos.x, 0, target.z - e.pos.z) / dist
+	e.pos += dir * float(d["speed"]) * dt
+	e.pos.y = st.ground(e.pos.x, e.pos.z)
+	e.yaw = lerp_angle(e.yaw, atan2(-dir.x, -dir.z), minf(6.0 * dt, 1.0))
+	e.moving = true
+
+
+func _follow(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
+	var climb: bool = d["move"] == "climb"
+	var field := _field_climb if climb else _field
+	var cell := WorldMap.cell_of(e.pos.x, e.pos.z)
+	var next := _best_neighbor(field, cell)
+	if next < 0:
+		_steer(e, d, st.sanctuary.pos, dt, 1.0)
+		return
+	var s := st.struct_at(next)
+	var here := st.struct_at(cell)
+	var on_wall := here != null and here.blocks and here.alive()
+	if s != null and s.blocks and s.alive():
+		if climb and WALLISH.has(s.kind):
+			var top := _wall_top(s)
+			if e.lift < top - 0.4:
+				e.lift = minf(e.lift + 6.5 * dt, top)
+				_face(e, WorldMap.cell_center(next), dt)
+				e.moving = true
+				return
+		else:
+			var c := WorldMap.cell_center(next)
+			var near := Vector3(clampf(e.pos.x, c.x - 1.0, c.x + 1.0), 0, clampf(e.pos.z, c.z - 1.0, c.z + 1.0))
+			if _xz(e.pos, near) <= float(d["reach"]):
+				_face(e, c, dt)
+				_begin(e, -1, s.id)
+				return
+	elif climb and not on_wall and e.lift > 0.0:
+		e.lift = maxf(e.lift - 9.0 * dt, 0.0)
+	_steer(e, d, WorldMap.cell_center(next), dt, 0.5 if (climb and on_wall) else 1.0)
+
+
+func _wall_top(s: GameState.Struct) -> float:
+	match s.kind:
+		"wall":
+			return Defs.WALL2_TOP + 1.6 if s.tier == 2 else Defs.WALL_TOP
+		"cwall":
+			return 3.7
+	return 5.0
+
+
+func _best_neighbor(field: PackedInt32Array, cell: int) -> int:
+	var g := Defs.GRID
+	var cx := cell % g
+	var cz := cell / g
+	var best := -1
+	var best_v := field[cell]
+	for dz in [-1, 0, 1]:
+		for dx in [-1, 0, 1]:
+			if dx == 0 and dz == 0:
+				continue
+			var nx: int = cx + dx
+			var nz: int = cz + dz
+			if nx < 0 or nz < 0 or nx >= g or nz >= g:
+				continue
+			var n := nz * g + nx
+			var v := field[n]
+			if v >= INF:
+				continue
+			if dx != 0 and dz != 0:
+				if field[cz * g + nx] >= INF or field[nz * g + cx] >= INF or st.block[cz * g + nx] > 0 or st.block[nz * g + cx] > 0:
+					continue
+				v += 4
+			if v < best_v:
+				best_v = v
+				best = n
+	return best
+
+
+func _siege_target(e: GameState.Enemy, d: Dictionary) -> int:
+	var cell := WorldMap.cell_of(e.pos.x, e.pos.z)
+	var reach := float(d["range"])
+	for _i in int(reach / Defs.CELL) + 4:
+		var next := _best_neighbor(_field, cell)
+		if next < 0:
+			return -1
+		var s := st.struct_at(next)
+		if s != null and s.blocks and s.alive() and s.breakable():
+			return s.id if _xz(e.pos, s.pos) <= reach else -1
+		cell = next
+	return -1
+
+
+func _enemy_can_enter(cell: int, climb: bool) -> bool:
+	var kind := map.cells[cell]
+	if kind == WorldMap.ROCK:
+		return false
+	if kind == WorldMap.WATER:
+		var b := st.bridge_at[cell]
+		return b > 0 and st.structs[b - 1].alive()
+	var s := st.struct_at(cell)
+	if s == null or not s.blocks or not s.alive():
+		return true
+	return climb and WALLISH.has(s.kind)
+
+
+func _steer(e: GameState.Enemy, d: Dictionary, target: Vector3, dt: float, mul: float) -> void:
+	var to := Vector3(target.x - e.pos.x, 0, target.z - e.pos.z)
+	var dist := to.length()
+	if dist < 0.05:
+		e.moving = false
+		return
+	var dir := to / dist
+	var push := Vector3.ZERO
+	var r := float(d["r"])
+	var g := Defs.GRID
+	var cell := WorldMap.cell_of(e.pos.x, e.pos.z)
+	var cx := cell % g
+	var cz := cell / g
+	for dz in [-1, 0, 1]:
+		for dx in [-1, 0, 1]:
+			var nx: int = cx + dx
+			var nz: int = cz + dz
+			if nx < 0 or nz < 0 or nx >= g or nz >= g:
+				continue
+			var list: Array = _hash.get(nz * g + nx, [])
+			for o: GameState.Enemy in list:
+				if o == e:
+					continue
+				var away := Vector3(e.pos.x - o.pos.x, 0, e.pos.z - o.pos.z)
+				var dd := away.length()
+				var gap := r + float(Defs.ENEMIES[o.kind]["r"])
+				if dd < gap and dd > 0.001:
+					push += away / dd * ((gap - dd) / gap)
+	var v := dir + push * 1.3
+	if v.length() > 1.0:
+		v = v.normalized()
+	var speed := float(d["speed"]) * mul
+	if map.cells[cell] == WorldMap.FORD:
+		speed *= 0.55
+	var climb: bool = d["move"] == "climb"
+	var step := v * speed * dt
+	var np := e.pos + step
+	if not _enemy_can_enter(WorldMap.cell_of(np.x, np.z), climb):
+		if _enemy_can_enter(WorldMap.cell_of(e.pos.x + step.x, e.pos.z), climb):
+			np = e.pos + Vector3(step.x, 0, 0)
+		elif _enemy_can_enter(WorldMap.cell_of(e.pos.x, e.pos.z + step.z), climb):
+			np = e.pos + Vector3(0, 0, step.z)
+		else:
+			np = e.pos
+	e.pos = Vector3(np.x, st.ground(np.x, np.z), np.z)
+	e.yaw = lerp_angle(e.yaw, atan2(-v.x, -v.z), minf(10.0 * dt, 1.0))
+	e.moving = true
+
+
+func _face(e: GameState.Enemy, at: Vector3, dt: float) -> void:
+	var to := Vector3(at.x - e.pos.x, 0, at.z - e.pos.z)
+	if to.length() > 0.05:
+		e.yaw = lerp_angle(e.yaw, atan2(-to.x, -to.z), minf(12.0 * dt, 1.0))
+
+
+func _clear(a: Vector3, b: Vector3, climb: bool) -> bool:
+	var dist := _xz(a, b)
+	var steps := int(dist / 1.0) + 1
+	for i in range(1, steps):
+		var p := a.lerp(b, float(i) / steps)
+		if not _enemy_can_enter(WorldMap.cell_of(p.x, p.z), climb):
+			return false
+	return true
+
+
+func _xz(a: Vector3, b: Vector3) -> float:
+	return Vector2(a.x - b.x, a.z - b.z).length()
+
+
+# ---------- снаряды ----------
+
+func _shot(kind: String, pos: Vector3) -> GameState.Shot:
+	var s := GameState.Shot.new()
+	s.id = _next_id
+	_next_id += 1
+	s.kind = kind
+	s.pos = pos
+	st.shots[s.id] = s
+	return s
+
+
+func _tick_shots(dt: float) -> void:
+	for s: GameState.Shot in st.shots.values():
+		s.t += dt
+		if s.arc > 0.0:
+			var u := clampf(s.t / s.dur, 0.0, 1.0)
+			var prev := s.pos
+			s.pos = s.from.lerp(s.to, u) + Vector3(0, s.arc * 4.0 * u * (1.0 - u), 0)
+			if (s.pos - prev).length() > 0.001:
+				s.dir = (s.pos - prev).normalized()
+			if u >= 1.0:
+				_land(s)
+				st.shots.erase(s.id)
+			continue
+		var prev := s.pos
+		s.pos += s.dir * s.speed * dt
+		var done := false
+		if s.foe:
+			for h: GameState.Hero in st.heroes.values():
+				if not h.alive:
+					continue
+				var c: Vector3 = h.pos + Vector3(0, 1.0, 0)
+				if _seg_dist(prev, s.pos, c) < 0.85:
+					_damage_hero(h, s.dmg)
+					done = true
+					break
+		else:
+			for e: GameState.Enemy in st.enemies.values():
+				if not e.alive or s.hit.has(e.id):
+					continue
+				var r := float(Defs.ENEMIES[e.kind]["r"])
+				var c: Vector3 = e.pos + Vector3(0, 1.0 + e.lift, 0)
+				if absf(c.x - s.pos.x) > 6.0 or absf(c.z - s.pos.z) > 6.0:
+					continue
+				if _seg_dist(prev, s.pos, c) < r + 0.75:
+					s.hit[e.id] = true
+					_damage_enemy(e, s.dmg, s.kind)
+					s.pierce -= 1
+					if s.pierce <= 0:
+						done = true
+						break
+		if not done and (s.t >= s.dur or s.pos.y < st.ground(s.pos.x, s.pos.z) - 0.1):
+			_fx("stick", s.pos, s.kind)
+			done = true
+		if done:
+			st.shots.erase(s.id)
+
+
+func _seg_dist(a: Vector3, b: Vector3, p: Vector3) -> float:
+	var ab := b - a
+	var len2 := ab.length_squared()
+	var t := 0.0 if len2 < 0.0001 else clampf((p - a).dot(ab) / len2, 0.0, 1.0)
+	var q := a + ab * t
+	return Vector2(q.x - p.x, q.z - p.z).length() + maxf(absf(q.y - p.y) - 1.4, 0.0)
+
+
+func _land(s: GameState.Shot) -> void:
+	var at := s.to
+	var on_struct := st.struct_at(WorldMap.cell_of(at.x, at.z)) != null
+	if s.foe:
+		_blast(at, s.radius, s.dmg, s.struct_dmg, s.target_struct)
+		_fx("boom", at, 0.8)
+		if not on_struct and not st.inside_walls(at):
+			_emit(["crater", at.x, at.z, 1.7, 0.45])
+		return
+	for e: GameState.Enemy in st.enemies.values():
+		if not e.alive or e.lift > 4.0:
+			continue
+		var dist := _xz(e.pos, at)
+		var r := s.radius + float(Defs.ENEMIES[e.kind]["r"])
+		if dist <= r:
+			_damage_enemy(e, s.dmg * (1.0 - 0.55 * dist / r), "boulder")
+	for b in st.structs:
+		if b.kind == "bridge" and b.alive() and _xz(b.pos, at) <= s.radius + 2.5:
+			_damage_struct(b, s.dmg, b.pos + Vector3(0, 0.8, 0))
+	for n in st.nodes:
+		if n.kind == "tree" and n.left > 0 and _xz(n.pos, at) <= s.radius * 0.8:
+			_emit(["node", n.id, 0])
+			_fx("chop", n.pos, n.id, 0)
+	_fx("boom", at, 1.6)
+	if not on_struct and not st.inside_walls(at) and map.cells[WorldMap.cell_of(at.x, at.z)] == WorldMap.OPEN:
+		_emit(["crater", at.x, at.z, 2.7, 0.85])
+
+
+# ---------- поля путей ----------
+
+func _penalty(s: GameState.Struct) -> int:
+	var p := 120
+	match s.kind:
+		"wall":
+			p = 450 if s.tier == 2 else 220
+		"cwall":
+			p = 260
+		"gate", "cdoor":
+			p = 150
+		"watchtower":
+			p = 60
+	if s.hp < s.max_hp * 0.4:
+		p = p / 2
+	return p
+
+
+func _rebuild_fields() -> void:
+	_dirty = false
+	_field_wait = 0.35
+	_field = _dial(false)
+	_field_climb = _dial(true)
+
+
+## Кратчайшая «цена пути» от каждой клетки до камня души. Ломаемые преграды проходимы,
+## но дороги: враг сам выбирает, идти в обход к пролому или ломать стену перед собой.
+func _dial(climb: bool) -> PackedInt32Array:
+	var g := Defs.GRID
+	var n := g * g
+	var dist := PackedInt32Array()
+	dist.resize(n)
+	dist.fill(INF)
+	var pen := PackedInt32Array()
+	pen.resize(n)
+	for c in n:
+		var p := 0
+		var t := map.cells[c]
+		if t == WorldMap.ROCK:
+			p = -1
+		elif t == WorldMap.WATER:
+			var b := st.bridge_at[c]
+			p = 0 if (b > 0 and st.structs[b - 1].alive()) else -1
+		elif t == WorldMap.FORD:
+			p = 12
+		var sb := st.block[c]
+		if sb > 0:
+			var s := st.structs[sb - 1]
+			if s.blocks and s.alive():
+				if s.kind == "sanctuary":
+					p = 0
+				elif not s.breakable():
+					p = -1
+				elif climb and WALLISH.has(s.kind):
+					p = 40
+				else:
+					p = _penalty(s)
+		pen[c] = p
+	var buckets: Array = [[]]
+	for c in st.sanctuary.cells:
+		dist[c] = 0
+		buckets[0].append(c)
+	var idx := 0
+	while idx < buckets.size():
+		var bucket: Array = buckets[idx]
+		var i := 0
+		while i < bucket.size():
+			var c: int = bucket[i]
+			i += 1
+			if dist[c] != idx:
+				continue
+			var cx := c % g
+			var cz := c / g
+			var base := idx + pen[c]
+			for dz in [-1, 0, 1]:
+				var nz: int = cz + dz
+				if nz < 0 or nz >= g:
+					continue
+				for dx in [-1, 0, 1]:
+					if dx == 0 and dz == 0:
+						continue
+					var nx: int = cx + dx
+					if nx < 0 or nx >= g:
+						continue
+					var nc := nz * g + nx
+					if pen[nc] < 0:
+						continue
+					var step := 10
+					if dx != 0 and dz != 0:
+						if pen[cz * g + nx] != 0 or pen[nz * g + cx] != 0:
+							continue
+						step = 14
+					var nd := base + step
+					if nd < dist[nc]:
+						dist[nc] = nd
+						while buckets.size() <= nd:
+							buckets.append([])
+						buckets[nd].append(nc)
+		buckets[idx] = []
+		idx += 1
+	return dist

@@ -1,0 +1,108 @@
+class_name Minimap
+extends Control
+## Мини-карта: местность, туман, герои, замеченные враги и направления ночной атаки.
+
+var st: GameState
+var fog: FogView
+var my_id := 1
+
+var _base := PackedByteArray()
+var _data := PackedByteArray()
+var _img: Image
+var _tex: ImageTexture
+var _wait := 0.0
+
+
+func setup(p_state: GameState, p_fog: FogView, p_id: int) -> void:
+	st = p_state
+	fog = p_fog
+	my_id = p_id
+	var g := Defs.GRID
+	_base.resize(g * g * 3)
+	_data.resize(g * g * 3)
+	_img = Image.create_from_data(g, g, false, Image.FORMAT_RGB8, _data)
+	_tex = ImageTexture.create_from_image(_img)
+	custom_minimum_size = Vector2(216, 216)
+	_paint_base()
+
+
+func _paint_base() -> void:
+	var g := Defs.GRID
+	for cell in g * g:
+		var p := WorldMap.cell_center(cell)
+		var c := Color(0.36, 0.5, 0.26)
+		var kind := st.map.cells[cell]
+		if WorldMap.road_mask(p.x, p.z) > 0.4:
+			c = Color(0.6, 0.5, 0.36)
+		if kind == WorldMap.WATER:
+			c = Color(0.2, 0.42, 0.55)
+		elif kind == WorldMap.FORD:
+			c = Color(0.45, 0.6, 0.6)
+		elif kind == WorldMap.ROCK:
+			c = Color(0.42, 0.4, 0.38)
+		if maxf(absf(p.x), absf(p.z)) < 24.0:
+			c = Color(0.52, 0.5, 0.46)
+		var s := st.struct_at(cell)
+		if s != null and s.blocks:
+			c = Color(0.86, 0.84, 0.78) if s.kind != "sanctuary" else Color(0.4, 0.9, 1.0)
+		_base[cell * 3] = int(c.r * 255)
+		_base[cell * 3 + 1] = int(c.g * 255)
+		_base[cell * 3 + 2] = int(c.b * 255)
+	for n in st.nodes:
+		var cell := WorldMap.cell_of(n.pos.x, n.pos.z)
+		var c := Color(0.2, 0.36, 0.2)
+		if n.kind == "stone":
+			c = Color(0.78, 0.78, 0.76)
+		elif n.kind == "iron":
+			c = Color(0.85, 0.5, 0.3)
+		elif n.kind == "crystal":
+			c = Color(0.4, 0.95, 1.0)
+		_base[cell * 3] = int(c.r * 255)
+		_base[cell * 3 + 1] = int(c.g * 255)
+		_base[cell * 3 + 2] = int(c.b * 255)
+
+
+func _process(dt: float) -> void:
+	_wait -= dt
+	if _wait <= 0.0 and fog != null:
+		_wait = 0.4
+		var g := Defs.GRID
+		for cell in g * g:
+			var k := 0.0
+			if fog.known_cell(cell):
+				k = 1.0 if fog.seen_cell(cell) else 0.62
+			var i := cell * 3
+			_data[i] = int(_base[i] * k) if k > 0.0 else 22
+			_data[i + 1] = int(_base[i + 1] * k) if k > 0.0 else 25
+			_data[i + 2] = int(_base[i + 2] * k) if k > 0.0 else 32
+		_img.set_data(g, g, false, Image.FORMAT_RGB8, _data)
+		_tex.update(_img)
+	queue_redraw()
+
+
+func _to_map(p: Vector3) -> Vector2:
+	return Vector2((p.x + Defs.HALF) / (Defs.HALF * 2.0), (p.z + Defs.HALF) / (Defs.HALF * 2.0)) * size
+
+
+func _draw() -> void:
+	if _tex == null:
+		return
+	draw_rect(Rect2(Vector2(-3, -3), size + Vector2(6, 6)), Color(0.07, 0.06, 0.05, 0.9))
+	draw_texture_rect(_tex, Rect2(Vector2.ZERO, size), false)
+	var t := Time.get_ticks_msec() * 0.001
+	if st.is_night():
+		for d in st.wave_dirs:
+			var p := _to_map(Defs.SPAWNS[int(d)])
+			draw_circle(p, 6.0 + 3.0 * sin(t * 5.0), Color(1.0, 0.2, 0.15, 0.85))
+	for s in st.structs:
+		if s.kind == "watchtower" and s.built:
+			draw_circle(_to_map(s.pos), 3.0, Color(0.95, 0.85, 0.4))
+	for e in st.enemies.values():
+		var enemy: GameState.Enemy = e
+		if enemy.alive and fog.seen(enemy.pos.x, enemy.pos.z):
+			draw_circle(_to_map(enemy.pos), 2.0, Color(1.0, 0.25, 0.2))
+	for h in st.heroes.values():
+		var hero: GameState.Hero = h
+		var col := Color(0.35, 0.6, 1.0) if hero.slot == 0 else Color(1.0, 0.4, 0.35)
+		draw_circle(_to_map(hero.pos), 5.0, Color(0.05, 0.05, 0.05))
+		draw_circle(_to_map(hero.pos), 3.6, col if hero.alive else Color(0.5, 0.5, 0.5))

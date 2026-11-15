@@ -1,0 +1,685 @@
+class_name Game
+extends Node3D
+## Партия: связывает правила (Sim), состояние (GameState), сеть и отрисовку.
+## Режимы: solo — один игрок; host — игрок и сервер в одном окне;
+## client — подключён к хосту; server — выделенный сервер без графики.
+
+signal finished
+
+var mode := "solo"
+var my_id := 1
+var args := {}
+var map: WorldMap
+var st: GameState
+var sim: Sim
+var net: NetSession
+
+var terrain: TerrainView
+var nature: NatureView
+var fx: Fx
+var fog: FogView
+var hud: Hud
+var cam: Camera3D
+var sun: DirectionalLight3D
+var env: Environment
+var sky_mat: ProceduralSkyMaterial
+
+var _structs: Array[StructView] = []
+var _heroes := {}
+var _enemies := {}
+var _shots := {}
+var _bags := {}
+var _acc := 0.0
+var _snap := 0.0
+var _aim := Vector3.ZERO
+var _cam_at := Vector3.ZERO
+var _zoom := 30.0
+var _night := 0.0
+var _face_lock := 0.0
+var _dodge := 0.0
+var _dodge_dir := Vector3.ZERO
+var _repair_wait := 0.0
+var _hero_light: OmniLight3D
+var _clock := 0.0
+var _shot_done := false
+var _free_cam := false
+
+
+func start(p_mode: String, seed_value: int) -> void:
+	mode = p_mode
+	map = WorldMap.new(seed_value)
+	st = GameState.new(map)
+	sim = Sim.new(st, seed_value)
+	if args.has("day"):
+		st.day = clampi(int(args["day"]), 1, Defs.NIGHTS)
+	if args.has("night"):
+		st.phase_left = 0.5
+	if mode == "server":
+		my_id = 0
+		return
+	my_id = 1
+	sim.add_hero(1)
+	_build_view()
+
+
+func start_client(full: Dictionary, id: int) -> void:
+	mode = "client"
+	my_id = id
+	map = WorldMap.new(int(full["seed"]))
+	st = GameState.new(map)
+	st.unpack_full(full)
+	_build_view()
+
+
+# ---------- сборка сцены ----------
+
+func _build_view() -> void:
+	env = Environment.new()
+	sky_mat = ProceduralSkyMaterial.new()
+	var sky := Sky.new()
+	sky.sky_material = sky_mat
+	env.background_mode = Environment.BG_SKY
+	env.sky = sky
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
+	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
+	env.tonemap_mode = Environment.TONE_MAPPER_ACES
+	env.tonemap_white = 6.0
+	env.ssao_enabled = true
+	env.ssao_radius = 1.6
+	env.ssao_intensity = 2.2
+	env.glow_enabled = true
+	env.glow_intensity = 0.4
+	env.glow_bloom = 0.04
+	env.glow_hdr_threshold = 1.3
+	env.fog_enabled = true
+	env.fog_density = 0.0014
+	env.fog_sky_affect = 0.2
+	env.adjustment_enabled = true
+	env.adjustment_saturation = 1.12
+	env.adjustment_contrast = 1.06
+	var world := WorldEnvironment.new()
+	world.environment = env
+	add_child(world)
+	sun = DirectionalLight3D.new()
+	sun.shadow_enabled = true
+	sun.directional_shadow_max_distance = 120.0
+	sun.directional_shadow_split_1 = 0.12
+	sun.directional_shadow_split_2 = 0.3
+	sun.directional_shadow_split_3 = 0.6
+	sun.shadow_blur = 1.4
+	add_child(sun)
+	cam = Camera3D.new()
+	cam.fov = 40.0
+	cam.near = 0.5
+	cam.far = 420.0
+	cam.current = true
+	add_child(cam)
+
+	terrain = TerrainView.new()
+	add_child(terrain)
+	terrain.build(map)
+	fx = Fx.new()
+	fx.ground = st.ground
+	add_child(fx)
+	nature = NatureView.new()
+	add_child(nature)
+	nature.build(st, fx)
+	for s in st.structs:
+		var view := StructView.new()
+		add_child(view)
+		view.setup(s, st, fx)
+		_structs.append(view)
+	fog = FogView.new()
+	add_child(fog)
+	fog.setup(terrain.noise_tex, cam)
+	fog.reveal_all = args.has("reveal")
+	hud = Hud.new()
+	add_child(hud)
+	hud.setup(st, fog, my_id)
+	hud.restart_pressed.connect(func() -> void: finished.emit())
+	_hero_light = OmniLight3D.new()
+	_hero_light.light_color = Color(1.0, 0.75, 0.45)
+	_hero_light.omni_range = 13.0
+	_hero_light.light_energy = 0.0
+	_hero_light.shadow_enabled = false
+	add_child(_hero_light)
+	_cam_at = Defs.HERO_SPAWN
+	_update_light(100.0)
+	hud.banner("День 1", "Собери дерево и камень, укрепи замок. Ночью придёт орда.", 6.0)
+	if args.has("cam"):
+		var parts: PackedStringArray = String(args["cam"]).split(",")
+		_free_cam = true
+		_cam_at = Vector3(float(parts[0]), 0, float(parts[1]))
+		_zoom = float(parts[2]) if parts.size() > 2 else 30.0
+
+
+# ---------- кадр ----------
+
+func _process(dt: float) -> void:
+	if st == null:
+		return
+	_clock += dt
+	if mode == "server":
+		if st.heroes.size() > 0:
+			_tick_sim(dt)
+		return
+	_input_frame(dt)
+	if args.has("auto"):
+		_auto()
+	if sim != null:
+		_tick_sim(dt)
+	_sync_heroes(dt)
+	_sync_enemies(dt)
+	_sync_shots(dt)
+	_sync_bags()
+	_update_camera(dt)
+	_update_fog(dt)
+	_update_light(dt)
+	if args.has("nettest") and not _shot_done and _clock >= 9.0:
+		_shot_done = true
+		var me: GameState.Hero = st.heroes.get(my_id)
+		var broken := 0
+		for s in st.structs:
+			if s.breakable() and s.built and s.hp < s.max_hp:
+				broken += 1
+		print("NETTEST режим=%s мой_id=%d героев=%d врагов=%d фаза=%s день=%d осталось_врагов=%d повреждено_строений=%d мой_герой=%s" % [mode, my_id, st.heroes.size(), st.enemies.size(), st.phase, st.day, st.wave_left, broken, "есть" if me != null else "нет"])
+		get_tree().quit()
+	if args.has("shot") and not _shot_done and _clock >= float(args.get("at", "3")):
+		_shot_done = true
+		await RenderingServer.frame_post_draw
+		get_viewport().get_texture().get_image().save_png(args["shot"])
+		print("СНИМОК ", args["shot"], "  кадров/с: ", Engine.get_frames_per_second(), "  врагов: ", st.enemies.size())
+		get_tree().quit()
+
+
+## Сценарий без игрока — только для проверочных снимков (ключ auto=catapult|ballista|chop|fight).
+func _auto() -> void:
+	var h: GameState.Hero = st.heroes.get(my_id)
+	if h == null or sim == null:
+		return
+	var what := String(args["auto"])
+	if what == "catapult" or what == "ballista":
+		var tower_x := 4.0 if what == "catapult" else -4.0
+		if h.mount < 0 and _clock > 0.5:
+			h.pos = Vector3(tower_x, 0, 20.0)
+			sim.command(my_id, ["use"])
+		elif h.mount >= 0:
+			var target := Vector3(tower_x * 0.6, 0, 46.0)
+			for e in st.enemies.values():
+				var enemy: GameState.Enemy = e
+				if enemy.alive and enemy.camp < 0 and enemy.pos.z > 30.0:
+					target = enemy.pos
+					break
+			_aim = target
+			h.aim = target
+			sim.command(my_id, ["fire", target])
+	elif what == "chop":
+		var tree: GameState.ResNode = null
+		for n in st.nodes:
+			if n.left > 0 and n.kind == "tree" and (tree == null or n.pos.distance_to(Vector3(0, 0, 40)) < tree.pos.distance_to(Vector3(0, 0, 40))):
+				tree = n
+		if tree != null:
+			h.pos = tree.pos + Vector3(1.6, 0, 0.6)
+			_free_cam = false
+			sim.command(my_id, ["atk", Vector3(-1, 0, -0.3)])
+	elif what == "fight":
+		h.pos = Vector3(0, 0, 31.0)
+		sim.command(my_id, ["atk", Vector3(0, 0, 1)])
+		h.hp = Defs.HERO_HP
+
+
+func _tick_sim(dt: float) -> void:
+	_acc = minf(_acc + dt, 0.25)
+	while _acc >= Defs.TICK:
+		_acc -= Defs.TICK
+		sim.tick(Defs.TICK)
+		if not sim.events.is_empty():
+			var evs := sim.events.duplicate()
+			sim.events.clear()
+			if net != null:
+				net.send_events(evs)
+			if mode != "server":
+				for ev in evs:
+					_on_event(ev)
+	if net != null:
+		_snap -= dt
+		if _snap <= 0.0:
+			_snap = NetSession.SNAP_EVERY
+			for packet in st.pack_dynamic():
+				net.send_snapshot(packet)
+
+
+func net_events(evs: Array) -> void:
+	for ev in evs:
+		st.apply(ev)
+		_on_event(ev)
+
+
+func net_snapshot(data: Array) -> void:
+	st.unpack_dynamic(data, my_id)
+
+
+func _cmd(cmd: Array) -> void:
+	if sim != null:
+		sim.command(my_id, cmd)
+	elif net != null:
+		net.send_command(cmd)
+
+
+# ---------- управление ----------
+
+func _key(code: Key) -> bool:
+	return Input.is_physical_key_pressed(code)
+
+
+func _input_frame(dt: float) -> void:
+	var h: GameState.Hero = st.heroes.get(my_id)
+	if h == null:
+		return
+	var mouse := get_viewport().get_mouse_position()
+	var hit: Variant = terrain.pick(cam.project_ray_origin(mouse), cam.project_ray_normal(mouse))
+	if hit != null:
+		_aim = hit
+	if st.over != "":
+		return
+	var dir := Vector3.ZERO
+	if _key(KEY_W) or _key(KEY_UP):
+		dir.z -= 1.0
+	if _key(KEY_S) or _key(KEY_DOWN):
+		dir.z += 1.0
+	if _key(KEY_A) or _key(KEY_LEFT):
+		dir.x -= 1.0
+	if _key(KEY_D) or _key(KEY_RIGHT):
+		dir.x += 1.0
+	dir = dir.normalized()
+	var aim_dir := Vector3(_aim.x - h.pos.x, 0, _aim.z - h.pos.z)
+	aim_dir = aim_dir.normalized() if aim_dir.length() > 0.2 else Vector3(0, 0, -1)
+	if h.alive and h.mount < 0:
+		var move := dir * Defs.HERO_SPEED
+		if _dodge > 0.0:
+			_dodge -= dt
+			move = _dodge_dir * Defs.DODGE_SPEED
+		var pos := _slide(h.pos, move * dt)
+		h.pos = Vector3(pos.x, st.ground(pos.x, pos.z), pos.z)
+		h.moving = move.length() > 0.1
+		_face_lock -= dt
+		var yaw := h.yaw
+		if _face_lock > 0.0:
+			yaw = atan2(-aim_dir.x, -aim_dir.z)
+		elif h.moving:
+			yaw = atan2(-move.x, -move.z)
+		h.yaw = lerp_angle(h.yaw, yaw, minf(dt * 16.0, 1.0))
+	h.aim = _aim
+	if sim != null:
+		sim.command(my_id, ["move", h.pos, h.yaw, h.moving, _aim])
+	elif net != null:
+		net.send_move(h.pos, h.yaw, h.moving, _aim)
+		h.attack_cd = maxf(h.attack_cd - dt, 0.0)
+		h.shoot_cd = maxf(h.shoot_cd - dt, 0.0)
+		h.dodge_cd = maxf(h.dodge_cd - dt, 0.0)
+	if not h.alive:
+		return
+	if Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
+		if h.mount >= 0:
+			if st.structs[h.mount].cd <= 0.0:
+				_cmd(["fire", _aim])
+		elif h.attack_cd <= 0.0:
+			_cmd(["atk", aim_dir])
+			h.attack_cd = Defs.SWORD_CD
+			_face_lock = 0.34
+	if Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT) and h.mount < 0 and h.shoot_cd <= 0.0:
+		_cmd(["shoot", aim_dir])
+		h.shoot_cd = Defs.BOLT_CD
+		_face_lock = 0.34
+	_repair_wait -= dt
+	if _key(KEY_R) and h.mount < 0 and _repair_wait <= 0.0:
+		_repair_wait = 0.1
+		_cmd(["repair"])
+	if _key(KEY_SPACE) and h.mount < 0 and h.dodge_cd <= 0.0 and _dodge <= 0.0:
+		_dodge = Defs.DODGE_TIME
+		_dodge_dir = dir if dir.length() > 0.1 else aim_dir
+		h.dodge_cd = Defs.DODGE_CD
+		_cmd(["dodge", _dodge_dir])
+		fx.puff(h.pos + Vector3(0, 0.3, 0), Color(0.6, 0.55, 0.45), 6, 1.2, 0.5)
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	if st == null or mode == "server":
+		return
+	if event is InputEventMouseButton and event.pressed:
+		if event.button_index == MOUSE_BUTTON_WHEEL_UP:
+			_zoom = maxf(_zoom - 2.5, 16.0)
+		elif event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
+			_zoom = minf(_zoom + 2.5, 52.0)
+	if event is InputEventKey and event.pressed and not event.echo:
+		match event.physical_keycode:
+			KEY_E:
+				_cmd(["use"])
+			KEY_F:
+				_cmd(["upgrade"])
+			KEY_1:
+				_cmd(["weapon", "ballista"])
+			KEY_2:
+				_cmd(["weapon", "catapult"])
+			KEY_Q:
+				_cmd(["horn"])
+
+
+## Шаг героя с упором в стены: сначала по X, потом по Z.
+func _slide(pos: Vector3, step: Vector3) -> Vector3:
+	var out := pos
+	if _can_stand(out.x + step.x, out.z):
+		out.x += step.x
+	if _can_stand(out.x, out.z + step.z):
+		out.z += step.z
+	return out
+
+
+func _can_stand(x: float, z: float) -> bool:
+	var r := Defs.HERO_RADIUS
+	for off in [Vector2(r, r), Vector2(-r, r), Vector2(r, -r), Vector2(-r, -r)]:
+		if not st.hero_can_enter(WorldMap.cell_of(x + off.x, z + off.y)):
+			return false
+	return true
+
+
+# ---------- события ----------
+
+func _on_event(ev: Array) -> void:
+	match ev[0]:
+		"struct":
+			var view := _structs[ev[1]]
+			view.quiet = not fog.known(view.s.pos.x, view.s.pos.z)
+			view.refresh()
+			view.quiet = false
+		"node":
+			var n := st.nodes[ev[1]]
+			nature.node_changed(ev[1], fog.seen(n.pos.x, n.pos.z))
+		"crater":
+			terrain.crater(ev[1], ev[2], ev[3])
+		"say":
+			if ev[1] == my_id:
+				hud.toast(ev[2])
+		"warp":
+			var h: GameState.Hero = st.heroes.get(ev[1])
+			if h != null:
+				h.pos = ev[2]
+				if _heroes.has(ev[1]) and is_instance_valid(_heroes[ev[1]]):
+					_heroes[ev[1]].place(ev[2], h.yaw)
+		"fire":
+			_structs[ev[1]].fire()
+			fx.shake = maxf(fx.shake, 0.12)
+		"phase":
+			if ev[1] == "day" and ev[3] > 10.0:
+				hud.banner("Рассвет. День %d" % int(ev[2]), "Чини стены и готовься к следующей ночи.", 5.0)
+		"wave":
+			var names: Array[String] = []
+			for d in ev[2]:
+				names.append(Defs.SPAWN_NAME[int(d)])
+			hud.banner("Ночь %d: %s" % [st.day, Defs.FACTION_NAME.get(ev[1], "")], "Враг идёт %s. Числом: %d" % [" и ".join(names), int(ev[3])], 6.0)
+		"over":
+			hud.show_end(ev[1])
+		"fx":
+			_on_fx(ev[1], ev[2], ev[3], ev[4])
+
+
+func _on_fx(kind: String, pos: Vector3, a: Variant, b: Variant) -> void:
+	var seen := fog.seen(pos.x, pos.z)
+	match kind:
+		"hit":
+			if _enemies.has(a) and is_instance_valid(_enemies[a]):
+				_enemies[a].hit_flash()
+			if seen:
+				fx.burst(pos, Color(0.55, 0.08, 0.06), 7, 5.0, 0.16, 0.45, -14.0, 80.0)
+		"die":
+			if seen:
+				var machine: bool = Defs.ENEMIES[b].get("machine", false)
+				if machine:
+					fx.burst(pos + Vector3(0, 1.5, 0), Color(0.42, 0.28, 0.16), 26, 9.0, 0.4, 1.3, -20.0, 90.0, true)
+					fx.puff(pos + Vector3(0, 1.0, 0), Color(0.4, 0.36, 0.3), 14, 3.0, 1.6)
+				else:
+					fx.puff(pos + Vector3(0, 0.6, 0), Color(0.5, 0.46, 0.4), 6, 1.2, 0.7)
+		"struct_hit":
+			if seen:
+				var wood: bool = Defs.STRUCT[st.structs[a].kind].get("repair", "") == "wood"
+				var col := Color(0.5, 0.34, 0.2) if wood else Color(0.66, 0.63, 0.57)
+				fx.burst(pos, col, 6, 5.0, 0.2, 0.7, -18.0, 90.0, true)
+				fx.puff(pos, Color(col.r, col.g, col.b).lightened(0.15), 4, 0.9, 0.6)
+		"collapse":
+			if fog.known(pos.x, pos.z):
+				fx.puff(pos + Vector3(0, 1.5, 0), Color(0.62, 0.59, 0.54), 22, 4.2, 2.2)
+				fx.shake = maxf(fx.shake, 0.45)
+		"boom":
+			if seen:
+				fx.boom(pos, float(a))
+		"chop":
+			var n := st.nodes[a]
+			var col: Color = Defs.RES_COLOR[Defs.NODES[n.kind]["res"]]
+			fx.burst(pos + Vector3(0, 1.2, 0), col, 8, 5.5, 0.17, 0.6, -16.0, 90.0, true)
+			if int(b) > 0:
+				fx.text(pos + Vector3(0, 2.4, 0), "+%d" % int(b), col.lightened(0.25))
+		"deposit":
+			fx.burst(pos + Vector3(0, 1.2, 0), Color(1.0, 0.85, 0.4), 12, 4.0, 0.12, 0.6, -3.0, 180.0, false, 1.8)
+		"built":
+			fx.puff(pos + Vector3(0, 1.0, 0), Color(0.75, 0.7, 0.6), 16, 3.2, 1.3)
+			fx.burst(pos + Vector3(0, 2.0, 0), Color(1.0, 0.85, 0.4), 16, 6.0, 0.14, 0.8, -4.0, 180.0, false, 1.8)
+		"repair":
+			fx.burst(pos, Color(0.8, 0.75, 0.62), 4, 3.0, 0.14, 0.5, -10.0, 120.0, true)
+		"heal":
+			fx.burst(pos, Color(0.45, 0.9, 1.0), 26, 7.0, 0.16, 1.0, 1.0, 180.0, false, 2.2)
+			fx.flash(pos, Color(0.45, 0.9, 1.0), 6.0, 16.0, 0.6)
+		"hero_hit":
+			if a == my_id:
+				hud.hurt()
+				fx.shake = maxf(fx.shake, 0.18)
+			if _heroes.has(a) and is_instance_valid(_heroes[a]):
+				_heroes[a].hit_flash()
+			fx.burst(pos, Color(0.7, 0.1, 0.08), 6, 4.5, 0.15, 0.45, -14.0, 80.0)
+		"hero_down":
+			fx.puff(pos + Vector3(0, 0.8, 0), Color(0.5, 0.2, 0.2), 10, 1.6, 0.9)
+		"respawn":
+			fx.burst(pos + Vector3(0, 1.0, 0), Color(0.45, 0.9, 1.0), 20, 6.0, 0.15, 0.9, 2.0, 180.0, false, 2.2)
+		"dusk":
+			fx.shake = maxf(fx.shake, 0.1)
+		"horn":
+			hud.toast("Рог протрубил — ночь близко")
+		"stick":
+			if seen:
+				fx.puff(pos, Color(0.55, 0.5, 0.42), 3, 0.5, 0.4)
+
+
+# ---------- фигуры ----------
+
+func _sync_heroes(dt: float) -> void:
+	for id in st.heroes:
+		var h: GameState.Hero = st.heroes[id]
+		var view: UnitView = _heroes.get(id)
+		if view != null and (not is_instance_valid(view) or (h.alive and view.is_dead())):
+			if is_instance_valid(view):
+				view.queue_free()
+			_heroes.erase(id)
+			view = null
+		if view == null:
+			if not h.alive:
+				continue
+			view = UnitView.new()
+			add_child(view)
+			view.setup("hero_blue" if h.slot == 0 else "hero_red", Color(0.3, 0.5, 0.9), Color(0.3, 0.8, 0.35), 1.9, Color(0.35, 0.65, 1.0, 0.7) if h.slot == 0 else Color(1.0, 0.45, 0.35, 0.7))
+			view.walk_speed = 2.0
+			view.set_meta("seq", h.act_seq)
+			_heroes[id] = view
+		var pos := h.pos
+		var yaw := h.yaw
+		if h.mount >= 0:
+			var tower := st.structs[h.mount]
+			var d := Vector3(h.aim.x - tower.pos.x, 0, h.aim.z - tower.pos.z)
+			d = d.normalized() if d.length() > 0.5 else Vector3(0, 0, 1)
+			pos = Vector3(tower.pos.x, tower.top, tower.pos.z) - d * 1.5
+			yaw = atan2(-d.x, -d.z)
+		else:
+			pos.y = st.ground(pos.x, pos.z)
+		view.follow(pos, yaw, h.moving, dt)
+		view.set_hp(h.hp / Defs.HERO_HP if id != my_id else 1.0)
+		if h.act_seq != int(view.get_meta("seq")):
+			view.set_meta("seq", h.act_seq)
+			if h.act == "attack":
+				view.act("attack", 0.36)
+			elif h.act == "shoot":
+				view.act("shoot", 0.4)
+		if h.working and not view.busy():
+			view.act("work", 0.55)
+		if not h.alive and not view.is_dead():
+			view.die()
+		if id == my_id:
+			_hero_light.position = pos + Vector3(0, 2.6, 0)
+	for id in _heroes.keys():
+		if not st.heroes.has(id):
+			if is_instance_valid(_heroes[id]):
+				_heroes[id].queue_free()
+			_heroes.erase(id)
+
+
+func _sync_enemies(dt: float) -> void:
+	for id in st.enemies:
+		var e: GameState.Enemy = st.enemies[id]
+		var view: UnitView = _enemies.get(id)
+		if view == null:
+			if not e.alive:
+				continue
+			var d: Dictionary = Defs.ENEMIES[e.kind]
+			view = UnitView.new()
+			add_child(view)
+			var big: bool = float(d.get("h", 1.8)) > 2.4 or float(d["r"]) > 0.7
+			view.setup(e.kind, Color(0.7, 0.2, 0.2), Color(0.86, 0.2, 0.15), float(d.get("h", 1.8)), Color(1.0, 0.25, 0.2, 0.0 if big else 0.26), true)
+			view.walk_speed = clampf(float(d["speed"]) / float(d.get("pace", 1.3 * pow(view.height, 0.7))), 0.45, 2.3)
+			view.set_meta("seq", e.act_seq)
+			view.place(e.pos + Vector3(0, e.lift, 0), e.yaw)
+			_enemies[id] = view
+		view.visible = fog.seen(e.pos.x, e.pos.z)
+		view.follow(e.pos + Vector3(0, e.lift, 0), e.yaw, e.moving, dt)
+		view.set_hp(e.hp / e.max_hp)
+		if e.act_seq != int(view.get_meta("seq")):
+			view.set_meta("seq", e.act_seq)
+			var d: Dictionary = Defs.ENEMIES[e.kind]
+			view.act(d.get("anim_attack", "attack"), float(d.get("alen", 0.7)))
+		if not e.alive:
+			view.die()
+			_enemies.erase(id)
+	for id in _enemies.keys():
+		if not st.enemies.has(id):
+			if is_instance_valid(_enemies[id]):
+				_enemies[id].die()
+			_enemies.erase(id)
+
+
+func _sync_shots(dt: float) -> void:
+	for id in st.shots:
+		var s: GameState.Shot = st.shots[id]
+		var node: Node3D = _shots.get(id)
+		if node == null:
+			node = _make_shot(s.kind)
+			add_child(node)
+			node.position = s.pos
+			_shots[id] = node
+		node.position = node.position.lerp(s.pos, minf(dt * 40.0, 1.0)) if sim == null else s.pos
+		if s.dir.length() > 0.01 and absf(s.dir.normalized().y) < 0.99:
+			node.look_at(node.position + s.dir, Vector3.UP)
+		if s.kind == "boulder":
+			node.rotate_object_local(Vector3.RIGHT, _clock * 5.0)
+		node.visible = fog.seen(s.pos.x, s.pos.z)
+	for id in _shots.keys():
+		if not st.shots.has(id):
+			_shots[id].queue_free()
+			_shots.erase(id)
+
+
+func _make_shot(kind: String) -> Node3D:
+	if Models.has(kind):
+		return Models.make(kind)
+	var node := Node3D.new()
+	var mi := MeshInstance3D.new()
+	var mat := StandardMaterial3D.new()
+	if kind == "boulder":
+		var ball := SphereMesh.new()
+		ball.radius = 0.42
+		ball.height = 0.84
+		mi.mesh = ball
+		mat.albedo_color = Color(0.5, 0.48, 0.45)
+	else:
+		var box := BoxMesh.new()
+		box.size = Vector3(0.07, 0.07, 1.4 if kind == "bolt" else 0.8)
+		mi.mesh = box
+		mat.albedo_color = Color(0.75, 0.62, 0.4)
+	mi.material_override = mat
+	node.add_child(mi)
+	return node
+
+
+func _sync_bags() -> void:
+	for id in st.bags:
+		if not _bags.has(id):
+			var node := Models.make("loot_bag") if Models.has("loot_bag") else _make_shot("boulder")
+			var p: Vector3 = st.bags[id].pos
+			node.position = Vector3(p.x, st.ground(p.x, p.z), p.z)
+			add_child(node)
+			_bags[id] = node
+	for id in _bags.keys():
+		if not st.bags.has(id):
+			_bags[id].queue_free()
+			_bags.erase(id)
+
+
+# ---------- камера, туман, свет ----------
+
+func _update_camera(dt: float) -> void:
+	var h: GameState.Hero = st.heroes.get(my_id)
+	var mounted := h != null and h.mount >= 0
+	if h != null and not _free_cam:
+		var focus := h.pos
+		if mounted:
+			var tower := st.structs[h.mount]
+			focus = Vector3(tower.pos.x, tower.top, tower.pos.z)
+		var lead := Vector3(_aim.x - focus.x, 0, _aim.z - focus.z)
+		lead = lead.limit_length(26.0 if mounted else 7.0) * (0.42 if mounted else 0.14)
+		_cam_at = _cam_at.lerp(focus + lead, minf(dt * 6.0, 1.0))
+	var dist := _zoom * (1.8 if mounted else 1.0)
+	var pitch := deg_to_rad(60.0 if mounted else 56.0)
+	var shake := Vector3(randf_range(-1, 1), randf_range(-1, 1), randf_range(-1, 1)) * fx.shake * 0.6
+	cam.position = _cam_at + Vector3(0, sin(pitch), cos(pitch)) * dist + shake
+	cam.look_at(_cam_at + shake * 0.5, Vector3.UP)
+
+
+func _update_fog(dt: float) -> void:
+	var sources: Array = []
+	var sight := lerpf(Defs.HERO_SIGHT_DAY, Defs.HERO_SIGHT_NIGHT, _night)
+	for h in st.heroes.values():
+		var hero: GameState.Hero = h
+		if hero.alive:
+			sources.append(Vector3(hero.pos.x, hero.pos.z, sight * (2.0 if hero.mount >= 0 else 1.0)))
+	sources.append(Vector3(0, 0, lerpf(42.0, 37.0, _night)))
+	for s in st.structs:
+		if s.kind == "watchtower" and s.built and s.alive():
+			sources.append(Vector3(s.pos.x, s.pos.z, Defs.WATCH_SIGHT))
+	fog.update(sources, dt)
+	fog.mat.set_shader_parameter("night", _night)
+
+
+func _update_light(dt: float) -> void:
+	_night = move_toward(_night, 1.0 if st.is_night() else 0.0, dt / 5.0)
+	var n := smoothstep(0.0, 1.0, _night)
+	var dusk := 0.0
+	if not st.is_night():
+		dusk = 1.0 - smoothstep(0.0, 28.0, st.phase_left)
+	var day_col := Color(1.0, 0.96, 0.88).lerp(Color(1.0, 0.62, 0.36), dusk)
+	sun.light_color = day_col.lerp(Color(0.5, 0.63, 1.0), n)
+	sun.light_energy = lerpf(lerpf(1.08, 0.85, dusk), 0.5, n)
+	sun.rotation_degrees = Vector3(lerpf(lerpf(-54.0, -30.0, dusk), -58.0, n), lerpf(lerpf(-34.0, -62.0, dusk), 38.0, n), 0)
+	env.ambient_light_energy = lerpf(0.42, 0.5, n)
+	env.background_energy_multiplier = lerpf(1.0, 0.55, n)
+	sky_mat.sky_top_color = Color(0.22, 0.42, 0.74).lerp(Color(0.1, 0.14, 0.3), n)
+	sky_mat.sky_horizon_color = Color(0.66, 0.76, 0.84).lerp(Color(1.0, 0.66, 0.42), dusk).lerp(Color(0.12, 0.16, 0.3), n)
+	sky_mat.ground_horizon_color = Color(0.5, 0.56, 0.5).lerp(Color(0.1, 0.13, 0.22), n)
+	sky_mat.ground_bottom_color = Color(0.22, 0.27, 0.2).lerp(Color(0.08, 0.1, 0.18), n)
+	env.fog_light_color = Color(0.7, 0.78, 0.84).lerp(Color(0.95, 0.7, 0.5), dusk).lerp(Color(0.1, 0.14, 0.26), n)
+	_hero_light.light_energy = 1.7 * n
+	nature.set_night(n)

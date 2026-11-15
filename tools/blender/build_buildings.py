@@ -1,0 +1,740 @@
+"""Постройки замкового двора: кузница, осадная мастерская, лазарет, склад, стройплощадка.
+Каждая вписана в участок 6 x 6 м, вход со стороны +Y.
+Blender -b --factory-startup -P tools/blender/build_buildings.py [-- preview only=a,b]"""
+
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from envkit import *  # noqa: E402,F401,F403
+
+Z = Vector((0, 0, 1))
+DK = mix(P.wood, P.wood_dark, 0.55)
+LT = mix(P.wood, P.wood_light, 0.5)
+WOODS = [P.wood, mix(P.wood, P.wood_light, 0.45), mix(P.wood, P.wood_dark, 0.3), mix(P.wood, P.stone, 0.3), mix(P.wood_light, P.thatch, 0.25)]
+YAW = {"+y": 0, "-x": 90, "-y": 180, "+x": -90}
+
+
+def fit_plot(ob, half=3.0):
+    """Сдвинуть готовую постройку так, чтобы она не вылезала за участок 6 x 6 (если по размеру влезает)."""
+    lo, hi, _ = measure(ob)
+    dx = dy = 0.0
+    if hi.x > half or lo.x < -half:
+        dx = -(lo.x + hi.x) / 2
+    if hi.y > half or lo.y < -half:
+        dy = -(lo.y + hi.y) / 2 if (hi.y - lo.y) > 2 * half - 0.3 else (half - 0.02 - hi.y if hi.y > half else -half + 0.02 - lo.y)
+    if dx or dy:
+        move(ob, at=(dx, dy, 0))
+    return ob
+
+
+def place(parts, at=(0, 0, 0), face="+y"):
+    """Детали собраны лицом к +Y в начале координат; повернуть к стороне face и перенести."""
+    if not isinstance(parts, (list, tuple)):
+        parts = [parts]
+    for o in parts:
+        if YAW[face]:
+            move(o, rot=(0, 0, YAW[face]))
+        move(o, at=at)
+    return list(parts)
+
+
+# ---------- части домов ----------
+
+def stone_ring(x0, x1, y0, y1, h, col=P.stone, seed=0, depth=0.36):
+    """Цоколь: ряд тёсаных камней по периметру прямоугольника и тёмная сердцевина."""
+    R = random.Random(seed)
+    parts = []
+
+    def run(a, b, fixed, axis):
+        t = a
+        while t < b - 0.05:
+            ln = min(R.uniform(0.62, 1.0), b - t)
+            if b - (t + ln) < 0.32:
+                ln = b - t
+            c = t + ln / 2
+            hh = h + R.uniform(-0.04, 0.03)
+            tone = mix(col, R.choice((P.stone_light, P.stone_dark, "#8f8672")), R.uniform(0, 0.45))
+            size = (ln - 0.015, depth, hh) if axis == "x" else (depth, ln - 0.015, hh)
+            at = (c, fixed, 0) if axis == "x" else (fixed, c, 0)
+            parts.append(block(size, at=at, col=tone, seed=R.randint(0, 999), bevel=0.045, jit=0.018, vary=0.05))
+            t += ln
+
+    run(x0, x1, y1 - depth / 2, "x")
+    run(x0, x1, y0 + depth / 2, "x")
+    run(y0 + depth, y1 - depth, x0 + depth / 2, "y")
+    run(y0 + depth, y1 - depth, x1 - depth / 2, "y")
+    parts.append(slab((x1 - x0 - depth, y1 - y0 - depth, h - 0.06), at=((x0 + x1) / 2, (y0 + y1) / 2, 0), col=P.stone_shadow, base=True))
+    return parts
+
+
+def house(w, d, wall_h, rise, roof_col, wall_col=C.plaster, foot_h=0.55, over=0.36, over_x=0.22, seed=0, rows=6, cols=8, frame=DK,
+          thick=0.07, ragged=0.08, vary=0.14, posts=(), rail=True, braces=True, foot_col=P.stone, gable_col=None, ridge_col=None):
+    """Фахверковый дом: каменный цоколь, стены с каркасом, двускатная крыша (конёк вдоль X).
+    Возвращает (детали, размеры)."""
+    R = random.Random(seed)
+    hx, hy = w / 2, d / 2
+    parts = stone_ring(-hx - 0.12, hx + 0.12, -hy - 0.12, hy + 0.12, foot_h, foot_col, seed)
+    z0, z1 = foot_h, foot_h + wall_h
+    body = slab((w, d, wall_h), at=(0, 0, z0), col=wall_col, base=True)
+    paint_grad(body, mix(wall_col, P.dirt, 0.3), mix(wall_col, P.white, 0.05))
+    parts.append(body)
+    ze = z1 + 0.03 - rise * over / (hy + over)
+    apex = ze + rise - 0.05
+    gc = gable_col or wall_col
+    for sx in (-1, 1):
+        xa, xb = sx * hx, sx * (hx - 0.12)
+        g = raw([(xa, -hy, z1), (xa, hy, z1), (xa, 0, apex), (xb, -hy, z1), (xb, hy, z1), (xb, 0, apex)],
+                [(0, 1, 2), (3, 5, 4), (0, 3, 4, 1), (1, 4, 5, 2), (2, 5, 3, 0)], col=gc, smooth=0)
+        parts.append(g)
+    # каркас
+    t, e = 0.18, 0.05
+    fr = []
+    for sx in (-1, 1):
+        for sy in (-1, 1):
+            fr.append(slab((t, t, wall_h), at=(sx * (hx - t / 2 + e), sy * (hy - t / 2 + e), z0), col=frame, base=True))
+    for sy in (-1, 1):
+        y = sy * (hy + e - 0.03)
+        fr.append(slab((w + 2 * e, 0.06, 0.16), at=(0, y, z0 + 0.08), col=frame))
+        fr.append(slab((w + 2 * e, 0.06, 0.18), at=(0, y, z1 - 0.09), col=frame))
+        if rail:
+            fr.append(slab((w, 0.05, 0.12), at=(0, y, z0 + wall_h * 0.52), col=frame))
+        for x in posts:
+            fr.append(slab((0.14, 0.06, wall_h), at=(x, y, z0), col=frame, base=True))
+        if braces:
+            for sx in (-1, 1):
+                fr.append(beam((sx * (hx - 0.12), y, z0 + 0.12), (sx * (hx - 0.75), y, z0 + wall_h * 0.5), 0.12, 0.05, col=frame, up=(0, 1, 0)))
+    for sx in (-1, 1):
+        x = sx * (hx + e - 0.03)
+        fr.append(slab((0.06, d + 2 * e, 0.16), at=(x, 0, z0 + 0.08), col=frame))
+        fr.append(slab((0.06, d + 2 * e, 0.18), at=(x, 0, z1 - 0.09), col=frame))
+        if rail:
+            fr.append(slab((0.05, d, 0.12), at=(x, 0, z0 + wall_h * 0.52), col=frame))
+        # фронтон: стойка и раскосы
+        fr.append(slab((0.06, 0.14, apex - z1 - 0.1), at=(x, 0, z1), col=frame, base=True))
+        for sy in (-1, 1):
+            fr.append(beam((x, sy * hy * 0.62, z1 + 0.05), (x, 0.0, z1 + (apex - z1) * 0.55), 0.11, 0.05, col=frame, up=(1, 0, 0)))
+    for o in fr:
+        shade(o, 0.07, R)
+    parts += fr
+    parts += gable_roof(w + 2 * over_x, d + 2 * over, ze, rise, col=roof_col, rows=rows, cols=cols, thick=thick, seed=seed + 5, ragged=ragged, vary=vary, ridge_col=ridge_col)
+    return parts, dict(hx=hx, hy=hy, z0=z0, z1=z1, ze=ze, ridge=ze + rise, apex=apex)
+
+
+def door(w=0.95, h=1.8, col=P.wood, double=False, seed=0, frame=DK, ajar=0.0):
+    """Дверь лицом к +Y, низ в нуле. double — две створки; ajar — на сколько градусов приоткрыта правая."""
+    R = random.Random(seed)
+    parts = [slab((w + 0.06, 0.1, h + 0.03), at=(0, -0.02, 0), col=mix(P.black, P.wood_dark, 0.3), base=True)]
+    for sx in (-1, 1):
+        parts.append(slab((0.14, 0.12, h + 0.08), at=(sx * (w / 2 + 0.07), 0.04, 0), col=frame, base=True))
+    parts.append(slab((w + 0.42, 0.14, 0.18), at=(0, 0.045, h + 0.09), col=frame))
+    leaves = [(-w / 2, 0.0, w)] if not double else [(-w / 2, -0.01, w / 2), (0.01, w / 2, w / 2)]
+    for li, (xa, xb, lw) in enumerate(leaves if double else [(-w / 2, w / 2, w)]):
+        leaf = []
+        n = max(2, int(round((xb - xa) / 0.24)))
+        bw = (xb - xa) / n
+        for i in range(n):
+            leaf.append(shade(slab((bw - 0.012, 0.045, h - 0.04), at=(xa + bw * (i + 0.5), 0.06, 0.02), col=col, base=True), 0.09, R))
+        for z in (h * 0.22, h * 0.76):
+            leaf.append(slab((xb - xa - 0.03, 0.02, 0.07), at=((xa + xb) / 2, 0.092, z), col=P.iron, mat=METAL()))
+        if double:
+            leaf.append(beam((xa + 0.05, 0.088, h * 0.26), (xb - 0.05, 0.088, h * 0.72), 0.08, 0.025, col=mix(col, P.wood_dark, 0.35), up=(0, 1, 0)))
+        hx = xb - 0.1 if (not double or li == 0) else xa + 0.1
+        leaf.append(ring(0.035, 0.012, at=(hx, 0.105, h * 0.5), rot=(90, 0, 0), h=0.015, col=P.iron, seg=6, mat=METAL()))
+        if ajar and li == len(leaves) - 1:
+            hinge = Vector((xb, 0.06, 0))
+            m = Matrix.Translation(hinge) @ Matrix.Rotation(math.radians(-ajar), 4, "Z") @ Matrix.Translation(-hinge)
+            for o in leaf:
+                o.data.transform(m)
+        parts += leaf
+    return parts
+
+
+def window(w=0.6, h=0.7, shutters=None, lit=False, frame=DK, name="window"):
+    """Окно лицом к +Y, центр в нуле. shutters — цвет ставен; lit — тёплый свет внутри."""
+    pane = slab((w, 0.05, h), at=(0, 0.0, 0), col=mix(P.roof_blue, P.black, 0.55))
+    if lit:
+        pane = slab((w, 0.05, h), at=(0, 0.0, 0), col=P.fire, mat=glow(name, mix(P.fire, P.gold, 0.4), 2.0))
+    parts = [pane]
+    for sx in (-1, 1):
+        parts.append(slab((0.08, 0.1, h + 0.16), at=(sx * (w / 2 + 0.04), 0.03, 0), col=frame))
+    parts.append(slab((w + 0.24, 0.12, 0.08), at=(0, 0.04, h / 2 + 0.04), col=frame))
+    parts.append(slab((w + 0.3, 0.16, 0.07), at=(0, 0.06, -h / 2 - 0.035), col=mix(frame, P.wood_light, 0.3)))
+    parts.append(slab((0.035, 0.07, h), at=(0, 0.03, 0), col=frame))
+    parts.append(slab((w, 0.07, 0.035), at=(0, 0.03, 0.02), col=frame))
+    if shutters:
+        for sx in (-1, 1):
+            parts.append(slab((w * 0.48, 0.04, h + 0.04), at=(sx * (w / 2 + 0.08 + w * 0.24), 0.05, 0), col=shutters))
+            parts.append(slab((w * 0.48, 0.05, 0.05), at=(sx * (w / 2 + 0.08 + w * 0.24), 0.055, h * 0.25), col=mix(shutters, P.black, 0.3)))
+            parts.append(slab((w * 0.48, 0.05, 0.05), at=(sx * (w / 2 + 0.08 + w * 0.24), 0.055, -h * 0.25), col=mix(shutters, P.black, 0.3)))
+    return parts
+
+
+def chimney(x, y, z0, z1, s=0.8, col=P.stone, seed=0, course=0.46, glow_top=None):
+    """Каменная труба из рядов блоков (по два камня в ряду, вперевязку)."""
+    R = random.Random(seed)
+    parts = []
+    n = max(1, int(round((z1 - z0) / course)))
+    ch = (z1 - z0) / n
+    for i in range(n):
+        tone = lambda: mix(col, R.choice((P.stone_light, P.stone_dark, "#8f8672")), R.uniform(0, 0.4))
+        if i % 2 == 0:
+            for sy in (-1, 1):
+                parts.append(block((s, s / 2 - 0.01, ch - 0.01), at=(x, y + sy * s / 4, z0 + i * ch), col=tone(), seed=seed * 31 + i * 2 + sy, bevel=0.04, jit=0.015, vary=0.05))
+        else:
+            for sx in (-1, 1):
+                parts.append(block((s / 2 - 0.01, s, ch - 0.01), at=(x + sx * s / 4, y, z0 + i * ch), col=tone(), seed=seed * 31 + i * 2 + sx, bevel=0.04, jit=0.015, vary=0.05))
+    parts.append(block((s + 0.22, s + 0.22, 0.14), at=(x, y, z1), col=mix(col, P.stone_dark, 0.4), seed=seed + 77, bevel=0.04, jit=0.01))
+    parts.append(slab((s * 0.6, s * 0.6, 0.05), at=(x, y, z1 + 0.125), col=C.soot) if not glow_top else
+                 slab((s * 0.6, s * 0.6, 0.05), at=(x, y, z1 + 0.125), col=C.ember, mat=glow(glow_top, C.ember, 3.0)))
+    return parts
+
+
+def pennant(x, y, z, h=1.0, col=P.cloth_white, mark=None, yaw=0.0):
+    """Шест с флажком над коньком."""
+    parts = [log((x, y, z - 0.2), (x, y, z + h), 0.03, col=P.wood_dark, seg=5), sphere(0.05, at=(x, y, z + h + 0.03), col=P.gold, seg=6, mat=METAL())]
+    d = Vector((math.cos(yaw), math.sin(yaw), 0))
+    p = Vector((x, y, z + h))
+    verts = [p + d * 0.03, p + d * 0.03 - Z * 0.42, p + d * 0.38 - Z * 0.02 + Vector((0, 0.03, 0)), p + d * 0.38 - Z * 0.4 + Vector((0, 0.03, 0)), p + d * 0.72 - Z * 0.08, p + d * 0.6 - Z * 0.22, p + d * 0.72 - Z * 0.36]
+    cloth = raw(verts, [(0, 1, 3, 2), (2, 3, 5), (2, 5, 4), (3, 6, 5)], col=col, smooth=0, recalc=False)
+    parts.append(cloth)
+    if mark:
+        c = p + d * 0.24 - Z * 0.21
+        parts.append(beam(c - d * 0.11, c + d * 0.11, 0.07, 0.03, col=mark, up=(-d.y, d.x, 0)))
+        parts.append(beam(c - Z * 0.13, c + Z * 0.13, 0.07, 0.03, col=mark, up=(-d.y, d.x, 0)))
+    return parts
+
+
+# ---------- кузница ----------
+
+def anvil(at=(0, 0, 0), yaw=0.0):
+    met = dict(col=mix(P.iron, P.black, 0.15), mat=METAL())
+    parts = [log((0, 0, 0), (0, 0, 0.46), 0.3, col=P.bark, seg=9, r2=0.27, end=C.cut),
+             slab((0.34, 0.2, 0.07), at=(0, 0, 0.46), base=True, **met),
+             slab((0.16, 0.12, 0.13), at=(0, 0, 0.53), base=True, **met),
+             plank((0.5, 0.19, 0.12), at=(0.0, 0, 0.72), bevel=0.015, **met)]
+    horn = lathe([(0.075, 0.0), (0.0, 0.26)], seg=6, smooth=40, **met)
+    orient(horn, (0, 0, 1), (1, 0, 0.12), at=(0.24, 0, 0.72))
+    parts.append(horn)
+    # молот на наковальне
+    parts.append(beam((-0.18, -0.03, 0.8), (0.2, 0.1, 0.82), 0.03, 0.03, col=P.wood_light))
+    parts.append(slab((0.09, 0.16, 0.09), at=(-0.18, -0.03, 0.82), rot=(0, 0, 20), col=mix(P.iron, P.steel, 0.4), mat=METAL()))
+    ob = join(parts, "anvil")
+    return move(ob, at=at, rot=(0, 0, yaw))
+
+
+def trough(at=(0, 0, 0), yaw=0.0):
+    c = mix(P.wood, P.wood_dark, 0.35)
+    parts = [slab((0.56, 1.2, 0.08), at=(0, 0, 0.1), col=c),
+             slab((0.06, 1.2, 0.42), at=(-0.28, 0, 0.3), col=c, rot=(0, -6, 0)), slab((0.06, 1.2, 0.42), at=(0.28, 0, 0.3), col=mix(c, P.wood_light, 0.2), rot=(0, 6, 0)),
+             slab((0.62, 0.06, 0.44), at=(0, -0.6, 0.3), col=mix(c, P.wood_light, 0.3)), slab((0.62, 0.06, 0.44), at=(0, 0.6, 0.3), col=c),
+             slab((0.5, 1.14, 0.03), at=(0, 0, 0.42), col=mix(P.roof_blue, P.crystal, 0.3)),
+             slab((0.1, 0.1, 0.14), at=(-0.2, -0.45, 0), col=DK, base=True), slab((0.1, 0.1, 0.14), at=(0.2, -0.45, 0), col=DK, base=True),
+             slab((0.1, 0.1, 0.14), at=(-0.2, 0.45, 0), col=DK, base=True), slab((0.1, 0.1, 0.14), at=(0.2, 0.45, 0), col=DK, base=True)]
+    for y in (-0.35, 0.35):
+        parts.append(slab((0.68, 0.05, 0.05), at=(0, y, 0.2), col=P.iron, mat=METAL()))
+    ob = join(parts, "trough")
+    return move(ob, at=at, rot=(0, 0, yaw))
+
+
+def hanging_tools(x0, x1, y, z):
+    """Инструменты на перекладине: молот, клещи, подкова, кочерга."""
+    met = dict(col=mix(P.iron, P.steel, 0.25), mat=METAL())
+    parts = []
+    xs = [lerp(x0, x1, t) for t in (0.14, 0.38, 0.62, 0.86)]
+    for x in xs:
+        parts.append(slab((0.02, 0.02, 0.1), at=(x, y, z - 0.05), **met))
+    x = xs[0]
+    parts.append(slab((0.035, 0.035, 0.42), at=(x, y, z - 0.3), col=P.wood_light))
+    parts.append(slab((0.2, 0.09, 0.09), at=(x, y, z - 0.52), **met))
+    x = xs[1]
+    parts.append(beam((x - 0.02, y, z - 0.1), (x + 0.07, y, z - 0.62), 0.025, 0.025, up=(0, 1, 0), **met))
+    parts.append(beam((x + 0.02, y, z - 0.1), (x - 0.07, y, z - 0.62), 0.025, 0.025, up=(0, 1, 0), **met))
+    x = xs[2]
+    shoe = tube([(x - 0.08, y, z - 0.34), (x - 0.1, y, z - 0.2), (x, y, z - 0.1), (x + 0.1, y, z - 0.2), (x + 0.08, y, z - 0.34)], 0.022, seg=4, **met)
+    parts.append(shoe)
+    x = xs[3]
+    parts.append(slab((0.025, 0.025, 0.6), at=(x, y, z - 0.4), **met))
+    parts.append(slab((0.1, 0.025, 0.025), at=(x + 0.04, y, z - 0.7), **met))
+    return parts
+
+
+@model("forge", 6000)
+def forge():
+    R = random.Random(301)
+    slate = C.slate
+    parts, hs = house(3.5, 3.2, 2.15, 1.5, slate, seed=11, rows=6, cols=7, posts=(0.35,), vary=0.13, over_x=0.14)
+    off = (-1.05, -1.05, 0)
+    for o in parts:
+        move(o, at=off)
+    hx, hy = hs["hx"], hs["hy"]
+    fy = off[1] + hy   # плоскость фасада
+    parts += place(door(0.9, 1.75, col=P.wood, seed=2), (off[0] - 0.85, fy + 0.02, hs["z0"] - 0.05), "+y")
+    parts += place(window(0.55, 0.6, lit=True, name="forge_win"), (off[0] + 1.05, fy + 0.03, hs["z0"] + 1.25), "+y")
+    parts += place(window(0.6, 0.65), (off[0] - hx - 0.03, off[1] + 0.2, hs["z0"] + 1.25), "-x")
+    parts += place(window(0.6, 0.65), (off[0] - 0.5, off[1] - hy - 0.03, hs["z0"] + 1.25), "-y")
+    parts.append(block((1.1, 0.5, 0.16), at=(off[0] - 0.85, fy + 0.4, 0), col=P.stone_light, seed=3, bevel=0.04))
+
+    # --- большая каменная труба с горном ---
+    cx, cy = 1.72, -1.55
+    bw, bd, bh = 1.7, 1.5, 2.3
+    course = bh / 5
+    for i in range(5):
+        k = 1.0 - 0.035 * i
+        segs = [(-1, 0.5), (1, 0.5)] if i % 2 == 0 else [(-1, 0.34), (0, 0.32), (1, 0.34)]
+        xs = -bw * k / 2
+        for j, (_, fr_) in enumerate(segs):
+            ln = bw * k * fr_
+            tone = mix(P.stone, R.choice((P.stone_light, P.stone_dark, "#8f8672")), R.uniform(0, 0.4))
+            parts.append(block((ln - 0.012, bd * k, course - 0.01), at=(cx + xs + ln / 2, cy, i * course), col=tone, seed=400 + i * 5 + j, bevel=0.05, jit=0.02, vary=0.05))
+            xs += ln
+    # плечи и ствол трубы
+    parts.append(hexa([(cx - 0.8, cy - 0.7, bh), (cx + 0.8, cy - 0.7, bh), (cx + 0.8, cy + 0.7, bh), (cx - 0.8, cy + 0.7, bh)],
+                      [(cx - 0.5, cy - 0.5, bh + 0.55), (cx + 0.5, cy - 0.5, bh + 0.55), (cx + 0.5, cy + 0.5, bh + 0.55), (cx - 0.5, cy + 0.5, bh + 0.55)],
+                      col=mix(P.stone, P.stone_dark, 0.3), bevel=0.05, jit=0.02, seed=5))
+    parts += chimney(cx, cy, bh + 0.5, 5.75, s=0.92, seed=6, course=0.5, glow_top="forge")
+    # устье горна (смотрит на +Y)
+    my = cy + bd / 2
+    g = glow("forge", C.ember, 3.0)
+    parts.append(slab((0.96, 0.12, 0.95), at=(cx, my - 0.0, 0.72), col=P.black, base=True))
+    parts.append(slab((0.84, 0.1, 0.55), at=(cx, my + 0.03, 0.74), col=C.ember, mat=g, base=True))
+    for sx in (-1, 1):
+        parts.append(block((0.2, 0.2, 1.0), at=(cx + sx * 0.56, my + 0.06, 0.7), col=P.stone_dark, seed=20 + sx, bevel=0.04))
+    n = 5
+    for i in range(n):
+        a0, a1 = math.pi * i / n + 0.03, math.pi * (i + 1) / n - 0.03
+
+        def pt(r, a, y):
+            return (cx + math.cos(a) * r, y, 1.68 + math.sin(a) * r * 0.62)
+
+        parts.append(hexa([pt(0.44, a0, my - 0.02), pt(0.44, a1, my - 0.02), pt(0.44, a1, my + 0.17), pt(0.44, a0, my + 0.17)],
+                          [pt(0.7, a0, my - 0.02), pt(0.7, a1, my - 0.02), pt(0.7, a1, my + 0.17), pt(0.7, a0, my + 0.17)], col=mix(P.stone_dark, P.stone_shadow, 0.3 * (i % 2)), bevel=0.03))
+    # под горна с углями
+    parts.append(block((1.35, 0.6, 0.72), at=(cx, my + 0.3, 0), col=P.stone_dark, seed=30, bevel=0.05))
+    parts.append(lathe([(0.34, 0.0), (0.22, 0.09), (0.0, 0.13)], at=(cx, my + 0.3, 0.71), col=C.ember, seg=7, mat=g, smooth=0, cap=False, scale=(1.3, 0.7, 1)))
+    parts.append(flames((cx, my + 0.26, 0.76), r=0.16, h=0.34, n=3, seed=3, name="forge_fire", strength=6.0))
+    for k in range(3):
+        parts.append(boulder(0.08, at=(cx - 0.4 + 0.38 * k, my + 0.42, 0.74), seed=k + 40, sub=1, cuts=0, col=C.soot, light=P.stone_shadow, dark=P.black, flat_bottom=False))
+    # мехи
+    bel = hexa([(-0.22, 0, -0.05), (0.22, 0, -0.05), (0.22, 0.75, -0.03), (-0.22, 0.75, -0.03)], [(-0.22, 0, 0.05), (0.22, 0, 0.05), (0.3, 0.75, 0.2), (-0.3, 0.75, 0.2)], col=P.leather, bevel=0.03)
+    move(bel, rot=(0, 0, 100))
+    move(bel, at=(cx - 0.7, my + 0.3, 0.86))
+    parts.append(bel)
+    parts.append(slab((0.3, 0.3, 0.8), at=(cx - 1.15, my + 0.22, 0), col=DK, base=True))
+
+    # --- навес ---
+    x0, x1 = 0.72, 2.9
+    yb, yf = my - 0.1, 1.1
+    zb, zf = 2.72, 2.2
+    parts.append(shingles((x0, yf, zf), (x1, yf, zf), (x0, yb, zb), (x1, yb, zb), rows=3, cols=5, col=slate, thick=0.07, seed=21, vary=0.13))
+    for x in (x0 + 0.14, x1 - 0.14):
+        parts.append(plank((0.16, 0.16, zf - 0.02), at=(x, yf - 0.2, 0), col=DK, base=True, bevel=0.025))
+        parts.append(block((0.3, 0.3, 0.14), at=(x, yf - 0.2, 0), col=P.stone, seed=int(x * 10), bevel=0.03))
+        parts.append(beam((x, yf - 0.2, zf - 0.05), (x, yb + 0.05, zb - 0.07), 0.1, 0.12, col=P.wood))
+        parts.append(beam((x, yf - 0.2, zf - 0.55), (x, yf - 0.75, zf + 0.06), 0.08, 0.08, col=LT))
+    parts.append(beam((x0, yf - 0.2, zf - 0.08), (x1, yf - 0.2, zf - 0.08), 0.12, 0.14, col=DK))
+    parts += hanging_tools(x0 + 0.35, x1 - 0.35, yf - 0.2, zf - 0.15)
+    parts.append(anvil((1.5, 1.75, 0), yaw=20))
+    parts.append(slab((0.34, 0.045, 0.035), at=(1.56, 1.83, 0.86), rot=(0, 0, 65), col=P.fire, mat=glow("forge_fire", P.fire, 6.0)))
+    parts.append(trough((2.5, 1.75, 0), yaw=0))
+    # уголь, заготовки, бочка
+    parts.append(boulder(0.34, at=(0.98, 0.1, 0), seed=50, sub=2, cuts=5, scale=(1.2, 1.0, 0.6), col=C.soot, light=P.stone_shadow, dark=P.black))
+    parts.append(barrel(0.27, 0.7, at=(0.55, 0.95, 0), seed=4))
+    for k in range(3):
+        parts.append(slab((0.05, 0.9, 0.05), at=(1.45 + 0.05 * k, 2.55 + 0.09 * k, 0.03), rot=(0, 0, 84 + 6 * k), col=mix(P.iron, P.steel, 0.3 * k / 2), mat=METAL()))
+    return fit_plot(join(parts, "forge"))
+
+
+# ---------- осадная мастерская ----------
+
+def half_wheel(r=0.62, w=0.1):
+    """Недоделанное колесо: ступица, спицы и половина обода. Ось вдоль Y, стоит на земле."""
+    parts = [cyl(r * 0.2, w * 1.6, col=DK, seg=8, rot=(90, 0, 0), at=(0, 0, r)), cyl(r * 0.08, w * 2.0, col=P.iron, seg=6, rot=(90, 0, 0), at=(0, 0, r), mat=METAL())]
+    n = 10
+    for i in range(n):
+        a = math.tau * i / n - 0.6
+        if i < 7:
+            parts.append(beam((math.cos(a) * r * 0.16, 0, r + math.sin(a) * r * 0.16), (math.cos(a) * r * 0.86, 0, r + math.sin(a) * r * 0.86), w * 0.45, 0.05, col=LT, up=(0, 1, 0)))
+        if i < 5:
+            a1 = math.tau * (i + 1) / n - 0.6
+            ra, rb = r * 0.82, r
+
+            def pt(rr, ang, y):
+                return (math.cos(ang) * rr, y, r + math.sin(ang) * rr)
+
+            parts.append(hexa([pt(ra, a, -w / 2), pt(ra, a1, -w / 2), pt(ra, a1, w / 2), pt(ra, a, w / 2)], [pt(rb, a, -w / 2), pt(rb, a1, -w / 2), pt(rb, a1, w / 2), pt(rb, a, w / 2)],
+                              col=mix(P.wood, P.wood_light, 0.25 + 0.15 * (i % 2)), bevel=0.012))
+    return join(parts, "half_wheel")
+
+
+@model("workshop", 6000)
+def workshop():
+    R = random.Random(302)
+    tile = P.roof_red
+    parts, hs = house(3.9, 4.1, 2.75, 1.7, tile, seed=12, rows=7, cols=7, posts=(), braces=True, wall_col=mix(C.plaster, P.thatch, 0.15), vary=0.15, over_x=0.2)
+    # конёк вдоль Y: поворачиваем дом на 90°
+    for o in parts:
+        move(o, rot=(0, 0, 90))
+        move(o, at=(0, -0.85, 0))
+    cyy = -0.85
+    fy = cyy + hs["hx"]           # фасад-фронтон на +Y
+    hw = hs["hy"]                 # половина ширины по X
+    z0, z1, ridge = hs["z0"], hs["z1"], hs["ridge"]
+    # высокие двустворчатые ворота
+    parts += place(door(2.0, 2.55, col=mix(P.wood, P.wood_light, 0.2), double=True, seed=5, ajar=22), (0, fy + 0.03, z0 - 0.1), "+y")
+    parts.append(block((2.5, 0.55, 0.14), at=(0, fy + 0.42, 0), col=P.stone_light, seed=3, bevel=0.04))
+    parts += place(window(0.5, 0.5), (0, fy + 0.03, z1 + 0.55), "+y")
+    parts += place(window(0.65, 0.7, shutters=mix(P.roof_red, P.wood_dark, 0.4)), (-hw - 0.03, cyy + 0.3, z0 + 1.5), "-x")
+    parts += place(window(0.65, 0.7, shutters=mix(P.roof_red, P.wood_dark, 0.4)), (hw + 0.03, cyy - 0.4, z0 + 1.5), "+x")
+    # --- кран на коньке ---
+    py = fy - 0.25
+    parts.append(plank((0.2, 0.2, 1.45), at=(0, py, ridge - 0.15), col=DK, base=True, bevel=0.03))
+    top = ridge + 1.2
+    tip = Vector((0, fy + 1.3, top - 0.02))
+    parts.append(beam((0, py - 0.75, top - 0.12), tip, 0.16, 0.18, col=P.wood, bevel=0.02))
+    parts.append(beam((0, py + 0.1, ridge + 0.25), (0, fy + 0.85, top - 0.12), 0.11, 0.12, col=LT))
+    parts.append(beam((0, py - 0.7, top - 0.15), (0, py - 1.6, ridge + 0.02), 0.1, 0.1, col=LT))
+    parts.append(iron_plate((0.2, 0.08, 0.22), (0, py, top - 0.08)))
+    parts.append(iron_plate((0.2, 0.08, 0.22), (0, tip.y - 0.14, top - 0.04)))
+    parts.append(cyl(0.13, 0.07, at=(0, tip.y - 0.02, top - 0.2), rot=(0, 90, 0), col=DK, seg=8))
+    parts.append(cyl(0.04, 0.2, at=(0, tip.y - 0.02, top - 0.2), rot=(0, 90, 0), col=P.iron, seg=6, mat=METAL()))
+    hz = z1 + 0.35
+    parts.append(rope([(0, tip.y + 0.07, top - 0.22), (0, tip.y + 0.07, hz + 0.3)], r=0.022, seg=5))
+    parts.append(tube([(0, tip.y + 0.07, hz + 0.32), (0, tip.y + 0.07, hz + 0.16), (0, tip.y + 0.15, hz + 0.08), (0, tip.y + 0.17, hz + 0.2)], 0.022, col=P.iron, seg=5, mat=METAL()))
+    # подвешенный брус
+    by = tip.y + 0.07
+    parts.append(plank((1.5, 0.2, 0.2), at=(0, by, hz - 0.28), col=mix(P.wood_light, P.thatch, 0.3), bevel=0.02, rot=(0, 5, 12)))
+    for sx in (-1, 1):
+        parts.append(rope([(0, by, hz + 0.12), (sx * 0.45, by + sx * 0.09, hz - 0.2)], r=0.016, seg=4))
+    # --- штабель брусьев слева от ворот ---
+    sx0 = -2.15
+    for lvl, n in enumerate((3, 2, 1)):
+        for i in range(n):
+            y = fy + 0.55 + 0.27 * i + 0.135 * lvl
+            c = R.choice(WOODS)
+            lg = plank((1.5 + R.uniform(-0.15, 0.1), 0.24, 0.22), at=(sx0 + R.uniform(-0.05, 0.05) + 0.1, y, 0.12 + 0.225 * lvl), col=c, bevel=0.025, rot=(0, 0, R.uniform(-2, 2)))
+            paint_faces(lg, lambda cc, nn: C.cut if abs(nn.x) > 0.9 else None)
+            parts.append(lg)
+    for x in (-2.6, -1.6):
+        parts.append(slab((0.14, 0.95, 0.07), at=(x, fy + 0.95, 0.035), col=DK))
+    # --- недоделанное колесо у стены справа и козлы ---
+    wh = half_wheel(0.62, 0.11)
+    move(wh, rot=(-14, 0, 0))
+    move(wh, at=(1.72, fy + 0.34, 0.0))
+    parts.append(wh)
+    for k in range(3):
+        a = 0.4 + k * 0.5
+        parts.append(hexa([(-0.12, -0.05, 0), (0.12, -0.05, 0), (0.12, 0.05, 0), (-0.12, 0.05, 0)], [(-0.14, -0.05, 0.1), (0.14, -0.05, 0.1), (0.14, 0.05, 0.1), (-0.14, 0.05, 0.1)], col=LT, bevel=0.01))
+        move(parts[-1], rot=(0, 0, R.uniform(0, 180)))
+        move(parts[-1], at=(1.2 + 0.35 * k, fy + 1.15 + 0.12 * (k % 2), 0))
+    # козлы с доской
+    kx, ky = 1.7, fy + 1.45
+    for sx in (-1, 1):
+        for sy in (-1, 1):
+            parts.append(beam((kx + sx * 0.5, ky + sy * 0.28, 0), (kx + sx * 0.42, ky + sy * 0.06, 0.62), 0.06, 0.06, col=DK))
+    parts.append(plank((1.2, 0.14, 0.1), at=(kx, ky, 0.64), col=P.wood, bevel=0.015))
+    parts.append(plank((1.55, 0.32, 0.06), at=(kx + 0.05, ky + 0.02, 0.72), col=mix(P.wood_light, P.thatch, 0.3), bevel=0.012, rot=(0, 0, 14)))
+    parts.append(slab((0.04, 0.3, 0.05), at=(kx - 0.3, ky - 0.02, 0.78), rot=(0, 0, 50), col=P.wood_dark))
+    parts.append(slab((0.12, 0.09, 0.09), at=(kx - 0.42, ky - 0.11, 0.8), rot=(0, 0, 50), col=LT))
+    return fit_plot(join(parts, "workshop"))
+
+
+def iron_plate(size, at, rot=(0, 0, 0)):
+    return slab(size, at=at, rot=rot, col=mix(P.iron, P.black, 0.1), mat=METAL())
+
+
+# ---------- лазарет ----------
+
+def herb_bed(x0, x1, y0, y1, seed=0):
+    R = random.Random(seed)
+    parts = []
+    cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+    soil = slab((x1 - x0 - 0.1, y1 - y0 - 0.1, 0.16), at=(cx, cy, 0), col=mix(P.dirt, P.black, 0.35), base=True)
+    parts.append(soil)
+    for y in (y0, y1):
+        parts.append(shade(plank((x1 - x0 + 0.1, 0.08, 0.24), at=(cx, y, 0), col=R.choice(WOODS), base=True, bevel=0.015), 0.06, R))
+    for x in (x0, x1):
+        parts.append(shade(plank((0.08, y1 - y0, 0.24), at=(x, cy, 0), col=R.choice(WOODS), base=True, bevel=0.015), 0.06, R))
+    acc = Acc()
+    greens = [P.leaf, P.leaf_light, mix(P.leaf, P.pine, 0.5), mix(P.leaf_light, P.thatch, 0.3)]
+    blooms = [P.white, "#b77bd6", P.gold, "#e06a8a"]
+    rows = 3
+    for r in range(rows):
+        y = lerp(y0 + 0.25, y1 - 0.25, r / (rows - 1))
+        n = 5
+        for i in range(n):
+            x = lerp(x0 + 0.25, x1 - 0.25, i / (n - 1)) + R.uniform(-0.05, 0.05)
+            g = greens[r % len(greens)]
+            h = R.uniform(0.22, 0.34)
+            for k in range(3):
+                a = math.tau * k / 3 + R.uniform(0, 1)
+                b = Vector((x, y, 0.15))
+                tip = b + Vector((math.cos(a) * 0.14, math.sin(a) * 0.14, h))
+                s = Vector((-math.sin(a), math.cos(a), 0)) * 0.07
+                acc.add([b - s * 0.5, b + s * 0.5, b + (tip - b) * 0.6 + s, tip, b + (tip - b) * 0.6 - s], [(0, 1, 2, 3, 4)], mix(g, P.leaf_dark, R.uniform(0, 0.4)))
+            c = Vector((x, y, 0.15 + h + 0.03))
+            col = blooms[r % len(blooms)]
+            v = [c + Vector(dd) * 0.06 for dd in ((1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1))]
+            acc.add(v, [(0, 2, 4), (2, 1, 4), (1, 3, 4), (3, 0, 4), (2, 0, 5), (1, 2, 5), (3, 1, 5), (0, 3, 5)], col)
+    parts.append(acc.build("herbs", smooth=0, recalc=True))
+    return parts
+
+
+def cross_sign(at, face="+y", s=0.5, round_=True):
+    """Белый щит с зелёным крестом лицом к +Y."""
+    green = mix(C.roof_green, P.leaf, 0.3)
+    parts = [cyl(s / 2, 0.05, col=P.cloth_white, seg=10, rot=(90, 0, 0)) if round_ else slab((s, 0.05, s), col=P.cloth_white),
+             slab((s * 0.2, 0.07, s * 0.62), at=(0, 0.0, 0), col=green), slab((s * 0.62, 0.07, s * 0.2), at=(0, 0.0, 0), col=green)]
+    if round_:
+        parts.append(ring(s / 2, 0.03, rot=(90, 0, 0), h=0.07, col=DK, seg=10))
+    return place(parts, at, face)
+
+
+@model("infirmary", 6000)
+def infirmary():
+    R = random.Random(303)
+    green = C.roof_green
+    parts, hs = house(4.5, 3.25, 2.25, 1.6, green, wall_col=C.plaster_white, seed=13, rows=6, cols=9, posts=(-0.2,), frame=mix(P.wood, P.wood_dark, 0.35), vary=0.13, over=0.34)
+    off = (0.0, -1.05, 0)
+    for o in parts:
+        move(o, at=off)
+    hx, hy, z0, z1 = hs["hx"], hs["hy"], hs["z0"], hs["z1"]
+    fy = off[1] + hy
+    shut = mix(C.roof_green, P.leaf_dark, 0.3)
+    dx = -0.95
+    parts += place(door(0.95, 1.8, col=mix(P.wood_light, P.thatch, 0.2), seed=7), (dx, fy + 0.02, z0 - 0.05), "+y")
+    parts += place(window(0.6, 0.7, shutters=shut, lit=True, name="inf_win"), (1.05, fy + 0.03, z0 + 1.2), "+y")
+    parts += place(window(0.6, 0.7, shutters=shut), (-hx - 0.03, off[1], z0 + 1.2), "-x")
+    parts += place(window(0.6, 0.7, shutters=shut), (hx + 0.03, off[1], z0 + 1.2), "+x")
+    parts += place(window(0.6, 0.7, shutters=shut), (0.6, off[1] - hy - 0.03, z0 + 1.2), "-y")
+    parts += place(window(0.45, 0.45), (-hx - 0.03, off[1], z1 + 0.5), "-x")
+    # крыльцо с двускатным козырьком
+    pz, py1 = 2.45, fy + 1.15
+    porch = gable_roof(1.3, 1.75, pz, 0.55, col=green, rows=3, cols=3, thick=0.06, seed=31, vary=0.13)
+    for o in porch:
+        move(o, rot=(0, 0, 90))
+        move(o, at=(dx, fy + 0.55, 0))
+    parts += porch
+    for sx in (-1, 1):
+        parts.append(plank((0.13, 0.13, pz + 0.1), at=(dx + sx * 0.72, py1 - 0.12, 0), col=DK, base=True, bevel=0.02))
+        parts.append(beam((dx + sx * 0.72, py1 - 0.12, pz + 0.02), (dx + sx * 0.72, fy, pz + 0.02), 0.09, 0.1, col=DK))
+        parts.append(beam((dx + sx * 0.72, py1 - 0.12, pz - 0.45), (dx + sx * 0.4, py1 - 0.12, pz + 0.0), 0.07, 0.07, col=LT, up=(0, 1, 0)))
+    parts.append(beam((dx - 0.8, py1 - 0.12, pz + 0.04), (dx + 0.8, py1 - 0.12, pz + 0.04), 0.1, 0.12, col=DK))
+    g = raw([(dx - 0.78, py1 - 0.1, pz + 0.08), (dx + 0.78, py1 - 0.1, pz + 0.08), (dx, py1 - 0.1, pz + 0.56)], [(0, 1, 2)], col=C.plaster_white, smooth=0, recalc=False)
+    parts.append(g)
+    parts += cross_sign((dx, py1 - 0.06, pz + 0.26), s=0.36)
+    parts.append(block((1.7, 1.0, 0.18), at=(dx, fy + 0.6, 0), col=P.stone_light, seed=3, bevel=0.04))
+    parts.append(block((1.3, 0.4, 0.09), at=(dx, fy + 1.25, 0), col=P.stone, seed=4, bevel=0.03))
+    parts.append(lantern((dx + 0.72, py1 + 0.0, pz - 0.28), s=0.17, name="inf_lantern"))
+    parts.append(beam((dx + 0.72, py1 - 0.1, pz - 0.25), (dx + 0.72, py1 + 0.03, pz - 0.25), 0.03, 0.03, col=P.iron, mat=METAL()))
+    # знамя с бело-зелёным знаком у стены
+    bx = 2.05
+    parts.append(beam((bx, fy + 0.02, z1 - 0.25), (bx, fy + 0.62, z1 - 0.2), 0.05, 0.05, col=P.iron, mat=METAL()))
+    cloth = raw([(bx, fy + 0.1, z1 - 0.26), (bx, fy + 0.6, z1 - 0.24), (bx + 0.03, fy + 0.6, z1 - 1.3), (bx + 0.04, fy + 0.35, z1 - 1.12), (bx + 0.03, fy + 0.1, z1 - 1.32)],
+                [(0, 1, 2, 3, 4)], col=P.cloth_white, smooth=0, recalc=False)
+    parts.append(cloth)
+    gcol = mix(C.roof_green, P.leaf, 0.3)
+    parts.append(slab((0.06, 0.1, 0.38), at=(bx + 0.015, fy + 0.35, z1 - 0.72), col=gcol))
+    parts.append(slab((0.06, 0.34, 0.1), at=(bx + 0.015, fy + 0.35, z1 - 0.68), col=gcol))
+    parts.append(slab((0.05, 0.5, 0.06), at=(bx + 0.012, fy + 0.35, z1 - 0.3), col=gcol))
+    # грядка с травами и скамья
+    parts += herb_bed(0.25, 2.65, fy + 0.75, fy + 2.05, seed=5)
+    parts.append(plank((1.0, 0.3, 0.06), at=(-2.2, fy + 0.4, 0.42), col=P.wood, bevel=0.015))
+    for sx in (-1, 1):
+        parts.append(slab((0.07, 0.26, 0.42), at=(-2.2 + sx * 0.38, fy + 0.4, 0), col=DK, base=True))
+    parts.append(barrel(0.24, 0.6, at=(-2.35, fy + 1.1, 0), seed=6, col=mix(P.wood, P.wood_light, 0.3)))
+    # труба и флажок
+    parts += chimney(1.45, off[1] - 0.45, hs["ridge"] - 0.75, hs["ridge"] + 0.55, s=0.6, seed=8, course=0.42)
+    parts += pennant(-hx + 0.25, off[1], hs["ridge"] + 0.02, h=1.0, col=P.cloth_white, mark=gcol, yaw=math.radians(-20))
+    return fit_plot(join(parts, "infirmary"))
+
+
+# ---------- склад ----------
+
+@model("storehouse", 6000)
+def storehouse():
+    R = random.Random(304)
+    wall = mix(P.wood, P.wood_light, 0.35)
+    parts, hs = house(4.9, 3.4, 1.65, 2.05, P.thatch, wall_col=wall, seed=14, rows=4, cols=16, posts=(), frame=DK, thick=0.16, ragged=0.38, vary=0.1,
+                      over=0.3, over_x=0.26, rail=False, braces=False, gable_col=mix(wall, P.wood_dark, 0.2), ridge_col=mix(P.thatch, P.wood, 0.35))
+    off = (0.0, -0.95, 0)
+    for o in parts:
+        move(o, at=off)
+    hx, hy, z0, z1 = hs["hx"], hs["hy"], hs["z0"], hs["z1"]
+    fy = off[1] + hy
+    # дощатая обшивка: нащельники по стенам
+    for sy in (-1, 1):
+        for i in range(7):
+            x = -hx + 0.3 + (2 * hx - 0.6) * i / 6
+            if sy > 0 and abs(x) < 1.15:
+                continue
+            parts.append(shade(slab((0.07, 0.05, z1 - z0 - 0.3), at=(x, off[1] + sy * (hy + 0.02), z0 + 0.15), col=mix(wall, P.wood_dark, 0.35), base=True), 0.1, R))
+    for sx in (-1, 1):
+        for i in range(4):
+            y = off[1] - hy + 0.3 + (2 * hy - 0.6) * i / 3
+            parts.append(shade(slab((0.05, 0.07, z1 - z0 - 0.3), at=(sx * (hx + 0.02), y, z0 + 0.15), col=mix(wall, P.wood_dark, 0.35), base=True), 0.1, R))
+    # толстый соломенный конёк и прижимные жерди
+    ridge = hs["ridge"]
+    rc = lathe([(0.1, -2.72), (0.2, -2.58), (0.21, 0.0), (0.2, 2.58), (0.1, 2.72)], col=mix(P.thatch, P.wood, 0.3), seg=8, smooth=50)
+    jitter(rc, 0.03, seed=3, freq=2.0)
+    shade_faces(rc, 0.08, 4)
+    move(rc, rot=(0, 90, 0))
+    move(rc, at=(0, off[1], ridge + 0.1))
+    parts.append(rc)
+    for x in (-2.1, -1.05, 0.0, 1.05, 2.1):
+        for sy in (-1, 1):
+            parts.append(beam((x, off[1] + sy * 0.5, ridge - 0.28), (x, off[1] - sy * 0.22, ridge + 0.5), 0.05, 0.05, col=DK))
+    # широкие ворота, одна створка приоткрыта
+    parts += place(door(2.0, 1.55, col=mix(P.wood, P.wood_dark, 0.2), double=True, seed=9, ajar=38), (0, fy + 0.03, z0 - 0.1), "+y")
+    parts.append(block((2.6, 0.6, 0.12), at=(0, fy + 0.4, 0), col=P.stone_light, seed=3, bevel=0.04))
+    # люк на фронтоне и балка с блоком
+    parts += place(door(0.7, 0.8, col=mix(P.wood, P.wood_dark, 0.3), seed=10), (hx + 0.02, off[1], z1 + 0.1), "+x")
+    parts.append(beam((hx - 0.1, off[1], z1 + 1.25), (hx + 0.58, off[1], z1 + 1.25), 0.12, 0.12, col=DK))
+    parts.append(rope([(hx + 0.42, off[1], z1 + 1.2), (hx + 0.42, off[1], z1 + 0.35)], r=0.02, seg=4))
+    parts.append(sack(0.19, 0.42, at=(hx + 0.42, off[1], z1 - 0.05), seed=2, seg=7))
+    # --- припасы у ворот ---
+    parts.append(barrel(0.3, 0.8, at=(-1.75, fy + 0.5, 0), seed=1))
+    parts.append(barrel(0.3, 0.8, at=(-2.25, fy + 0.85, 0), seed=2, col=mix(P.wood, P.wood_dark, 0.25)))
+    parts.append(barrel(0.28, 0.75, at=(-1.9, fy + 1.2, 0), seed=3, col=mix(P.wood, P.wood_light, 0.3)))
+    b = barrel(0.26, 0.7, seed=4)
+    move(b, rot=(90, 0, 25))
+    move(b, at=(-2.05, fy + 0.95, 1.06))
+    parts.append(b)
+    parts.append(crate(0.75, at=(1.8, fy + 0.5, 0), rot=(0, 0, 6), seed=1))
+    parts.append(crate(0.62, at=(2.1, fy + 1.25, 0), rot=(0, 0, -12), seed=2, col=mix(P.wood_light, P.thatch, 0.3)))
+    parts.append(crate(0.55, at=(1.85, fy + 0.52, 0.75), rot=(0, 0, 28), seed=3, col=mix(P.wood_light, P.wood, 0.3)))
+    sk = [(0.6, fy + 1.25, 0, (0, 0, 0), 0), (1.05, fy + 1.5, 0, (0, 0, 40), 1), (0.25, fy + 1.65, 0, (0, 0, 80), 2)]
+    tones = [mix(P.thatch, P.leather, 0.45), mix(P.thatch, P.cloth_white, 0.35), mix(P.thatch, P.leather, 0.25)]
+    for x, y, z, rot, k in sk:
+        parts.append(sack(0.27, 0.58, at=(x, y, z), rot=rot, seed=k, col=tones[k % 3], seg=7))
+    s = sack(0.25, 0.6, seed=7, col=tones[1], seg=7)
+    move(s, rot=(78, 0, 60))
+    move(s, at=(0.9, fy + 1.3, 0.72))
+    parts.append(s)
+    s = sack(0.25, 0.6, seed=8, col=tones[0], seg=7)
+    move(s, rot=(84, 0, -30))
+    move(s, at=(-0.55, fy + 1.5, 0.24))
+    parts.append(s)
+    return fit_plot(join(parts, "storehouse"))
+
+
+# ---------- стройплощадка ----------
+
+@model("build_site", 6000)
+def build_site():
+    R = random.Random(305)
+    parts = []
+    A = 2.72
+    H = 3.7
+    pole = mix(P.wood_light, P.wood, 0.4)
+    posts = [(-A, -A), (0, -A), (A, -A), (-A, 0), (A, 0), (-A, A), (0, A), (A, A)]
+    for i, (x, y) in enumerate(posts):
+        h = H + R.uniform(-0.25, 0.3)
+        lean = (R.uniform(-0.04, 0.04), R.uniform(-0.04, 0.04))
+        p = log((x, y, 0), (x + lean[0], y + lean[1], h), 0.085, col=R.choice((pole, P.wood, DK)), seg=6, r2=0.07, end=C.cut)
+        parts.append(p)
+    # горизонтальные жерди в два яруса
+    for z in (1.55, 3.05):
+        for (xa, ya, xb, yb) in ((-A, -A, A, -A), (-A, A, A, A), (-A, -A, -A, A), (A, -A, A, A)):
+            if z < 2 and ya == A and yb == A:
+                # спереди внизу оставляем проход
+                parts.append(log((xa - 0.2, ya + 0.09, z), (-0.0 + 0.15, yb + 0.09, z + 0.03), 0.055, col=R.choice(WOODS), seg=5, end=C.cut))
+                continue
+            dx, dy = (0, 0.09) if ya == yb else (0.09, 0)
+            sgn = 1 if (ya + xa) > 0 or (ya == yb and ya > 0) else -1
+            parts.append(log((xa - (0.2 if ya == yb else 0) + dx * sgn, ya - (0.2 if xa == xb else 0) + dy * sgn, z + R.uniform(-0.04, 0.04)),
+                             (xb + (0.2 if ya == yb else 0) + dx * sgn, yb + (0.2 if xa == xb else 0) + dy * sgn, z + R.uniform(-0.04, 0.04)), 0.055, col=R.choice(WOODS), seg=5, end=C.cut))
+    # раскосы
+    parts.append(log((-A, -A - 0.1, 0.1), (0, -A - 0.1, 1.55), 0.045, col=LT, seg=5))
+    parts.append(log((A, -A - 0.1, 0.1), (0, -A - 0.1, 1.55), 0.045, col=LT, seg=5))
+    parts.append(log((-A - 0.1, -A, 1.6), (-A - 0.1, 0, 3.0), 0.045, col=LT, seg=5))
+    parts.append(log((A + 0.1, 0, 0.1), (A + 0.1, A, 1.55), 0.045, col=LT, seg=5))
+    parts.append(log((A + 0.1, -A, 1.6), (A + 0.1, 0, 3.0), 0.045, col=LT, seg=5))
+    # верёвочные вязки на узлах
+    for (x, y) in posts:
+        for z in (1.55, 3.05):
+            if z < 2 and y == A and x > 0.1:
+                continue
+            parts.append(coil((x, y, z - 0.07), (x, y, z + 0.07), 0.085, turns=2, col=P.rope, seg=6, thick=0.02))
+    # настилы
+    def deck(x0, x1, y0, y1, z, along_x=True, n=3):
+        for i in range(n):
+            if along_x:
+                wy = (y1 - y0) / n
+                ob = plank((x1 - x0 + R.uniform(-0.1, 0.2), wy - 0.03, 0.06), at=((x0 + x1) / 2 + R.uniform(-0.1, 0.1), y0 + wy * (i + 0.5), z), col=R.choice(WOODS), bevel=0.012, rot=(0, 0, R.uniform(-1.5, 1.5)))
+            else:
+                wx = (x1 - x0) / n
+                ob = plank((wx - 0.03, y1 - y0 + R.uniform(-0.1, 0.2), 0.06), at=(x0 + wx * (i + 0.5), (y0 + y1) / 2 + R.uniform(-0.1, 0.1), z), col=R.choice(WOODS), bevel=0.012, rot=(0, 0, R.uniform(-1.5, 1.5)))
+            parts.append(shade(ob, 0.06, R))
+
+    # поперечины под настил и сами доски
+    for x in (-A, -A / 2, 0, A / 2, A):
+        parts.append(log((x, -A - 0.15, 1.62), (x, -A + 0.95, 1.62), 0.045, col=DK, seg=5))
+    parts.append(log((-A - 0.2, -A + 0.85, 1.55), (A + 0.2, -A + 0.85, 1.55), 0.055, col=P.wood, seg=5, end=C.cut))
+    deck(-A - 0.1, A + 0.1, -A - 0.1, -A + 0.9, 1.7, True, 3)
+    for y in (-A + 0.9, -0.9, 0.0):
+        parts.append(log((-A - 0.15, y, 3.12), (-A + 0.95, y, 3.12), 0.045, col=DK, seg=5))
+    parts.append(log((-A + 0.85, -A - 0.2, 3.05), (-A + 0.85, 0.2, 3.05), 0.055, col=P.wood, seg=5, end=C.cut))
+    deck(-A - 0.1, -A + 0.9, -A + 0.2, 0.1, 3.2, False, 3)
+    # начатая кладка: два ряда по задней и левой сторонам
+    k = 0
+    for c, (xe, ye) in enumerate(((1.6, 0.3), (0.2, -0.9))):
+        x = -2.3
+        while x < xe:
+            ln = R.uniform(0.6, 0.95)
+            parts.append(block((ln - 0.02, 0.5, 0.42), at=(x + ln / 2, -2.2, c * 0.43), col=mix(P.stone, R.choice((P.stone_light, P.stone_dark)), R.uniform(0, 0.4)), seed=600 + k, bevel=0.045, jit=0.018))
+            x += ln
+            k += 1
+        y = -1.9
+        while y < ye:
+            ln = R.uniform(0.6, 0.95)
+            parts.append(block((0.5, ln - 0.02, 0.42), at=(-2.2, y + ln / 2, c * 0.43), col=mix(P.stone, R.choice((P.stone_light, P.stone_dark)), R.uniform(0, 0.4)), seed=600 + k, bevel=0.045, jit=0.018))
+            y += ln
+            k += 1
+    # штабель камня
+    sx0, sy0 = 1.55, 1.35
+    for lvl, n in enumerate((3, 2, 1)):
+        for i in range(n):
+            for j in range(2 if lvl < 2 else 1):
+                parts.append(block((0.5, 0.42, 0.34), at=(sx0 + 0.52 * i + 0.26 * lvl + R.uniform(-0.02, 0.02), sy0 + 0.45 * j + 0.2 * (lvl == 2), 0.35 * lvl), rot=(0, 0, R.uniform(-5, 5)),
+                                   col=mix(P.stone_light, R.choice((P.stone, C.fresh)), R.uniform(0, 0.6)), seed=700 + lvl * 10 + i * 2 + j, bevel=0.04, jit=0.015))
+    # брёвна и доски
+    for lvl, n in enumerate((3, 2)):
+        for i in range(n):
+            y = 1.35 + 0.3 * i + 0.15 * lvl
+            parts.append(log((-2.35 + R.uniform(-0.1, 0.1), y, 0.14 + 0.26 * lvl), (-0.6 + R.uniform(-0.1, 0.1), y + R.uniform(-0.04, 0.04), 0.14 + 0.26 * lvl), 0.14, col=R.choice((P.bark, mix(P.bark, P.wood, 0.4))), seg=7, r2=0.125, end=C.cut))
+    for i in range(3):
+        parts.append(shade(plank((0.3, 2.2, 0.05), at=(0.45 + 0.06 * i, 1.7 - 0.05 * i, 0.03 + 0.055 * i), col=R.choice(WOODS), rot=(0, 0, 8 - 5 * i), bevel=0.012), 0.06, R))
+    # куча песка и корыто с раствором
+    sand = lathe([(0.7, 0.0), (0.45, 0.25), (0.0, 0.42)], at=(0.8, -0.6, 0), col=mix(P.thatch, P.stone_light, 0.35), seg=9, smooth=50, cap=False)
+    jitter(sand, 0.05, seed=2, freq=2.0)
+    for v in sand.data.vertices:
+        v.co.z = max(v.co.z, 0.0)
+    paint_grad(sand, mix(P.thatch, P.dirt, 0.4), mix(P.thatch, P.white, 0.25))
+    parts.append(sand)
+    parts.append(beam((0.55, -0.45, 0.2), (1.1, -0.2, 0.75), 0.04, 0.04, col=P.wood_light))
+    parts.append(slab((0.2, 0.03, 0.24), at=(0.5, -0.47, 0.12), rot=(-25, 0, 25), col=P.iron, mat=METAL()))
+    # лестница к настилу
+    lx = 1.3
+    for sx in (-1, 1):
+        parts.append(beam((lx + sx * 0.25, -A + 1.9, 0), (lx + sx * 0.25, -A + 0.95, 2.25), 0.06, 0.08, col=P.wood))
+    for i in range(6):
+        t = (i + 0.7) / 7
+        parts.append(slab((0.5, 0.045, 0.045), at=(lx, lerp(-A + 1.9, -A + 0.95, t), 2.25 * t), col=R.choice(WOODS)))
+    # ведро на настиле и молот
+    parts.append(lathe([(0.11, 0.0), (0.15, 0.26)], at=(-1.2, -A + 0.4, 1.73), col=P.wood, seg=7, smooth=30))
+    parts.append(ring(0.135, 0.012, at=(-1.2, -A + 0.4, 1.9), h=0.03, col=P.iron, seg=7, mat=METAL()))
+    parts.append(block((0.45, 0.36, 0.3), at=(0.3, -A + 0.42, 1.73), col=P.stone_light, seed=801, bevel=0.04, rot=(0, 0, 12)))
+    parts.append(block((0.42, 0.34, 0.28), at=(-A + 0.42, -1.0, 3.23), col=C.fresh, seed=802, bevel=0.04, rot=(0, 0, -20)))
+    return fit_plot(join(parts, "build_site"))
+
+
+SHEETS = [
+    ("bld_forge", ["forge"], dict(yaw=28)),
+    ("bld_workshop", ["workshop"], dict(yaw=28)),
+    ("bld_infirmary", ["infirmary"], dict(yaw=28)),
+    ("bld_storehouse", ["storehouse"], dict(yaw=28)),
+    ("bld_site", ["build_site"], dict(yaw=28)),
+]
+
+run(SHEETS)

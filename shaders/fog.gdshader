@@ -1,0 +1,41 @@
+shader_type spatial;
+render_mode unshaded, cull_disabled, shadows_disabled, fog_disabled;
+// Туман войны: полноэкранная пластина. По глубине восстанавливает точку мира
+// и смотрит в карту тумана: R — разведано, G — видно сейчас.
+uniform sampler2D depth_tex : hint_depth_texture, filter_nearest, repeat_disable;
+uniform sampler2D screen_tex : hint_screen_texture, filter_linear, repeat_disable;
+uniform sampler2D fog_tex : filter_linear, repeat_disable;
+uniform sampler2D noise_tex : repeat_enable, filter_linear;
+uniform float half_size = 96.0;
+uniform vec3 mist : source_color = vec3(0.13, 0.15, 0.19);
+uniform float night = 0.0;
+
+void vertex() {
+	POSITION = vec4(VERTEX.xy, 1.0, 1.0);
+}
+
+void fragment() {
+	float depth = texture(depth_tex, SCREEN_UV).r;
+	vec3 col = texture(screen_tex, SCREEN_UV).rgb;
+	vec4 view = INV_PROJECTION_MATRIX * vec4(SCREEN_UV * 2.0 - 1.0, depth, 1.0);
+	view.xyz /= view.w;
+	vec3 world = (INV_VIEW_MATRIX * vec4(view.xyz, 1.0)).xyz;
+	vec2 uv = (world.xz + half_size) / (2.0 * half_size);
+	vec2 f = vec2(0.0);
+	if (uv.x > 0.0 && uv.x < 1.0 && uv.y > 0.0 && uv.y < 1.0) {
+		f = texture(fog_tex, uv).rg;
+	}
+	float seen = smoothstep(0.05, 0.95, f.g);
+	float known = smoothstep(0.05, 0.95, f.r);
+	float lum = dot(col, vec3(0.299, 0.587, 0.114));
+	vec3 dim = mix(vec3(lum), col, 0.4) * mix(0.5, 0.36, night);
+	col = mix(dim, col, seen);
+	float n = texture(noise_tex, world.xz * 0.012 + vec2(TIME * 0.008, TIME * 0.005)).r;
+	float n2 = texture(noise_tex, world.xz * 0.05 - vec2(TIME * 0.01, 0.0)).r;
+	vec3 cloud = mist * (0.75 + 0.7 * n + 0.25 * n2);
+	col = mix(cloud, col, known);
+	if (depth < 0.000001) {
+		col = mix(cloud, texture(screen_tex, SCREEN_UV).rgb, 0.0);
+	}
+	ALBEDO = col;
+}

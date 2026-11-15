@@ -1,0 +1,398 @@
+class_name WorldMap
+extends RefCounted
+## Карта: рельеф, река, дороги, расстановка замка, ресурсов и украшений.
+## Строится из одного числа-зерна, поэтому у сервера и у клиента получается одинаковой.
+
+const OPEN := 0
+const WATER := 1
+const ROCK := 2
+const FORD := 3
+
+const N := 193                 # отсчётов высоты по стороне (шаг 1 м)
+const WATER_Y := -0.78
+const BRIDGE_X := [-30.0, 36.0]
+const FORD_X := 78.0
+
+const ROADS := [
+	[Vector2(0, 28), Vector2(0, 50), Vector2(0, 90)],
+	[Vector2(0, 44), Vector2(-40, 44), Vector2(-70, 20), Vector2(-90, 10)],
+	[Vector2(0, 44), Vector2(42, 44), Vector2(70, 30), Vector2(90, 24)],
+	[Vector2(-40, 44), Vector2(-46, 0), Vector2(-34, -40), Vector2(-30, -52), Vector2(-30, -72), Vector2(-28, -90)],
+	[Vector2(42, 44), Vector2(48, 0), Vector2(38, -40), Vector2(36, -52), Vector2(36, -72), Vector2(40, -90)],
+]
+const FORESTS := [
+	{"at": Vector2(-50, 62), "r": 24.0, "n": 70, "kinds": ["tree_oak_a", "tree_oak_b", "tree_birch"]},
+	{"at": Vector2(54, 66), "r": 18.0, "n": 44, "kinds": ["tree_oak_a", "tree_birch", "tree_oak_b"]},
+	{"at": Vector2(-72, -22), "r": 21.0, "n": 60, "kinds": ["tree_pine_a", "tree_pine_b"]},
+	{"at": Vector2(72, -22), "r": 18.0, "n": 46, "kinds": ["tree_pine_a", "tree_oak_a", "tree_pine_b"]},
+	{"at": Vector2(-6, -82), "r": 22.0, "n": 64, "kinds": ["tree_pine_a", "tree_pine_b"]},
+	{"at": Vector2(-70, -68), "r": 14.0, "n": 22, "kinds": ["tree_dead", "tree_pine_b"]},
+	{"at": Vector2(74, 58), "r": 14.0, "n": 20, "kinds": ["tree_dead", "tree_oak_b"]},
+]
+const STONE_SITES := [
+	{"at": Vector2(-62, 6), "n": 6, "kind": "stone"},
+	{"at": Vector2(30, 60), "n": 3, "kind": "stone"},
+	{"at": Vector2(60, -40), "n": 3, "kind": "stone"},
+	{"at": Vector2(56, -78), "n": 6, "kind": "iron"},
+	{"at": Vector2(-78, 54), "n": 2, "kind": "iron"},
+	{"at": Vector2(-66, -70), "n": 3, "kind": "crystal"},
+	{"at": Vector2(76, 56), "n": 3, "kind": "crystal"},
+]
+const OUTPOSTS := [Vector2(0, 58), Vector2(-46, 40), Vector2(48, 40), Vector2(-38, -44), Vector2(42, -44)]
+
+var seed_value := 1
+var heights := PackedFloat32Array()
+var cells := PackedByteArray()
+var structs: Array = []
+var nodes: Array = []
+var decor: Array = []
+
+var _n1 := FastNoiseLite.new()
+var _n2 := FastNoiseLite.new()
+var _rng := RandomNumberGenerator.new()
+var _taken: Array[Vector3] = []     # занятые круги: x, z, радиус
+
+
+func _init(p_seed: int = 1) -> void:
+	seed_value = p_seed
+	_rng.seed = p_seed
+	_n1.seed = p_seed
+	_n1.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
+	_n1.frequency = 0.035
+	_n2.seed = p_seed + 7
+	_n2.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
+	_n2.frequency = 0.009
+	_build_heights()
+	_build_cells()
+	_build_castle()
+	_build_sites()
+	_build_forests()
+	_build_decor()
+
+
+# ---------- рельеф ----------
+
+static func river_z(x: float) -> float:
+	return -62.0 + 6.0 * sin(x * 0.045) + 3.0 * sin(x * 0.11 + 1.3)
+
+
+static func road_mask(x: float, z: float) -> float:
+	var p := Vector2(x, z)
+	var best := 1e9
+	for road in ROADS:
+		for i in range(road.size() - 1):
+			var a: Vector2 = road[i]
+			var b: Vector2 = road[i + 1]
+			var t := clampf((p - a).dot(b - a) / (b - a).length_squared(), 0.0, 1.0)
+			best = minf(best, p.distance_to(a + (b - a) * t))
+	return 1.0 - smoothstep(1.8, 4.6, best)
+
+
+func _raw_height(x: float, z: float) -> float:
+	var h := _n1.get_noise_2d(x, z) * 2.0 + _n2.get_noise_2d(x, z) * 5.5
+	var r := Vector2(x, z).length()
+	h = lerpf(0.0, h, smoothstep(33.0, 60.0, r))
+	h = lerpf(h, h * 0.55, road_mask(x, z))
+	var rz := river_z(x)
+	var dr := absf(z - rz)
+	h = lerpf(-1.75, h, smoothstep(3.6, 11.0, dr))
+	for bx in BRIDGE_X:
+		var w: float = (1.0 - smoothstep(3.0, 6.0, absf(x - bx))) * (1.0 - smoothstep(10.0, 17.0, dr))
+		if w > 0.0:
+			var target := lerpf(-1.75, 0.5, smoothstep(4.6, 6.2, dr))
+			h = lerpf(h, target, w)
+	var ford := (1.0 - smoothstep(3.5, 7.0, absf(x - FORD_X))) * (1.0 - smoothstep(6.0, 12.0, dr))
+	if ford > 0.0:
+		h = lerpf(h, -0.62 + 0.25 * smoothstep(3.0, 9.0, dr), ford)
+	var edge := maxf(absf(x), absf(z))
+	h += smoothstep(85.0, 96.0, edge) * 15.0
+	return h
+
+
+func _build_heights() -> void:
+	heights.resize(N * N)
+	for iz in N:
+		for ix in N:
+			heights[iz * N + ix] = _raw_height(ix - Defs.HALF, iz - Defs.HALF)
+
+
+func height(x: float, z: float) -> float:
+	var fx := clampf(x + Defs.HALF, 0.0, N - 1.001)
+	var fz := clampf(z + Defs.HALF, 0.0, N - 1.001)
+	var ix := int(fx)
+	var iz := int(fz)
+	var tx := fx - ix
+	var tz := fz - iz
+	var i := iz * N + ix
+	var a := lerpf(heights[i], heights[i + 1], tx)
+	var b := lerpf(heights[i + N], heights[i + N + 1], tx)
+	return lerpf(a, b, tz)
+
+
+## Воронка: опускает землю в круге и поднимает валик по краю. Возвращает затронутый прямоугольник.
+func dig(x: float, z: float, radius: float, depth: float) -> Rect2i:
+	var x0 := maxi(int(floor(x + Defs.HALF - radius - 1.5)), 0)
+	var x1 := mini(int(ceil(x + Defs.HALF + radius + 1.5)), N - 1)
+	var z0 := maxi(int(floor(z + Defs.HALF - radius - 1.5)), 0)
+	var z1 := mini(int(ceil(z + Defs.HALF + radius + 1.5)), N - 1)
+	for iz in range(z0, z1 + 1):
+		for ix in range(x0, x1 + 1):
+			var d := Vector2(ix - Defs.HALF - x, iz - Defs.HALF - z).length() / radius
+			if d < 1.45:
+				var bowl := -depth * (1.0 - smoothstep(0.0, 1.0, d))
+				var rim := depth * 0.32 * exp(-pow((d - 1.05) / 0.22, 2.0))
+				heights[iz * N + ix] += bowl + rim
+	return Rect2i(x0, z0, x1 - x0, z1 - z0)
+
+
+# ---------- сетка ----------
+
+static func cell_of(x: float, z: float) -> int:
+	var cx := clampi(int(floor((x + Defs.HALF) / Defs.CELL)), 0, Defs.GRID - 1)
+	var cz := clampi(int(floor((z + Defs.HALF) / Defs.CELL)), 0, Defs.GRID - 1)
+	return cz * Defs.GRID + cx
+
+
+static func cell_center(cell: int) -> Vector3:
+	var cx := cell % Defs.GRID
+	var cz := cell / Defs.GRID
+	return Vector3((cx + 0.5) * Defs.CELL - Defs.HALF, 0.0, (cz + 0.5) * Defs.CELL - Defs.HALF)
+
+
+func _build_cells() -> void:
+	cells.resize(Defs.GRID * Defs.GRID)
+	for cell in cells.size():
+		var p := cell_center(cell)
+		var kind := OPEN
+		if absf(p.z - river_z(p.x)) < 4.3:
+			kind = FORD if absf(p.x - FORD_X) < 4.0 else WATER
+		if maxf(absf(p.x), absf(p.z)) > 88.0:
+			kind = ROCK
+		cells[cell] = kind
+
+
+func _cells_rect(x0: float, x1: float, z0: float, z1: float) -> PackedInt32Array:
+	var out := PackedInt32Array()
+	var x := x0 + 1.0
+	while x < x1:
+		var z := z0 + 1.0
+		while z < z1:
+			out.append(cell_of(x, z))
+			z += Defs.CELL
+		x += Defs.CELL
+	return out
+
+
+# ---------- замок ----------
+
+func _add(kind: String, pos: Vector3, yaw: float, cell_list: PackedInt32Array, extra: Dictionary = {}) -> Dictionary:
+	var info: Dictionary = Defs.STRUCT.get(kind, {})
+	var item := {
+		"kind": kind, "pos": pos, "yaw": yaw, "cells": cell_list,
+		"hp": float(info.get("hp", 0.0)), "built": true, "weapon": "", "slot": false, "top": 0.0, "blocks": true,
+	}
+	item.merge(extra, true)
+	structs.append(item)
+	return item
+
+
+func _build_castle() -> void:
+	var w := Defs.WALL
+	var k := Defs.KEEP
+	_taken.append(Vector3(0, 0, 37))
+	# наружная стена: 11 сегментов на сторону, на юге середину занимает надвратная башня
+	for i in 11:
+		var c := -20.0 + i * 4.0
+		_add("wall", Vector3(c, 0, -w), 0.0, _cells_rect(c - 2, c + 2, -w - 1, -w + 1))
+		_add("wall", Vector3(w, 0, c), -PI / 2, _cells_rect(w - 1, w + 1, c - 2, c + 2))
+		_add("wall", Vector3(-w, 0, c), PI / 2, _cells_rect(-w - 1, -w + 1, c - 2, c + 2))
+		if absf(c) > 6.0:
+			_add("wall", Vector3(c, 0, w), PI, _cells_rect(c - 2, c + 2, w - 1, w + 1))
+	for sx in [-1.0, 1.0]:
+		for sz in [-1.0, 1.0]:
+			_add("tower", Vector3(sx * w, 0, sz * w), atan2(-sx, -sz), _cells_rect(sx * w - 3, sx * w + 3, sz * w - 3, sz * w + 3), {"slot": true, "top": Defs.TOWER_TOP})
+	_add("gatetower", Vector3(-4, 0, w), PI, _cells_rect(-6, -2, w - 1, w + 1), {"slot": true, "top": Defs.GATE_TOWER_TOP, "weapon": "ballista", "model": "gatehouse", "model_at": Vector3(0, 0, w)})
+	_add("gatetower", Vector3(4, 0, w), PI, _cells_rect(2, 6, w - 1, w + 1), {"slot": true, "top": Defs.GATE_TOWER_TOP, "weapon": "catapult", "model": ""})
+	_add("gate", Vector3(0, 0, w), PI, _cells_rect(-2, 2, w - 1, w + 1))
+	# цитадель
+	for i in 5:
+		var c := -8.0 + i * 4.0
+		_add("cwall", Vector3(c, 0, -k), 0.0, _cells_rect(c - 2, c + 2, -k - 1, -k + 1))
+		_add("cwall", Vector3(k, 0, c), -PI / 2, _cells_rect(k - 1, k + 1, c - 2, c + 2))
+		_add("cwall", Vector3(-k, 0, c), PI / 2, _cells_rect(-k - 1, -k + 1, c - 2, c + 2))
+		if i != 2:
+			_add("cwall", Vector3(c, 0, k), PI, _cells_rect(c - 2, c + 2, k - 1, k + 1))
+	_add("cdoor", Vector3(0, 0, k), PI, _cells_rect(-2, 2, k - 1, k + 1))
+	for sx in [-1.0, 1.0]:
+		for sz in [-1.0, 1.0]:
+			_add("turret", Vector3(sx * k, 0, sz * k), 0.0, _cells_rect(sx * k - 1, sx * k + 1, sz * k - 1, sz * k + 1))
+	_add("keep", Vector3(0, 0, -6.6), PI, _cells_rect(-4, 4, -10, -4))
+	_add("sanctuary", Defs.SANCTUARY, 0.0, _cells_rect(-2, 2, 0, 4))
+	# места под постройки во дворе
+	var pads := {"workshop": Vector3(-17, 0, 17), "forge": Vector3(17, 0, 17), "infirmary": Vector3(-17, 0, -17), "storehouse": Vector3(17, 0, -17)}
+	for kind in pads:
+		var p: Vector3 = pads[kind]
+		_add(kind, p, PI, _cells_rect(p.x - 3, p.x + 3, p.z - 3, p.z + 3), {"built": false, "blocks": false})
+	# мосты и места под дозорные вышки
+	for bx in BRIDGE_X:
+		var bz := river_z(bx)
+		_add("bridge", Vector3(bx, 0.0, bz), 0.0, _cells_rect(bx - 2, bx + 2, bz - 5, bz + 5), {"blocks": false})
+		_taken.append(Vector3(bx, bz, 9))
+	for p2 in OUTPOSTS:
+		var pos := Vector3(p2.x, height(p2.x, p2.y), p2.y)
+		_add("watchtower", pos, 0.0, _cells_rect(p2.x - 1, p2.x + 1, p2.y - 1, p2.y + 1), {"built": false, "blocks": false})
+		_taken.append(Vector3(p2.x, p2.y, 5))
+	for s in Defs.SPAWNS:
+		_taken.append(Vector3(s.x, s.z, 9))
+
+
+# ---------- ресурсы и украшения ----------
+
+func _free_spot(x: float, z: float, radius: float, road_ok: bool = false) -> bool:
+	if maxf(absf(x), absf(z)) > 84.0:
+		return false
+	if absf(z - river_z(x)) < 7.5:
+		return false
+	if not road_ok and road_mask(x, z) > 0.05:
+		return false
+	for t in _taken:
+		if Vector2(x - t.x, z - t.y).length() < t.z + radius:
+			return false
+	return true
+
+
+func _node(kind: String, model: String, x: float, z: float, scale: float) -> void:
+	nodes.append({"kind": kind, "model": model, "pos": Vector3(x, height(x, z), z), "yaw": _rng.randf() * TAU, "scale": scale, "left": int(Defs.NODES[kind]["hits"])})
+	_taken.append(Vector3(x, z, 1.6 if kind == "tree" else 2.4))
+
+
+func _build_sites() -> void:
+	for site in STONE_SITES:
+		var at: Vector2 = site["at"]
+		var kind: String = site["kind"]
+		var placed := 0
+		var tries := 0
+		while placed < int(site["n"]) and tries < 200:
+			tries += 1
+			var a := _rng.randf() * TAU
+			var d := _rng.randf_range(2.0, 9.0)
+			var x := at.x + cos(a) * d
+			var z := at.y + sin(a) * d
+			if not _free_spot(x, z, 2.4):
+				continue
+			_node(kind, kind + "_node", x, z, _rng.randf_range(0.9, 1.2))
+			placed += 1
+		if kind == "crystal":
+			_deco("ruin_altar", at.x, at.y, 0.0, 1.0, 3.0)
+			_deco("ruin_arch", at.x - 7, at.y - 5, 0.5, 1.0, 3.0)
+			_deco("ruin_pillar", at.x + 6, at.y - 6, 0.0, 1.0, 1.2)
+			_deco("ruin_pillar", at.x + 8, at.y + 3, 1.0, 0.85, 1.2)
+			_deco("ruin_wall", at.x - 5, at.y + 8, 2.4, 1.0, 3.0)
+		elif kind == "iron" and int(site["n"]) > 3:
+			_deco("mine_entrance", at.x, at.y - 12, PI, 1.0, 4.0)
+		elif kind == "stone" and int(site["n"]) > 3:
+			_deco("rock_c", at.x - 9, at.y - 6, 0.7, 1.3, 3.5)
+			_deco("rock_c", at.x - 10, at.y + 5, 2.1, 1.0, 3.0)
+			_deco("cart", at.x + 6, at.y + 6, 1.0, 1.0, 1.5)
+		_taken.append(Vector3(at.x, at.y, 3.0))
+
+
+func _build_forests() -> void:
+	for forest in FORESTS:
+		var at: Vector2 = forest["at"]
+		var kinds: Array = forest["kinds"]
+		var placed := 0
+		var tries := 0
+		while placed < int(forest["n"]) and tries < 900:
+			tries += 1
+			var a := _rng.randf() * TAU
+			var d := sqrt(_rng.randf()) * float(forest["r"])
+			var x := at.x + cos(a) * d
+			var z := at.y + sin(a) * d
+			if not _free_spot(x, z, 1.7):
+				continue
+			var model: String = kinds[_rng.randi() % kinds.size()]
+			_node("tree", model, x, z, _rng.randf_range(0.85, 1.25))
+			placed += 1
+	# одиночные деревья по всей карте
+	var loose := 0
+	var guard := 0
+	var all := ["tree_oak_a", "tree_oak_b", "tree_birch", "tree_pine_a", "tree_pine_b"]
+	while loose < 70 and guard < 2000:
+		guard += 1
+		var x := _rng.randf_range(-84, 84)
+		var z := _rng.randf_range(-84, 84)
+		if Vector2(x, z).length() < 44.0 or not _free_spot(x, z, 2.5):
+			continue
+		_node("tree", all[_rng.randi() % all.size()], x, z, _rng.randf_range(0.8, 1.3))
+		loose += 1
+
+
+func _deco(model: String, x: float, z: float, yaw: float, scale: float, radius: float) -> void:
+	decor.append({"model": model, "pos": Vector3(x, height(x, z), z), "yaw": yaw, "scale": scale})
+	if radius > 0.0:
+		_taken.append(Vector3(x, z, radius))
+
+
+func _build_decor() -> void:
+	# лагеря врага у точек входа
+	for s in Defs.SPAWNS:
+		var inward := -Vector2(s.x, s.z).normalized()
+		var side := Vector2(-inward.y, inward.x)
+		for k in [-1.0, 1.0]:
+			var p: Vector2 = Vector2(s.x, s.z) + side * 6.0 * k - inward * 2.0
+			_deco("tent", p.x, p.y, atan2(inward.x, inward.y), 1.0, 0.0)
+		_deco("campfire", s.x + inward.x * 3.0, s.z + inward.y * 3.0, 0.0, 1.0, 0.0)
+	# двор замка
+	_deco("well", -6.5, 18.0, 0.0, 1.0, 0.0)
+	_deco("cart", 8.0, 19.5, 0.6, 1.0, 0.0)
+	_deco("barrel", 14.0, 13.2, 0.0, 1.0, 0.0)
+	_deco("barrel", 14.9, 13.9, 1.0, 1.0, 0.0)
+	_deco("crate", -14.2, 13.0, 0.3, 1.0, 0.0)
+	_deco("crate", -13.2, 13.6, 1.1, 0.8, 0.0)
+	_deco("haystack", -19.5, 6.0, 0.0, 1.0, 0.0)
+	_deco("haystack", 19.0, -5.0, 0.0, 1.0, 0.0)
+	for sx in [-1.0, 1.0]:
+		_deco("brazier", sx * 3.2, 21.6, 0.0, 1.0, 0.0)
+		_deco("brazier", sx * 3.2, 28.6, 0.0, 1.0, 0.0)
+		_deco("brazier", sx * 2.8, 13.0, 0.0, 1.0, 0.0)
+		_deco("brazier", sx * 5.2, 6.0, 0.0, 1.0, 0.0)
+		_deco("banner_blue" if sx < 0 else "banner_red", sx * 5.0, 13.4, 0.0, 1.0, 0.0)
+	_deco("signpost", 2.6, 45.5, 0.4, 1.0, 1.0)
+	for i in 5:
+		if i != 2:
+			_deco("fence", -9.0 + i * 4.2, 33.5 + (0.4 if i % 2 else 0.0), 0.0, 1.0, 0.0)
+	# камни, кусты, мелочь
+	var rocks := ["rock_a", "rock_a", "rock_b", "rock_b", "rock_c"]
+	var count := 0
+	var guard := 0
+	while count < 90 and guard < 3000:
+		guard += 1
+		var x := _rng.randf_range(-86, 86)
+		var z := _rng.randf_range(-86, 86)
+		if not _free_spot(x, z, 2.0):
+			continue
+		var model: String = rocks[_rng.randi() % rocks.size()]
+		_deco(model, x, z, _rng.randf() * TAU, _rng.randf_range(0.7, 1.4), 1.4 if model != "rock_c" else 2.6)
+		count += 1
+	count = 0
+	guard = 0
+	while count < 150 and guard < 4000:
+		guard += 1
+		var x := _rng.randf_range(-86, 86)
+		var z := _rng.randf_range(-86, 86)
+		if not _free_spot(x, z, 1.0):
+			continue
+		_deco("bush_a" if _rng.randf() < 0.6 else "bush_b", x, z, _rng.randf() * TAU, _rng.randf_range(0.8, 1.5), 0.0)
+		count += 1
+	# скалы по краю карты
+	var step := 7.0
+	var t := -91.0
+	while t <= 91.0:
+		for side in 4:
+			var jitter := _rng.randf_range(-1.5, 1.5)
+			var x := t if side < 2 else (93.0 + jitter if side == 2 else -93.0 - jitter)
+			var z := (93.0 + jitter if side == 0 else -93.0 - jitter) if side < 2 else t
+			var yaw := [PI, 0.0, -PI / 2, PI / 2][side] as float
+			decor.append({"model": "cliff_a", "pos": Vector3(x, height(x, z) - 3.0, z), "yaw": yaw + _rng.randf_range(-0.2, 0.2), "scale": _rng.randf_range(1.0, 1.5)})
+		t += step

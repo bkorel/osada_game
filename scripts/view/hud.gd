@@ -1,0 +1,354 @@
+class_name Hud
+extends CanvasLayer
+## Интерфейс: ресурсы, сутки, здоровье героя и камня души, подсказки, мини-карта, итог партии.
+
+signal restart_pressed
+
+const INK := Color(0.96, 0.92, 0.82)
+const DIM := Color(0.74, 0.7, 0.62)
+
+var st: GameState
+var my_id := 1
+var minimap: Minimap
+
+var _res_labels := {}
+var _carry: Label
+var _clock: Label
+var _sub: Label
+var _soul_fill: ColorRect
+var _soul_text: Label
+var _hp_fill: ColorRect
+var _hp_text: Label
+var _cds := {}
+var _prompts: VBoxContainer
+var _toast: Label
+var _toast_t := 0.0
+var _banner: Label
+var _banner_sub: Label
+var _banner_t := 0.0
+var _hurt: ColorRect
+var _end: PanelContainer
+var _end_title: Label
+var _end_text: Label
+var _help: Label
+var _dead: Label
+
+
+func setup(p_state: GameState, p_fog: FogView, p_id: int) -> void:
+	st = p_state
+	my_id = p_id
+	var root := Control.new()
+	root.set_anchors_preset(Control.PRESET_FULL_RECT)
+	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(root)
+
+	_hurt = ColorRect.new()
+	_hurt.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_hurt.color = Color(0.7, 0.05, 0.02, 0.0)
+	_hurt.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(_hurt)
+
+	# ресурсы — слева сверху
+	var res_panel := _panel()
+	res_panel.position = Vector2(16, 14)
+	root.add_child(res_panel)
+	var res_box := VBoxContainer.new()
+	res_box.add_theme_constant_override("separation", 4)
+	res_panel.add_child(res_box)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 16)
+	res_box.add_child(row)
+	for key in Defs.RES:
+		var item := HBoxContainer.new()
+		item.add_theme_constant_override("separation", 6)
+		var dot := ColorRect.new()
+		dot.color = Defs.RES_COLOR[key]
+		dot.custom_minimum_size = Vector2(14, 14)
+		var holder := CenterContainer.new()
+		holder.add_child(dot)
+		item.add_child(holder)
+		var label := _label(20, INK)
+		label.tooltip_text = Defs.RES_NAME[key]
+		item.add_child(label)
+		_res_labels[key] = label
+		row.add_child(item)
+	_carry = _label(15, DIM)
+	res_box.add_child(_carry)
+
+	# сутки и камень души — сверху по центру
+	var top := VBoxContainer.new()
+	top.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	top.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	top.position.y = 10
+	top.alignment = BoxContainer.ALIGNMENT_CENTER
+	top.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(top)
+	_clock = _label(30, INK)
+	_clock.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_shadow(_clock)
+	top.add_child(_clock)
+	_sub = _label(17, DIM)
+	_sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_shadow(_sub)
+	top.add_child(_sub)
+	var soul := _bar(Vector2(300, 14), Color(0.35, 0.85, 1.0))
+	_soul_fill = soul[1]
+	var soul_wrap := CenterContainer.new()
+	soul_wrap.add_child(soul[0])
+	top.add_child(soul_wrap)
+	_soul_text = _label(13, DIM)
+	_soul_text.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_shadow(_soul_text)
+	top.add_child(_soul_text)
+
+	# мини-карта — справа сверху
+	minimap = Minimap.new()
+	minimap.setup(st, p_fog, my_id)
+	minimap.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	minimap.position = Vector2(-236, 18)
+	minimap.size = Vector2(216, 216)
+	minimap.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(minimap)
+
+	# герой — слева снизу
+	var hero_panel := _panel()
+	hero_panel.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
+	hero_panel.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	hero_panel.position = Vector2(16, -16)
+	root.add_child(hero_panel)
+	var hero_box := VBoxContainer.new()
+	hero_box.add_theme_constant_override("separation", 6)
+	hero_panel.add_child(hero_box)
+	_hp_text = _label(16, INK)
+	hero_box.add_child(_hp_text)
+	var hp := _bar(Vector2(260, 16), Color(0.82, 0.2, 0.16))
+	_hp_fill = hp[1]
+	hero_box.add_child(hp[0])
+	var cds := HBoxContainer.new()
+	cds.add_theme_constant_override("separation", 10)
+	hero_box.add_child(cds)
+	for item in [["attack", "Меч"], ["shoot", "Арбалет"], ["dodge", "Рывок"]]:
+		var box := VBoxContainer.new()
+		box.add_theme_constant_override("separation", 2)
+		var name_label := _label(12, DIM)
+		name_label.text = item[1]
+		box.add_child(name_label)
+		var cd := _bar(Vector2(78, 6), Color(0.92, 0.8, 0.4))
+		box.add_child(cd[0])
+		_cds[item[0]] = cd[1]
+		cds.add_child(box)
+
+	# подсказки — снизу по центру
+	var bottom := VBoxContainer.new()
+	bottom.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
+	bottom.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	bottom.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	bottom.position.y = -14
+	bottom.alignment = BoxContainer.ALIGNMENT_END
+	bottom.add_theme_constant_override("separation", 6)
+	bottom.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(bottom)
+	_toast = _label(20, Color(1.0, 0.82, 0.45))
+	_toast.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_shadow(_toast)
+	bottom.add_child(_toast)
+	_prompts = VBoxContainer.new()
+	_prompts.alignment = BoxContainer.ALIGNMENT_CENTER
+	_prompts.add_theme_constant_override("separation", 3)
+	bottom.add_child(_prompts)
+	_help = _label(14, DIM)
+	_help.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_help.text = "WASD — идти · ЛКМ — меч, рубить и добывать · ПКМ — арбалет · Пробел — рывок · Q — трубить в рог (начать ночь) · колесо — масштаб"
+	_shadow(_help)
+	bottom.add_child(_help)
+
+	# объявления — по центру
+	var mid := VBoxContainer.new()
+	mid.set_anchors_preset(Control.PRESET_CENTER)
+	mid.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	mid.grow_vertical = Control.GROW_DIRECTION_BOTH
+	mid.position.y = -150
+	mid.alignment = BoxContainer.ALIGNMENT_CENTER
+	mid.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(mid)
+	_banner = _label(46, INK)
+	_banner.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_shadow(_banner, 10)
+	mid.add_child(_banner)
+	_banner_sub = _label(22, Color(1.0, 0.82, 0.5))
+	_banner_sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_shadow(_banner_sub)
+	mid.add_child(_banner_sub)
+	_dead = _label(26, Color(1.0, 0.6, 0.5))
+	_dead.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_shadow(_dead)
+	mid.add_child(_dead)
+
+	# итог
+	_end = _panel()
+	_end.set_anchors_preset(Control.PRESET_CENTER)
+	_end.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	_end.grow_vertical = Control.GROW_DIRECTION_BOTH
+	_end.visible = false
+	root.add_child(_end)
+	var end_box := VBoxContainer.new()
+	end_box.add_theme_constant_override("separation", 14)
+	end_box.custom_minimum_size = Vector2(420, 0)
+	_end.add_child(end_box)
+	_end_title = _label(40, INK)
+	_end_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	end_box.add_child(_end_title)
+	_end_text = _label(18, DIM)
+	_end_text.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	end_box.add_child(_end_text)
+	var again := Button.new()
+	again.text = "Сыграть ещё раз"
+	again.add_theme_font_size_override("font_size", 20)
+	again.pressed.connect(func() -> void: restart_pressed.emit())
+	end_box.add_child(again)
+
+
+func _panel() -> PanelContainer:
+	var panel := PanelContainer.new()
+	var box := StyleBoxFlat.new()
+	box.bg_color = Color(0.09, 0.08, 0.07, 0.78)
+	box.border_color = Color(0.55, 0.44, 0.26, 0.9)
+	box.set_border_width_all(1)
+	box.set_corner_radius_all(8)
+	box.content_margin_left = 14
+	box.content_margin_right = 14
+	box.content_margin_top = 9
+	box.content_margin_bottom = 9
+	panel.add_theme_stylebox_override("panel", box)
+	return panel
+
+
+func _label(size: int, color: Color) -> Label:
+	var label := Label.new()
+	label.add_theme_font_size_override("font_size", size)
+	label.add_theme_color_override("font_color", color)
+	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	return label
+
+
+func _shadow(label: Label, size: int = 6) -> void:
+	label.add_theme_color_override("font_outline_color", Color(0.04, 0.03, 0.03, 0.9))
+	label.add_theme_constant_override("outline_size", size)
+
+
+func _bar(size: Vector2, color: Color) -> Array:
+	var back := ColorRect.new()
+	back.color = Color(0.05, 0.05, 0.05, 0.85)
+	back.custom_minimum_size = size
+	var fill := ColorRect.new()
+	fill.color = color
+	fill.position = Vector2(1, 1)
+	fill.size = size - Vector2(2, 2)
+	fill.set_meta("full", size.x - 2.0)
+	back.add_child(fill)
+	return [back, fill]
+
+
+func _set_bar(fill: ColorRect, frac: float) -> void:
+	fill.size.x = float(fill.get_meta("full")) * clampf(frac, 0.0, 1.0)
+
+
+func toast(text: String) -> void:
+	_toast.text = text
+	_toast_t = 2.4
+
+
+func banner(title: String, sub: String = "", seconds: float = 4.0) -> void:
+	_banner.text = title
+	_banner_sub.text = sub
+	_banner_t = seconds
+
+
+func hurt() -> void:
+	_hurt.color.a = 0.16
+
+
+func show_end(result: String) -> void:
+	_end.visible = true
+	if result == "victory":
+		_end_title.text = "Замок устоял"
+		_end_text.text = "Все %d ночей позади. Камень души цел." % Defs.NIGHTS
+	else:
+		_end_title.text = "Камень души разрушен"
+		_end_text.text = "Замок пал в ночь %d из %d." % [st.day, Defs.NIGHTS]
+
+
+func _process(dt: float) -> void:
+	if st == null:
+		return
+	for key in Defs.RES:
+		_res_labels[key].text = str(int(st.stock.get(key, 0)))
+	var h: GameState.Hero = st.heroes.get(my_id)
+	if h != null:
+		var parts: Array[String] = []
+		for key in Defs.RES:
+			if int(h.carry[key]) > 0:
+				parts.append("%s %d" % [String(Defs.RES_NAME[key]).to_lower(), int(h.carry[key])])
+		_carry.text = "Мешок %d/%d%s" % [h.carried(), st.carry_cap(), (": " + ", ".join(parts)) if not parts.is_empty() else " — пусто"]
+		_hp_text.text = "Здоровье %d" % int(ceil(h.hp))
+		_set_bar(_hp_fill, h.hp / Defs.HERO_HP)
+		_set_bar(_cds["attack"], 1.0 - h.attack_cd / Defs.SWORD_CD)
+		_set_bar(_cds["shoot"], 1.0 - h.shoot_cd / Defs.BOLT_CD)
+		_set_bar(_cds["dodge"], 1.0 - h.dodge_cd / Defs.DODGE_CD)
+		_dead.text = ("Герой пал. Возрождение через %d с" % int(ceil(h.respawn))) if not h.alive and st.over == "" else ""
+		_update_prompts(h)
+	if st.is_night():
+		_clock.text = "Ночь %d из %d" % [st.day, Defs.NIGHTS]
+		_sub.text = "%s · осталось врагов: %d" % [Defs.FACTION_NAME.get(st.wave_faction, ""), st.wave_left]
+		_clock.add_theme_color_override("font_color", Color(0.75, 0.82, 1.0))
+	else:
+		_clock.text = "День %d" % st.day
+		var left := int(ceil(st.phase_left))
+		_sub.text = "до заката %d:%02d" % [left / 60, left % 60]
+		_clock.add_theme_color_override("font_color", INK if left > 20 else Color(1.0, 0.7, 0.4))
+	var soul := st.sanctuary
+	_set_bar(_soul_fill, soul.hp / soul.max_hp)
+	_soul_fill.color = Color(1.0, 0.3, 0.25).lerp(Color(0.35, 0.85, 1.0), smoothstep(0.15, 0.7, soul.hp / soul.max_hp))
+	_soul_text.text = "Камень души %d / %d" % [int(ceil(soul.hp)), int(soul.max_hp)]
+	_toast_t -= dt
+	_toast.modulate.a = clampf(_toast_t * 2.0, 0.0, 1.0)
+	_banner_t -= dt
+	var a := clampf(_banner_t * 1.5, 0.0, 1.0)
+	_banner.modulate.a = a
+	_banner_sub.modulate.a = a
+	_hurt.color.a = maxf(_hurt.color.a - dt * 0.9, 0.0)
+
+
+func _update_prompts(h: GameState.Hero) -> void:
+	var lines: Array = []
+	var opts := st.options_for(h)
+	if opts.has("use"):
+		lines.append(["E", opts["use"]["text"], true if not opts["use"].has("cost") else Defs.can_pay(st.stock, opts["use"]["cost"])])
+	if h.mount >= 0:
+		lines.append(["ЛКМ", "Стрелять туда, куда смотрит курсор", true])
+	if opts.has("weapons"):
+		if st.has_building("workshop"):
+			for i in 2:
+				var kind: String = ["ballista", "catapult"][i]
+				var w: Dictionary = Defs.WEAPONS[kind]
+				lines.append([str(i + 1), "Поставить на башню: %s (%s)" % [String(w["name"]).to_lower(), Defs.cost_text(w["cost"])], Defs.can_pay(st.stock, w["cost"])])
+		else:
+			lines.append(["", "Свободная башня: чтобы ставить орудия, нужна мастерская", false])
+	if opts.has("repair"):
+		var s: GameState.Struct = opts["repair"]
+		var res: String = Defs.STRUCT[s.kind]["repair"]
+		lines.append(["R", "Держи, чтобы чинить: %s %d%% (тратит %s)" % [String(Defs.STRUCT[s.kind]["name"]).to_lower(), int(100.0 * s.hp / s.max_hp), String(Defs.RES_NAME[res]).to_lower()], int(st.stock[res]) > 0])
+	if opts.has("upgrade") and st.has_building("forge"):
+		lines.append(["F", "Надстроить второй ярус стены (%s)" % Defs.cost_text(Defs.WALL2_COST), Defs.can_pay(st.stock, Defs.WALL2_COST)])
+	while _prompts.get_child_count() < lines.size():
+		var label := _label(19, INK)
+		label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		_shadow(label)
+		_prompts.add_child(label)
+	for i in _prompts.get_child_count():
+		var label: Label = _prompts.get_child(i)
+		label.visible = i < lines.size()
+		if i < lines.size():
+			var key: String = lines[i][0]
+			label.text = ("[%s]  %s" % [key, lines[i][1]]) if key != "" else String(lines[i][1])
+			label.add_theme_color_override("font_color", INK if lines[i][2] else Color(0.72, 0.62, 0.56))

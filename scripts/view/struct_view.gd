@@ -1,0 +1,389 @@
+class_name StructView
+extends Node3D
+## Одно строение на экране: стена из блоков, ворота из досок, башня с орудием,
+## постройка во дворе, мост, святилище с камнем души.
+
+var s: GameState.Struct
+var st: GameState
+var fx: Fx
+var quiet := true                # пока true — меняем вид без обломков (первичная расстановка, туман)
+
+var _kind_model := ""
+var _whole: MeshInstance3D
+var _set := {}
+var _pieces: Array = []
+var _order := PackedInt32Array()
+var _rubble: Node3D
+var _static: Node3D
+var _marker: Node3D
+var _hinges: Array = []
+var _planks: Array = []
+var _plank_home: Array = []
+var _plank_order := PackedInt32Array()
+var _open := 0.0
+var _weapon: Node3D
+var _weapon_kind := ""
+var _turret: Node3D
+var _arm: Node3D
+var _bolt: Node3D
+var _stone: Node3D
+var _recoil := 0.0
+var _soul: Node3D
+var _soul_light: OmniLight3D
+var _soul_mat: StandardMaterial3D
+var _built := false
+var _alive := true
+var _tier := 0
+var _rng := RandomNumberGenerator.new()
+
+
+func setup(p_struct: GameState.Struct, p_state: GameState, p_fx: Fx) -> void:
+	s = p_struct
+	st = p_state
+	fx = p_fx
+	_rng.seed = s.id * 977 + 13
+	position = s.pos
+	rotation.y = s.yaw
+	match s.kind:
+		"tower", "turret", "keep":
+			_static = _add_model(s.kind)
+		"gatetower":
+			if s.model != "":
+				_static = _add_model(s.model)
+				_static.position = (s.model_at - s.pos).rotated(Vector3.UP, -s.yaw)
+		"sanctuary":
+			_static = _add_model("sanctuary")
+			_make_soul()
+		"gate":
+			_make_doors("gate", Vector3(0, 0, -0.6))
+		"cdoor":
+			_static = _add_model("cgate")
+			_make_doors("cdoor", Vector3.ZERO)
+	set_process(s.kind in ["gate", "cdoor", "sanctuary"] or s.slot)
+	refresh()
+	quiet = false
+
+
+func _add_model(model: String) -> Node3D:
+	var node := Models.make(model)
+	add_child(node)
+	return node
+
+
+# ---------- обновление по состоянию ----------
+
+func refresh() -> void:
+	match s.kind:
+		"wall", "cwall":
+			var model := "cwall" if s.kind == "cwall" else ("wall_t2" if s.tier == 2 else "wall_t1")
+			if model != _kind_model:
+				_load_chunks(model)
+			_apply_chunks()
+		"gate", "cdoor":
+			_apply_planks()
+		"bridge":
+			var alive := s.alive()
+			if _static == null or alive != _alive:
+				if _static != null:
+					_static.queue_free()
+					if not quiet:
+						fx.puff(s.pos + Vector3(0, 0.5, 0), Color(0.5, 0.42, 0.3), 14, 3.0, 1.6)
+				_static = _add_model("bridge" if alive else "bridge_broken")
+				_alive = alive
+		"workshop", "forge", "infirmary", "storehouse", "watchtower":
+			if _static == null or s.built != _built:
+				if _static != null:
+					_static.queue_free()
+				_built = s.built
+				_static = _add_model(s.kind) if s.built else _make_plot()
+				if s.built and not quiet:
+					_static.scale = Vector3(1, 0.05, 1)
+					create_tween().tween_property(_static, "scale", Vector3.ONE, 0.5).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+			if s.built:
+				_static.visible = s.hp > 0.0 or s.max_hp <= 0.0
+		"sanctuary":
+			_update_soul()
+	if s.slot and s.weapon != _weapon_kind:
+		_make_weapon()
+
+
+func _make_plot() -> Node3D:
+	var root := Node3D.new()
+	add_child(root)
+	var big := s.cells.size() >= 9
+	var half := 2.9 if big else 0.9
+	var wood := StandardMaterial3D.new()
+	wood.albedo_color = Color(0.45, 0.3, 0.17)
+	var rope := StandardMaterial3D.new()
+	rope.albedo_color = Color(0.85, 0.72, 0.3)
+	rope.emission_enabled = true
+	rope.emission = Color(0.85, 0.65, 0.2)
+	rope.emission_energy_multiplier = 0.35
+	for sx in [-1.0, 1.0]:
+		for sz in [-1.0, 1.0]:
+			var post := MeshInstance3D.new()
+			var cyl := CylinderMesh.new()
+			cyl.top_radius = 0.07
+			cyl.bottom_radius = 0.09
+			cyl.height = 1.1
+			post.mesh = cyl
+			post.material_override = wood
+			post.position = Vector3(sx * half, 0.55, sz * half)
+			root.add_child(post)
+	for i in 4:
+		var bar := MeshInstance3D.new()
+		var box := BoxMesh.new()
+		box.size = Vector3(half * 2.0, 0.05, 0.05)
+		bar.mesh = box
+		bar.material_override = rope
+		bar.position = Vector3(0, 0.9, half).rotated(Vector3.UP, i * PI / 2)
+		bar.rotation.y = i * PI / 2
+		root.add_child(bar)
+	if Models.has("signpost"):
+		var sign := Models.make("signpost")
+		sign.position = Vector3(0, 0, half + 0.5) if big else Vector3(1.3, 0, 0)
+		root.add_child(sign)
+	return root
+
+
+# ---------- стены из блоков ----------
+
+func _load_chunks(model: String) -> void:
+	var grew := _kind_model != ""
+	_kind_model = model
+	_set = Models.chunk_set(model)
+	for p in _pieces:
+		if p != null:
+			p.queue_free()
+	_pieces.clear()
+	if _whole != null:
+		_whole.queue_free()
+	_whole = MeshInstance3D.new()
+	_whole.mesh = _set["whole"]
+	add_child(_whole)
+	var chunks: Array = _set["chunks"]
+	_pieces.resize(chunks.size())
+	var keyed: Array = []
+	for i in chunks.size():
+		keyed.append([i + _rng.randf() * 9.0, i])
+	keyed.sort_custom(func(a: Array, b: Array) -> bool: return a[0] < b[0])
+	_order.resize(chunks.size())
+	for i in keyed.size():
+		_order[i] = keyed[i][1]
+	if _rubble == null and Models.has("wall_rubble"):
+		_rubble = Models.make("wall_rubble")
+		_rubble.visible = false
+		add_child(_rubble)
+	if grew and not quiet:
+		_whole.scale = Vector3(1, 0.6, 1)
+		create_tween().tween_property(_whole, "scale", Vector3.ONE, 0.45).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+		fx.puff(s.pos + Vector3(0, 3.0, 0), Color(0.72, 0.68, 0.6), 12, 2.4, 1.2)
+
+
+func _apply_chunks() -> void:
+	var chunks: Array = _set["chunks"]
+	var n := chunks.size()
+	var frac := clampf(s.hp / s.max_hp, 0.0, 1.0)
+	var missing := 0
+	if frac < 0.995:
+		missing = clampi(int(ceil((1.0 - frac) * n * 0.82)), 1, n - 3)
+	if s.hp <= 0.0:
+		missing = n
+	if _rubble != null:
+		_rubble.visible = s.hp <= 0.0
+	if missing == 0:
+		_whole.visible = true
+		for i in n:
+			if _pieces[i] != null:
+				_pieces[i].queue_free()
+				_pieces[i] = null
+		return
+	_whole.visible = false
+	for k in n:
+		var i := _order[k]
+		var keep := k >= missing
+		var node: MeshInstance3D = _pieces[i]
+		if keep and node == null:
+			node = MeshInstance3D.new()
+			node.mesh = chunks[i][0]
+			node.transform = chunks[i][1]
+			add_child(node)
+			_pieces[i] = node
+		elif not keep and node != null:
+			if not quiet:
+				var out := global_transform.basis * Vector3(_rng.randf_range(-2.5, 2.5), _rng.randf_range(2.0, 6.5), _rng.randf_range(-5.5, 5.5))
+				fx.debris(node.mesh, node.global_transform, out)
+			node.queue_free()
+			_pieces[i] = null
+
+
+# ---------- ворота из досок ----------
+
+func _make_doors(model: String, offset: Vector3) -> void:
+	var root := Models.make(model)
+	root.position = offset
+	add_child(root)
+	for side in ["door_l", "door_r"]:
+		var hinge := root.find_child(side, true, false) as Node3D
+		if hinge == null:
+			continue
+		_hinges.append(hinge)
+		for c in hinge.get_children():
+			if c is MeshInstance3D:
+				_planks.append(c)
+				_plank_home.append((c as MeshInstance3D).transform)
+	var keyed: Array = []
+	for i in _planks.size():
+		keyed.append([_rng.randf(), i])
+	keyed.sort_custom(func(a: Array, b: Array) -> bool: return a[0] < b[0])
+	_plank_order.resize(_planks.size())
+	for i in keyed.size():
+		_plank_order[i] = keyed[i][1]
+
+
+func _apply_planks() -> void:
+	var n := _planks.size()
+	if n == 0:
+		return
+	var frac := clampf(s.hp / s.max_hp, 0.0, 1.0)
+	var missing := 0
+	if frac < 0.97:
+		missing = clampi(int(ceil((1.0 - frac) * n * 0.8)), 1, n - 2)
+	if s.hp <= 0.0:
+		missing = n
+	for k in n:
+		var node: MeshInstance3D = _planks[_plank_order[k]]
+		var keep := k >= missing
+		if node.visible and not keep and not quiet:
+			var out := global_transform.basis * Vector3(_rng.randf_range(-3.0, 3.0), _rng.randf_range(2.0, 6.0), _rng.randf_range(2.0, 8.0))
+			fx.debris(node.mesh, node.global_transform, out)
+		node.visible = keep
+
+
+# ---------- орудие на башне ----------
+
+func _make_weapon() -> void:
+	if _weapon != null:
+		_weapon.queue_free()
+		_weapon = null
+	_weapon_kind = s.weapon
+	_turret = null
+	_arm = null
+	_bolt = null
+	_stone = null
+	if s.weapon == "":
+		return
+	_weapon = Models.make(s.weapon)
+	_weapon.position = Vector3(0, s.top, 0)
+	_weapon.rotation.y = -s.yaw + (PI if s.pos.z > 0.0 else 0.0)
+	add_child(_weapon)
+	_turret = _weapon.find_child("turret", true, false) as Node3D
+	_arm = _weapon.find_child("arm", true, false) as Node3D
+	_bolt = _weapon.find_child("bolt", true, false) as Node3D
+	_stone = _weapon.find_child("stone", true, false) as Node3D
+
+
+func aim_at(world_dir: Vector3) -> void:
+	if _weapon == null:
+		return
+	var yaw := atan2(-world_dir.x, -world_dir.z) - s.yaw
+	if _turret != null:
+		_turret.rotation.y = lerp_angle(_turret.rotation.y, yaw - _weapon.rotation.y, 0.35)
+	else:
+		_weapon.rotation.y = lerp_angle(_weapon.rotation.y, yaw, 0.35)
+
+
+func fire() -> void:
+	_recoil = 1.0
+	if _bolt != null:
+		_bolt.visible = false
+	if _stone != null:
+		_stone.visible = false
+
+
+func weapon_muzzle() -> Vector3:
+	return global_position + Vector3(0, s.top + 1.5, 0)
+
+
+# ---------- камень души ----------
+
+func _make_soul() -> void:
+	_soul = Models.make("soul_stone")
+	_soul.position = Vector3(0, 1.75, 0)
+	add_child(_soul)
+	_soul_mat = StandardMaterial3D.new()
+	_soul_mat.albedo_color = Color(0.5, 0.92, 1.0)
+	_soul_mat.emission_enabled = true
+	_soul_mat.emission = Color(0.35, 0.85, 1.0)
+	_soul_mat.emission_energy_multiplier = 3.2
+	_soul_mat.roughness = 0.15
+	for item in _soul.find_children("*", "MeshInstance3D", true, false):
+		(item as MeshInstance3D).material_override = _soul_mat
+	_soul_light = OmniLight3D.new()
+	_soul_light.position = Vector3(0, 3.2, 0)
+	_soul_light.light_color = Color(0.45, 0.85, 1.0)
+	_soul_light.light_energy = 2.2
+	_soul_light.omni_range = 22.0
+	_soul_light.shadow_enabled = false
+	add_child(_soul_light)
+
+
+func _update_soul() -> void:
+	if _soul == null:
+		return
+	var frac := clampf(s.hp / s.max_hp, 0.0, 1.0)
+	var col := Color(1.0, 0.25, 0.2).lerp(Color(0.35, 0.85, 1.0), smoothstep(0.1, 0.7, frac))
+	_soul_mat.emission = col
+	_soul_mat.albedo_color = col.lerp(Color.WHITE, 0.35)
+	_soul_light.light_color = col
+	if s.hp <= 0.0 and _soul.visible:
+		_soul.visible = false
+		_soul_light.light_energy = 0.0
+		if not quiet:
+			for item in _soul.find_children("*", "MeshInstance3D", true, false):
+				var mi: MeshInstance3D = item
+				fx.debris(mi.mesh, mi.global_transform, Vector3(randf_range(-7, 7), randf_range(5, 12), randf_range(-7, 7)), 6.0)
+			fx.boom(global_position + Vector3(0, 2.5, 0), 2.2)
+
+
+func _process(dt: float) -> void:
+	if _soul != null and _soul.visible:
+		var t := Time.get_ticks_msec() * 0.001
+		_soul.position.y = 1.75 + sin(t * 1.3) * 0.16
+		_soul.rotation.y = t * 0.5
+		var i := 0
+		for c in _soul.get_children():
+			if c is Node3D and String(c.name).begins_with("shard"):
+				(c as Node3D).position.y += sin(t * 2.0 + i) * 0.0025
+				i += 1
+		var frac := clampf(s.hp / s.max_hp, 0.0, 1.0)
+		var pulse := 1.0 + (0.35 * sin(t * 9.0) if frac < 0.35 else 0.1 * sin(t * 2.0))
+		_soul_light.light_energy = 2.2 * pulse
+	if not _hinges.is_empty():
+		var want := 0.0
+		if s.alive():
+			for h in st.heroes.values():
+				var hero: GameState.Hero = h
+				if hero.alive and hero.mount < 0 and Vector2(hero.pos.x - s.pos.x, hero.pos.z - s.pos.z).length() < 6.5:
+					want = 1.0
+		_open = move_toward(_open, want, dt * 3.0)
+		for i in _hinges.size():
+			var hinge: Node3D = _hinges[i]
+			var dir := 1.0 if String(hinge.name).ends_with("_l") else -1.0
+			hinge.rotation.y = dir * _open * 1.45
+	if _weapon != null:
+		if s.user >= 0:
+			var hero: GameState.Hero = st.heroes.get(s.user)
+			if hero != null:
+				aim_at(Vector3(hero.aim.x - s.pos.x, 0, hero.aim.z - s.pos.z))
+		if _recoil > 0.0:
+			var total := float(Defs.WEAPONS[_weapon_kind]["cd"])
+			_recoil = maxf(_recoil - dt / total, 0.0)
+			if _arm != null:
+				var swing := smoothstep(1.0, 0.93, _recoil) * (1.0 - smoothstep(0.75, 0.15, _recoil))
+				_arm.rotation.x = -swing * 1.257
+			if _recoil < 0.3:
+				if _bolt != null:
+					_bolt.visible = true
+				if _stone != null:
+					_stone.visible = true

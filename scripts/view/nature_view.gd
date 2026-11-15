@@ -1,0 +1,170 @@
+class_name NatureView
+extends Node3D
+## Деревья, залежи и украшения. Одинаковые модели рисуются одним вызовом (MultiMesh).
+
+var st: GameState
+var fx: Fx
+
+var _groups := {}       # модель -> {"mm": MultiMesh, "xf": Array}
+var _ref := {}          # id ресурсной точки -> [модель, индекс]
+var _fallback := {}
+var _lights: Array = []
+
+
+func build(p_state: GameState, p_fx: Fx) -> void:
+	st = p_state
+	fx = p_fx
+	var lists := {}
+	for n in st.nodes:
+		if not lists.has(n.model):
+			lists[n.model] = []
+		_ref[n.id] = [n.model, lists[n.model].size()]
+		lists[n.model].append(Transform3D(Basis(Vector3.UP, n.yaw).scaled(Vector3.ONE * n.scale), n.pos))
+	for d in st.map.decor:
+		var model: String = d["model"]
+		if not lists.has(model):
+			lists[model] = []
+		lists[model].append(Transform3D(Basis(Vector3.UP, d["yaw"]).scaled(Vector3.ONE * float(d["scale"])), d["pos"]))
+		_light_for(model, d["pos"])
+	for model in lists:
+		var got := Models.mesh_of(model)
+		var mesh: Mesh
+		var base := Transform3D.IDENTITY
+		if got.is_empty():
+			mesh = _stand_in(model)
+			if mesh == null:
+				continue
+		else:
+			mesh = got[0]
+			base = got[1]
+		var items: Array = lists[model]
+		var mm := MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_3D
+		mm.mesh = mesh
+		mm.instance_count = items.size()
+		var stored: Array = []
+		for i in items.size():
+			var xf: Transform3D = items[i] * base
+			mm.set_instance_transform(i, xf)
+			stored.append(xf)
+		var mmi := MultiMeshInstance3D.new()
+		mmi.multimesh = mm
+		add_child(mmi)
+		_groups[model] = {"mm": mm, "xf": stored, "raw": items}
+	for n in st.nodes:
+		if n.left <= 0:
+			_hide(n, true)
+		elif n.kind == "crystal":
+			_glow(n.pos + Vector3(0, 1.2, 0), Color(0.4, 0.9, 1.0), 1.4, 7.0)
+
+
+func _light_for(model: String, pos: Vector3) -> void:
+	if model == "campfire":
+		_glow(pos + Vector3(0, 0.9, 0), Color(1.0, 0.6, 0.25), 2.2, 11.0)
+	elif model == "brazier":
+		_glow(pos + Vector3(0, 1.6, 0), Color(1.0, 0.62, 0.28), 2.0, 10.0)
+	elif model == "ruin_altar":
+		_glow(pos + Vector3(0, 1.4, 0), Color(0.4, 0.9, 1.0), 1.6, 9.0)
+
+
+func _glow(pos: Vector3, color: Color, energy: float, reach: float) -> void:
+	var light := OmniLight3D.new()
+	light.position = pos
+	light.light_color = color
+	light.light_energy = energy
+	light.omni_range = reach
+	light.shadow_enabled = false
+	add_child(light)
+	_lights.append([light, energy])
+
+
+## Огни горят в полную силу ночью и приглушены днём.
+func set_night(n: float) -> void:
+	for item in _lights:
+		(item[0] as OmniLight3D).light_energy = float(item[1]) * lerpf(0.3, 1.25, n)
+
+
+## Простая заглушка, пока настоящей модели нет в assets/models.
+func _stand_in(model: String) -> Mesh:
+	var key := "tree" if model.begins_with("tree_") else ("node" if model.ends_with("_node") else "")
+	if key == "" or model in ["tree_stump", "tree_log"]:
+		return null
+	if _fallback.has(model):
+		return _fallback[model]
+	var mat := StandardMaterial3D.new()
+	var mesh: PrimitiveMesh
+	if key == "tree":
+		var cone := CylinderMesh.new()
+		cone.top_radius = 0.1
+		cone.bottom_radius = 2.2
+		cone.height = 7.0
+		mesh = cone
+		mat.albedo_color = Color(0.2, 0.42, 0.22)
+	else:
+		var ball := SphereMesh.new()
+		ball.radius = 1.1
+		ball.height = 1.6
+		mesh = ball
+		mat.albedo_color = {"stone_node": Color(0.7, 0.68, 0.64), "iron_node": Color(0.5, 0.36, 0.28), "crystal_node": Color(0.4, 0.9, 1.0)}.get(model, Color(0.6, 0.6, 0.6))
+	mesh.material = mat
+	var st2 := SurfaceTool.new()
+	st2.create_from(mesh, 0)
+	var arr := st2.commit()
+	var shifted := ArrayMesh.new()
+	var data := arr.surface_get_arrays(0)
+	var verts: PackedVector3Array = data[Mesh.ARRAY_VERTEX]
+	var lift := 3.5 if key == "tree" else 0.6
+	for i in verts.size():
+		verts[i].y += lift
+	data[Mesh.ARRAY_VERTEX] = verts
+	shifted.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, data)
+	shifted.surface_set_material(0, mat)
+	_fallback[model] = shifted
+	return shifted
+
+
+func node_changed(id: int, show_fx: bool) -> void:
+	var n := st.nodes[id]
+	if n.left <= 0:
+		_hide(n, not show_fx)
+	elif show_fx and _ref.has(id):
+		# лёгкое вздрагивание от удара
+		var ref: Array = _ref[id]
+		var group: Dictionary = _groups.get(ref[0], {})
+		if group.is_empty():
+			return
+		var mm: MultiMesh = group["mm"]
+		var home: Transform3D = group["xf"][ref[1]]
+		var tilted := home
+		tilted.basis = Basis(Vector3(1, 0, 0.4).normalized(), 0.05) * home.basis
+		mm.set_instance_transform(ref[1], tilted)
+		get_tree().create_timer(0.09).timeout.connect(func() -> void: if n.left > 0: mm.set_instance_transform(ref[1], home))
+
+
+func _hide(n: GameState.ResNode, silent: bool) -> void:
+	var ref: Array = _ref.get(n.id, [])
+	if ref.is_empty() or not _groups.has(ref[0]):
+		return
+	var group: Dictionary = _groups[ref[0]]
+	var mm: MultiMesh = group["mm"]
+	var raw: Transform3D = group["raw"][ref[1]]
+	mm.set_instance_transform(ref[1], Transform3D(Basis().scaled(Vector3.ZERO), raw.origin))
+	if n.kind == "tree":
+		if Models.has("tree_stump"):
+			var stump := Models.make("tree_stump")
+			stump.transform = raw
+			stump.scale = Vector3.ONE * n.scale
+			add_child(stump)
+		if not silent and Models.has(n.model):
+			var tree := Models.make(n.model)
+			tree.transform = raw
+			add_child(tree)
+			var axis := Vector3(randf_range(-1, 1), 0, randf_range(-1, 1)).normalized()
+			var tw := create_tween()
+			tw.tween_method(func(a: float) -> void: tree.transform.basis = Basis(axis, a) * raw.basis, 0.0, 1.5, 1.1).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+			tw.tween_callback(func() -> void: fx.puff(raw.origin + Vector3(0, 0.6, 0), Color(0.5, 0.45, 0.32), 10, 2.6, 1.2))
+			tw.tween_interval(1.6)
+			tw.tween_property(tree, "scale", Vector3.ONE * 0.01, 0.6)
+			tw.tween_callback(tree.queue_free)
+	elif not silent:
+		fx.puff(n.pos + Vector3(0, 0.8, 0), Color(0.62, 0.6, 0.56), 10, 2.0, 1.1)

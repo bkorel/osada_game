@@ -1,0 +1,6 @@
+.godot/
+.DS_Store
+*.tmp
+.preview/
+.backup/
+tools/blender/__pycache__/

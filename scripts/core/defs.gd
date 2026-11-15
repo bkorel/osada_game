@@ -1,0 +1,153 @@
+class_name Defs
+## Числа и таблицы игры. Всё, что балансируется, лежит здесь.
+
+const CELL := 2.0          # размер клетки сетки, м
+const GRID := 96           # клеток по стороне карты
+const HALF := 96.0         # половина стороны карты, м
+const TICK := 1.0 / 30.0   # шаг симуляции
+
+# Замок. Наружная стена идёт по линии ±WALL, цитадель — по линии ±KEEP.
+const WALL := 25.0
+const KEEP := 11.0
+const WALL_TOP := 4.44
+const WALL2_TOP := 6.66
+const TOWER_TOP := 8.5
+const GATE_TOWER_TOP := 9.92
+const SANCTUARY := Vector3(0, 0, 2)
+const HERO_SPAWN := Vector3(0, 0, 7.5)
+
+const RES := ["wood", "stone", "iron", "crystal"]
+const RES_NAME := {"wood": "Дерево", "stone": "Камень", "iron": "Железо", "crystal": "Кристаллы"}
+const RES_COLOR := {"wood": Color(0.72, 0.5, 0.28), "stone": Color(0.72, 0.72, 0.7), "iron": Color(0.55, 0.62, 0.72), "crystal": Color(0.45, 0.9, 1.0)}
+const START_STOCK := {"wood": 30, "stone": 20, "iron": 0, "crystal": 0}
+
+# Сутки
+const FIRST_DAY := 100.0
+const DAY_LEN := 130.0
+const NIGHT_MIN := 25.0
+const NIGHTS := 9
+
+# Герой
+const HERO_HP := 120.0
+const HERO_SPEED := 8.2
+const HERO_RADIUS := 0.45
+const HERO_SIGHT_DAY := 24.0
+const HERO_SIGHT_NIGHT := 15.0
+const HERO_CARRY := 30
+const HERO_CARRY_STORE := 60
+const HERO_RESPAWN := 9.0
+const HERO_REGEN := 4.0           # в замке, ед/с
+const SWORD_DMG := 26.0
+const SWORD_RANGE := 2.9
+const SWORD_ARC := 0.25           # косинус половины дуги удара
+const SWORD_CD := 0.42
+const BOLT_DMG := 20.0
+const BOLT_CD := 0.8
+const BOLT_SPEED := 38.0
+const BOLT_RANGE := 26.0
+const DODGE_CD := 1.6
+const DODGE_TIME := 0.28
+const DODGE_SPEED := 22.0
+const REACH := 4.2                # дальность взаимодействия
+const REPAIR_RATE := 90.0         # ед. прочности в секунду
+const REPAIR_PER_RES := 30.0      # ед. прочности за единицу ресурса
+
+# Орудия на башнях
+const WEAPONS := {
+	"ballista": {"name": "Баллиста", "cost": {"wood": 20, "iron": 8}, "cd": 1.1, "dmg": 75.0, "speed": 62.0, "range": 60.0, "pierce": 3},
+	"catapult": {"name": "Катапульта", "cost": {"wood": 25, "stone": 15, "iron": 10}, "cd": 3.0, "dmg": 110.0, "radius": 4.6, "min": 10.0, "range": 64.0},
+}
+
+# Строения
+const STRUCT := {
+	"wall": {"name": "Стена", "hp": 900.0, "repair": "stone"},
+	"cwall": {"name": "Стена цитадели", "hp": 1000.0, "repair": "stone"},
+	"gate": {"name": "Ворота", "hp": 1500.0, "repair": "wood"},
+	"cdoor": {"name": "Врата цитадели", "hp": 1100.0, "repair": "wood"},
+	"tower": {"name": "Башня", "hp": 0.0},
+	"gatetower": {"name": "Надвратная башня", "hp": 0.0},
+	"turret": {"name": "Башенка", "hp": 0.0},
+	"keep": {"name": "Донжон", "hp": 0.0},
+	"sanctuary": {"name": "Камень души", "hp": 1500.0},
+	"bridge": {"name": "Мост", "hp": 160.0, "repair": "wood"},
+	"workshop": {"name": "Мастерская", "hp": 300.0, "repair": "wood", "cost": {"wood": 40, "stone": 20}, "hint": "открывает орудия на башнях"},
+	"forge": {"name": "Кузница", "hp": 300.0, "repair": "wood", "cost": {"wood": 30, "stone": 30, "iron": 10}, "hint": "урон героя +40%, второй ярус стен"},
+	"infirmary": {"name": "Лазарет", "hp": 300.0, "repair": "wood", "cost": {"wood": 30, "stone": 10, "crystal": 2}, "hint": "быстрое возрождение и лечение"},
+	"storehouse": {"name": "Склад", "hp": 300.0, "repair": "wood", "cost": {"wood": 30}, "hint": "герой несёт вдвое больше"},
+	"watchtower": {"name": "Дозорная вышка", "hp": 200.0, "repair": "wood", "cost": {"wood": 20}, "hint": "открывает обзор вокруг"},
+}
+const WALL2_COST := {"stone": 12, "wood": 6, "iron": 4}
+const WALL2_HP := 2000.0
+const BRIDGE_COST := {"wood": 20}
+const SOUL_HEAL_COST := {"crystal": 1}
+const SOUL_HEAL := 300.0
+const WATCH_SIGHT := 30.0
+
+# Ресурсные точки: сколько ударов выдерживает и сколько даёт за удар
+const NODES := {
+	"tree": {"res": "wood", "hits": 3, "gain": 3},
+	"stone": {"res": "stone", "hits": 6, "gain": 3},
+	"iron": {"res": "iron", "hits": 6, "gain": 2},
+	"crystal": {"res": "crystal", "hits": 3, "gain": 1},
+}
+
+# Враги.
+#  move: ground — идёт по земле и ломает преграды; climb — перелезает стены; fly — летит.
+#  role: melee — бьёт вблизи; hunter — охотится на героев; siege — стреляет по строениям издали;
+#        shooter — стреляет по героям; bomber — подрывает преграду и гибнет.
+#  struct — урон строениям за удар, dmg — урон героям, hit — доля анимации атаки, когда наносится удар.
+const ENEMIES := {
+	"goblin": {"h": 1.3, "name": "Гоблин", "faction": "horde", "hp": 34.0, "speed": 5.4, "r": 0.4, "dmg": 6.0, "struct": 5.0, "cd": 0.85, "reach": 1.5, "hit": 0.43, "alen": 0.45, "pace": 2.0, "move": "ground", "role": "melee", "cost": 1.0, "wood_bonus": 1.6},
+	"orc": {"h": 2.1, "name": "Орк", "faction": "horde", "hp": 100.0, "speed": 3.5, "r": 0.55, "dmg": 14.0, "struct": 16.0, "cd": 1.2, "reach": 1.9, "hit": 0.5, "alen": 0.67, "pace": 1.7, "move": "ground", "role": "melee", "cost": 2.5},
+	"troll": {"h": 3.0, "name": "Тролль", "faction": "horde", "hp": 280.0, "speed": 2.5, "r": 0.9, "dmg": 26.0, "struct": 60.0, "cd": 4.2, "reach": 2.6, "hit": 0.5, "alen": 1.27, "pace": 2.07, "move": "ground", "role": "siege", "range": 24.0, "shot": "boulder", "splash": 2.6, "cost": 8.0, "anim_attack": "throw"},
+	"ogre": {"h": 3.9, "name": "Огр", "faction": "horde", "hp": 560.0, "speed": 2.0, "r": 1.2, "dmg": 40.0, "struct": 95.0, "cd": 2.3, "reach": 3.0, "hit": 0.5, "alen": 1.13, "pace": 1.48, "move": "ground", "role": "melee", "cost": 14.0},
+	"wolf": {"h": 1.3, "name": "Лютоволк", "faction": "beasts", "hp": 48.0, "speed": 7.6, "r": 0.55, "dmg": 9.0, "struct": 3.0, "cd": 0.85, "reach": 1.8, "hit": 0.6, "alen": 0.55, "pace": 3.5, "move": "ground", "role": "hunter", "cost": 1.5},
+	"spider": {"h": 1.5, "name": "Паук", "faction": "beasts", "hp": 75.0, "speed": 4.8, "r": 0.8, "dmg": 12.0, "struct": 10.0, "cd": 1.1, "reach": 2.1, "hit": 0.58, "alen": 0.7, "pace": 2.0, "move": "climb", "role": "melee", "cost": 3.0},
+	"wyvern": {"h": 2.0, "name": "Виверна", "faction": "beasts", "hp": 170.0, "speed": 6.5, "r": 1.3, "dmg": 16.0, "struct": 22.0, "cd": 2.2, "reach": 3.0, "hit": 0.5, "alen": 0.8, "pace": 6.5, "move": "fly", "role": "hunter", "cost": 9.0, "alt": 7.0},
+	"knight": {"h": 2.0, "name": "Рыцарь", "faction": "humans", "hp": 130.0, "speed": 3.1, "r": 0.5, "dmg": 16.0, "struct": 13.0, "cd": 1.15, "reach": 1.9, "hit": 0.45, "alen": 0.67, "pace": 1.16, "move": "ground", "role": "melee", "cost": 3.0, "armor": 0.5},
+	"crossbowman": {"h": 1.9, "name": "Арбалетчик", "faction": "humans", "hp": 58.0, "speed": 3.3, "r": 0.45, "dmg": 9.0, "struct": 5.0, "cd": 2.3, "reach": 1.6, "hit": 0.33, "alen": 1.0, "pace": 1.11, "move": "ground", "role": "shooter", "range": 19.0, "shot": "arrow", "cost": 2.5},
+	"sapper": {"h": 1.7, "name": "Сапёр", "faction": "humans", "hp": 42.0, "speed": 5.6, "r": 0.45, "dmg": 30.0, "struct": 240.0, "cd": 1.2, "reach": 1.8, "hit": 0.35, "alen": 1.13, "pace": 3.0, "move": "ground", "role": "bomber", "splash": 3.6, "cost": 4.0},
+	"trebuchet": {"h": 6.3, "name": "Требушет", "faction": "humans", "hp": 320.0, "speed": 1.4, "r": 1.8, "dmg": 30.0, "struct": 130.0, "cd": 7.0, "reach": 3.0, "hit": 0.3, "alen": 1.4, "pace": 1.0, "move": "ground", "role": "siege", "range": 48.0, "shot": "boulder", "splash": 3.6, "cost": 16.0, "machine": true},
+	"ram": {"h": 3.6, "name": "Таран", "faction": "humans", "hp": 400.0, "speed": 1.9, "r": 1.5, "dmg": 20.0, "struct": 80.0, "cd": 2.4, "reach": 3.2, "hit": 0.57, "alen": 1.0, "pace": 0.85, "move": "ground", "role": "melee", "cost": 10.0, "machine": true},
+}
+
+const FACTION_NAME := {"horde": "Орда", "beasts": "Чудовища", "humans": "Осаждающие", "all": "Все силы врага"}
+
+# Ночи: фракция, бюджет, из кого набирается волна (тип: вес).
+const NIGHT_PLAN := [
+	{"faction": "horde", "budget": 22.0, "mix": {"goblin": 5, "orc": 1}, "dirs": 1},
+	{"faction": "beasts", "budget": 30.0, "mix": {"wolf": 4, "spider": 1}, "dirs": 2},
+	{"faction": "humans", "budget": 42.0, "mix": {"knight": 3, "crossbowman": 2}, "dirs": 2},
+	{"faction": "horde", "budget": 60.0, "mix": {"goblin": 5, "orc": 3, "troll": 1}, "dirs": 2},
+	{"faction": "beasts", "budget": 74.0, "mix": {"wolf": 4, "spider": 3, "wyvern": 1}, "dirs": 3},
+	{"faction": "humans", "budget": 92.0, "mix": {"knight": 4, "crossbowman": 3, "sapper": 2, "ram": 1}, "dirs": 2},
+	{"faction": "horde", "budget": 116.0, "mix": {"goblin": 5, "orc": 4, "troll": 1, "ogre": 1}, "dirs": 3},
+	{"faction": "humans", "budget": 140.0, "mix": {"knight": 4, "crossbowman": 3, "sapper": 2, "ram": 1, "trebuchet": 1}, "dirs": 3},
+	{"faction": "all", "budget": 190.0, "mix": {"goblin": 4, "orc": 4, "troll": 1, "ogre": 1, "wolf": 3, "spider": 3, "wyvern": 1, "knight": 4, "crossbowman": 3, "sapper": 2, "ram": 1, "trebuchet": 1}, "dirs": 4},
+]
+
+const SPAWNS := [Vector3(0, 0, 84), Vector3(-84, 0, 10), Vector3(84, 0, 24), Vector3(-28, 0, -84), Vector3(40, 0, -84)]
+const SPAWN_NAME := ["с юга", "с запада", "с востока", "с северо-запада", "с северо-востока"]
+
+# Стоянки диких тварей у ценных мест (активны всегда, не только ночью).
+const CAMPS := [
+	{"at": Vector3(-66, 0, -70), "kind": "spider", "n": 3},
+	{"at": Vector3(76, 0, 56), "kind": "spider", "n": 3},
+	{"at": Vector3(56, 0, -76), "kind": "wolf", "n": 4},
+	{"at": Vector3(-74, 0, -18), "kind": "wolf", "n": 3},
+]
+
+
+static func can_pay(stock: Dictionary, cost: Dictionary) -> bool:
+	for key in cost:
+		if int(stock.get(key, 0)) < int(cost[key]):
+			return false
+	return true
+
+
+static func cost_text(cost: Dictionary) -> String:
+	var parts: Array[String] = []
+	for key in RES:
+		if cost.has(key):
+			parts.append("%s %d" % [String(RES_NAME[key]).to_lower(), int(cost[key])])
+	return ", ".join(parts)
