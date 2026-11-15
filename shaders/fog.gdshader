@@ -28,7 +28,9 @@ void fragment() {
 	float seen = smoothstep(0.05, 0.95, f.g);
 	float known = smoothstep(0.05, 0.95, f.r) * far;
 	float lum = dot(col, vec3(0.299, 0.587, 0.114));
-	vec3 dim = mix(vec3(lum), col, 0.4) * mix(0.5, 0.36, night);
+	// Почти серое: граница обзора читается цветом, а не только темнотой.
+	// Десятая доля цвета и разница яркости оставляют траву, дорогу и фигуры различимыми.
+	vec3 dim = mix(vec3(lum), col, 0.1) * mix(0.86, 0.7, night);
 	col = mix(dim, col, seen);
 	float n = texture(noise_tex, world.xz * 0.012 + vec2(TIME * 0.008, TIME * 0.005)).r;
 	float n2 = texture(noise_tex, world.xz * 0.05 - vec2(TIME * 0.01, 0.0)).r;

@@ -113,8 +113,12 @@ func _draw() -> void:
 			draw_circle(_to_map(s.pos), 3.4, ore)
 	for e in st.enemies.values():
 		var enemy: GameState.Enemy = e
-		if enemy.alive and fog.seen(enemy.pos.x, enemy.pos.z):
+		if not enemy.alive or not fog.known(enemy.pos.x, enemy.pos.z):
+			continue
+		if fog.seen(enemy.pos.x, enemy.pos.z):
 			draw_circle(_to_map(enemy.pos), 2.0, Color(1.0, 0.25, 0.2))
+		else:
+			draw_circle(_to_map(enemy.pos), 1.6, Color(0.48, 0.32, 0.3))
 	for u in st.soldiers.values():
 		var soldier: GameState.Soldier = u
 		if not soldier.alive or soldier.hidden:

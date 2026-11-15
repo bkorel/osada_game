@@ -546,7 +546,7 @@ func _on_event(ev: Array) -> void:
 			view.quiet = false
 		"node":
 			var n := st.nodes[ev[1]]
-			nature.node_changed(ev[1], fog.seen(n.pos.x, n.pos.z))
+			nature.node_changed(ev[1], fog.known(n.pos.x, n.pos.z))
 		"crater":
 			terrain.crater(ev[1], ev[2], ev[3])
 		"say":
@@ -578,15 +578,17 @@ func _on_event(ev: Array) -> void:
 
 
 func _on_fx(kind: String, pos: Vector3, a: Variant, b: Variant) -> void:
+	var known := fog.known(pos.x, pos.z)
 	var seen := fog.seen(pos.x, pos.z)
 	match kind:
 		"hit":
-			if _enemies.has(a) and is_instance_valid(_enemies[a]):
+			# Вспышка на фигуре яркая и рисуется поверх тумана — только в зоне обзора.
+			if seen and _enemies.has(a) and is_instance_valid(_enemies[a]):
 				_enemies[a].hit_flash()
-			if seen:
+			if known:
 				fx.burst(pos, Color(0.55, 0.08, 0.06), 7, 5.0, 0.16, 0.45, -14.0, 80.0)
 		"die":
-			if seen:
+			if known:
 				var machine: bool = Defs.ENEMIES[b].get("machine", false)
 				if machine:
 					fx.burst(pos + Vector3(0, 1.5, 0), Color(0.42, 0.28, 0.16), 26, 9.0, 0.4, 1.3, -20.0, 90.0, true)
@@ -594,7 +596,7 @@ func _on_fx(kind: String, pos: Vector3, a: Variant, b: Variant) -> void:
 				else:
 					fx.puff(pos + Vector3(0, 0.6, 0), Color(0.5, 0.46, 0.4), 6, 1.2, 0.7)
 		"struct_hit":
-			if seen:
+			if known:
 				var wood: bool = Defs.STRUCT[st.structs[a].kind].get("repair", "") == "wood"
 				var col := Color(0.5, 0.34, 0.2) if wood else Color(0.66, 0.63, 0.57)
 				fx.burst(pos, col, 6, 5.0, 0.2, 0.7, -18.0, 90.0, true)
@@ -604,7 +606,7 @@ func _on_fx(kind: String, pos: Vector3, a: Variant, b: Variant) -> void:
 				fx.puff(pos + Vector3(0, 1.5, 0), Color(0.62, 0.59, 0.54), 22, 4.2, 2.2)
 				fx.shake = maxf(fx.shake, 0.45)
 		"boom":
-			if seen:
+			if known:
 				fx.boom(pos, float(a))
 		"chop":
 			var idx := int(a)
@@ -625,13 +627,13 @@ func _on_fx(kind: String, pos: Vector3, a: Variant, b: Variant) -> void:
 			fx.burst(pos, Color(0.45, 0.9, 1.0), 26, 7.0, 0.16, 1.0, 1.0, 180.0, false, 2.2)
 			fx.flash(pos, Color(0.45, 0.9, 1.0), 6.0, 16.0, 0.6)
 		"mend":
-			if seen:
+			if known:
 				fx.flash(pos, Color(0.35, 0.95, 0.42), 4.0, 7.0, 0.4)
 				fx.burst(pos, Color(0.3, 0.9, 0.38), 14, 3.2, 0.12, 0.5, 1.4, 180.0, false, 1.6)
 			if a is Array:
 				for p in a:
 					var at: Vector3 = p
-					if fog.seen(at.x, at.z):
+					if fog.known(at.x, at.z):
 						fx.burst(at, Color(0.55, 1.0, 0.6), 5, 2.4, 0.07, 0.22, 1.8, 140.0, false, 1.5)
 		"hero_hit":
 			if a == my_id:
@@ -655,7 +657,7 @@ func _on_fx(kind: String, pos: Vector3, a: Variant, b: Variant) -> void:
 		"horn":
 			hud.toast("Рог протрубил — ночь близко")
 		"stick":
-			if seen:
+			if known:
 				fx.puff(pos, Color(0.55, 0.5, 0.42), 3, 0.5, 0.4)
 
 
@@ -672,7 +674,7 @@ func _figure_die(view: UnitView, bury: bool = true) -> void:
 
 
 func _land_dust(at: Vector3) -> void:
-	if fog.seen(at.x, at.z):
+	if fog.known(at.x, at.z):
 		fx.puff(at + Vector3(0, 0.35, 0), Color(0.5, 0.46, 0.4), 6, 1.0, 0.6)
 
 
@@ -749,7 +751,10 @@ func _sync_enemies(dt: float) -> void:
 				view.add_light(light)
 			view.place(e.pos + Vector3(0, e.lift, 0), e.yaw)
 			_enemies[id] = view
-		view.visible = fog.seen(e.pos.x, e.pos.z)
+		var known := fog.known(e.pos.x, e.pos.z)
+		view.visible = known
+		# В серой зоне фигура есть, но полоска и силуэт поверх тумана не рисуются. Факел остаётся.
+		view.set_marks(fog.seen(e.pos.x, e.pos.z))
 		view.follow(e.pos + Vector3(0, e.lift, 0), e.yaw, e.moving, dt)
 		var show_bar: bool = Defs.ENEMIES[e.kind].get("bar", false)
 		view.set_hp(e.hp / e.max_hp, show_bar)
@@ -823,7 +828,7 @@ func _sync_shots(dt: float) -> void:
 			node.look_at(node.position + s.dir, Vector3.UP)
 		if s.kind == "boulder":
 			node.rotate_object_local(Vector3.RIGHT, _clock * 5.0)
-		node.visible = fog.seen(s.pos.x, s.pos.z)
+		node.visible = fog.known(s.pos.x, s.pos.z)
 		if s.kind == "fire_arrow":
 			_arrow_lit(node, node.visible)
 	for id in _shots.keys():
@@ -916,7 +921,7 @@ func _arrow_lit(node: Node3D, on: bool) -> void:
 func _sync_burn() -> void:
 	for view in _structs:
 		if view.has_burn():
-			view.show_burn(fog.seen(view.s.pos.x, view.s.pos.z))
+			view.show_burn(fog.known(view.s.pos.x, view.s.pos.z))
 
 
 func _sync_bags() -> void:
@@ -977,18 +982,10 @@ func _draw_aim_mark(at: Vector3, radius: float) -> void:
 
 
 func _update_fog(dt: float) -> void:
-	var sources: Array = []
-	var sight := lerpf(Defs.HERO_SIGHT_DAY, Defs.HERO_SIGHT_NIGHT, _night)
-	for h in st.heroes.values():
-		var hero: GameState.Hero = h
-		if hero.alive:
-			sources.append(Vector3(hero.pos.x, hero.pos.z, sight * (2.0 if hero.mount >= 0 else 1.0)))
-	sources.append(Vector3(0, 0, lerpf(42.0, 37.0, _night)))
-	for s in st.structs:
-		if s.kind == "watchtower" and s.built and s.alive():
-			sources.append(Vector3(s.pos.x, s.pos.z, Defs.WATCH_SIGHT))
-	fog.update(sources, dt)
 	fog.mat.set_shader_parameter("night", _night)
+	if not fog.due(dt):
+		return
+	fog.update(st.sight_sources(_night))
 
 
 func _update_light(dt: float) -> void:

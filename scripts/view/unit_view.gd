@@ -27,6 +27,7 @@ var _fall: Tween
 var _bar: MeshInstance3D
 var _meshes: Array = []
 var _flash := 0.0
+var _marks := true             # полоска, силуэт и вспышка; в серой зоне у врага выключены
 var _goal := Vector3.ZERO
 var _goal_yaw := 0.0
 var _placed := false
@@ -478,8 +479,23 @@ func follow(pos: Vector3, yaw: float, moving: bool, dt: float) -> void:
 
 
 func set_hp(frac: float, show_full: bool = false) -> void:
-	_bar.visible = not _dead and (frac < 0.999 or show_full)
+	_bar.visible = _marks and not _dead and (frac < 0.999 or show_full)
 	_bar.set_instance_shader_parameter("frac", clampf(frac, 0.0, 1.0))
+
+
+## Полоска, силуэт сквозь преграду и красная вспышка. В серой зоне их нет: они рисуются поверх тумана.
+func set_marks(on: bool) -> void:
+	if _marks != on:
+		_marks = on
+		if on:
+			_bind_shell()
+		else:
+			_flash = 0.0
+			for mi: MeshInstance3D in _meshes:
+				mi.material_overlay = null
+				mi.set_instance_shader_parameter("flash", 0.0)
+	if not _marks and _bar != null:
+		_bar.visible = false
 
 
 ## Разовая анимация. seconds > 0 растягивает её на заданное время.
@@ -615,7 +631,7 @@ func busy() -> bool:
 
 
 func hit_flash() -> void:
-	if _dead:
+	if _dead or not _marks:
 		return
 	_flash = 0.09
 	for mi: MeshInstance3D in _meshes:

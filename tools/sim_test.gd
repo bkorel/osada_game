@@ -248,6 +248,11 @@ func _initialize() -> void:
 	ok = _crew_death() and ok
 	ok = _crew_replace() and ok
 	ok = _crew_net() and ok
+	ok = _sight_sources() and ok
+	ok = _sight_bolt() and ok
+	ok = _sight_stone() and ok
+	ok = _sight_archers() and ok
+	ok = _sight_hero() and ok
 	print("SIM %s" % ("ok" if ok else "FAIL"))
 	quit(0 if ok else 1)
 
@@ -3687,6 +3692,350 @@ func _crew_net() -> bool:
 			y = a.pos.y
 	print("  сеть расчёта: пост %d, высота %.2f из %.2f" % [post, y, tower.top])
 	return post > 0 and absf(y - tower.top) < 0.2
+
+
+# ---------- обзор: автобой стреляет только по видимому ----------
+
+func _sight_find(src: PackedVector3Array, x: float, z: float, radius: float) -> bool:
+	for i in src.size():
+		var s := src[i]
+		if absf(s.z - radius) > 0.05:
+			continue
+		if Vector2(s.x - x, s.y - z).length() <= 0.08:
+			return true
+	return false
+
+
+func _sight_same(a: PackedVector3Array, b: PackedVector3Array) -> bool:
+	if a.size() != b.size():
+		return false
+	var used := {}
+	for i in a.size():
+		var s := a[i]
+		var found := false
+		for j in b.size():
+			if used.has(j):
+				continue
+			var t := b[j]
+			if absf(s.z - t.z) <= 0.02 and Vector2(s.x - t.x, s.y - t.y).length() <= 0.05:
+				used[j] = true
+				found = true
+				break
+		if not found:
+			return false
+	return true
+
+
+func _sight_bit(on: bool) -> int:
+	return 1 if on else 0
+
+
+## Солдат даёт круг, погибший и спрятанный — нет, сырая вышка — нет, целая — да, башни замка — да.
+## После событий строений и снимка подвижных список тот же.
+func _sight_sources() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	h.pos = Vector3(0.0, 0.0, 8.0)
+	h.mount = -1
+	h.alive = true
+	var sword := _of_kind(st, "barracks_sword")
+	var hut := _of_kind(st, "hut")
+	var man := sim._spawn_soldier(sword, "swordsman")
+	man.pos = Vector3(40.0, 0.0, 12.0)
+	man.alive = true
+	man.hidden = false
+	var dead := sim._spawn_soldier(sword, "swordsman")
+	dead.pos = Vector3(48.0, 0.0, -16.0)
+	dead.alive = false
+	dead.hp = 0.0
+	dead.hidden = false
+	var ghost := sim._spawn_soldier(hut, "worker")
+	ghost.pos = Vector3(-64.0, 0.0, -8.0)
+	ghost.alive = true
+	ghost.hidden = true
+	var built: GameState.Struct = null
+	var raw: GameState.Struct = null
+	for s in st.structs:
+		if s.kind != "watchtower":
+			continue
+		if built == null:
+			s.built = true
+			s.hp = s.max_hp
+			s.blocks = true
+			built = s
+		elif raw == null:
+			raw = s
+			break
+	var day := st.sight_sources(0.0)
+	var soldier_ok := _sight_find(day, man.pos.x, man.pos.z, Defs.SOLDIER_SIGHT)
+	var dead_ok := not _sight_find(day, dead.pos.x, dead.pos.z, Defs.SOLDIER_SIGHT)
+	var hide_ok := not _sight_find(day, ghost.pos.x, ghost.pos.z, Defs.SOLDIER_SIGHT)
+	var raw_ok := raw != null and not _sight_find(day, raw.pos.x, raw.pos.z, Defs.WATCH_SIGHT)
+	var watch_ok := built != null and _sight_find(day, built.pos.x, built.pos.z, Defs.WATCH_SIGHT)
+	var towers := 0
+	var towers_ok := true
+	for s in st.structs:
+		if s.kind != "tower" and s.kind != "gatetower":
+			continue
+		towers += 1
+		if not _sight_find(day, s.pos.x, s.pos.z, Defs.TOWER_SIGHT):
+			towers_ok = false
+	var hero_ok := _sight_find(day, h.pos.x, h.pos.z, Defs.HERO_SIGHT_DAY)
+	var castle_ok := _sight_find(day, 0.0, 0.0, Defs.CASTLE_SIGHT_DAY)
+	var night := st.sight_sources(1.0)
+	var night_ok := _sight_find(night, h.pos.x, h.pos.z, Defs.HERO_SIGHT_NIGHT) and _sight_find(night, 0.0, 0.0, Defs.CASTLE_SIGHT_NIGHT)
+	var gate := _struct_near(st, "gatetower", Vector3(-4.0, 0.0, Defs.WALL))
+	h.mount = gate.id
+	var mounted := st.sight_sources(0.0)
+	var mount_ok := _sight_find(mounted, h.pos.x, h.pos.z, Defs.HERO_SIGHT_DAY * Defs.HERO_SIGHT_MOUNT)
+	var fresh := GameState.new(WorldMap.new(7))
+	for s in st.structs:
+		fresh.apply(st.struct_event(s))
+	for packet in st.pack_dynamic():
+		fresh.unpack_dynamic(packet, 1)
+	var net_ok := _sight_same(st.sight_sources(0.0), fresh.sight_sources(0.0)) and _sight_same(st.sight_sources(1.0), fresh.sight_sources(1.0))
+	print("  обзор: солдат %d, мёртвый %d, спрятан %d, сырая вышка %d, вышка %d, башни %d/%d, герой %d, замок %d, ночь %d, у орудия %d, сеть %d" % [_sight_bit(soldier_ok), _sight_bit(dead_ok), _sight_bit(hide_ok), _sight_bit(raw_ok), _sight_bit(watch_ok), _sight_bit(towers_ok), towers, _sight_bit(hero_ok), _sight_bit(castle_ok), _sight_bit(night_ok), _sight_bit(mount_ok), _sight_bit(net_ok)])
+	return soldier_ok and dead_ok and hide_ok and raw_ok and watch_ok and towers_ok and towers == 6 and hero_ok and castle_ok and night_ok and mount_ok and net_ok
+
+
+func _sight_night(st: GameState) -> void:
+	st.phase = "night"
+	st.night_time = 1.0
+	st.phase_left = 1000.0
+
+
+func _sight_crew(weapon: String) -> Dictionary:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	if not _bow_fill(sim, st):
+		return {}
+	var tower := _crew_gate(st, weapon)
+	if tower == null:
+		return {}
+	_crew_hero_at(st, h, tower)
+	_sight_night(st)
+	sim.command(1, ["crew"])
+	var man: GameState.Soldier = null
+	for u in _bow_archers(st):
+		var a: GameState.Soldier = u
+		if a.crew == tower.id:
+			man = a
+			break
+	if man != null:
+		man.pos = Vector3(tower.pos.x, tower.top, tower.pos.z)
+		man.attack_t = -1.0
+		man.cd = 0.0
+	return {"st": st, "sim": sim, "h": h, "tower": tower, "man": man}
+
+
+func _sight_perch(man: GameState.Soldier, tower: GameState.Struct) -> void:
+	if man == null or tower == null:
+		return
+	man.pos = Vector3(tower.pos.x, tower.top, tower.pos.z)
+	man.alive = true
+
+
+## Враг на открытой линии в дальности, но дальше кругов замка и башен.
+func _sight_field(tower: GameState.Struct, dist: float) -> Vector3:
+	return Vector3(tower.pos.x, 0.0, tower.pos.z + dist)
+
+
+func _sight_raise(s: GameState.Struct) -> void:
+	s.built = true
+	s.hp = s.max_hp
+	s.blocks = true
+
+
+## Баллиста расчёта молчит, пока враг вне обзора. Построенная рядом вышка — и болт долетает.
+func _sight_bolt() -> bool:
+	var pack := _sight_crew("ballista")
+	var sim: Sim = pack.get("sim")
+	var st: GameState = pack.get("st")
+	var tower: GameState.Struct = pack.get("tower")
+	var man: GameState.Soldier = pack.get("man")
+	if sim == null or tower == null or man == null:
+		print("  обзор, баллиста: вслепую выстрелов -1 урон -1, с вышкой выстрелов -1 урон -1, вне 0")
+		return false
+	var at := _sight_field(tower, 36.0)
+	var orc := _plant(sim, "orc", at)
+	orc.max_hp = 800.0
+	orc.hp = 800.0
+	var outside := not st.sight_at(at.x, at.z, 1.0)
+	var blind := 0
+	var steps := int(round(20.0 / Defs.TICK))
+	for _i in steps:
+		_hold_enemy(st, orc, at)
+		_sight_perch(man, tower)
+		_sight_night(st)
+		blind += _tick_count_fire(sim, tower.id)
+	var blind_hurt := 800.0 - orc.hp
+	var watch := _struct_near(st, "watchtower", Vector3(1.0, 0.0, 59.0))
+	_sight_raise(watch)
+	orc.hp = 800.0
+	orc.alive = true
+	tower.cd = 0.0
+	var open := 0
+	var seen := st.sight_at(at.x, at.z, 1.0)
+	for _i in int(round(8.0 / Defs.TICK)):
+		_hold_enemy(st, orc, at)
+		_sight_perch(man, tower)
+		_sight_night(st)
+		open += _tick_count_fire(sim, tower.id)
+	var open_hurt := 800.0 - orc.hp
+	print("  обзор, баллиста: вслепую выстрелов %d урон %.0f, с вышкой выстрелов %d урон %.0f, вне %d видит %d" % [blind, blind_hurt, open, open_hurt, _sight_bit(outside), _sight_bit(seen)])
+	return outside and blind == 0 and blind_hurt == 0.0 and seen and open > 0 and open_hurt > 0.0
+
+
+## Катапульта не считает врагов вне обзора: куча в темноте не перетягивает выстрел у одного в круге солдата.
+func _sight_stone() -> bool:
+	var pack := _sight_crew("catapult")
+	var sim: Sim = pack.get("sim")
+	var st: GameState = pack.get("st")
+	var tower: GameState.Struct = pack.get("tower")
+	var man: GameState.Soldier = pack.get("man")
+	if sim == null or tower == null or man == null:
+		print("  обзор, катапульта: вслепую выстрелов -1 урон -1/-1, с солдатом выстрелов -1 урон -1/-1")
+		return false
+	var at := _sight_field(tower, 36.0)
+	var lone := _plant(sim, "orc", at)
+	lone.max_hp = 800.0
+	lone.hp = 800.0
+	var crowd_at := _sight_field(tower, 58.0)
+	var crowd: Array[GameState.Enemy] = []
+	for i in 4:
+		var ang := TAU * float(i) / 4.0
+		var p := crowd_at + Vector3(cos(ang) * 1.1, 0.0, sin(ang) * 1.1)
+		var e := _plant(sim, "orc", p)
+		e.max_hp = 800.0
+		e.hp = 800.0
+		crowd.append(e)
+	var outside := not st.sight_at(at.x, at.z, 1.0) and not st.sight_at(crowd_at.x, crowd_at.z, 1.0)
+	var blind := 0
+	for _i in int(round(20.0 / Defs.TICK)):
+		_hold_enemy(st, lone, at)
+		for i in crowd.size():
+			var ang := TAU * float(i) / 4.0
+			_hold_enemy(st, crowd[i], crowd_at + Vector3(cos(ang) * 1.1, 0.0, sin(ang) * 1.1))
+		_sight_perch(man, tower)
+		_sight_night(st)
+		blind += _tick_count_fire(sim, tower.id)
+	var blind_lone := 800.0 - lone.hp
+	var blind_crowd := 0.0
+	for e in crowd:
+		blind_crowd += 800.0 - e.hp
+	var yard := _army_arm(st)
+	var spot := sim._spawn_soldier(yard, "swordsman")
+	var spot_at := Vector3(at.x + 12.0, 0.0, at.z)
+	spot.pos = Vector3(spot_at.x, st.ground(spot_at.x, spot_at.z), spot_at.z)
+	spot.alive = true
+	spot.hidden = false
+	lone.hp = 800.0
+	lone.alive = true
+	for e in crowd:
+		e.hp = 800.0
+		e.alive = true
+	tower.cd = 0.0
+	var open := 0
+	var seen_lone := false
+	var seen_crowd := false
+	for _i in int(round(12.0 / Defs.TICK)):
+		_hold_enemy(st, lone, at)
+		for i in crowd.size():
+			var ang := TAU * float(i) / 4.0
+			_hold_enemy(st, crowd[i], crowd_at + Vector3(cos(ang) * 1.1, 0.0, sin(ang) * 1.1))
+		spot.pos = Vector3(spot_at.x, st.ground(spot_at.x, spot_at.z), spot_at.z)
+		spot.alive = true
+		spot.attack_t = -1.0
+		spot.cd = 5.0
+		_sight_perch(man, tower)
+		_sight_night(st)
+		seen_lone = st.sight_at(at.x, at.z, 1.0)
+		seen_crowd = st.sight_at(crowd_at.x, crowd_at.z, 1.0)
+		open += _tick_count_fire(sim, tower.id)
+	var open_lone := 800.0 - lone.hp
+	var open_crowd := 0.0
+	for e in crowd:
+		open_crowd += 800.0 - e.hp
+	print("  обзор, катапульта: вслепую выстрелов %d урон %.0f/%.0f, с солдатом выстрелов %d урон %.0f/%.0f, вне %d видит %d/%d" % [blind, blind_lone, blind_crowd, open, open_lone, open_crowd, _sight_bit(outside), _sight_bit(seen_lone), _sight_bit(seen_crowd)])
+	return outside and blind == 0 and blind_lone == 0.0 and blind_crowd == 0.0 and seen_lone and not seen_crowd and open > 0 and open_lone > 0.0 and open_crowd == 0.0
+
+
+## Лучник с дальней точки: в дальности лука, но вне своего круга — урона нет. Ближе — есть.
+func _sight_archers() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var yard := _bow_arm(st)
+	if yard == null:
+		print("  обзор, лучники: вне -1, в зоне -1")
+		return false
+	var man := sim._spawn_soldier(yard, "archer")
+	var post := Vector3(-72.0, 0.0, 8.0)
+	post.y = st.ground(post.x, post.z)
+	man.home = -1
+	man.crew = -1
+	man.slot = post
+	man.pos = post
+	man.alive = true
+	var far_at := Vector3(post.x, 0.0, post.z + 20.0)
+	var orc := _plant(sim, "orc", far_at)
+	orc.max_hp = 200.0
+	orc.hp = 200.0
+	var outside := not st.sight_at(far_at.x, far_at.z, 1.0)
+	for _i in int(round(8.0 / Defs.TICK)):
+		_hold_enemy(st, orc, far_at)
+		man.pos = post
+		man.alive = true
+		man.home = -1
+		_sight_night(st)
+		_step_sim(sim)
+	var far_hurt := 200.0 - orc.hp
+	var near_at := Vector3(post.x, 0.0, post.z + 10.0)
+	orc.hp = 200.0
+	orc.alive = true
+	man.cd = 0.0
+	man.attack_t = -1.0
+	man.target = -1
+	var inside := false
+	for _i in int(round(8.0 / Defs.TICK)):
+		_hold_enemy(st, orc, near_at)
+		man.pos = post
+		man.alive = true
+		man.home = -1
+		_sight_night(st)
+		inside = st.sight_at(near_at.x, near_at.z, 1.0)
+		_step_sim(sim)
+	var near_hurt := 200.0 - orc.hp
+	print("  обзор, лучники: вне %.0f, в зоне %.0f, флаги %d/%d" % [far_hurt, near_hurt, _sight_bit(outside), _sight_bit(inside)])
+	return outside and far_hurt == 0.0 and inside and near_hurt > 0.0
+
+
+## Герой у орудия бьёт точку вне обзора: выстрел есть, враг теряет здоровье.
+func _sight_hero() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	var tower := _struct_near(st, "gatetower", Vector3(-4.0, 0.0, Defs.WALL))
+	tower.user = h.id
+	h.mount = tower.id
+	h.alive = true
+	h.pos = Vector3(tower.pos.x, st.ground(tower.pos.x, tower.pos.z - 4.0), tower.pos.z - 4.0)
+	_sight_night(st)
+	var at := _sight_field(tower, 55.0)
+	var orc := _plant(sim, "orc", at)
+	var full := orc.hp
+	var outside := not st.sight_at(at.x, at.z, 1.0)
+	sim.command(1, ["fire", orc.pos])
+	var fired := 0
+	for ev in sim.events:
+		var row: Array = ev
+		if row.size() > 1 and String(row[0]) == "fire" and int(row[1]) == tower.id:
+			fired += 1
+	_fly_shots(sim, 2.0)
+	var hurt := full - orc.hp
+	print("  обзор, герой: вне %d, выстрел %d, урон %.0f" % [_sight_bit(outside), fired, hurt])
+	return outside and fired > 0 and hurt > 0.0
 
 
 # ---------- хижина и работяги ----------

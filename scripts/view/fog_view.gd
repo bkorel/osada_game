@@ -39,16 +39,21 @@ func setup(noise_tex: Texture2D, camera: Camera3D) -> void:
 	camera.add_child(quad)
 
 
-## sources: Vector3(x, z, радиус обзора)
-func update(sources: Array, dt: float) -> void:
+## Пора пересчитать карту. Источники собирает вызывающий и только тогда.
+func due(dt: float) -> bool:
 	_wait -= dt
 	if _wait > 0.0:
-		return
+		return false
 	_wait = 0.12
+	return true
+
+
+## sources: Vector3(x, z, радиус обзора)
+func update(sources: PackedVector3Array) -> void:
 	var g := Defs.GRID
 	_target.fill(255 if reveal_all else 0)
-	for src in sources:
-		var s: Vector3 = src
+	for si in sources.size():
+		var s := sources[si]
 		var r := s.z
 		var cx0 := clampi(int(floor((s.x - r + Defs.HALF) / Defs.CELL)), 0, g - 1)
 		var cx1 := clampi(int(floor((s.x + r + Defs.HALF) / Defs.CELL)), 0, g - 1)

@@ -710,6 +710,8 @@ func _drop_crew(tower: GameState.Struct) -> void:
 func tick(dt: float) -> void:
 	if st.over != "":
 		return
+	# Обзор спрашивают расчёты и лучники. Список собирается один раз за тик, и только если его спросили.
+	st.sight_open()
 	st.time += dt
 	_tick_phase(dt)
 	_tick_heroes(dt)
@@ -747,6 +749,7 @@ func tick(dt: float) -> void:
 	for s in st.structs:
 		if s.cd > 0.0:
 			s.cd = maxf(s.cd - dt, 0.0)
+	st.sight_close()
 
 
 func _tick_phase(dt: float) -> void:
@@ -3914,6 +3917,9 @@ func _loose_archer(u: GameState.Soldier, spec: Dictionary) -> void:
 		return
 	if _xz(u.pos, foe.pos) > float(spec["range"]) + 3.0:
 		return
+	# Замах уже начат, но цель ушла в серое: стрелу не выпускаем. Летящая долетает сама.
+	if not st.sight_at(foe.pos.x, foe.pos.z, 1.0 if st.is_night() else 0.0):
+		return
 	var origin := u.pos + Vector3(0.0, 1.45, 0.0)
 	var aim := foe.pos + Vector3(0.0, 1.0, 0.0)
 	var shot := _shot("arrow", origin)
@@ -4030,8 +4036,11 @@ func _crew_bow(u: GameState.Soldier, spec: Dictionary) -> void:
 	var reach := float(spec["range"])
 	var best: GameState.Enemy = null
 	var best_d := reach
+	var night := 1.0 if st.is_night() else 0.0
 	for e: GameState.Enemy in st.enemies.values():
 		if not e.alive or e.camp >= 0:
+			continue
+		if not st.sight_at(e.pos.x, e.pos.z, night):
 			continue
 		var dist := _xz(u.pos, e.pos)
 		if dist > best_d or e.pos.y - st.ground(e.pos.x, e.pos.z) > Defs.SHOT_LIFT:
@@ -4072,11 +4081,14 @@ func _crew_mark_bolt(tower: GameState.Struct) -> Array:
 	var origin := Vector3(tower.pos.x, tower.top + 1.5, tower.pos.z)
 	var best: GameState.Enemy = null
 	var best_d := float(w["range"])
+	var night := 1.0 if st.is_night() else 0.0
 	for e: GameState.Enemy in st.enemies.values():
 		if not e.alive or e.camp >= 0:
 			continue
 		var dist := _xz(origin, e.pos)
 		if dist > best_d or dist < 0.5:
+			continue
+		if not st.sight_at(e.pos.x, e.pos.z, night):
 			continue
 		var chest := Vector3(e.pos.x, st.ground(e.pos.x, e.pos.z) + 0.9, e.pos.z)
 		if _shot_line(origin, chest, tower.id) <= 1.0:
@@ -4100,8 +4112,11 @@ func _crew_mark_stone(tower: GameState.Struct) -> Array:
 	var hi := float(w["range"])
 	var radius := float(w["radius"])
 	var foes: Array[GameState.Enemy] = []
+	var night := 1.0 if st.is_night() else 0.0
 	for e: GameState.Enemy in st.enemies.values():
 		if not e.alive or e.camp >= 0:
+			continue
+		if not st.sight_at(e.pos.x, e.pos.z, night):
 			continue
 		var dist := _xz(origin, e.pos)
 		if dist < lo or dist > hi:
@@ -4175,11 +4190,14 @@ func _archer_aim(u: GameState.Soldier, anchor: Vector3, from_pad: bool) -> GameS
 	var best: GameState.Enemy = null
 	var best_inside := false
 	var best_d := 1.0e9
+	var night := 1.0 if st.is_night() else 0.0
 	for e in st.enemies.values():
 		var foe: GameState.Enemy = e
 		if not foe.alive or foe.camp >= 0 or foe.lift > Defs.SHOT_LIFT:
 			continue
 		if _xz(foe.pos, origin) > reach:
+			continue
+		if not st.sight_at(foe.pos.x, foe.pos.z, night):
 			continue
 		var inside := st.inside_walls(foe.pos)
 		var dist := _xz(foe.pos, anchor)

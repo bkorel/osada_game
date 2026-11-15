@@ -33,6 +33,7 @@ const HERO_SPEED := 8.2
 const HERO_RADIUS := 0.45
 const HERO_SIGHT_DAY := 24.0
 const HERO_SIGHT_NIGHT := 15.0
+const HERO_SIGHT_MOUNT := 2.0     # у орудия круг обзора во столько раз шире
 const HERO_CARRY := 30
 const HERO_CARRY_STORE := 60
 const HERO_RESPAWN := 9.0
@@ -116,6 +117,10 @@ const GATE_CUTS := [
 const SOUL_HEAL_COST := {"crystal": 1}
 const SOUL_HEAL := 300.0
 const WATCH_SIGHT := 30.0
+const TOWER_SIGHT := 30.0         # угловая и надвратная башня замка
+const SOLDIER_SIGHT := 14.0       # живой свой солдат или работяга
+const CASTLE_SIGHT_DAY := 42.0    # круг из центра замка
+const CASTLE_SIGHT_NIGHT := 37.0
 
 # Ресурсные точки: сколько ударов выдерживает, сколько даёт за удар
 # и радиус преграды в метрах при масштабе 1 (у конкретной залежи умножается на её масштаб).

@@ -775,6 +775,101 @@ func is_night() -> bool:
 	return phase == "night"
 
 
+## Кэш источников на один тик. Вне тика каждый запрос собирает список заново.
+var _sight_src := PackedVector3Array()
+var _sight_lock := false
+var _sight_ready := false
+var _sight_night := -1.0
+
+
+## Начало тика: следующий запрос соберёт источники один раз, остальные его переиспользуют.
+func sight_open() -> void:
+	_sight_lock = true
+	_sight_ready = false
+
+
+func sight_close() -> void:
+	_sight_lock = false
+	_sight_ready = false
+
+
+## Источники обзора: x, z, радиус. night — 0 день, 1 ночь, между ними вид считает плавно.
+## Список один на тик и только если его спросили. Точку проверяет sight_at без новой памяти.
+func sight_sources(night: float) -> PackedVector3Array:
+	_ensure_sight(night)
+	return _sight_src
+
+
+## Точка в каком-нибудь круге обзора. Новых массивов не создаёт.
+func sight_at(x: float, z: float, night: float) -> bool:
+	_ensure_sight(night)
+	var n := _sight_src.size()
+	for i in n:
+		var s := _sight_src[i]
+		var dx := x - s.x
+		var dz := z - s.y
+		var r := s.z
+		if dx * dx + dz * dz <= r * r:
+			return true
+	return false
+
+
+func _ensure_sight(night: float) -> void:
+	if _sight_lock and _sight_ready and is_equal_approx(_sight_night, night):
+		return
+	_fill_sight(night)
+	if _sight_lock:
+		_sight_ready = true
+		_sight_night = night
+
+
+func _fill_sight(night: float) -> void:
+	var k := clampf(night, 0.0, 1.0)
+	var hero_r := lerpf(Defs.HERO_SIGHT_DAY, Defs.HERO_SIGHT_NIGHT, k)
+	var count := 1
+	for id in heroes:
+		var hero: Hero = heroes[id]
+		if hero.alive:
+			count += 1
+	for s in structs:
+		if s.kind == "tower" or s.kind == "gatetower":
+			count += 1
+		elif s.kind == "watchtower" and s.built and s.alive():
+			count += 1
+	for id in soldiers:
+		var man: Soldier = soldiers[id]
+		if man.alive and not man.hidden:
+			count += 1
+	if _sight_src.size() != count:
+		_sight_src.resize(count)
+	var i := 0
+	for id in heroes:
+		var hero: Hero = heroes[id]
+		if not hero.alive:
+			continue
+		var r := hero_r
+		if hero.mount >= 0:
+			r *= Defs.HERO_SIGHT_MOUNT
+		_sight_src[i] = Vector3(hero.pos.x, hero.pos.z, r)
+		i += 1
+	_sight_src[i] = Vector3(0.0, 0.0, lerpf(Defs.CASTLE_SIGHT_DAY, Defs.CASTLE_SIGHT_NIGHT, k))
+	i += 1
+	for s in structs:
+		if s.kind == "tower" or s.kind == "gatetower":
+			_sight_src[i] = Vector3(s.pos.x, s.pos.z, Defs.TOWER_SIGHT)
+			i += 1
+		elif s.kind == "watchtower" and s.built and s.alive():
+			_sight_src[i] = Vector3(s.pos.x, s.pos.z, Defs.WATCH_SIGHT)
+			i += 1
+	var troop := Defs.SOLDIER_SIGHT
+	for id in soldiers:
+		var troop_man: Soldier = soldiers[id]
+		if not troop_man.alive or troop_man.hidden:
+			continue
+		_sight_src[i] = Vector3(troop_man.pos.x, troop_man.pos.z, troop)
+		i += 1
+
+
 ## Запись Defs.GATE_CUTS, если этот сегмент ещё стена и его можно прорубить.
 ## Пустой словарь — нельзя: уже ворота, руины или не то место.
 func gate_cut_for(s: Struct) -> Dictionary:
