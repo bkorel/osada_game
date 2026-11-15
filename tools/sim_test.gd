@@ -175,6 +175,17 @@ func _initialize() -> void:
 	ok = _army_mend() and ok
 	ok = _army_busy() and ok
 	ok = _army_slow() and ok
+	ok = _worker_produce() and ok
+	ok = _worker_wood() and ok
+	ok = _worker_stone() and ok
+	ok = _worker_even() and ok
+	ok = _worker_mode() and ok
+	ok = _worker_camp() and ok
+	ok = _worker_night() and ok
+	ok = _worker_replace() and ok
+	ok = _worker_repair() and ok
+	ok = _worker_busy() and ok
+	ok = _worker_day() and ok
 	ok = _bow_produce() and ok
 	ok = _bow_wall() and ok
 	ok = _bow_arc() and ok
@@ -2859,3 +2870,469 @@ func _bow_snap() -> bool:
 		place = _xy(u.pos, man.pos)
 	print("  снимок лучника: вид %s, место %.2f" % [got, place])
 	return back.size() == 1 and got == "archer" and place <= 0.02
+
+
+# ---------- хижина и работяги ----------
+
+func _worker_world() -> Dictionary:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	sim.add_hero(1)
+	return {"st": st, "sim": sim, "hut": _of_kind(st, "hut"), "hero": st.heroes[1]}
+
+
+func _worker_list(st: GameState) -> Array:
+	var out: Array = []
+	for u in _army_living(st):
+		if String(u.kind) == "worker":
+			out.append(u)
+	return out
+
+
+func _worker_fail(line: String) -> bool:
+	print(line)
+	return false
+
+
+## Хижина построена, склад полон — ровно трое, и списано по цене, без добычи в этот счёт.
+func _worker_produce() -> bool:
+	var pack := _worker_world()
+	var hut: GameState.Struct = pack["hut"]
+	if hut == null:
+		return _worker_fail("  работяги, производство: живых 0 (ждали 3), ещё 0, дерево −0 (ждали 24), камень 0")
+	var st: GameState = pack["st"]
+	var sim: Sim = pack["sim"]
+	var hero: GameState.Hero = pack["hero"]
+	st.stock = {"wood": 200, "stone": 100, "iron": 0, "crystal": 0}
+	for n in st.nodes:
+		n.left = 0
+	hero.pos = hut.pos
+	sim.command(1, ["use"])
+	var wood0 := int(st.stock["wood"])
+	var stone0 := int(st.stock["stone"])
+	var every := float(Defs.STRUCT["hut"]["every"])
+	var cap := int(Defs.STRUCT["hut"]["cap"])
+	var cost := int(Defs.SOLDIERS["worker"]["cost"]["wood"])
+	_army_ticks(sim, every * float(cap) + 0.4)
+	var n := _worker_list(st).size()
+	_army_ticks(sim, every + 0.4)
+	var later := _worker_list(st).size()
+	var wood := wood0 - int(st.stock["wood"])
+	var stone := stone0 - int(st.stock["stone"])
+	print("  работяги, производство: живых %d (ждали %d), ещё %d, дерево −%d (ждали %d), камень %d" % [n, cap, later, wood, cost * cap, stone])
+	return hut.built and n == cap and later == cap and wood == cost * cap and stone == 0
+
+
+## Режим «дерево»: на склад приходит дерево, камень нет, срубленное перестаёт быть преградой.
+func _worker_wood() -> bool:
+	var pack := _worker_world()
+	if pack["hut"] == null:
+		return _worker_fail("  работяги, дерево: склад +0, камень +0, срублено 0, всё ещё преграда 0")
+	var st: GameState = pack["st"]
+	var sim: Sim = pack["sim"]
+	sim.fill_hut()
+	var wood0 := int(st.stock["wood"])
+	var stone0 := int(st.stock["stone"])
+	var spot := Vector3.ZERO
+	var aim := Vector3.ZERO
+	var spot_t := -1.0
+	var spot_d := 1.0e9
+	var steps := int(round(70.0 / Defs.TICK))
+	for i in steps:
+		sim.tick(Defs.TICK)
+		sim.events.clear()
+		var t := float(i) * Defs.TICK
+		for u in _worker_list(st):
+			var id := int(u.node_id)
+			if id < 0 or id >= st.nodes.size():
+				continue
+			var node: Vector3 = st.nodes[id].pos
+			var gap := _xy(u.pos, node)
+			if gap > Defs.GATHER_REACH + 0.6:
+				continue
+			var dd := absf(t - 40.0)
+			if spot_t >= 0.0 and dd >= spot_d:
+				continue
+			spot_d = dd
+			spot_t = t
+			spot = u.pos
+			aim = node
+	var fell := 0
+	var blocked := 0
+	for n in st.nodes:
+		if String(n.kind) != "tree" or int(n.left) > 0:
+			continue
+		fell += 1
+		if st.node_blocks(WorldMap.cell_of(n.pos.x, n.pos.z)):
+			blocked += 1
+	var wood := int(st.stock["wood"]) - wood0
+	var stone := int(st.stock["stone"]) - stone0
+	print("  работяги, дерево: склад %+d, камень %+d, срублено %d, всё ещё преграда %d, кадр %.0f,%.0f цель %.0f,%.0f в %.0f с" % [wood, stone, fell, blocked, spot.x, spot.z, aim.x, aim.z, spot_t])
+	return wood > 0 and stone == 0 and fell > 0 and blocked == 0
+
+
+## Режим «камень»: на склад приходит камень, дерево нет.
+func _worker_stone() -> bool:
+	var pack := _worker_world()
+	var hut: GameState.Struct = pack["hut"]
+	if hut == null:
+		return _worker_fail("  работяги, камень: камень +0, дерево +0")
+	var st: GameState = pack["st"]
+	var sim: Sim = pack["sim"]
+	var hero: GameState.Hero = pack["hero"]
+	sim.fill_hut()
+	hero.pos = hut.pos + Vector3(0, 0, 4)
+	sim.command(1, ["use"])
+	var wood0 := int(st.stock["wood"])
+	var stone0 := int(st.stock["stone"])
+	_army_ticks(sim, 70.0)
+	var wood := int(st.stock["wood"]) - wood0
+	var stone := int(st.stock["stone"]) - stone0
+	print("  работяги, камень: камень %+d, дерево %+d" % [stone, wood])
+	return hut.mode == 1 and stone > 0 and wood == 0
+
+
+## «Поровну» и камня на складе меньше — вышедший идёт за камнем.
+func _worker_even() -> bool:
+	var pack := _worker_world()
+	var hut: GameState.Struct = pack["hut"]
+	if hut == null:
+		return _worker_fail("  работяги, поровну: за камнем 0, за деревом 0, без цели 0")
+	var st: GameState = pack["st"]
+	var sim: Sim = pack["sim"]
+	var hero: GameState.Hero = pack["hero"]
+	sim.fill_hut()
+	hero.pos = hut.pos + Vector3(0, 0, 4)
+	sim.command(1, ["use"])
+	sim.command(1, ["use"])
+	st.stock["wood"] = 80
+	st.stock["stone"] = 5
+	_army_ticks(sim, 4.0)
+	var stone_n := 0
+	var wood_n := 0
+	var none := 0
+	for u in _worker_list(st):
+		var id := int(u.node_id)
+		if id < 0 or id >= st.nodes.size():
+			none += 1
+			continue
+		var res := String(Defs.NODES[st.nodes[id].kind]["res"])
+		if res == "stone":
+			stone_n += 1
+		elif res == "wood":
+			wood_n += 1
+	print("  работяги, поровну: за камнем %d, за деревом %d, без цели %d" % [stone_n, wood_n, none])
+	return hut.mode == 2 and stone_n == _worker_list(st).size() and wood_n == 0 and none == 0
+
+
+## Три нажатия E у хижины проходят круг. Режим виден в событии и в полном снимке.
+func _worker_mode() -> bool:
+	var pack := _worker_world()
+	var hut: GameState.Struct = pack["hut"]
+	if hut == null:
+		return _worker_fail("  работяги, режим: нет, событие -1, полный -1, подсказка 0")
+	var st: GameState = pack["st"]
+	var sim: Sim = pack["sim"]
+	var hero: GameState.Hero = pack["hero"]
+	st.stock = {"wood": 200, "stone": 100, "iron": 0, "crystal": 0}
+	hero.pos = hut.pos
+	sim.command(1, ["use"])
+	hero.pos = hut.pos + Vector3(0, 0, 4)
+	var seq := ""
+	var ev_mode := -1
+	for _i in 3:
+		sim.events.clear()
+		sim.command(1, ["use"])
+		seq += str(int(hut.mode))
+		for ev in sim.events:
+			if String(ev[0]) == "struct" and int(ev[1]) == hut.id and ev.size() > 12:
+				ev_mode = int(ev[12])
+	var full := st.pack_full()
+	var fresh := GameState.new(WorldMap.new(7))
+	fresh.unpack_full(full)
+	var back := _of_kind(fresh, "hut")
+	var full_mode := int(back.mode) if back != null else -1
+	var text := ""
+	var opt: Dictionary = st.options_for(hero).get("use", {})
+	if not opt.is_empty():
+		text = String(opt["text"])
+	var hinted := 1 if text.find("дерево") >= 0 and text.find("работяг") >= 0 else 0
+	print("  работяги, режим: %s, событие %d, полный %d, подсказка %d" % [seq, ev_mode, full_mode, hinted])
+	var paths := _worker_paths(sim)
+	return hut.built and seq == "120" and ev_mode == 0 and full_mode == 0 and hinted == 1 and paths
+
+
+## С хижиной и северными воротами к камню души по-прежнему есть дорога.
+func _worker_paths(sim: Sim) -> bool:
+	var st := sim.st
+	sim.open_gate_cuts()
+	_army_ticks(sim, 0.4)
+	var price: Array[int] = []
+	var names: Array[String] = []
+	for i in Defs.SPAWNS.size():
+		var p: Vector3 = Defs.SPAWNS[i]
+		if p.z > -40.0:
+			continue
+		var cost := int(sim._field[WorldMap.cell_of(p.x, p.z)])
+		price.append(cost)
+		names.append(Defs.SPAWN_NAME[i])
+	var a := price[0] if price.size() > 0 else -1
+	var b := price[1] if price.size() > 1 else -1
+	print("  работяги, пути: %s %d, %s %d" % [names[0] if names.size() > 0 else "нет", a, names[1] if names.size() > 1 else "нет", b])
+	return a > 0 and a < Sim.INF and b > 0 and b < Sim.INF
+
+
+## Ближнее дерево у живой стоянки не берут, если есть другое дальше.
+func _worker_camp() -> bool:
+	var pack := _worker_world()
+	var hut: GameState.Struct = pack["hut"]
+	if hut == null:
+		return _worker_fail("  работяги, стоянка: близкое 0.0 м, выбрали его 0, другое 0")
+	var st: GameState = pack["st"]
+	var sim: Sim = pack["sim"]
+	sim.fill_hut()
+	var near: GameState.ResNode = null
+	var near_gap := 1.0e9
+	for n in st.nodes:
+		if String(n.kind) != "tree" or int(n.left) <= 0:
+			continue
+		var gap := _worker_beast_gap(st, n.pos)
+		if gap < near_gap:
+			near_gap = gap
+			near = n
+	var clear := float(Defs.WORKER_CAMP_CLEAR)
+	var near_hut := _xy(near.pos, hut.pos) if near != null else -1.0
+	var far: GameState.ResNode = null
+	var far_d := 1.0e9
+	if near != null:
+		for n in st.nodes:
+			if n == near or String(n.kind) != "tree" or int(n.left) <= 0:
+				continue
+			if _worker_beast_gap(st, n.pos) < clear:
+				continue
+			var d := _xy(n.pos, hut.pos)
+			if d <= near_hut or d >= far_d:
+				continue
+			far_d = d
+			far = n
+	if near != null and far != null:
+		for n in st.nodes:
+			if n == near or n == far or String(n.kind) != "tree":
+				continue
+			if int(n.left) > 0:
+				sim._emit(["node", n.id, 0])
+	_army_ticks(sim, 5.0)
+	var took_near := 0
+	var took_far := 0
+	for u in _worker_list(st):
+		var id := int(u.node_id)
+		if near != null and id == near.id:
+			took_near += 1
+		if far != null and id == far.id:
+			took_far += 1
+	print("  работяги, стоянка: близкое %.1f м, выбрали его %d, другое %d" % [near_gap if near != null else -1.0, took_near, took_far])
+	return near != null and far != null and near_gap < clear and took_near == 0 and took_far >= 1
+
+
+func _worker_beast_gap(st: GameState, at: Vector3) -> float:
+	var best := 1.0e9
+	for e in st.enemies.values():
+		var foe: GameState.Enemy = e
+		if not foe.alive or foe.camp < 0:
+			continue
+		best = minf(best, _xy(foe.pos, at))
+	return best
+
+
+## Ночь — прячутся. Враг у хижины спрятанному не вредит. Рассвело — вышли.
+func _worker_night() -> bool:
+	var pack := _worker_world()
+	var hut: GameState.Struct = pack["hut"]
+	if hut == null:
+		return _worker_fail("  работяги, ночь: спрятано 0 из 0, урон 0.0, после рассвета спрятано 0")
+	var st: GameState = pack["st"]
+	var sim: Sim = pack["sim"]
+	sim.fill_hut()
+	st.phase_left = 0.05
+	_army_ticks(sim, 0.2)
+	sim._queue.clear()
+	var drop: Array[int] = []
+	for e in st.enemies.values():
+		var foe: GameState.Enemy = e
+		if foe.camp < 0:
+			drop.append(foe.id)
+	for id in drop:
+		st.enemies.erase(id)
+	_army_ticks(sim, 12.0)
+	var alive := _worker_list(st)
+	var hidden := 0
+	var hp := 0.0
+	for u in alive:
+		hp += float(u.hp)
+		if bool(u.hidden):
+			hidden += 1
+	var before := hp
+	sim.spawn_enemy("orc", hut.pos + Vector3(0, 0, 3.2))
+	_army_ticks(sim, 3.0)
+	hp = 0.0
+	for u in _worker_list(st):
+		hp += float(u.hp)
+	sim._queue.clear()
+	drop = []
+	for e in st.enemies.values():
+		var foe: GameState.Enemy = e
+		if foe.camp < 0:
+			drop.append(foe.id)
+	for id in drop:
+		st.enemies.erase(id)
+	st.night_time = Defs.NIGHT_MIN
+	_army_ticks(sim, 0.5)
+	var still := 0
+	for u in _worker_list(st):
+		if bool(u.hidden):
+			still += 1
+	var hurt := before - hp
+	print("  работяги, ночь: спрятано %d из %d, урон %.1f, после рассвета спрятано %d" % [hidden, alive.size(), hurt, still])
+	return st.phase == "day" and alive.size() > 0 and hidden == alive.size() and hurt <= 0.0 and still == 0
+
+
+## Убитый в поле заменяется за ту же цену. Добычи в этот счёт нет.
+func _worker_replace() -> bool:
+	var pack := _worker_world()
+	if pack["hut"] == null:
+		return _worker_fail("  работяги, замена: было 0, стало 0, дерево −0 (ждали 8)")
+	var st: GameState = pack["st"]
+	var sim: Sim = pack["sim"]
+	sim.fill_hut()
+	for n in st.nodes:
+		n.left = 0
+	var list := _worker_list(st)
+	var cost := int(Defs.SOLDIERS["worker"]["cost"]["wood"])
+	st.stock["wood"] = cost
+	st.stock["stone"] = 0
+	var was := list.size()
+	if was > 0:
+		var victim: GameState.Soldier = list[0]
+		victim.pos = Vector3(-40, st.ground(-40, -20), -20)
+		sim._damage_soldier(victim, 1000.0)
+	var every := float(Defs.STRUCT["hut"]["every"])
+	_army_ticks(sim, every + 1.0)
+	var now := _worker_list(st).size()
+	var spent := cost - int(st.stock["wood"])
+	print("  работяги, замена: было %d, стало %d, дерево −%d (ждали %d)" % [was, now, spent, cost])
+	return was == int(Defs.STRUCT["hut"]["cap"]) and now == was and spent == cost
+
+
+## Днём ворота чинятся деревом, стена из руин поднимается камнем.
+func _worker_repair() -> bool:
+	var pack := _worker_world()
+	var hut: GameState.Struct = pack["hut"]
+	if hut == null:
+		return _worker_fail("  работяги, починка: ворота +0, дерево −0, стена 0, камень −0")
+	var st: GameState = pack["st"]
+	var sim: Sim = pack["sim"]
+	sim.fill_hut()
+	sim.open_gate_cuts()
+	for n in st.nodes:
+		n.left = 0
+	st.stock["wood"] = 30
+	st.stock["stone"] = 40
+	var gate := _north_segment(st)
+	var wall: GameState.Struct = null
+	var wall_d := 1.0e9
+	for s in st.structs:
+		if s.kind != "wall":
+			continue
+		var d := _xy(s.pos, hut.pos)
+		if d < wall_d:
+			wall_d = d
+			wall = s
+	if gate == null or wall == null:
+		print("  работяги, починка: ворота +0, дерево −0, стена 0, камень −0")
+		return false
+	var gate0 := gate.hp
+	gate.hp = gate.max_hp - 180.0
+	wall.hp = 0.0
+	var wood0 := int(st.stock["wood"])
+	var stone0 := int(st.stock["stone"])
+	_army_ticks(sim, 36.0)
+	var gate_up := gate.hp - (gate.max_hp - 180.0)
+	var wood := wood0 - int(st.stock["wood"])
+	var stone := stone0 - int(st.stock["stone"])
+	print("  работяги, починка: ворота %+.0f, дерево −%d, стена %.0f, камень −%d" % [gate_up, wood, wall.hp, stone])
+	return gate.hp > gate.max_hp - 180.0 and wood > 0 and wall.hp > 0.0 and stone > 0 and gate0 > 0.0
+
+
+## При живых залежах ни один работяга не простаивает дольше 25 с.
+func _worker_busy() -> bool:
+	var pack := _worker_world()
+	if pack["hut"] == null:
+		return _worker_fail("  работяги, не стоят: простой 0.0 с")
+	var st: GameState = pack["st"]
+	var sim: Sim = pack["sim"]
+	sim.fill_hut()
+	var idle := {}
+	var worst := 0.0
+	var prev_pos := {}
+	var prev_act := {}
+	var steps := int(round(40.0 / Defs.TICK))
+	for _i in steps:
+		_step_sim(sim)
+		for u in _worker_list(st):
+			var id := int(u.id)
+			var p: Vector3 = u.pos
+			var active := bool(u.working) or bool(u.hidden)
+			if prev_pos.has(id):
+				var was: Vector3 = prev_pos[id]
+				if _xy(p, was) > 0.04 or int(u.act_seq) != int(prev_act.get(id, 0)):
+					active = true
+			prev_pos[id] = p
+			prev_act[id] = int(u.act_seq)
+			var t := 0.0 if active else float(idle.get(id, 0.0)) + Defs.TICK
+			idle[id] = t
+			worst = maxf(worst, t)
+	print("  работяги, не стоят: простой %.1f с" % worst)
+	return _worker_list(st).size() > 0 and worst <= 25.0
+
+
+## Сколько трое приносят за первый день на зерне 7. Заодно место рубки к 40-й секунде.
+func _worker_day() -> bool:
+	var pack := _worker_world()
+	var hut: GameState.Struct = pack["hut"]
+	if hut == null:
+		return _worker_fail("  работяги, день: дерево +0, камень +0, в руках 0/0, кадр 0,0")
+	var st: GameState = pack["st"]
+	var sim: Sim = pack["sim"]
+	var hero: GameState.Hero = pack["hero"]
+	sim.fill_hut()
+	hero.pos = hut.pos + Vector3(0, 0, 4)
+	sim.command(1, ["use"])
+	sim.command(1, ["use"])
+	var wood0 := int(st.stock["wood"])
+	var stone0 := int(st.stock["stone"])
+	var spot := Vector3.ZERO
+	var aim := Vector3.ZERO
+	var steps := int(round(Defs.FIRST_DAY / Defs.TICK))
+	var at := int(round(40.0 / Defs.TICK))
+	for i in steps:
+		sim.tick(Defs.TICK)
+		sim.events.clear()
+		if i == at:
+			for u in _worker_list(st):
+				var id := int(u.node_id)
+				if id < 0 or id >= st.nodes.size():
+					continue
+				spot = u.pos
+				aim = st.nodes[id].pos
+				break
+	var hands_w := 0
+	var hands_s := 0
+	for u in _worker_list(st):
+		if String(u.carry_res) == "wood":
+			hands_w += int(u.carry_n)
+		elif String(u.carry_res) == "stone":
+			hands_s += int(u.carry_n)
+	var wood := int(st.stock["wood"]) - wood0
+	var stone := int(st.stock["stone"]) - stone0
+	print("  работяги, день: дерево +%d, камень +%d, в руках %d/%d, кадр %.0f,%.0f цель %.0f,%.0f" % [wood, stone, hands_w, hands_s, spot.x, spot.z, aim.x, aim.z])
+	return wood > 0 and stone > 0

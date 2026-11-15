@@ -21,6 +21,7 @@ class Struct:
 	var cd := 0.0
 	var user := -1
 	var train := 0.0               # секунды к следующему солдату; копится только пока казарма может готовить
+	var mode := 0                  # хижина: 0 дерево, 1 камень, 2 поровну
 	var model := "?"
 	var model_at := Vector3.ZERO
 
@@ -117,6 +118,16 @@ class Soldier:
 	var hit_done := false
 	var cd := 0.0
 	var target := -1               # враг, за которым вышел от площадки
+	var hidden := false            # работяга в хижине: нет на карте и не цель
+	var working := false           # рубит залежь или чинит — анимация work
+	var job := ""                  # go, chop, haul, fix, wait, home
+	var node_id := -1              # залежь, выбранная на этот выход
+	var fix_id := -1               # стена или ворота, которые чинит
+	var carry_n := 0
+	var carry_res := ""
+	var aim_pos := Vector3.ZERO
+	var task_at := -999.0
+	var fix_acc := 0.0
 
 
 class Shot:
@@ -434,6 +445,13 @@ func barracks_line(s: Struct) -> String:
 	return "%s: %d из %d" % [name, n, cap]
 
 
+## Подсказка у построенной хижины: что добывают и сколько работяг живо.
+func hut_line(s: Struct) -> String:
+	var label: String = Defs.HUT_MODE[clampi(s.mode, 0, Defs.HUT_MODE.size() - 1)]
+	var info: Dictionary = Defs.STRUCT[s.kind]
+	return "Хижина работяг: добывают %s, работяг %d из %d" % [label, soldiers_alive(s.id), int(info["cap"])]
+
+
 ## Куда смотрит постройка. Модель смотрит в −Z, yaw крутит её в мир.
 static func struct_forward(s: Struct) -> Vector3:
 	return Vector3(sin(s.yaw), 0.0, -cos(s.yaw))
@@ -503,9 +521,12 @@ func options_for(h: Hero) -> Dictionary:
 			reach = 6.5
 		if d > reach:
 			continue
-		if s.built and Defs.STRUCT[s.kind].has("train") and d < best_train:
+		if s.built and s.kind != "hut" and Defs.STRUCT[s.kind].has("train") and d < best_train:
 			best_train = d
 			out["train"] = {"text": barracks_line(s)}
+		if s.kind == "hut" and s.built and s.alive() and d < best_use:
+			best_use = d
+			out["use"] = {"what": "hut", "s": s, "text": hut_line(s)}
 		if s.slot:
 			if s.weapon != "" and s.user < 0 and d < best_use:
 				best_use = d
@@ -557,6 +578,8 @@ func apply(ev: Array) -> void:
 			# иначе клиент оставит каменный сегмент или чужие створки.
 			s.kind = String(ev[10])
 			s.model = String(ev[11])
+			if ev.size() > 12:
+				s.mode = int(ev[12])
 		"node":
 			nodes[ev[1]].left = ev[2]
 			_rebuild_node_block()
@@ -587,7 +610,7 @@ func apply(ev: Array) -> void:
 
 
 func struct_event(s: Struct) -> Array:
-	return ["struct", s.id, s.hp, s.max_hp, s.tier, s.built, s.weapon, s.user, s.blocks, s.burn, s.kind, s.model]
+	return ["struct", s.id, s.hp, s.max_hp, s.tier, s.built, s.weapon, s.user, s.blocks, s.burn, s.kind, s.model, s.mode]
 
 
 # ---------- зеркалирование: подвижные сущности ----------
@@ -639,13 +662,15 @@ func _pack_soldiers() -> PackedByteArray:
 	var kinds: Array = Defs.SOLDIERS.keys()
 	var buf := StreamPeerBuffer.new()
 	for u: Soldier in soldiers.values():
+		if u.hidden:
+			continue
 		buf.put_u16(u.id & 0xffff)
 		buf.put_u8(maxi(kinds.find(u.kind), 0))
 		buf.put_16(clampi(int(round(u.pos.x * 100.0)), -32767, 32767))
 		buf.put_16(clampi(int(round(u.pos.z * 100.0)), -32767, 32767))
 		buf.put_u8(int(fposmod(u.yaw, TAU) / TAU * 255.0))
 		buf.put_u16(clampi(int(round(u.hp * 100.0)), 0, 65535))
-		buf.put_u8((1 if u.alive else 0) | (2 if u.moving else 0))
+		buf.put_u8((1 if u.alive else 0) | (2 if u.moving else 0) | (4 if u.working else 0))
 		buf.put_u8(u.act_seq & 0xff)
 		buf.put_u16(u.home & 0xffff)
 		buf.put_u8(u.squad & 0xff)
@@ -684,6 +709,8 @@ func _unpack_soldiers(raw: PackedByteArray) -> void:
 		u.hp = hp
 		u.alive = (flags & 1) != 0
 		u.moving = (flags & 2) != 0
+		u.working = (flags & 4) != 0
+		u.hidden = false
 		u.act_seq = act
 	for id in soldiers.keys():
 		if not seen.has(id):

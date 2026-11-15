@@ -105,7 +105,11 @@ func _draw() -> void:
 			draw_circle(_to_map(enemy.pos), 2.0, Color(1.0, 0.25, 0.2))
 	for u in st.soldiers.values():
 		var soldier: GameState.Soldier = u
-		if soldier.alive:
+		if not soldier.alive or soldier.hidden:
+			continue
+		if soldier.kind == "worker":
+			draw_circle(_to_map(soldier.pos), 1.35, Color(0.82, 0.91, 1.0))
+		else:
 			draw_circle(_to_map(soldier.pos), 2.2, Color(0.35, 0.6, 1.0))
 	for h in st.heroes.values():
 		var hero: GameState.Hero = h

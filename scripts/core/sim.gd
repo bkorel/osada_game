@@ -33,6 +33,14 @@ class Band:
 	var field_gen := -1
 
 
+## Поле одного работяги к выбранной точке. Считает его тот же обход, что ведёт отряд.
+class WPath:
+	var field := PackedInt32Array()
+	var field_goal := -1
+	var field_at := -999.0
+	var field_gen := -1
+
+
 const STEP_X := [1, -1, 0, 0, 1, 1, -1, -1]
 const STEP_Z := [0, 0, 1, -1, 1, -1, 1, -1]
 
@@ -69,6 +77,7 @@ var _yards: Array[GameState.Struct] = []
 var _yards_ready := false
 var _bands := {}                 # номер отряда -> Band
 var _yard_paths := {}            # id лучника -> путь по двору, за стены не выходит
+var _wpath := {}                 # id работяги -> WPath
 var _pass_gen := 0               # растёт вместе с полем врагов: пути своих после этого устарели
 var _heavy := false              # в этом тике уже был один тяжёлый пересчёт
 var _meet_cache := {}
@@ -219,6 +228,26 @@ func fill_barracks(bows: bool = false) -> void:
 	st.stock["stone"] = maxi(int(st.stock.get("stone", 0)), 80)
 
 
+## Ключ запуска workers: хижина стоит, трое уже готовы.
+func fill_hut() -> void:
+	for s in st.structs:
+		if s.kind != "hut":
+			continue
+		s.built = true
+		s.blocks = true
+		s.hp = s.max_hp
+		s.mode = 0
+		var info: Dictionary = Defs.STRUCT[s.kind]
+		for _i in int(info["cap"]):
+			var kind := st.recruit_kind(s)
+			if kind == "":
+				break
+			_spawn_soldier(s, kind)
+		_dirty = true
+	st.stock["wood"] = maxi(int(st.stock.get("wood", 0)), 80)
+	st.stock["stone"] = maxi(int(st.stock.get("stone", 0)), 40)
+
+
 func _spawn_point(slot: int) -> Vector3:
 	var p := Defs.HERO_SPAWN + Vector3(-1.6 if slot == 0 else 1.6, 0, 0)
 	p.y = st.ground(p.x, p.z)
@@ -330,6 +359,9 @@ func _use(h: GameState.Hero) -> void:
 			var cut := st.gate_cut_for(s)
 			if not cut.is_empty() and _pay(h.id, opt["cost"]):
 				_become_gate(s, cut)
+		"hut":
+			s.mode = (s.mode + 1) % Defs.HUT_MODE.size()
+			_struct_changed(s)
 
 
 ## Строение стало преградой (построили, подняли из руин): героев, оказавшихся внутри, ставим рядом снаружи.
@@ -787,7 +819,7 @@ func _damage_hero(h: GameState.Hero, amount: float) -> void:
 
 
 func _damage_soldier(u: GameState.Soldier, amount: float) -> void:
-	if not u.alive or amount <= 0.0:
+	if not u.alive or amount <= 0.0 or u.hidden:
 		return
 	u.hp -= amount
 	_fx("soldier_hit", u.pos + Vector3(0, 1.1, 0), u.id)
@@ -797,6 +829,13 @@ func _damage_soldier(u: GameState.Soldier, amount: float) -> void:
 	u.hp = 0.0
 	u.moving = false
 	u.target = -1
+	u.working = false
+	u.hidden = false
+	u.job = ""
+	u.node_id = -1
+	u.fix_id = -1
+	u.carry_n = 0
+	u.carry_res = ""
 	u.cd = 0.6
 	_fx("soldier_down", u.pos, u.id)
 
@@ -1012,7 +1051,7 @@ func _pick_aim(e: GameState.Enemy, d: Dictionary) -> void:
 	if st.soldiers.is_empty():
 		return
 	for u: GameState.Soldier in st.soldiers.values():
-		if not u.alive:
+		if not u.alive or u.hidden:
 			continue
 		var dist := _xz(e.pos, u.pos)
 		# Строго ближе уже выбранного героя: равная дистанция героя не отбирает.
@@ -1233,7 +1272,7 @@ func _blast(at: Vector3, radius: float, hero_dmg: float, struct_dmg: float, main
 	if st.soldiers.is_empty():
 		return
 	for u: GameState.Soldier in st.soldiers.values():
-		if u.alive and _xz(u.pos, at) <= radius:
+		if u.alive and not u.hidden and _xz(u.pos, at) <= radius:
 			_damage_soldier(u, hero_dmg)
 
 
@@ -1337,7 +1376,7 @@ func _aim_in(e: GameState.Enemy, limit: float, strict: bool) -> bool:
 	if st.soldiers.is_empty():
 		return _aim_ok
 	for u: GameState.Soldier in st.soldiers.values():
-		if not u.alive:
+		if not u.alive or u.hidden:
 			continue
 		var dist := _xz(e.pos, u.pos)
 		if _aim.hero != null:
@@ -2140,7 +2179,7 @@ func _tick_shots(dt: float) -> void:
 					break
 			if not done and not st.soldiers.is_empty():
 				for u: GameState.Soldier in st.soldiers.values():
-					if not u.alive:
+					if not u.alive or u.hidden:
 						continue
 					var chest := u.pos + Vector3(0, 1.0, 0)
 					if _seg_t(prev, s.pos, chest) >= block_t:
@@ -2322,7 +2361,7 @@ func _land_fire(s: GameState.Shot) -> void:
 	if st.soldiers.is_empty():
 		return
 	for u: GameState.Soldier in st.soldiers.values():
-		if u.alive and _xz(u.pos, s.to) <= 1.15:
+		if u.alive and not u.hidden and _xz(u.pos, s.to) <= 1.15:
 			_damage_soldier(u, s.dmg)
 
 
@@ -2350,7 +2389,7 @@ func _splash_own_people(at: Vector3, radius: float, dmg: float) -> bool:
 	if st.soldiers.is_empty():
 		return hit
 	for u: GameState.Soldier in st.soldiers.values():
-		if not u.alive:
+		if not u.alive or u.hidden:
 			continue
 		var gap := _xz(u.pos, at)
 		if gap > radius:
@@ -2441,7 +2480,7 @@ func _tick_soldiers(dt: float) -> void:
 			if u.cd <= 0.0:
 				gone.append(u.id)
 			continue
-		if mend and _on_yard(u):
+		if mend and u.kind != "worker" and _on_yard(u):
 			u.hp = minf(u.hp + Defs.SORTIE_HEAL * dt, u.max_hp)
 		var band: Band = _bands.get(u.squad) as Band
 		if band != null and band.leader == u:
@@ -2450,9 +2489,13 @@ func _tick_soldiers(dt: float) -> void:
 			rest.append(u)
 	lead.append_array(rest)
 	for u in lead:
-		_move_soldier(u, dt)
+		if u.kind == "worker":
+			_move_worker(u, dt)
+		else:
+			_move_soldier(u, dt)
 	for id in gone:
 		_yard_paths.erase(id)
+		_wpath.erase(id)
 		st.soldiers.erase(id)
 
 
@@ -2532,6 +2575,477 @@ func _stand_at(s: GameState.Struct, index: int) -> Vector3:
 			if st.hero_fits(x, z):
 				return Vector3(x, st.ground(x, z), z)
 	return p
+
+
+# ---------- работяги ----------
+
+## Добыча и починка. Залежь выбирается один раз на выход, не на каждый тик.
+func _move_worker(u: GameState.Soldier, dt: float) -> void:
+	u.working = false
+	u.cd = maxf(u.cd - dt, 0.0)
+	_unstick(u)
+	var home := st.structs[u.home]
+	if u.hidden:
+		if not home.alive():
+			_worker_expose(u, home)
+		elif st.is_night():
+			u.moving = false
+			return
+		else:
+			u.hidden = false
+			u.job = ""
+			var door := _hut_door(home)
+			if st.hero_fits(door.x, door.z):
+				u.pos = door
+	if u.carry_n > 0 and st.inside_walls(u.pos):
+		_worker_deposit(u)
+		if u.job == "haul":
+			u.job = ""
+	if st.is_night():
+		_worker_flee(u, home, dt)
+		return
+	if u.job == "home":
+		u.job = ""
+	if u.job == "haul":
+		if u.carry_n <= 0:
+			u.job = ""
+		else:
+			_worker_travel(u, _hut_door(home), dt)
+			return
+	if u.job == "fix":
+		if not _worker_keep_fix(u):
+			u.job = ""
+			u.fix_id = -1
+		else:
+			_worker_do_fix(u, dt)
+			return
+	if u.job == "go" or u.job == "chop":
+		_worker_do_node(u, dt)
+		if u.job == "go" or u.job == "chop" or u.job == "haul":
+			return
+	if u.job == "wait" and st.time < u.task_at + 2.0:
+		_worker_travel(u, _hut_door(home), dt)
+		return
+	if u.job == "" or u.job == "wait":
+		_worker_assign(u)
+	if u.job == "" or u.job == "wait":
+		_worker_travel(u, _hut_door(home), dt)
+
+
+func _worker_flee(u: GameState.Soldier, home: GameState.Struct, dt: float) -> void:
+	u.node_id = -1
+	u.fix_id = -1
+	u.working = false
+	u.job = "home"
+	if not home.alive():
+		u.moving = false
+		return
+	var door := _hut_door(home)
+	if _xz(u.pos, home.pos) <= Defs.WORKER_HIDE or _xz(u.pos, door) <= 1.15:
+		u.hidden = true
+		u.moving = false
+		return
+	_worker_travel(u, door, dt)
+
+
+func _worker_expose(u: GameState.Soldier, home: GameState.Struct) -> void:
+	u.hidden = false
+	u.job = ""
+	u.node_id = -1
+	u.fix_id = -1
+	u.working = false
+	var p := _open_near(home.pos)
+	u.pos = p
+
+
+func _worker_deposit(u: GameState.Soldier) -> void:
+	if u.carry_n <= 0 or u.carry_res == "":
+		return
+	var stock: Dictionary = st.stock.duplicate()
+	stock[u.carry_res] = int(stock.get(u.carry_res, 0)) + u.carry_n
+	u.carry_n = 0
+	u.carry_res = ""
+	_emit(["stock", stock])
+	_fx("deposit", u.pos)
+
+
+func _worker_assign(u: GameState.Soldier) -> void:
+	var target := _worker_fix_target()
+	if target != null and _worker_fixing() < _worker_fix_cap():
+		u.job = "fix"
+		u.fix_id = target.id
+		u.node_id = -1
+		u.aim_pos = _struct_stand(target)
+		return
+	_worker_claim(u)
+
+
+func _worker_fix_cap() -> int:
+	var n := 0
+	for o in st.soldiers.values():
+		var u: GameState.Soldier = o
+		if u.alive and u.kind == "worker" and not u.hidden:
+			n += 1
+	return (n + 1) / 2
+
+
+func _worker_fixing() -> int:
+	var n := 0
+	for o in st.soldiers.values():
+		var u: GameState.Soldier = o
+		if u.alive and u.kind == "worker" and u.job == "fix":
+			n += 1
+	return n
+
+
+func _worker_fix_target() -> GameState.Struct:
+	var best: GameState.Struct = null
+	var best_key := -1.0
+	for s in st.structs:
+		if not _worker_fixable(s):
+			continue
+		var key := (2.0 if s.hp <= 0.0 else 0.0) + (1.0 - s.hp / s.max_hp)
+		if key > best_key:
+			best_key = key
+			best = s
+	return best
+
+
+func _worker_fixable(s: GameState.Struct) -> bool:
+	if s.kind != "wall" and s.kind != "cwall" and s.kind != "gate" and s.kind != "cdoor":
+		return false
+	if not s.built or not s.breakable() or s.hp >= s.max_hp:
+		return false
+	var res := String(Defs.STRUCT[s.kind].get("repair", ""))
+	if res == "":
+		return false
+	return int(st.stock.get(res, 0)) >= 1
+
+
+func _worker_keep_fix(u: GameState.Soldier) -> bool:
+	if u.fix_id < 0 or u.fix_id >= st.structs.size():
+		return false
+	return _worker_fixable(st.structs[u.fix_id])
+
+
+func _worker_do_fix(u: GameState.Soldier, dt: float) -> void:
+	var s := st.structs[u.fix_id]
+	if _xz(u.pos, s.pos) <= Defs.REACH and st.hero_fits(u.pos.x, u.pos.z):
+		_worker_mend(u, s, dt)
+		return
+	if u.aim_pos == Vector3.ZERO or not st.hero_fits(u.aim_pos.x, u.aim_pos.z):
+		u.aim_pos = _struct_stand(s)
+	_worker_travel(u, u.aim_pos, dt)
+
+
+## То же списание, что у героя, но прочность растёт вдвое медленнее.
+func _worker_mend(u: GameState.Soldier, s: GameState.Struct, dt: float) -> void:
+	var res := String(Defs.STRUCT[s.kind]["repair"])
+	var amount := minf(Defs.REPAIR_RATE * Defs.WORKER_REPAIR_MUL * dt, s.max_hp - s.hp)
+	u.fix_acc += amount / Defs.REPAIR_PER_RES
+	if u.fix_acc >= 1.0:
+		if int(st.stock.get(res, 0)) < 1:
+			u.fix_acc = 1.0
+			u.job = ""
+			u.fix_id = -1
+			return
+		u.fix_acc -= 1.0
+		var stock: Dictionary = st.stock.duplicate()
+		stock[res] = int(stock[res]) - 1
+		_emit(["stock", stock])
+	var was_down := s.hp <= 0.0
+	s.hp = minf(s.hp + amount, s.max_hp)
+	u.working = true
+	u.moving = false
+	_face_soldier(u, s.pos, dt)
+	var doused := s.burn > 0.0
+	if doused:
+		s.burn = 0.0
+	if was_down:
+		_dirty = true
+		_eject()
+		_unstick(u)
+	if was_down or doused or s.hp >= s.max_hp or absf(s.hp - float(_sent_hp.get(s.id, -999.0))) > s.max_hp * 0.04:
+		_struct_changed(s)
+		_fx("repair", s.pos + Vector3(0, 1.5, 0), s.id)
+	if s.hp >= s.max_hp:
+		u.job = ""
+		u.fix_id = -1
+
+
+func _worker_do_node(u: GameState.Soldier, dt: float) -> void:
+	var n: GameState.ResNode = null
+	if u.node_id >= 0 and u.node_id < st.nodes.size():
+		n = st.nodes[u.node_id]
+	if n == null or n.left <= 0:
+		u.node_id = -1
+		u.job = "haul" if u.carry_n > 0 else ""
+		if u.job == "haul":
+			_worker_travel(u, _hut_door(st.structs[u.home]), dt)
+		return
+	if _xz(u.pos, n.pos) <= Defs.GATHER_REACH and st.hero_fits(u.pos.x, u.pos.z):
+		_worker_chop(u, n, dt)
+		return
+	if u.aim_pos.y < -100.0 or u.aim_pos == Vector3.ZERO:
+		u.aim_pos = _node_stand(n, u.pos)
+	if u.aim_pos.y < -100.0:
+		u.node_id = -1
+		u.job = "haul" if u.carry_n > 0 else ""
+		return
+	_worker_travel(u, u.aim_pos, dt)
+
+
+func _worker_chop(u: GameState.Soldier, n: GameState.ResNode, dt: float) -> void:
+	u.moving = false
+	u.working = true
+	u.job = "chop"
+	_face_soldier(u, n.pos, dt)
+	if u.cd <= 0.0:
+		_worker_hit(u, n)
+	if u.carry_n >= Defs.WORKER_CARRY or n.left <= 0:
+		u.node_id = -1
+		u.job = "haul" if u.carry_n > 0 else ""
+		u.working = false
+
+
+## Один удар — как меч героя по залежи: минус удар запаса и добыча из Defs.NODES.
+func _worker_hit(u: GameState.Soldier, n: GameState.ResNode) -> void:
+	var info: Dictionary = Defs.NODES[n.kind]
+	var room := Defs.WORKER_CARRY - u.carry_n
+	if room <= 0:
+		return
+	var res := String(info["res"])
+	if u.carry_n > 0 and u.carry_res != "" and u.carry_res != res:
+		return
+	var gain := mini(int(info["gain"]), room)
+	u.carry_res = res
+	u.carry_n += gain
+	u.cd = Defs.WORKER_STRIKE
+	u.act_seq += 1
+	_emit(["node", n.id, n.left - 1])
+	_fx("chop", n.pos, n.id, gain)
+
+
+func _worker_res(s: GameState.Struct) -> String:
+	if s.mode == 1:
+		return "stone"
+	if s.mode == 2 and int(st.stock.get("stone", 0)) < int(st.stock.get("wood", 0)):
+		return "stone"
+	return "wood"
+
+
+func _worker_wants(n: GameState.ResNode, res: String) -> bool:
+	var info: Dictionary = Defs.NODES[n.kind]
+	if String(info["res"]) != res:
+		return false
+	if res == "wood":
+		return n.kind == "tree"
+	return n.kind == "stone" or n.kind == "rock"
+
+
+func _worker_camp(n: GameState.ResNode) -> bool:
+	var lim := Defs.WORKER_CAMP_CLEAR
+	var lim2 := lim * lim
+	for o in st.enemies.values():
+		var e: GameState.Enemy = o
+		if not e.alive or e.camp < 0:
+			continue
+		var dx := e.pos.x - n.pos.x
+		var dz := e.pos.z - n.pos.z
+		if dx * dx + dz * dz < lim2:
+			return true
+	return false
+
+
+## Обход от хижины один раз: отсюда берётся и «ближайшая», и «не дальше».
+func _worker_claim(u: GameState.Soldier) -> void:
+	if _heavy:
+		return
+	var res := _worker_res(st.structs[u.home])
+	var reserved := {}
+	for o in st.soldiers.values():
+		var other: GameState.Soldier = o
+		if other == u or not other.alive or other.kind != "worker":
+			continue
+		if other.node_id >= 0 and (other.job == "go" or other.job == "chop"):
+			reserved[other.node_id] = true
+	var origin := WorldMap.cell_of(u.pos.x, u.pos.z)
+	if not _friend_open_cell(origin):
+		origin = _friend_goal_cell(u.pos)
+	_heavy = true
+	if _tick_fields > 0:
+		_path_overlap += 1
+	var t0 := Time.get_ticks_usec()
+	var reach := _dial_friend(origin, PackedInt32Array())
+	_us_path = maxi(_us_path, Time.get_ticks_usec() - t0)
+	var best_free := -1
+	var best_free_d := INF
+	var best_free_at := Vector3.ZERO
+	var best_taken := -1
+	var best_taken_d := INF
+	var best_taken_at := Vector3.ZERO
+	for n in st.nodes:
+		if n.left <= 0 or not _worker_wants(n, res) or _worker_camp(n):
+			continue
+		var stand := _node_stand(n, u.pos)
+		if stand.y < -100.0:
+			continue
+		var cell := WorldMap.cell_of(stand.x, stand.z)
+		if cell >= reach.size() or reach[cell] >= INF:
+			cell = _friend_goal_cell(stand)
+		if cell < 0 or cell >= reach.size() or reach[cell] >= INF:
+			continue
+		var d := int(reach[cell])
+		if reserved.has(n.id):
+			if d < best_taken_d:
+				best_taken_d = d
+				best_taken = n.id
+				best_taken_at = stand
+		elif d < best_free_d:
+			best_free_d = d
+			best_free = n.id
+			best_free_at = stand
+	var pick := -1
+	var at := Vector3.ZERO
+	if best_free >= 0 and (best_taken < 0 or best_free_d <= best_taken_d):
+		pick = best_free
+		at = best_free_at
+	elif best_taken >= 0:
+		pick = best_taken
+		at = best_taken_at
+	if pick < 0:
+		u.job = "wait"
+		u.node_id = -1
+		u.task_at = st.time
+		return
+	u.job = "go"
+	u.node_id = pick
+	u.aim_pos = at
+	u.fix_id = -1
+
+
+func _node_stand(n: GameState.ResNode, from: Vector3) -> Vector3:
+	var best := Vector3(0, -999, 0)
+	var best_d := 1.0e9
+	var rad := st.node_radius(n) + Defs.HERO_RADIUS + 0.35
+	rad = minf(rad, Defs.GATHER_REACH - 0.25)
+	for k in 12:
+		var a := TAU * float(k) / 12.0
+		var x := n.pos.x + cos(a) * rad
+		var z := n.pos.z + sin(a) * rad
+		if not st.hero_fits(x, z):
+			continue
+		var d := Vector2(x - from.x, z - from.z).length()
+		if d < best_d:
+			best_d = d
+			best = Vector3(x, 0, z)
+	if best.y < -100.0:
+		return best
+	best.y = st.ground(best.x, best.z)
+	return best
+
+
+func _struct_stand(s: GameState.Struct) -> Vector3:
+	var radii: Array[float] = [2.2, 3.2, 4.0]
+	for rad in radii:
+		for k in 12:
+			var a := TAU * float(k) / 12.0
+			var x := s.pos.x + cos(a) * rad
+			var z := s.pos.z + sin(a) * rad
+			if not st.hero_fits(x, z):
+				continue
+			if Vector2(x - s.pos.x, z - s.pos.z).length() > Defs.REACH:
+				continue
+			return Vector3(x, st.ground(x, z), z)
+	return _open_near(s.pos)
+
+
+func _hut_door(s: GameState.Struct) -> Vector3:
+	var fwd := GameState.struct_forward(s)
+	var dists: Array[float] = [3.6, 4.4, 2.6, 5.2]
+	for dist in dists:
+		var p := s.pos + fwd * dist
+		if st.hero_fits(p.x, p.z):
+			p.y = st.ground(p.x, p.z)
+			return p
+	return _open_near(s.pos)
+
+
+func _open_near(at: Vector3) -> Vector3:
+	for ring in range(1, 10):
+		var r := float(ring) * 0.7
+		for k in 8:
+			var a := TAU * float(k) / 8.0
+			var x := at.x + cos(a) * r
+			var z := at.z + sin(a) * r
+			if st.hero_fits(x, z):
+				return Vector3(x, st.ground(x, z), z)
+	return at
+
+
+func _worker_travel(u: GameState.Soldier, goal: Vector3, dt: float) -> void:
+	var spec: Dictionary = Defs.SOLDIERS[u.kind]
+	var speed := float(spec["speed"])
+	if _xz(u.pos, goal) <= 0.45:
+		u.moving = false
+		return
+	var via := goal
+	if _xz(u.pos, goal) > 1.5 and not _clear_line(u.pos, goal):
+		_bind_wpath(u, goal)
+		via = _wpath_aim(u, goal)
+	var was := u.pos
+	_step_soldier(u, via, speed, dt, Vector3.ZERO, false)
+	if _xz(u.pos, was) < 0.001 and _xz(via, goal) > 0.2 and _clear_line(u.pos, goal):
+		_step_soldier(u, goal, speed, dt, Vector3.ZERO, false)
+
+
+## Как _ensure_field у отряда, только цель — дверь, залежь или пролом, а не место встречи.
+func _bind_wpath(u: GameState.Soldier, goal: Vector3) -> void:
+	var slot: WPath = _wpath.get(u.id) as WPath
+	if slot == null:
+		slot = WPath.new()
+		_wpath[u.id] = slot
+	var gcell := _friend_goal_cell(goal)
+	if slot.field_goal != gcell and not slot.field.is_empty():
+		slot.field = PackedInt32Array()
+		slot.field_goal = -1
+	var same := not slot.field.is_empty() and slot.field_goal == gcell and slot.field_gen == _pass_gen
+	if same:
+		return
+	var urgent := slot.field.is_empty() or slot.field_goal != gcell
+	var due := urgent or st.time - slot.field_at >= Defs.SORTIE_PATH_EVERY
+	if not due or _heavy:
+		return
+	_heavy = true
+	var need := PackedInt32Array()
+	var cell := WorldMap.cell_of(u.pos.x, u.pos.z)
+	if _friend_open_cell(cell):
+		need.append(cell)
+	if _tick_fields > 0:
+		_path_overlap += 1
+	var t0 := Time.get_ticks_usec()
+	slot.field = _dial_friend(gcell, need)
+	_us_path = maxi(_us_path, Time.get_ticks_usec() - t0)
+	slot.field_goal = gcell
+	slot.field_at = st.time
+	slot.field_gen = _pass_gen
+
+
+func _wpath_aim(u: GameState.Soldier, goal: Vector3) -> Vector3:
+	var slot: WPath = _wpath.get(u.id) as WPath
+	if slot == null or slot.field.is_empty():
+		return goal
+	var field := slot.field
+	var cell := WorldMap.cell_of(u.pos.x, u.pos.z)
+	if cell >= field.size() or field[cell] >= INF:
+		var hop := _escape_cell(field, cell)
+		if hop >= 0:
+			return WorldMap.cell_center(hop)
+		return goal
+	var nxt := _friend_next(field, cell)
+	if nxt < 0:
+		return goal
+	return WorldMap.cell_center(nxt)
 
 
 ## Площадка или вылазка. Замах общий: пока меч в воздухе, шаг не делаем.
@@ -3202,7 +3716,7 @@ func _keep_dir(cur: int, weights: PackedFloat32Array) -> int:
 func _prepare_bands() -> void:
 	var groups := {}
 	for u: GameState.Soldier in st.soldiers.values():
-		if not u.alive:
+		if not u.alive or u.kind == "worker":
 			continue
 		if not groups.has(u.squad):
 			var fresh: Array[GameState.Soldier] = []

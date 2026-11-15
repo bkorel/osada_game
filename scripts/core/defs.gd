@@ -88,6 +88,7 @@ const STRUCT := {
 	# cap — предел живых, командир входит в счёт. every — секунд на одного, пока есть ресурсы и место.
 	"barracks_sword": {"name": "Казарма мечников", "hp": 400.0, "repair": "wood", "cost": {"wood": 40, "stone": 30}, "hint": "готовит мечников и командира", "top": 4.5, "train": ["commander", "swordsman"], "cap": 6, "every": 18.0},
 	"barracks_bow": {"name": "Казарма лучников", "hp": 350.0, "repair": "wood", "cost": {"wood": 40, "stone": 20}, "hint": "готовит лучников", "top": 5.0, "train": ["archer"], "cap": 6, "every": 18.0},
+	"hut": {"name": "Хижина работяг", "hp": 250.0, "repair": "wood", "cost": {"wood": 30, "stone": 10}, "hint": "работяги носят дерево и камень и чинят стены", "top": 2.4, "train": ["worker"], "cap": 3, "every": 25.0},
 }
 const WALL2_COST := {"stone": 12, "wood": 6, "iron": 4}
 const WALL2_HP := 2000.0
@@ -177,7 +178,17 @@ const SOLDIERS := {
 	"swordsman": {"name": "Мечник", "hp": 90.0, "speed": 4.6, "dmg": 14.0, "cd": 0.9, "reach": 1.7, "r": 0.45, "h": 1.85, "cost": {"wood": 5, "stone": 5}, "hit": 0.45, "alen": 0.55},
 	"commander": {"name": "Командир", "hp": 150.0, "speed": 4.6, "dmg": 18.0, "cd": 0.9, "reach": 1.8, "r": 0.45, "h": 1.95, "cost": {"wood": 10, "stone": 10}, "hit": 0.45, "alen": 0.6},
 	"archer": {"name": "Лучник", "hp": 60.0, "speed": 4.6, "dmg": 0.0, "cd": 1.6, "reach": 0.0, "r": 0.45, "h": 1.85, "cost": {"wood": 6, "stone": 3}, "hit": 14.0 / 24.0, "alen": 24.0 / 30.0, "march": false, "range": 26.0, "shot": 9.0},
+	"worker": {"name": "Работяга", "hp": 40.0, "speed": 4.4, "dmg": 0.0, "cd": 1.6, "reach": 1.5, "r": 0.4, "h": 1.75, "cost": {"wood": 8}, "hit": 0.5, "alen": 1.6, "march": false},
 }
+
+# Работяги. Удар по залежи — как у героя, только реже; починка — то же правило, вдвое медленнее.
+# Спрятаться можно, дойдя до хижины. К стоянке не подходят ближе, чем агро твари (14) плюс запас.
+const WORKER_STRIKE := 1.6
+const WORKER_CARRY := 12
+const WORKER_REPAIR_MUL := 0.5
+const WORKER_CAMP_CLEAR := 20.0
+const WORKER_HIDE := 4.8
+const HUT_MODE := ["дерево", "камень", "поровну"]
 
 # Охрана двора: враг ближе aggro к площадке перед казармой — идут бить.
 # Дальше leash от площадки себя не уводят; цель потеряна — обратно в строй.

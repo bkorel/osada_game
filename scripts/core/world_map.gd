@@ -260,6 +260,10 @@ func _build_castle() -> void:
 	# до наружной стены — 21 и 23. Проход и дорога врагов к камню души не закрываются.
 	var bow := Vector3(17, 0, -1)
 	_add("barracks_bow", bow, PI, _cells_rect(bow.x - 3, bow.x + 3, bow.z - 3, bow.z + 3), {"built": false, "blocks": false})
+	# Северный двор, к западу от оси ворот. Участок 6×6 не задевает створ северных ворот (x≈0):
+	# вдоль стены остаётся клетка z=−23, к цитадели — z=−15 и z=−13, между лазаретом и хижиной — x=−13.
+	var hut := Vector3(-9, 0, -19)
+	_add("hut", hut, PI, _cells_rect(hut.x - 3, hut.x + 3, hut.z - 3, hut.z + 3), {"built": false, "blocks": false})
 	# мосты и места под дозорные вышки
 	for bx in BRIDGE_X:
 		var bz := river_z(bx)

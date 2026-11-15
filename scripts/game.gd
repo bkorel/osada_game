@@ -60,6 +60,8 @@ func start(p_mode: String, seed_value: int) -> void:
 	sim = Sim.new(st, seed_value)
 	if args.has("army"):
 		sim.fill_barracks(true)
+	if args.has("workers"):
+		sim.fill_hut()
 	if args.has("northgate"):
 		sim.open_gate_cuts()
 	if args.has("day"):
@@ -714,6 +716,11 @@ func _sync_soldiers(dt: float) -> void:
 	for id in st.soldiers:
 		var u: GameState.Soldier = st.soldiers[id]
 		var view: UnitView = _soldiers.get(id)
+		if u.hidden:
+			if view != null:
+				view.queue_free()
+				_soldiers.erase(id)
+			continue
 		if view == null:
 			if not u.alive:
 				continue
@@ -728,7 +735,10 @@ func _sync_soldiers(dt: float) -> void:
 			_soldiers[id] = view
 		view.follow(u.pos, u.yaw, u.moving, dt)
 		view.set_hp(u.hp / u.max_hp)
-		if u.act_seq != int(view.get_meta("seq")):
+		if u.kind == "worker":
+			if u.working and not view.busy():
+				view.act("work", Defs.WORKER_STRIKE)
+		elif u.act_seq != int(view.get_meta("seq")):
 			view.set_meta("seq", u.act_seq)
 			var spec: Dictionary = Defs.SOLDIERS[u.kind]
 			view.act("attack", float(spec["alen"]))
