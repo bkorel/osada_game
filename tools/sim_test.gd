@@ -132,6 +132,11 @@ func _initialize() -> void:
 	ok = _shaman_alone() and ok
 	ok = _resource_blocks() and ok
 	ok = _torch_columns() and ok
+	ok = _fire_burn() and ok
+	ok = _fire_nostack() and ok
+	ok = _fire_stone() and ok
+	ok = _fire_douse() and ok
+	ok = _fire_bridge() and ok
 	print("SIM %s" % ("ok" if ok else "FAIL"))
 	quit(0 if ok else 1)
 
@@ -719,3 +724,182 @@ func _shaman_alone() -> bool:
 			break
 	print("  шаман один: действий %d, прочность %.0f из %.0f" % [shaman.act_seq - seq0, gate.hp, hp0])
 	return shaman.act_seq > seq0 and gate.hp < hp0
+
+
+func _xy(a: Vector3, b: Vector3) -> float:
+	return Vector2(a.x - b.x, a.z - b.z).length()
+
+
+func _silence(st: GameState, e: GameState.Enemy) -> void:
+	e.alive = false
+	e.attack_t = -1.0
+	e.cd = 0.0
+	st.shots.clear()
+
+
+## Клетка у северной стены, с которой лучник достаёт её ударом, но сам стоит на проходе.
+func _beside_wall(st: GameState, sim: Sim, wall: GameState.Struct) -> Vector3:
+	for x in [0.0, 2.0, -2.0, 4.0, -4.0, 6.0, -6.0]:
+		var ox: float = x
+		var p := Vector3(wall.pos.x + ox, 0.0, wall.pos.z - 2.0)
+		var cell := WorldMap.cell_of(p.x, p.z)
+		if sim._enemy_can_enter(cell, false) and sim._field[cell] < Sim.INF:
+			p.y = st.ground(p.x, p.z)
+			return p
+	return wall.pos + Vector3(0.0, 0.0, -2.0)
+
+
+## Одна стрела и полное горение, без второго выстрела.
+func _fire_burn() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var gate := _of_kind(st, "gate")
+	var info: Dictionary = Defs.ENEMIES["fire_archer"]
+	var burn: Dictionary = info["burn"]
+	var dps: float = burn["dps"]
+	var dur: float = burn["time"]
+	var arrow: float = info["struct"]
+	var expect := arrow + dps * dur
+	var tol := dps * Defs.TICK
+	var e := sim.spawn_enemy("fire_archer", gate.pos + Vector3(0, 0, 10))
+	e.cd = 0.0
+	var hp0 := gate.hp
+	var hit := false
+	for _i in int(8.0 / Defs.TICK):
+		sim.tick(Defs.TICK)
+		sim.events.clear()
+		if gate.hp < hp0 - 1.0:
+			hit = true
+			_silence(st, e)
+			break
+	var guard := 0
+	while gate.burn > 0.0 and guard < int((dur + 2.0) / Defs.TICK):
+		sim.tick(Defs.TICK)
+		sim.events.clear()
+		guard += 1
+	var loss := hp0 - gate.hp
+	print("  поджог: урон %.2f при %.2f (стрела %.0f + горение %.0f за %.0f с), допуск %.3f, попал %s, осталось %.2f с" % [loss, expect, arrow, dps * dur, dur, tol, hit, gate.burn])
+	return hit and gate.burn <= 0.0 and absf(loss - expect) <= tol
+
+
+## Сколько прочности снимает горение за секунду после n попаданий. Лучников к этому моменту уже нет.
+func _burn_after(n: int) -> Vector2:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var gate := _of_kind(st, "gate")
+	var arrow: float = Defs.ENEMIES["fire_archer"]["struct"]
+	var archers: Array[GameState.Enemy] = []
+	for i in n:
+		var e := sim.spawn_enemy("fire_archer", gate.pos + Vector3(-2.0 + float(i) * 4.0, 0, 10.0 + float(i) * 4.0))
+		e.cd = 0.0
+		archers.append(e)
+	var hp0 := gate.hp
+	var ready := false
+	for _i in int(8.0 / Defs.TICK):
+		sim.tick(Defs.TICK)
+		sim.events.clear()
+		if hp0 - gate.hp >= arrow * float(n) - 1.0:
+			ready = true
+			for e: GameState.Enemy in archers:
+				_silence(st, e)
+			break
+	var left := gate.burn
+	var before := gate.hp
+	var ticks := int(1.0 / Defs.TICK)
+	for _i in ticks:
+		sim.tick(Defs.TICK)
+		sim.events.clear()
+	var rate := (before - gate.hp) / (float(ticks) * Defs.TICK)
+	if not ready:
+		rate = -1.0
+	return Vector2(rate, left)
+
+
+## Два попадания жгут не быстрее одного: срок обновляется, скорость — нет.
+func _fire_nostack() -> bool:
+	var burn: Dictionary = Defs.ENEMIES["fire_archer"]["burn"]
+	var dps: float = burn["dps"]
+	var dur: float = burn["time"]
+	var one := _burn_after(1)
+	var two := _burn_after(2)
+	var tol := dps * 0.35
+	print("  не складывается: за 1 с один %.2f, двое %.2f (при %.0f), срок после двух %.2f из %.0f" % [one.x, two.x, dps, two.y, dur])
+	var rate_ok := absf(one.x - dps) <= tol and absf(two.x - dps) <= tol
+	var time_ok := two.y <= dur + Defs.TICK and two.y > dur * 0.4
+	return rate_ok and time_ok
+
+
+## Рядом только каменная стена — по ней не стреляет и она не загорается.
+func _fire_stone() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var wall: GameState.Struct = null
+	for s: GameState.Struct in st.structs:
+		if s.kind == "wall" and absf(s.pos.x) < 2.0 and s.pos.z < -20.0:
+			wall = s
+			break
+	if wall == null:
+		print("  камень: стена не найдена")
+		return false
+	var e := sim.spawn_enemy("fire_archer", _beside_wall(st, sim, wall))
+	e.pos = _beside_wall(st, sim, wall)
+	e.cd = 0.0
+	var hp0 := wall.hp
+	for _i in int(3.0 / Defs.TICK):
+		sim.tick(Defs.TICK)
+		sim.events.clear()
+	print("  камень: прочность %.0f из %.0f, горение %.2f" % [wall.hp, hp0, wall.burn])
+	return wall.hp == hp0 and wall.burn <= 0.0
+
+
+## Починка героем гасит огонь сразу, не дожидаясь полной стены.
+func _fire_douse() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var gate := _of_kind(st, "gate")
+	var e := sim.spawn_enemy("fire_archer", gate.pos + Vector3(0, 0, 10))
+	e.cd = 0.0
+	var lit := false
+	for _i in int(8.0 / Defs.TICK):
+		sim.tick(Defs.TICK)
+		sim.events.clear()
+		if gate.burn > 0.0:
+			lit = true
+			_silence(st, e)
+			break
+	var was := gate.burn
+	var h := sim.add_hero(1)
+	h.pos = gate.pos + Vector3(0, 0, 3.2)
+	h.pos.y = st.ground(h.pos.x, h.pos.z)
+	for _i in 6:
+		sim.command(h.id, ["repair"])
+		sim.tick(Defs.TICK)
+		sim.events.clear()
+	print("  починка гасит: было %.2f с, стало %.2f с" % [was, gate.burn])
+	return lit and was > 0.0 and gate.burn <= 0.0
+
+
+## Мост в радиусе не цель. Герой ближе 8 м и деревянных целей нет — стрела достаёт его, не подходя вплотную.
+func _fire_bridge() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var bridge := _of_kind(st, "bridge")
+	var e := sim.spawn_enemy("fire_archer", bridge.pos)
+	e.cd = 0.0
+	var h := sim.add_hero(1)
+	h.pos = e.pos + Vector3(6.0, 0, 0)
+	h.pos.y = st.ground(h.pos.x, h.pos.z)
+	var hp0 := h.hp
+	var far := false
+	var gap := 0.0
+	for _i in int(4.0 / Defs.TICK):
+		var before := h.hp
+		var dist := _xy(e.pos, h.pos)
+		sim.tick(Defs.TICK)
+		sim.events.clear()
+		if h.hp < before and dist > 3.2:
+			far = true
+			gap = dist
+			break
+	print("  мост не цель: прочность %.0f из %.0f, горение %.2f, герой %.0f→%.0f, удар с %.1f м" % [bridge.hp, bridge.max_hp, bridge.burn, hp0, h.hp, gap])
+	return far and bridge.hp == bridge.max_hp and bridge.burn <= 0.0

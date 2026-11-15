@@ -199,6 +199,7 @@ func _process(dt: float) -> void:
 	_sync_bags()
 	_update_camera(dt)
 	_update_fog(dt)
+	_sync_burn()
 	_update_light(dt)
 	_update_enemy_shadows(dt)
 	if args.has("nettest") and not _shot_done and _clock >= 9.0:
@@ -707,6 +708,8 @@ func _sync_shots(dt: float) -> void:
 		if s.kind == "boulder":
 			node.rotate_object_local(Vector3.RIGHT, _clock * 5.0)
 		node.visible = fog.seen(s.pos.x, s.pos.z)
+		if s.kind == "fire_arrow":
+			_arrow_lit(node, node.visible)
 	for id in _shots.keys():
 		if not st.shots.has(id):
 			_shots[id].queue_free()
@@ -714,7 +717,8 @@ func _sync_shots(dt: float) -> void:
 
 
 func _make_shot(kind: String) -> Node3D:
-	if Models.has(kind):
+	# У горящей стрелы нет glb: огонь и след собираются ниже. has() на пустое имя пишет «Нет модели».
+	if kind != "fire_arrow" and Models.has(kind):
 		return Models.make(kind)
 	var node := Node3D.new()
 	var mi := MeshInstance3D.new()
@@ -730,9 +734,73 @@ func _make_shot(kind: String) -> Node3D:
 		box.size = Vector3(0.07, 0.07, 1.4 if kind == "bolt" else 0.8)
 		mi.mesh = box
 		mat.albedo_color = Color(0.75, 0.62, 0.4)
+		if kind == "fire_arrow":
+			mat.albedo_color = Color(1.0, 0.55, 0.16)
+			mat.emission_enabled = true
+			mat.emission = Color(1.0, 0.42, 0.06)
+			mat.emission_energy_multiplier = 3.2
+			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	mi.material_override = mat
 	node.add_child(mi)
+	if kind == "fire_arrow":
+		_dress_fire_arrow(node)
 	return node
+
+
+## Наконечник светится, а уже выпущенные частицы остаются в мире: стрела уходит, хвост короткий.
+func _dress_fire_arrow(node: Node3D) -> void:
+	var tip := Vector3(0, 0, -0.35)
+	var light := OmniLight3D.new()
+	light.light_color = Defs.TORCH_COLOR
+	light.omni_range = 3.6
+	light.omni_attenuation = 1.5
+	light.light_energy = 1.35
+	light.shadow_enabled = false
+	light.position = tip
+	node.add_child(light)
+	var parts: Array = UnitView.make_flames()
+	var flame: CPUParticles3D = parts[0]
+	var sparks: CPUParticles3D = parts[1]
+	flame.position = tip
+	flame.amount = 9
+	flame.lifetime = 0.18
+	flame.initial_velocity_min = 0.35
+	flame.initial_velocity_max = 0.8
+	flame.scale_amount_min *= 0.75
+	flame.scale_amount_max *= 0.75
+	flame.preprocess = 0.0
+	flame.local_coords = false
+	sparks.position = tip
+	sparks.amount = 5
+	sparks.lifetime = 0.22
+	sparks.initial_velocity_min = 0.25
+	sparks.initial_velocity_max = 0.7
+	sparks.spread = 22.0
+	sparks.scale_amount_min *= 0.55
+	sparks.scale_amount_max *= 0.55
+	sparks.preprocess = 0.0
+	sparks.local_coords = false
+	node.add_child(flame)
+	node.add_child(sparks)
+	node.set_meta("lit", false)
+
+
+func _arrow_lit(node: Node3D, on: bool) -> void:
+	if bool(node.get_meta("lit", false)) == on:
+		return
+	node.set_meta("lit", on)
+	for c in node.get_children():
+		if c is CPUParticles3D:
+			var p := c as CPUParticles3D
+			p.emitting = on
+			if on:
+				p.restart()
+
+
+func _sync_burn() -> void:
+	for view in _structs:
+		if view.has_burn():
+			view.show_burn(fog.seen(view.s.pos.x, view.s.pos.z))
 
 
 func _sync_bags() -> void:

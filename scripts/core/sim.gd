@@ -27,6 +27,8 @@ var _say_wait := {}
 var _wall_bump: GameState.Struct = null  # стена, в которую лазающий упёрся на этом ходу
 var _mend_ready := {}  # шаман: момент, когда снова можно лечить
 var _mend_dry := {}    # шаман: сколько секунд рядом не было раненых
+var _wood_next := PackedInt32Array()  # клетка → шаг к ближайшему дереву для incendiary; -1 — пути нет
+var _wood_wait := 0.0                  # поле общее на всех лучников, чаще 0.5 с его не пересобираем
 
 
 func _init(p_state: GameState, p_seed: int) -> void:
@@ -283,7 +285,11 @@ func _repair(h: GameState.Hero, dt: float) -> void:
 	if was_down:
 		_dirty = true
 		_eject()
-	if was_down or s.hp >= s.max_hp or absf(s.hp - float(_sent_hp.get(s.id, -999.0))) > s.max_hp * 0.04:
+	# Починка гасит сразу: герой уже тратит дерево, отдельного ведра на огонь нет.
+	var doused := s.burn > 0.0
+	if doused:
+		s.burn = 0.0
+	if was_down or doused or s.hp >= s.max_hp or absf(s.hp - float(_sent_hp.get(s.id, -999.0))) > s.max_hp * 0.04:
 		_struct_changed(s)
 		_fx("repair", s.pos + Vector3(0, 1.5, 0), s.id)
 
@@ -336,6 +342,7 @@ func tick(dt: float) -> void:
 	_tick_heroes(dt)
 	_tick_spawns(dt)
 	_field_wait -= dt
+	_wood_wait -= dt
 	var due := _dirty and _field_wait <= 0.0
 	if _nodes_dirty and st.time >= _nodes_ready:
 		due = true
@@ -351,6 +358,7 @@ func tick(dt: float) -> void:
 	for e: GameState.Enemy in st.enemies.values():
 		_tick_enemy(e, dt)
 	_tick_shots(dt)
+	_tick_burn(dt)
 	for s in st.structs:
 		if s.cd > 0.0:
 			s.cd = maxf(s.cd - dt, 0.0)
@@ -654,7 +662,10 @@ func _damage_struct(s: GameState.Struct, amount: float, at: Vector3) -> void:
 	var before := s.hp / s.max_hp
 	s.hp = maxf(s.hp - amount, 0.0)
 	var after := s.hp / s.max_hp
-	if s.hp <= 0.0 or (before >= 0.4 and after < 0.4):
+	if s.hp <= 0.0:
+		s.burn = 0.0
+		_dirty = true
+	elif before >= 0.4 and after < 0.4:
 		_dirty = true
 	_struct_changed(s)
 	_fx("struct_hit", at, s.id, amount)
@@ -698,6 +709,10 @@ func _move_enemy(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
 		if float(d.get("swarm", 0.0)) <= 0.0 or d["move"] != "fly" or e.camp >= 0:
 			e.moving = false
 			return
+	# Раньше выбора героя: иначе лучник бросит ворота и пойдёт стрелять в людей.
+	if d["role"] == "incendiary":
+		_incendiary(e, d, dt)
+		return
 	var hero := _pick_hero(e, d)
 	if e.camp >= 0:
 		_guard(e, d, hero, dt)
@@ -885,6 +900,9 @@ func _begin(e: GameState.Enemy, hero_id: int, struct_id: int) -> void:
 
 func _strike(e: GameState.Enemy, d: Dictionary) -> void:
 	var role: String = d["role"]
+	if role == "incendiary":
+		_loose_fire(e, d)
+		return
 	if e.target_hero >= 0:
 		var h: GameState.Hero = st.heroes.get(e.target_hero)
 		if h == null or not h.alive:
@@ -996,6 +1014,173 @@ func _fly(e: GameState.Enemy, d: Dictionary, hero: GameState.Hero, dt: float) ->
 	e.pos.y = st.ground(e.pos.x, e.pos.z)
 	e.yaw = lerp_angle(e.yaw, atan2(-dir.x, -dir.z), minf(6.0 * dt, 1.0))
 	e.moving = true
+
+
+## Дерево, которое имеет смысл жечь: живое, чинится деревом, не мост.
+func _wood_target(s: GameState.Struct) -> bool:
+	if s == null or not s.alive() or not s.breakable() or s.kind == "bridge":
+		return false
+	return String(Defs.STRUCT[s.kind].get("repair", "")) == "wood"
+
+
+func _nearest_wood(from: Vector3, limit: float) -> GameState.Struct:
+	var best: GameState.Struct = null
+	var best_d := limit
+	for s: GameState.Struct in st.structs:
+		if not _wood_target(s):
+			continue
+		var dist := _xz(from, s.pos)
+		if dist > best_d:
+			continue
+		best_d = dist
+		best = s
+	return best
+
+
+## strict — граница не входит («ближе close»). Иначе граница входит, как у стрелка.
+func _hero_in(e: GameState.Enemy, limit: float, strict: bool) -> GameState.Hero:
+	var best: GameState.Hero = null
+	var best_d := limit
+	for h: GameState.Hero in st.heroes.values():
+		if not h.alive:
+			continue
+		var dist := _xz(e.pos, h.pos)
+		if strict:
+			if dist >= best_d:
+				continue
+		elif dist > best_d:
+			continue
+		best_d = dist
+		best = h
+	return best
+
+
+func _incendiary(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
+	if _wood_wait <= 0.0:
+		_rebuild_wood()
+	var reach := float(d["range"])
+	var wood := _nearest_wood(e.pos, reach)
+	if wood != null:
+		_face(e, wood.pos, dt)
+		_begin(e, -1, wood.id)
+		return
+	var close_hero := _hero_in(e, float(d["close"]), true)
+	if close_hero != null:
+		_face(e, close_hero.pos, dt)
+		_begin(e, close_hero.id, -1)
+		return
+	var cell := WorldMap.cell_of(e.pos.x, e.pos.z)
+	var next := _wood_next[cell] if cell < _wood_next.size() else -1
+	if next < 0:
+		var far := _hero_in(e, reach, false)
+		if far != null:
+			_face(e, far.pos, dt)
+			_begin(e, far.id, -1)
+			return
+		_follow(e, d, dt)
+		return
+	if next == cell:
+		# Клетка уже в радиусе, сам лучник — ещё на полшага снаружи.
+		var any := _nearest_wood(e.pos, 1.0e9)
+		if any != null:
+			_steer(e, d, any.pos, dt, 1.0)
+		else:
+			_follow(e, d, dt)
+		return
+	_steer(e, d, WorldMap.cell_center(next), dt, 1.0)
+
+
+## Стрела по дуге. Поджог — в момент падения, не выпуска: пока летит, строение не горит.
+func _loose_fire(e: GameState.Enemy, d: Dictionary) -> void:
+	var origin := e.pos + Vector3(0, 1.45, 0)
+	var aim := origin
+	var hero_dmg := 0.0
+	var struct_dmg := 0.0
+	var struct_id := -1
+	if e.target_struct >= 0:
+		var s := st.structs[e.target_struct]
+		if not _wood_target(s):
+			return
+		aim = s.pos + Vector3(0, 1.8, 0)
+		struct_dmg = float(d["struct"])
+		struct_id = s.id
+	elif e.target_hero >= 0:
+		var h: GameState.Hero = st.heroes.get(e.target_hero)
+		if h == null or not h.alive:
+			return
+		aim = h.pos + Vector3(0, 1.0, 0)
+		hero_dmg = float(d["dmg"])
+	else:
+		return
+	var shot := _shot("fire_arrow", origin)
+	shot.from = origin
+	shot.to = aim
+	var flat := aim - origin
+	shot.dir = flat.normalized() if flat.length() > 0.001 else Vector3(0, 0, -1)
+	var dist := _xz(origin, aim)
+	shot.dur = 0.45 + dist / 24.0
+	shot.arc = 3.2 + dist * 0.12
+	shot.dmg = hero_dmg
+	shot.struct_dmg = struct_dmg
+	shot.foe = true
+	shot.target_struct = struct_id
+
+
+## Общее поле: шаг к клетке, чей центр уже в range от живого дерева.
+## Один обход на всех лучников. Свой обход на каждого не укладывается в проверку ночи.
+func _rebuild_wood() -> void:
+	_wood_wait = 0.5
+	var g := Defs.GRID
+	var n := g * g
+	if _wood_next.size() != n:
+		_wood_next.resize(n)
+	_wood_next.fill(-1)
+	var reach := float(Defs.ENEMIES["fire_archer"]["range"])
+	var span := int(reach / Defs.CELL) + 2
+	var queue: Array[int] = []
+	for s: GameState.Struct in st.structs:
+		if not _wood_target(s):
+			continue
+		var sc := WorldMap.cell_of(s.pos.x, s.pos.z)
+		var sx := sc % g
+		var sz := sc / g
+		for dz in range(-span, span + 1):
+			var nz: int = sz + dz
+			if nz < 0 or nz >= g:
+				continue
+			for dx in range(-span, span + 1):
+				var nx: int = sx + dx
+				if nx < 0 or nx >= g:
+					continue
+				var c := nz * g + nx
+				if _wood_next[c] >= 0 or not _enemy_can_enter(c, false):
+					continue
+				if _xz(WorldMap.cell_center(c), s.pos) > reach:
+					continue
+				_wood_next[c] = c
+				queue.append(c)
+	var head := 0
+	while head < queue.size():
+		var c: int = queue[head]
+		head += 1
+		var cx := c % g
+		var cz := c / g
+		for dz in [-1, 0, 1]:
+			for dx in [-1, 0, 1]:
+				if dx == 0 and dz == 0:
+					continue
+				var nx: int = cx + dx
+				var nz: int = cz + dz
+				if nx < 0 or nz < 0 or nx >= g or nz >= g:
+					continue
+				var nb := nz * g + nx
+				if _wood_next[nb] >= 0 or not _enemy_can_enter(nb, false):
+					continue
+				if dx != 0 and dz != 0:
+					if not _enemy_can_enter(cz * g + nx, false) or not _enemy_can_enter(nz * g + cx, false):
+						continue
+				_wood_next[nb] = c
+				queue.append(nb)
 
 
 func _follow(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
@@ -1262,6 +1447,39 @@ func _tick_shots(dt: float) -> void:
 			st.shots.erase(s.id)
 
 
+## Горение тикает после попаданий этого же кадра: срок в Defs, скорость не складывается.
+## Событие — когда огонь погас, строение пало, просело за 40% или ушло больше 4% прочности.
+func _tick_burn(dt: float) -> void:
+	var spec: Dictionary = Defs.ENEMIES["fire_archer"]["burn"]
+	var dps: float = spec["dps"]
+	for s: GameState.Struct in st.structs:
+		if s.burn <= 0.0:
+			continue
+		if not s.alive() or not _wood_target(s):
+			s.burn = 0.0
+			_struct_changed(s)
+			continue
+		var step := minf(dt, s.burn)
+		s.burn -= step
+		var before := s.hp / s.max_hp
+		s.hp = maxf(s.hp - dps * step, 0.0)
+		var after := s.hp / s.max_hp
+		if s.hp <= 0.0:
+			s.burn = 0.0
+			_dirty = true
+			_struct_changed(s)
+			_fx("collapse", s.pos, s.id)
+			if s.kind == "sanctuary":
+				_emit(["over", "defeat"])
+			continue
+		var crossed := before >= 0.4 and after < 0.4
+		if crossed:
+			_dirty = true
+		var moved := absf(s.hp - float(_sent_hp.get(s.id, -999.0))) > s.max_hp * 0.04
+		if s.burn <= 0.0 or moved or crossed:
+			_struct_changed(s)
+
+
 func _seg_dist(a: Vector3, b: Vector3, p: Vector3) -> float:
 	var ab := b - a
 	var len2 := ab.length_squared()
@@ -1270,7 +1488,25 @@ func _seg_dist(a: Vector3, b: Vector3, p: Vector3) -> float:
 	return Vector2(q.x - p.x, q.z - p.z).length() + maxf(absf(q.y - p.y) - 1.4, 0.0)
 
 
+## Попадание зажигает заново на полный срок. Камень и мост сюда не доходят: выстрел по ним не выпускается.
+func _land_fire(s: GameState.Shot) -> void:
+	if s.target_struct >= 0:
+		var b := st.structs[s.target_struct]
+		if not _wood_target(b):
+			return
+		var spec: Dictionary = Defs.ENEMIES["fire_archer"]["burn"]
+		b.burn = float(spec["time"])
+		_damage_struct(b, s.struct_dmg, s.to)
+		return
+	for h: GameState.Hero in st.heroes.values():
+		if h.alive and _xz(h.pos, s.to) <= 1.15:
+			_damage_hero(h, s.dmg)
+
+
 func _land(s: GameState.Shot) -> void:
+	if s.kind == "fire_arrow":
+		_land_fire(s)
+		return
 	var at := s.to
 	var on_struct := st.struct_at(WorldMap.cell_of(at.x, at.z)) != null
 	if s.foe:

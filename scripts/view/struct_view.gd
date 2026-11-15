@@ -35,6 +35,9 @@ var _built := false
 var _alive := true
 var _tier := 0
 var _rng := RandomNumberGenerator.new()
+var _burn_root: Node3D
+var _burn_light: OmniLight3D
+var _burn_phase := 0.0
 
 
 func setup(p_struct: GameState.Struct, p_state: GameState, p_fx: Fx) -> void:
@@ -105,6 +108,8 @@ func refresh() -> void:
 			_update_soul()
 	if s.slot and s.weapon != _weapon_kind:
 		_make_weapon()
+	_sync_burn()
+	set_process(_wants_process())
 
 
 func _make_plot() -> Node3D:
@@ -346,7 +351,93 @@ func _update_soul() -> void:
 			fx.boom(global_position + Vector3(0, 2.5, 0), 2.2)
 
 
+func has_burn() -> bool:
+	return _burn_root != null
+
+
+## Прозрачный огонь рисуется поверх тумана, поэтому вне обзора его гасим целиком.
+func show_burn(seen: bool) -> void:
+	if _burn_root == null or _burn_root.visible == seen:
+		return
+	_burn_root.visible = seen
+	for c in _burn_root.get_children():
+		if c is CPUParticles3D:
+			var p := c as CPUParticles3D
+			p.emitting = seen
+			if seen:
+				p.restart()
+
+
+func _wants_process() -> bool:
+	return s.kind in ["gate", "cdoor", "sanctuary"] or s.slot or _burn_root != null
+
+
+func _sync_burn() -> void:
+	var on := s.burn > 0.0 and s.alive()
+	if on == (_burn_root != null):
+		return
+	if on:
+		_light_burn()
+	else:
+		_douse_burn()
+
+
+func _light_burn() -> void:
+	_burn_root = Node3D.new()
+	_burn_root.visible = false
+	add_child(_burn_root)
+	var spots: Array = _burn_spots()
+	var scale := 1.9 if s.kind == "gate" or s.kind == "cdoor" else 1.5
+	var sum := Vector3.ZERO
+	for at in spots:
+		var spot: Vector3 = at
+		sum += spot
+		for p in UnitView.make_flames():
+			var flame: CPUParticles3D = p
+			flame.position = spot
+			flame.scale_amount_min *= scale
+			flame.scale_amount_max *= scale
+			_burn_root.add_child(flame)
+	var mid := sum / float(spots.size()) + Vector3(0, 0.4, 0)
+	_burn_light = OmniLight3D.new()
+	_burn_light.position = mid
+	_burn_light.light_color = Defs.TORCH_COLOR
+	_burn_light.omni_range = 9.0
+	_burn_light.omni_attenuation = 1.35
+	_burn_light.shadow_enabled = false
+	_burn_light.light_energy = 0.0
+	_burn_root.add_child(_burn_light)
+	_burn_phase = _rng.randf() * TAU
+
+
+func _douse_burn() -> void:
+	if _burn_root != null:
+		_burn_root.queue_free()
+	_burn_root = null
+	_burn_light = null
+
+
+## Три языка на воротах, чтобы огонь читался с камеры над полем. Остальное — пара языков на крыше.
+func _burn_spots() -> Array:
+	match s.kind:
+		"gate":
+			return [Vector3(-1.15, 2.95, -0.2), Vector3(0.0, 3.2, -0.15), Vector3(1.15, 2.85, -0.2)]
+		"cdoor":
+			return [Vector3(-0.7, 2.55, -0.1), Vector3(0.7, 2.75, -0.1)]
+		"watchtower":
+			return [Vector3(0.0, 5.4, 0.0), Vector3(0.35, 4.6, 0.2)]
+	var wide := s.cells.size() >= 9
+	var y := 3.1 if wide else 2.3
+	var x := 1.1 if wide else 0.55
+	return [Vector3(-x, y, 0.0), Vector3(x, y + 0.25, 0.0)]
+
+
 func _process(dt: float) -> void:
+	if _burn_light != null and _burn_root != null and _burn_root.visible:
+		var flick: Dictionary = Defs.TORCH_FLICK
+		_burn_phase += dt * float(flick["hz"])
+		var wave := float(flick["base"]) + float(flick["a"]) * sin(_burn_phase) + float(flick["b"]) * sin(_burn_phase * float(flick["k"]))
+		_burn_light.light_energy = lerpf(0.3, 2.1, UnitView.night) * maxf(wave, 0.0)
 	if _soul != null and _soul.visible:
 		var t := Time.get_ticks_msec() * 0.001
 		_soul.position.y = 1.75 + sin(t * 1.3) * 0.16

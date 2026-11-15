@@ -14,6 +14,7 @@ class Struct:
 	var tier := 1
 	var built := true
 	var blocks := true
+	var burn := 0.0                # секунд горения осталось; 0 — не горит
 	var slot := false
 	var top := 0.0
 	var weapon := ""
@@ -414,6 +415,7 @@ func apply(ev: Array) -> void:
 			s.weapon = ev[6]
 			s.user = ev[7]
 			s.blocks = ev[8]
+			s.burn = float(ev[9])
 		"node":
 			nodes[ev[1]].left = ev[2]
 			_rebuild_node_block()
@@ -444,7 +446,7 @@ func apply(ev: Array) -> void:
 
 
 func struct_event(s: Struct) -> Array:
-	return ["struct", s.id, s.hp, s.max_hp, s.tier, s.built, s.weapon, s.user, s.blocks]
+	return ["struct", s.id, s.hp, s.max_hp, s.tier, s.built, s.weapon, s.user, s.blocks, s.burn]
 
 
 # ---------- зеркалирование: подвижные сущности ----------

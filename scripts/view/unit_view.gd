@@ -211,10 +211,11 @@ func _add_fire(spec: Dictionary) -> void:
 	for i in points.size():
 		var at: Vector3 = points[i]
 		if kind == "flame":
-			_fires.append(_emitter_flame())
-			_fire_off.append(at)
-			_fires.append(_emitter_sparks(false))
-			_fire_off.append(at)
+			# Язык и искры — те же, что у горящего строения и стрелы: правка вида факела идёт в одно место.
+			for p in make_flames():
+				var flame: CPUParticles3D = p
+				_fires.append(flame)
+				_fire_off.append(at)
 		elif kind == "sparks":
 			_fires.append(_emitter_sparks(true))
 			_fire_off.append(at)
@@ -222,7 +223,13 @@ func _add_fire(spec: Dictionary) -> void:
 		add_child(p)
 
 
-func _emitter_flame() -> CPUParticles3D:
+## Язык и искры факела. Строение и стрела берут тот же вид и меняют только размер и срок жизни.
+static func make_flames() -> Array:
+	_fire_assets()
+	return [_emitter_flame(), _emitter_sparks(false)]
+
+
+static func _emitter_flame() -> CPUParticles3D:
 	var p := _emitter(_flame_mesh, _flame_mat, _flame_ramp, _flame_curve)
 	# За жизнь язык поднимается примерно на полметра. Хвост не гасим рано:
 	# иначе видна только жёлтая пятка у факела, а отставшая часть уже прозрачна.
@@ -251,7 +258,7 @@ func _emitter_flame() -> CPUParticles3D:
 	return p
 
 
-func _emitter_sparks(fuse: bool) -> CPUParticles3D:
+static func _emitter_sparks(fuse: bool) -> CPUParticles3D:
 	var p := _emitter(_spark_mesh, _spark_mat, (_fuse_ramp if fuse else _spark_ramp), _spark_curve)
 	p.local_coords = true
 	p.emission_shape = CPUParticles3D.EMISSION_SHAPE_SPHERE
@@ -293,7 +300,7 @@ func _emitter_sparks(fuse: bool) -> CPUParticles3D:
 	return p
 
 
-func _emitter(mesh: Mesh, mat: Material, ramp: Gradient, curve: Curve) -> CPUParticles3D:
+static func _emitter(mesh: Mesh, mat: Material, ramp: Gradient, curve: Curve) -> CPUParticles3D:
 	var p := CPUParticles3D.new()
 	p.mesh = mesh
 	p.material_override = mat

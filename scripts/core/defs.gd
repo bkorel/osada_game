@@ -101,7 +101,14 @@ const NODES := {
 #  move: ground — идёт по земле и ломает преграды; climb — перелезает стены; fly — летит.
 #  role: melee — бьёт вблизи; hunter — охотится на героев; siege — стреляет по строениям издали;
 #        shooter — стреляет по героям; bomber — подрывает преграду и гибнет;
-#        healer — держится позади бойцов и лечит раненых союзников.
+#        healer — держится позади бойцов и лечит раненых союзников;
+#        incendiary — жжёт ближайшее живое деревянное строение в range горящей стрелой
+#        по дуге. Мосты не цель: по ним идут свои. Нет деревянной цели в range — идёт
+#        к замку по полю путей. Деревянных не осталось или путь к ним закрыт — стреляет
+#        по героям, как shooter. Герой ближе close и деревянной цели в range нет — тоже по нему.
+#  burn — горение стрелы incendiary: dps (прочности в секунду), time (секунд).
+#        Новое попадание ставит срок заново на time, урон в секунду не складывается.
+#  close — дистанция, с которой incendiary стреляет по герою, если деревянной цели в range нет.
 #  heal — лечение лекаря: hp за раз, range (м), every (с). Нет раненых в радиусе — заряд не тратится.
 #  rear — ждёт, если в этом радиусе нет бойца ближе к цели; gap — не подходит к переднему ближе, м;
 #        lone — секунд без раненых рядом, после которых идёт бить сам.
@@ -129,6 +136,7 @@ const ENEMIES := {
 	"bat": {"h": 0.9, "name": "Нетопырь", "faction": "beasts", "hp": 18.0, "speed": 8.5, "r": 0.4, "dmg": 4.0, "struct": 1.0, "cd": 0.9, "reach": 1.6, "hit": 0.45, "alen": 0.45, "pace": 3.5, "move": "fly", "role": "hunter", "cost": 0.8, "alt": 4.0, "swarm": 2.0},
 	"knight": {"h": 2.0, "name": "Рыцарь", "faction": "humans", "hp": 130.0, "speed": 3.1, "r": 0.5, "dmg": 16.0, "struct": 13.0, "cd": 1.15, "reach": 1.9, "hit": 0.45, "alen": 0.67, "pace": 1.16, "move": "ground", "role": "melee", "cost": 3.0, "armor": 0.5},
 	"crossbowman": {"h": 1.9, "name": "Арбалетчик", "faction": "humans", "hp": 58.0, "speed": 3.3, "r": 0.45, "dmg": 9.0, "struct": 5.0, "cd": 2.3, "reach": 1.6, "hit": 0.33, "alen": 1.0, "pace": 1.11, "move": "ground", "role": "shooter", "range": 19.0, "shot": "arrow", "cost": 2.5},
+	"fire_archer": {"h": 1.9, "name": "Огненный лучник", "faction": "humans", "hp": 55.0, "speed": 3.3, "r": 0.45, "dmg": 8.0, "struct": 10.0, "cd": 2.8, "reach": 1.6, "hit": 16.0 / 30.0, "alen": 1.15, "pace": 1.11, "move": "ground", "role": "incendiary", "range": 24.0, "shot": "fire_arrow", "close": 8.0, "burn": {"dps": 4.0, "time": 5.0}, "cost": 3.5, "light": {"bone": "hand_r", "off": Vector3(0.01, -0.05, -0.64), "color": TORCH_COLOR, "range": 5.0, "atten": 1.45, "day": 0.28, "night": 1.4, "flick": TORCH_FLICK, "fire": {"kind": "flame", "at": [Vector3(0.01, -0.05, -0.64)]}}},
 	"torchbearer": {"h": 1.8, "name": "Факелоносец", "faction": "humans", "hp": 50.0, "speed": 3.2, "r": 0.45, "dmg": 7.0, "struct": 6.0, "cd": 1.0, "reach": 1.6, "hit": 0.33, "alen": 1.0, "pace": 1.06, "move": "ground", "role": "melee", "cost": 1.5, "wood_bonus": 1.6, "per_dir": true, "light": {"bone": "hand_l", "off": Vector3(0, 0.45, 0), "color": TORCH_COLOR, "range": 9.0, "atten": 1.3, "day": 0.5, "night": 2.4, "flick": TORCH_FLICK, "fire": {"kind": "flame", "at": [Vector3(0, 0.45, 0)]}}},
 	"sapper": {"h": 1.7, "name": "Сапёр", "faction": "humans", "hp": 42.0, "speed": 5.6, "r": 0.45, "dmg": 30.0, "struct": 240.0, "cd": 1.2, "reach": 1.8, "hit": 0.35, "alen": 1.13, "pace": 3.0, "move": "ground", "role": "bomber", "splash": 3.6, "cost": 4.0, "light": {"bone": "keg", "shadow": false, "off": Vector3(0.15, 0.28, -0.04), "color": Color(1.0, 0.28, 0.05), "range": 5.0, "atten": 1.8, "day": 0.35, "night": 2.8, "flick": {"hz": 32.0, "base": 0.5, "a": 0.38, "b": 0.25, "k": 4.5}, "fire": {"kind": "sparks", "at": [Vector3(0.15, 0.28, -0.04)]}}},
 	"trebuchet": {"h": 6.3, "name": "Требушет", "faction": "humans", "hp": 320.0, "speed": 1.4, "r": 1.8, "dmg": 30.0, "struct": 130.0, "cd": 7.0, "reach": 3.0, "hit": 0.3, "alen": 1.4, "pace": 1.0, "move": "ground", "role": "siege", "range": 48.0, "shot": "boulder", "splash": 3.6, "cost": 16.0, "machine": true, "bar": true, "light": {"bone": "frame", "off": Vector3(0, 0.90, -1.86), "color": TORCH_COLOR, "range": 11.0, "atten": 1.3, "day": 0.5, "night": 2.6, "flick": TORCH_FLICK, "fire": {"kind": "flame", "at": [Vector3(0.80, 0.90, -1.86), Vector3(-0.80, 0.90, -1.86)]}}},
@@ -144,10 +152,10 @@ const NIGHT_PLAN := [
 	{"faction": "humans", "budget": 42.0, "mix": {"knight": 3, "crossbowman": 2, "torchbearer": 2}, "dirs": 2},
 	{"faction": "horde", "budget": 60.0, "mix": {"goblin": 5, "orc": 3, "troll": 1, "shaman": 1}, "dirs": 2},
 	{"faction": "beasts", "budget": 74.0, "mix": {"wolf": 4, "spider": 3, "wyvern": 1, "bat": 4}, "dirs": 3},
-	{"faction": "humans", "budget": 92.0, "mix": {"knight": 4, "crossbowman": 3, "sapper": 2, "ram": 1, "torchbearer": 2}, "dirs": 2},
+	{"faction": "humans", "budget": 92.0, "mix": {"knight": 4, "crossbowman": 3, "sapper": 2, "ram": 1, "torchbearer": 2, "fire_archer": 2}, "dirs": 2},
 	{"faction": "horde", "budget": 116.0, "mix": {"goblin": 5, "orc": 4, "troll": 1, "ogre": 1, "shaman": 1}, "dirs": 3},
-	{"faction": "humans", "budget": 140.0, "mix": {"knight": 4, "crossbowman": 3, "sapper": 2, "ram": 1, "trebuchet": 1, "torchbearer": 2}, "dirs": 3},
-	{"faction": "all", "budget": 190.0, "mix": {"goblin": 4, "orc": 4, "troll": 1, "ogre": 1, "shaman": 1, "wolf": 3, "spider": 3, "wyvern": 1, "bat": 3, "knight": 4, "crossbowman": 3, "sapper": 2, "ram": 1, "trebuchet": 1, "torchbearer": 2}, "dirs": 4},
+	{"faction": "humans", "budget": 140.0, "mix": {"knight": 4, "crossbowman": 3, "sapper": 2, "ram": 1, "trebuchet": 1, "torchbearer": 2, "fire_archer": 2}, "dirs": 3},
+	{"faction": "all", "budget": 190.0, "mix": {"goblin": 4, "orc": 4, "troll": 1, "ogre": 1, "shaman": 1, "wolf": 3, "spider": 3, "wyvern": 1, "bat": 3, "knight": 4, "crossbowman": 3, "sapper": 2, "ram": 1, "trebuchet": 1, "torchbearer": 2, "fire_archer": 1}, "dirs": 4},
 ]
 
 const SPAWNS := [Vector3(0, 0, 84), Vector3(-84, 0, 10), Vector3(84, 0, 24), Vector3(-28, 0, -84), Vector3(40, 0, -84)]
