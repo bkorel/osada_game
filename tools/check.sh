@@ -4,7 +4,10 @@
 # Предел по времени обязателен: если скрипт не компилируется, Godot без окна не падает, а висит молча.
 cd "$(dirname "$0")/.."
 LIMIT=${1:-180}
-LOG=${OSADA_LOG:-/tmp/osada_check.log}
+# Свежая копия репозитория: без импорта Godot не знает классов проекта и тест падает на «not declared».
+[ -f .godot/global_script_class_cache.cfg ] || godot --headless --path . --import > /dev/null 2>&1
+# Журнал лежит внутри копии, чтобы параллельные прогоны из разных копий не затирали друг друга.
+LOG=${OSADA_LOG:-.godot/check.log}
 godot --headless --path . -s tools/sim_test.gd > "$LOG" 2>&1 &
 PID=$!
 for i in $(seq 1 $LIMIT); do kill -0 $PID 2>/dev/null || break; sleep 1; done
