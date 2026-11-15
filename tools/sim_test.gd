@@ -131,6 +131,7 @@ func _initialize() -> void:
 	ok = _shaman_behind() and ok
 	ok = _shaman_alone() and ok
 	ok = _resource_blocks() and ok
+	ok = _torch_columns() and ok
 	print("SIM %s" % ("ok" if ok else "FAIL"))
 	quit(0 if ok else 1)
 
@@ -228,6 +229,50 @@ func _night_flow(day: int) -> bool:
 			print("    залип %s в (%.1f, %.1f): клетка %d, цена пути %d" % [e.kind, e.pos.x, e.pos.z, st.map.cells[cell], sim._field[cell]])
 	print("  ночь %d: врагов %d, залипло %d" % [day, total, stuck])
 	return stuck == 0
+
+
+## Ночи осаждающих и ночь всех сил: в каждом направлении волны есть факелоносец.
+## Карта одна — набор волны от карты не зависит, зерно крутит только генератор партии.
+func _torch_columns() -> bool:
+	var map := WorldMap.new(7)
+	var st := GameState.new(map)
+	var sim := Sim.new(st, 1)
+	var seeds: Array[int] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+	var nights: Array[int] = [3, 6, 8, 9]
+	var lanes := 0
+	var dark := 0
+	var torches := 0
+	for day in nights:
+		for seed in seeds:
+			sim.rng.seed = seed * 31 + 5
+			st.day = day
+			st.phase = "day"
+			sim._start_night()
+			var count := {}
+			for d in st.wave_dirs:
+				count[int(d)] = 0
+				lanes += 1
+			for item in sim._queue:
+				var rec: Dictionary = item
+				if String(rec["kind"]) != "torchbearer":
+					continue
+				torches += 1
+				var pos: Vector3 = rec["pos"]
+				var best := -1
+				var best_d := 1.0e9
+				for d in st.wave_dirs:
+					var spawn: Vector3 = Defs.SPAWNS[int(d)]
+					var dist := Vector2(pos.x - spawn.x, pos.z - spawn.z).length()
+					if dist < best_d:
+						best_d = dist
+						best = int(d)
+				if count.has(best):
+					count[best] = int(count[best]) + 1
+			for d in count:
+				if int(count[d]) < 1:
+					dark += 1
+	print("  факел по направлениям: ночи %d, зёрна %d, колонн %d, без факела %d, факелов %d" % [nights.size(), seeds.size(), lanes, dark, torches])
+	return dark == 0
 
 
 ## Паук полез на наружную стену, по ту сторону встал герой — паук переключается на него.

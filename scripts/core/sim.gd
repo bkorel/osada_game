@@ -396,6 +396,21 @@ func _start_night() -> void:
 	for kind in mix:
 		total_w += float(mix[kind])
 	var units: Array = []
+	var info: Dictionary = {}
+	var key := ""
+	# per_dir — по одному на направление, из бюджета раньше случайного набора.
+	# Веса этого не обещают: факелоносец в ночь всех сил иначе часто не попадает в колонну.
+	for kind in mix:
+		info = Defs.ENEMIES[kind] as Dictionary
+		if not bool(info.get("per_dir", false)):
+			continue
+		var need := float(info["cost"])
+		key = String(kind)
+		for _slot in dirs.size():
+			if units.size() >= 110 or need > budget:
+				break
+			budget -= need
+			units.append(key)
 	var guard := 0
 	while budget > 0.9 and units.size() < 110 and guard < 600:
 		guard += 1
@@ -416,10 +431,28 @@ func _start_night() -> void:
 		budget -= cost
 		units.append(pick)
 	units.sort_custom(func(a: String, b: String) -> bool: return float(Defs.ENEMIES[a]["speed"]) > float(Defs.ENEMIES[b]["speed"]))
+	# Круг i % число направлений режет пачку одной скорости на остатки и может оставить
+	# направление без света. Первым попавшимся per_dir раздаём направления явно.
+	var slot_of: Array[int] = []
+	for i in units.size():
+		slot_of.append(i % dirs.size())
+	var placed := 0
+	for kind in mix:
+		info = Defs.ENEMIES[kind] as Dictionary
+		if not bool(info.get("per_dir", false)):
+			continue
+		key = String(kind)
+		placed = 0
+		for i in units.size():
+			if String(units[i]) != key:
+				continue
+			if placed < dirs.size():
+				slot_of[i] = placed
+				placed += 1
 	_queue.clear()
 	var span := minf(50.0, units.size() * 0.9)
 	for i in units.size():
-		var from: Vector3 = Defs.SPAWNS[dirs[i % dirs.size()]]
+		var from: Vector3 = Defs.SPAWNS[dirs[slot_of[i]]]
 		_queue.append({"t": 3.0 + span * i / maxf(units.size(), 1.0), "kind": units[i], "pos": from + Vector3(rng.randf_range(-5, 5), 0, rng.randf_range(-5, 5))})
 	_emit(["phase", "night", st.day, 0.0])
 	_emit(["wave", plan["faction"], dirs, units.size()])
