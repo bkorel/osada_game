@@ -46,6 +46,10 @@ var _shot_done := false
 var _free_cam := false
 var _kb_aim := false            # прицел с клавиатуры: включается клавишами P и O, выключается движением мыши
 var _aim_mark: MeshInstance3D
+var _shadow_tick := 0.0
+
+# Сколько огоньков врагов одновременно бросают тень. Ближе к герою — важнее.
+const ENEMY_SHADOW_LIGHTS := 4
 
 
 func start(p_mode: String, seed_value: int) -> void:
@@ -196,6 +200,7 @@ func _process(dt: float) -> void:
 	_update_camera(dt)
 	_update_fog(dt)
 	_update_light(dt)
+	_update_enemy_shadows(dt)
 	if args.has("nettest") and not _shot_done and _clock >= 9.0:
 		_shot_done = true
 		var me: GameState.Hero = st.heroes.get(my_id)
@@ -655,8 +660,9 @@ func _sync_enemies(dt: float) -> void:
 			view.setup(e.kind, Color(0.7, 0.2, 0.2), Color(0.86, 0.2, 0.15), float(d.get("h", 1.8)), Color(1.0, 0.25, 0.2, 0.0 if big else 0.26), true)
 			view.walk_speed = clampf(float(d["speed"]) / float(d.get("pace", 1.3 * pow(view.height, 0.7))), 0.45, 2.3)
 			view.set_meta("seq", e.act_seq)
-			if d.has("torch"):
-				view.add_torch(d["torch"])
+			if d.has("light"):
+				var light: Dictionary = d["light"]
+				view.add_light(light)
 			view.place(e.pos + Vector3(0, e.lift, 0), e.yaw)
 			_enemies[id] = view
 		view.visible = fog.seen(e.pos.x, e.pos.z)
@@ -823,3 +829,38 @@ func _update_light(dt: float) -> void:
 	_hero_light.light_energy = 1.7 * n
 	nature.set_night(n)
 	UnitView.night = n
+
+
+## Тени только у нескольких огоньков рядом с героем. Набор реже кадра: тень дорогая, а враги не прыгают.
+func _update_enemy_shadows(dt: float) -> void:
+	_shadow_tick += dt
+	if _shadow_tick < 0.25:
+		return
+	_shadow_tick = 0.0
+	var hero: GameState.Hero = st.heroes.get(my_id)
+	# Днём огонёк слабый, проходы тени ничего не дают.
+	var allow := hero != null and UnitView.night >= 0.5
+	var picked: Array[UnitView] = []
+	var dists: Array[float] = []
+	if allow:
+		for id in _enemies:
+			var view: UnitView = _enemies[id]
+			if not view.can_shadow():
+				continue
+			var e: GameState.Enemy = st.enemies[id]
+			if not fog.seen(e.pos.x, e.pos.z):
+				continue
+			var dist := hero.pos.distance_squared_to(e.pos)
+			var at := picked.size()
+			while at > 0 and dists[at - 1] > dist:
+				at -= 1
+			if at >= ENEMY_SHADOW_LIGHTS:
+				continue
+			picked.insert(at, view)
+			dists.insert(at, dist)
+			if picked.size() > ENEMY_SHADOW_LIGHTS:
+				picked.resize(ENEMY_SHADOW_LIGHTS)
+				dists.resize(ENEMY_SHADOW_LIGHTS)
+	for id in _enemies:
+		var view: UnitView = _enemies[id]
+		view.set_light_shadow(picked.has(view))

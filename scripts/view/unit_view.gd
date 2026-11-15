@@ -6,7 +6,7 @@ static var _looped := {}
 static var _overlay: ShaderMaterial
 static var _bar_mesh: QuadMesh
 static var _bar_mat: ShaderMaterial
-static var night := 0.0            # 0 — день, 1 — ночь; выставляет Game, от этого зависит яркость факелов
+static var night := 0.0            # 0 — день, 1 — ночь; выставляет Game, от этого зависит яркость огоньков
 
 var model: Node3D
 var player: AnimationPlayer
@@ -22,9 +22,18 @@ var _goal := Vector3.ZERO
 var _goal_yaw := 0.0
 var _placed := false
 var _lean: Node3D
-var _torch: OmniLight3D
-var _torch_hold: Node3D
-var _torch_phase := 0.0
+var _light: OmniLight3D
+var _light_hold: Node3D
+var _light_phase := 0.0
+var _light_off := Vector3.ZERO
+var _light_shadow := true
+var _light_day := 0.0
+var _light_night := 0.0
+var _flick_hz := 0.0
+var _flick_base := 1.0
+var _flick_a := 0.0
+var _flick_b := 0.0
+var _flick_k := 1.0
 var _xray := Color(1.0, 0.25, 0.2, 0.26)
 
 
@@ -91,17 +100,32 @@ func setup(model_name: String, tint: Color, bar_color: Color, fallback_height: f
 		_play("idle", 1.0)
 
 
-## Факел в руке: свет идёт за костью, чтобы качался вместе с рукой.
-func add_torch(bone: String) -> void:
-	_torch = OmniLight3D.new()
-	_torch.light_color = Color(1.0, 0.6, 0.26)
-	_torch.omni_range = 9.0
-	_torch.omni_attenuation = 1.3
-	_torch.shadow_enabled = false
-	_torch.light_energy = 0.0
-	_torch.position = Vector3(0, height * 0.95, 0)
-	_torch_phase = randf() * TAU
-	add_child(_torch)
+## Свет из записи Defs: висит на кости и мерцает. Тень включает Game, и только у ближайших.
+func add_light(spec: Dictionary) -> void:
+	_light = OmniLight3D.new()
+	var col: Color = spec["color"]
+	_light.light_color = col
+	_light.omni_range = float(spec["range"])
+	_light.omni_attenuation = float(spec["atten"])
+	# Двойной параболоид — два прохода вместо шести граней куба.
+	_light.omni_shadow_mode = OmniLight3D.SHADOW_DUAL_PARABOLOID
+	_light.shadow_enabled = false
+	_light.light_energy = 0.0
+	_light_shadow = bool(spec.get("shadow", true))
+	var off: Vector3 = spec["off"]
+	_light_off = off
+	_light_day = float(spec["day"])
+	_light_night = float(spec["night"])
+	var flick: Dictionary = spec["flick"]
+	_flick_hz = float(flick["hz"])
+	_flick_base = float(flick["base"])
+	_flick_a = float(flick["a"])
+	_flick_b = float(flick["b"])
+	_flick_k = float(flick["k"])
+	_light_phase = randf() * TAU
+	_light.position = Vector3(0, height * 0.95, 0)
+	add_child(_light)
+	var bone: String = spec["bone"]
 	if model == null:
 		return
 	for item in model.find_children("*", "Skeleton3D", true, false):
@@ -110,8 +134,18 @@ func add_torch(bone: String) -> void:
 			var hold := BoneAttachment3D.new()
 			skeleton.add_child(hold)
 			hold.bone_name = bone
-			_torch_hold = hold
+			_light_hold = hold
 			break
+
+
+## Может ли свет этой фигуры бросать тень (сам свет есть и в его записи нет shadow: false).
+func can_shadow() -> bool:
+	return _light != null and _light_shadow
+
+
+func set_light_shadow(on: bool) -> void:
+	if _light != null and _light.shadow_enabled != on:
+		_light.shadow_enabled = on
 
 
 func place(pos: Vector3, yaw: float) -> void:
@@ -137,12 +171,12 @@ func follow(pos: Vector3, yaw: float, moving: bool, dt: float) -> void:
 	rotation.y = lerp_angle(rotation.y, _goal_yaw, minf(dt * 14.0, 1.0))
 	if _busy == "":
 		_play("walk" if moving else "idle", walk_speed if moving else 1.0)
-	if _torch != null:
-		if _torch_hold != null:
-			_torch.global_position = _torch_hold.global_position + Vector3(0, 0.45, 0)
-		_torch_phase += dt * 13.0
-		var flicker := 0.86 + 0.1 * sin(_torch_phase) + 0.06 * sin(_torch_phase * 2.7)
-		_torch.light_energy = lerpf(0.5, 2.4, night) * flicker
+	if _light != null:
+		if _light_hold != null:
+			_light.global_position = _light_hold.global_position + _light_off
+		_light_phase += dt * _flick_hz
+		var flicker := _flick_base + _flick_a * sin(_light_phase) + _flick_b * sin(_light_phase * _flick_k)
+		_light.light_energy = lerpf(_light_day, _light_night, night) * maxf(flicker, 0.0)
 	if _flash > 0.0:
 		_flash -= dt
 		if _flash <= 0.0:
@@ -173,8 +207,9 @@ func die(bury: bool = true) -> void:
 		return
 	_dead = true
 	_bar.visible = false
-	if _torch != null:
-		create_tween().tween_property(_torch, "light_energy", 0.0, 0.5)
+	if _light != null:
+		_light.shadow_enabled = false
+		create_tween().tween_property(_light, "light_energy", 0.0, 0.5)
 	for mi: MeshInstance3D in _meshes:
 		mi.material_overlay = null
 	if player != null and player.has_animation("death"):

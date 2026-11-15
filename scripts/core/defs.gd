@@ -100,11 +100,13 @@ const NODES := {
 #  move: ground — идёт по земле и ломает преграды; climb — перелезает стены; fly — летит.
 #  role: melee — бьёт вблизи; hunter — охотится на героев; siege — стреляет по строениям издали;
 #        shooter — стреляет по героям; bomber — подрывает преграду и гибнет.
-#  torch — кость руки с факелом: отрисовка вешает на неё источник света.
+#  light — свой свет на кости: bone, off (смещение в мировых осях, вверх +Y), color, range,
+#          atten, day и night (яркость), flick (hz, base, a, b, k: base + a·sin(ωt) + b·sin(k·ωt)).
+#          shadow: false — тень этому свету не нужна (огонёк у самого тела: тень от своей же фигуры съест половину пятна).
 #  bar — полоска здоровья видна всегда, ещё до первого попадания.
 #  struct — урон строениям за удар, dmg — урон героям, hit — доля анимации атаки, когда наносится удар.
 const ENEMIES := {
-	"goblin": {"h": 1.3, "name": "Гоблин", "faction": "horde", "hp": 34.0, "speed": 5.4, "r": 0.4, "dmg": 6.0, "struct": 5.0, "cd": 0.85, "reach": 1.5, "hit": 0.43, "alen": 0.45, "pace": 2.0, "move": "ground", "role": "melee", "cost": 1.0, "wood_bonus": 1.6, "torch": "hand_l"},
+	"goblin": {"h": 1.3, "name": "Гоблин", "faction": "horde", "hp": 34.0, "speed": 5.4, "r": 0.4, "dmg": 6.0, "struct": 5.0, "cd": 0.85, "reach": 1.5, "hit": 0.43, "alen": 0.45, "pace": 2.0, "move": "ground", "role": "melee", "cost": 1.0, "wood_bonus": 1.6, "light": {"bone": "hand_l", "off": Vector3(0, 0.45, 0), "color": Color(1.0, 0.6, 0.26), "range": 9.0, "atten": 1.3, "day": 0.5, "night": 2.4, "flick": {"hz": 13.0, "base": 0.86, "a": 0.1, "b": 0.06, "k": 2.7}}},
 	"orc": {"h": 2.1, "name": "Орк", "faction": "horde", "hp": 100.0, "speed": 3.5, "r": 0.55, "dmg": 14.0, "struct": 16.0, "cd": 1.2, "reach": 1.9, "hit": 0.5, "alen": 0.67, "pace": 1.7, "move": "ground", "role": "melee", "cost": 2.5},
 	"troll": {"h": 3.0, "name": "Тролль", "faction": "horde", "hp": 280.0, "speed": 2.5, "r": 0.9, "dmg": 26.0, "struct": 60.0, "cd": 4.2, "reach": 2.6, "hit": 0.5, "alen": 1.27, "pace": 2.07, "move": "ground", "role": "siege", "range": 24.0, "shot": "boulder", "splash": 2.6, "cost": 8.0, "anim_attack": "throw", "bar": true},
 	"ogre": {"h": 3.9, "name": "Огр", "faction": "horde", "hp": 560.0, "speed": 2.0, "r": 1.2, "dmg": 40.0, "struct": 95.0, "cd": 2.3, "reach": 3.0, "hit": 0.5, "alen": 1.13, "pace": 1.48, "move": "ground", "role": "melee", "cost": 14.0, "bar": true},
@@ -113,7 +115,7 @@ const ENEMIES := {
 	"wyvern": {"h": 2.0, "name": "Виверна", "faction": "beasts", "hp": 170.0, "speed": 6.5, "r": 1.3, "dmg": 16.0, "struct": 22.0, "cd": 2.2, "reach": 3.0, "hit": 0.5, "alen": 0.8, "pace": 6.5, "move": "fly", "role": "hunter", "cost": 9.0, "alt": 7.0, "bar": true},
 	"knight": {"h": 2.0, "name": "Рыцарь", "faction": "humans", "hp": 130.0, "speed": 3.1, "r": 0.5, "dmg": 16.0, "struct": 13.0, "cd": 1.15, "reach": 1.9, "hit": 0.45, "alen": 0.67, "pace": 1.16, "move": "ground", "role": "melee", "cost": 3.0, "armor": 0.5},
 	"crossbowman": {"h": 1.9, "name": "Арбалетчик", "faction": "humans", "hp": 58.0, "speed": 3.3, "r": 0.45, "dmg": 9.0, "struct": 5.0, "cd": 2.3, "reach": 1.6, "hit": 0.33, "alen": 1.0, "pace": 1.11, "move": "ground", "role": "shooter", "range": 19.0, "shot": "arrow", "cost": 2.5},
-	"sapper": {"h": 1.7, "name": "Сапёр", "faction": "humans", "hp": 42.0, "speed": 5.6, "r": 0.45, "dmg": 30.0, "struct": 240.0, "cd": 1.2, "reach": 1.8, "hit": 0.35, "alen": 1.13, "pace": 3.0, "move": "ground", "role": "bomber", "splash": 3.6, "cost": 4.0},
+	"sapper": {"h": 1.7, "name": "Сапёр", "faction": "humans", "hp": 42.0, "speed": 5.6, "r": 0.45, "dmg": 30.0, "struct": 240.0, "cd": 1.2, "reach": 1.8, "hit": 0.35, "alen": 1.13, "pace": 3.0, "move": "ground", "role": "bomber", "splash": 3.6, "cost": 4.0, "light": {"bone": "keg", "shadow": false, "off": Vector3(0.15, 0.28, -0.04), "color": Color(1.0, 0.28, 0.05), "range": 5.0, "atten": 1.8, "day": 0.35, "night": 2.8, "flick": {"hz": 32.0, "base": 0.5, "a": 0.38, "b": 0.25, "k": 4.5}}},
 	"trebuchet": {"h": 6.3, "name": "Требушет", "faction": "humans", "hp": 320.0, "speed": 1.4, "r": 1.8, "dmg": 30.0, "struct": 130.0, "cd": 7.0, "reach": 3.0, "hit": 0.3, "alen": 1.4, "pace": 1.0, "move": "ground", "role": "siege", "range": 48.0, "shot": "boulder", "splash": 3.6, "cost": 16.0, "machine": true, "bar": true},
 	"ram": {"h": 3.6, "name": "Таран", "faction": "humans", "hp": 400.0, "speed": 1.9, "r": 1.5, "dmg": 20.0, "struct": 80.0, "cd": 2.4, "reach": 3.2, "hit": 0.57, "alen": 1.0, "pace": 0.85, "move": "ground", "role": "melee", "cost": 10.0, "machine": true, "bar": true},
 }
