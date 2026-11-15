@@ -3,4 +3,5 @@
 *.tmp
 .preview/
 .backup/
+.agent-tasks.md
 tools/blender/__pycache__/
