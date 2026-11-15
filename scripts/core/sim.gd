@@ -319,6 +319,7 @@ func _fire(h: GameState.Hero, target: Vector3) -> void:
 		shot.dmg = float(w["dmg"])
 		shot.pierce = int(w["pierce"])
 		shot.owner = h.id
+		shot.launch = s.id
 	else:
 		dist = clampf(dist, float(w["min"]), float(w["range"]))
 		var land := origin + dir * dist
@@ -785,6 +786,9 @@ func _pick_hero(e: GameState.Enemy, d: Dictionary) -> GameState.Hero:
 		if h.mount >= 0 and not ranged:
 			continue
 		if not ranged and e.camp < 0 and not _clear(e.pos, h.pos, d["move"] == "climb"):
+			continue
+		# Прямой выстрел — только если та же линия, что ведёт снаряд, не упирается в строение.
+		if role == "shooter" and _shot_line(e.pos + Vector3(0, 1.4, 0), h.pos + Vector3(0, 1.0, 0), -1) <= 1.0:
 			continue
 		best_d = dist
 		best = h
@@ -1753,12 +1757,16 @@ func _tick_shots(dt: float) -> void:
 			continue
 		var prev := s.pos
 		s.pos += s.dir * s.speed * dt
+		# Болт за тик пролетает около 2 м — смотрим весь отрезок, не одну конечную точку.
+		var block_t := _shot_line(prev, s.pos, s.launch)
 		var done := false
 		if s.foe:
 			for h: GameState.Hero in st.heroes.values():
 				if not h.alive:
 					continue
 				var c: Vector3 = h.pos + Vector3(0, 1.0, 0)
+				if _seg_t(prev, s.pos, c) >= block_t:
+					continue
 				if _seg_dist(prev, s.pos, c) < 0.85:
 					_damage_hero(h, s.dmg)
 					done = true
@@ -1771,6 +1779,8 @@ func _tick_shots(dt: float) -> void:
 				var c: Vector3 = e.pos + Vector3(0, 1.0 + e.lift, 0)
 				if absf(c.x - s.pos.x) > 6.0 or absf(c.z - s.pos.z) > 6.0:
 					continue
+				if _seg_t(prev, s.pos, c) >= block_t:
+					continue
 				if _seg_dist(prev, s.pos, c) < r + 0.75:
 					s.hit[e.id] = true
 					_damage_enemy(e, s.dmg, s.kind)
@@ -1778,6 +1788,10 @@ func _tick_shots(dt: float) -> void:
 					if s.pierce <= 0:
 						done = true
 						break
+		if not done and block_t <= 1.0:
+			s.pos = prev.lerp(s.pos, block_t)
+			_fx("stick", s.pos, s.kind)
+			done = true
 		if not done and (s.t >= s.dur or s.pos.y < st.ground(s.pos.x, s.pos.z) - 0.1):
 			_fx("stick", s.pos, s.kind)
 			done = true
@@ -1824,6 +1838,94 @@ func _seg_dist(a: Vector3, b: Vector3, p: Vector3) -> float:
 	var t := 0.0 if len2 < 0.0001 else clampf((p - a).dot(ab) / len2, 0.0, 1.0)
 	var q := a + ab * t
 	return Vector2(q.x - p.x, q.z - p.z).length() + maxf(absf(q.y - p.y) - 1.4, 0.0)
+
+
+func _seg_t(a: Vector3, b: Vector3, p: Vector3) -> float:
+	var ab := b - a
+	var len2 := ab.length_squared()
+	if len2 < 0.0001:
+		return 0.0
+	return clampf((p - a).dot(ab) / len2, 0.0, 1.0)
+
+
+## Доля отрезка, на которой прямая выстрела впервые проходит клетку стоящего строения
+## ниже его верха. Больше единицы — линия свободна. launch — башня орудия: с её
+## площадки болт уходит и о неё саму не гаснет. Навесные снаряды сюда не попадают.
+func _shot_line(a: Vector3, b: Vector3, launch: int) -> float:
+	var dx := b.x - a.x
+	var dz := b.z - a.z
+	var cx := int(floor((a.x + Defs.HALF) / Defs.CELL))
+	var cz := int(floor((a.z + Defs.HALF) / Defs.CELL))
+	var step_x := 0
+	var step_z := 0
+	var t_max_x := 2.0
+	var t_max_z := 2.0
+	var t_delta_x := 2.0
+	var t_delta_z := 2.0
+	if dx > 0.0001:
+		step_x = 1
+		t_max_x = maxf(((cx + 1) * Defs.CELL - Defs.HALF - a.x) / dx, 0.0)
+		t_delta_x = Defs.CELL / dx
+	elif dx < -0.0001:
+		step_x = -1
+		t_max_x = maxf((cx * Defs.CELL - Defs.HALF - a.x) / dx, 0.0)
+		t_delta_x = -Defs.CELL / dx
+	if dz > 0.0001:
+		step_z = 1
+		t_max_z = maxf(((cz + 1) * Defs.CELL - Defs.HALF - a.z) / dz, 0.0)
+		t_delta_z = Defs.CELL / dz
+	elif dz < -0.0001:
+		step_z = -1
+		t_max_z = maxf((cz * Defs.CELL - Defs.HALF - a.z) / dz, 0.0)
+		t_delta_z = -Defs.CELL / dz
+	var t0 := 0.0
+	for _i in 48:
+		if cx < 0 or cz < 0 or cx >= Defs.GRID or cz >= Defs.GRID:
+			return 2.0
+		var t1 := minf(1.0, minf(t_max_x, t_max_z))
+		var hit := _cell_shot_hit(cz * Defs.GRID + cx, a, b, t0, maxf(t1, t0), launch)
+		if hit >= 0.0:
+			return hit
+		if t1 >= 1.0:
+			return 2.0
+		if t_max_x < t_max_z:
+			cx += step_x
+			t_max_x += t_delta_x
+		elif t_max_z < t_max_x:
+			cz += step_z
+			t_max_z += t_delta_z
+		else:
+			cx += step_x
+			cz += step_z
+			t_max_x += t_delta_x
+			t_max_z += t_delta_z
+		t0 = t1
+	return 2.0
+
+
+func _cell_shot_hit(cell: int, a: Vector3, b: Vector3, t0: float, t1: float, launch: int) -> float:
+	var s := st.struct_at(cell)
+	if s == null or s.id == launch or not s.blocks or not s.alive():
+		return -1.0
+	var top := _shot_top(s)
+	if lerpf(a.y, b.y, t0) < top:
+		return t0
+	if lerpf(a.y, b.y, t1) >= top:
+		return -1.0
+	var dy := b.y - a.y
+	if absf(dy) < 0.00001:
+		return -1.0
+	return (top - a.y) / dy
+
+
+## Верх строения для прямого выстрела. Стена — уже посчитанный ярус, башня — площадка.
+func _shot_top(s: GameState.Struct) -> float:
+	if s.kind == "wall" or s.kind == "cwall":
+		return _wall_top(s)
+	if s.kind == "tower" or s.kind == "gatetower":
+		return s.top
+	var info: Dictionary = Defs.STRUCT[s.kind]
+	return float(info.get("top", 0.0))
 
 
 ## Попадание зажигает заново на полный срок. Камень и мост сюда не доходят: выстрел по ним не выпускается.

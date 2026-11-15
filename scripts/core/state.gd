@@ -111,6 +111,7 @@ class Shot:
 	var radius := 0.0
 	var pierce := 1
 	var owner := -1
+	var launch := -1               # строение, с площадки которого вылетел; свои клетки его не гасят
 	var target_struct := -1
 	var hit := {}
 

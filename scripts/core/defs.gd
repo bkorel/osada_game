@@ -62,23 +62,25 @@ const WEAPONS := {
 	"catapult": {"name": "Катапульта", "cost": {"wood": 25, "stone": 15, "iron": 10}, "cd": 3.0, "dmg": 110.0, "radius": 4.6, "min": 10.0, "range": 64.0},
 }
 
-# Строения
+# Строения.
+# top — верх для прямых выстрелов, м. Стены и башни его не задают: у стены верх
+# зависит от яруса, у башни это площадка. Мост выстрелам не мешает.
 const STRUCT := {
 	"wall": {"name": "Стена", "hp": 900.0, "repair": "stone"},
 	"cwall": {"name": "Стена цитадели", "hp": 1000.0, "repair": "stone"},
-	"gate": {"name": "Ворота", "hp": 1500.0, "repair": "wood"},
-	"cdoor": {"name": "Врата цитадели", "hp": 1100.0, "repair": "wood"},
+	"gate": {"name": "Ворота", "hp": 1500.0, "repair": "wood", "top": 4.7},
+	"cdoor": {"name": "Врата цитадели", "hp": 1100.0, "repair": "wood", "top": 4.44},
 	"tower": {"name": "Башня", "hp": 0.0},
 	"gatetower": {"name": "Надвратная башня", "hp": 0.0},
-	"turret": {"name": "Башенка", "hp": 0.0},
-	"keep": {"name": "Донжон", "hp": 0.0},
-	"sanctuary": {"name": "Камень души", "hp": 1500.0},
+	"turret": {"name": "Башенка", "hp": 0.0, "top": 10.1},
+	"keep": {"name": "Донжон", "hp": 0.0, "top": 18.5},
+	"sanctuary": {"name": "Камень души", "hp": 1500.0, "top": 4.6},
 	"bridge": {"name": "Мост", "hp": 160.0, "repair": "wood"},
-	"workshop": {"name": "Мастерская", "hp": 300.0, "repair": "wood", "cost": {"wood": 40, "stone": 20}, "hint": "открывает орудия на башнях"},
-	"forge": {"name": "Кузница", "hp": 300.0, "repair": "wood", "cost": {"wood": 30, "stone": 30, "iron": 10}, "hint": "урон героя +40%, второй ярус стен"},
-	"infirmary": {"name": "Лазарет", "hp": 300.0, "repair": "wood", "cost": {"wood": 30, "stone": 10, "crystal": 2}, "hint": "быстрое возрождение и лечение"},
-	"storehouse": {"name": "Склад", "hp": 300.0, "repair": "wood", "cost": {"wood": 30}, "hint": "герой несёт вдвое больше"},
-	"watchtower": {"name": "Дозорная вышка", "hp": 200.0, "repair": "wood", "cost": {"wood": 20}, "hint": "открывает обзор вокруг"},
+	"workshop": {"name": "Мастерская", "hp": 300.0, "repair": "wood", "cost": {"wood": 40, "stone": 20}, "hint": "открывает орудия на башнях", "top": 4.8},
+	"forge": {"name": "Кузница", "hp": 300.0, "repair": "wood", "cost": {"wood": 30, "stone": 30, "iron": 10}, "hint": "урон героя +40%, второй ярус стен", "top": 4.0},
+	"infirmary": {"name": "Лазарет", "hp": 300.0, "repair": "wood", "cost": {"wood": 30, "stone": 10, "crystal": 2}, "hint": "быстрое возрождение и лечение", "top": 4.2},
+	"storehouse": {"name": "Склад", "hp": 300.0, "repair": "wood", "cost": {"wood": 30}, "hint": "герой несёт вдвое больше", "top": 4.0},
+	"watchtower": {"name": "Дозорная вышка", "hp": 200.0, "repair": "wood", "cost": {"wood": 20}, "hint": "открывает обзор вокруг", "top": 7.8},
 }
 const WALL2_COST := {"stone": 12, "wood": 6, "iron": 4}
 const WALL2_HP := 2000.0

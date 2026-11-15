@@ -146,6 +146,11 @@ func _initialize() -> void:
 	ok = _own_boulder_people() and ok
 	ok = _own_boulder_soul() and ok
 	ok = _own_boulder_orc() and ok
+	ok = _shot_wall() and ok
+	ok = _shot_ballista_over() and ok
+	ok = _shot_ballista_tower() and ok
+	ok = _shot_crossbow_wall() and ok
+	ok = _shot_crossbow_tower() and ok
 	print("SIM %s" % ("ok" if ok else "FAIL"))
 	quit(0 if ok else 1)
 
@@ -1265,3 +1270,129 @@ func _south_of(cells: PackedInt32Array, gap: float) -> Vector3:
 		min_x = minf(min_x, ctr.x - half)
 		max_x = maxf(max_x, ctr.x + half)
 	return Vector3((min_x + max_x) * 0.5, 0.0, min_z - gap)
+
+
+func _struct_near(st: GameState, kind: String, at: Vector3) -> GameState.Struct:
+	var best: GameState.Struct = null
+	var best_d := 1e9
+	for s: GameState.Struct in st.structs:
+		if s.kind != kind:
+			continue
+		var d := Vector2(s.pos.x - at.x, s.pos.z - at.z).length()
+		if d < best_d:
+			best_d = d
+			best = s
+	return best
+
+
+func _plant(sim: Sim, kind: String, at: Vector3) -> GameState.Enemy:
+	var e := sim.spawn_enemy(kind, at)
+	e.pos = Vector3(at.x, sim.st.ground(at.x, at.z), at.z)
+	return e
+
+
+func _fly_shots(sim: Sim, seconds: float) -> void:
+	var steps := int(round(seconds / Defs.TICK))
+	for _i in steps:
+		sim._tick_shots(Defs.TICK)
+
+
+## Герой во дворе стреляет сквозь наружную стену. Целая стена держит болт, пролом — нет.
+func _shot_wall() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	var wall := _struct_near(st, "wall", Vector3(8, 0, Defs.WALL))
+	h.pos = Vector3(wall.pos.x, st.ground(wall.pos.x, wall.pos.z - 4.0), wall.pos.z - 4.0)
+	var orc := _plant(sim, "orc", Vector3(wall.pos.x, 0, wall.pos.z + 3.0))
+	var full := orc.hp
+	sim.command(1, ["shoot", Vector3(0, 0, 1)])
+	_fly_shots(sim, 1.0)
+	var behind := orc.hp
+	orc.hp = full
+	wall.hp = 0.0
+	h.shoot_cd = 0.0
+	sim.command(1, ["shoot", Vector3(0, 0, 1)])
+	_fly_shots(sim, 1.0)
+	var gap := orc.hp
+	print("  арбалет героя: орк за стеной %.0f/%.0f, за проломом %.0f/%.0f" % [behind, full, gap, full])
+	return behind == full and gap < full
+
+
+## Болт с надвратной башни над стеной достаёт врага в поле.
+func _shot_ballista_over() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	var tower := _struct_near(st, "gatetower", Vector3(-4, 0, Defs.WALL))
+	tower.user = h.id
+	h.mount = tower.id
+	var at := Vector3(tower.pos.x, 0, tower.pos.z + 20.0)
+	var orc := _plant(sim, "orc", at)
+	var full := orc.hp
+	var dist := at.z - Defs.WALL
+	sim.command(1, ["fire", orc.pos])
+	_fly_shots(sim, 2.0)
+	print("  баллиста поверх стены: враг в %.0f м от стены, здоровье %.0f/%.0f" % [dist, orc.hp, full])
+	return orc.hp < full
+
+
+## Болт вдоль стены упирается в угловую башню и не достаёт врага за ней.
+func _shot_ballista_tower() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	var gate := _struct_near(st, "gatetower", Vector3(-4, 0, Defs.WALL))
+	var corner := _struct_near(st, "tower", Vector3(Defs.WALL, 0, Defs.WALL))
+	gate.user = h.id
+	h.mount = gate.id
+	var orc := _plant(sim, "orc", corner.pos + Vector3(6.0, 0, 0))
+	var full := orc.hp
+	sim.command(1, ["fire", orc.pos])
+	_fly_shots(sim, 2.0)
+	print("  баллиста и башня: орк за башней %.0f/%.0f" % [orc.hp, full])
+	return orc.hp == full
+
+
+## Арбалетчик за целой стеной героя не видит. Тот же стрелок в поле — видит и ранит.
+func _shot_crossbow_wall() -> bool:
+	var hidden := _crossbow_watch(Vector3(8, 0, Defs.WALL - 5.0), Vector3(8, 0, Defs.WALL + 5.0))
+	var open := _crossbow_watch(Vector3(8, 0, Defs.WALL + 17.0), Vector3(8, 0, Defs.WALL + 5.0))
+	print("  арбалетчик не видит: за стеной прицелов %d, герой %.0f; в поле герой %.0f" % [int(hidden.x), hidden.y, open.y])
+	return hidden.x == 0.0 and hidden.y == Defs.HERO_HP and open.y < Defs.HERO_HP
+
+
+## x — сколько тиков стрелок целился в героя, y — нижняя точка здоровья героя за 6 с.
+func _crossbow_watch(hero_at: Vector3, foe_at: Vector3) -> Vector2:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	h.pos = Vector3(hero_at.x, st.ground(hero_at.x, hero_at.z), hero_at.z)
+	var e := _plant(sim, "crossbowman", foe_at)
+	var aimed := 0
+	var low := h.hp
+	for _i in int(round(6.0 / Defs.TICK)):
+		sim.tick(Defs.TICK)
+		sim.events.clear()
+		if e.target_hero == h.id:
+			aimed += 1
+		low = minf(low, h.hp)
+	return Vector2(aimed, low)
+
+
+## Герой у орудия на башне виден стрелку в поле: линия идёт поверх зубцов.
+func _shot_crossbow_tower() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	var tower := _struct_near(st, "gatetower", Vector3(-4, 0, Defs.WALL))
+	tower.user = h.id
+	h.mount = tower.id
+	var e := _plant(sim, "crossbowman", Vector3(tower.pos.x, 0, tower.pos.z + 16.0))
+	var low := h.hp
+	for _i in int(round(6.0 / Defs.TICK)):
+		sim.tick(Defs.TICK)
+		sim.events.clear()
+		low = minf(low, h.hp)
+	print("  арбалетчик и башня: герой %.0f/%.0f, прицелов %d" % [low, Defs.HERO_HP, e.act_seq])
+	return low < Defs.HERO_HP
