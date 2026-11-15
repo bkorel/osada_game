@@ -356,6 +356,34 @@ func _rebuild_node_block() -> void:
 					node_block[nc] = 1
 
 
+## Что добудет удар героя: залежь или построенная каменоломня. Одно правило для меча и подсказки.
+## Каменоломня берётся, только если она ближе залежи: иначе меч по-прежнему бьёт по узлу.
+func gather_target(h: Hero, dir: Vector3) -> Dictionary:
+	var node := node_in_reach(h, dir)
+	var limit := Defs.GATHER_REACH
+	if node != null:
+		limit = Vector2(node.pos.x - h.pos.x, node.pos.z - h.pos.z).length()
+	var quarry: Struct = null
+	var quarry_d := limit
+	for s in structs:
+		if s.kind != "quarry" or not s.built or not s.alive():
+			continue
+		var to := Vector3(s.pos.x - h.pos.x, 0.0, s.pos.z - h.pos.z)
+		var d := to.length()
+		if d >= quarry_d:
+			continue
+		if d >= 1.0 and to.dot(dir) / d <= 0.1:
+			continue
+		quarry_d = d
+		quarry = s
+	if quarry != null:
+		return {"what": "quarry", "s": quarry, "res": "stone", "gain": Defs.QUARRY_GAIN, "pos": quarry.pos}
+	if node == null:
+		return {}
+	var info: Dictionary = Defs.NODES[node.kind]
+	return {"what": "node", "node": node, "res": String(info["res"]), "gain": int(info["gain"]), "pos": node.pos}
+
+
 ## Залежь или дерево, по которым попадёт удар героя в сторону dir. Одно правило для сервера и подсказки.
 func node_in_reach(h: Hero, dir: Vector3) -> ResNode:
 	var best: ResNode = null
@@ -560,11 +588,13 @@ func barracks_upgrade(s: Struct) -> Dictionary:
 	return {"cost": cost, "text": text}
 
 
-## Подсказка у построенной хижины: что добывают и сколько работяг живо.
+## Подсказка у построенной хижины: что добывают, на что переключит E, сколько работяг живо.
 func hut_line(s: Struct) -> String:
-	var label: String = Defs.HUT_MODE[clampi(s.mode, 0, Defs.HUT_MODE.size() - 1)]
+	var mode := clampi(s.mode, 0, Defs.HUT_MODE.size() - 1)
+	var label: String = Defs.HUT_MODE[mode]
+	var nxt: String = Defs.HUT_MODE[(mode + 1) % Defs.HUT_MODE.size()]
 	var info: Dictionary = Defs.STRUCT[s.kind]
-	return "Хижина работяг: добывают %s, работяг %d из %d" % [label, soldiers_alive(s.id), int(info["cap"])]
+	return "Хижина работяг: добывают %s · E — сменить на %s · работяг %d из %d" % [label, nxt, soldiers_alive(s.id), int(info["cap"])]
 
 
 ## Куда смотрит постройка. Модель смотрит в −Z, yaw крутит её в мир.

@@ -1,5 +1,6 @@
 """Постройки замкового двора: кузница, осадная мастерская, лазарет, склад, стройплощадка,
-казарма мечников, казарма лучников, казарма мушкетёров, хижина работяг и её выросший вид.
+казарма мечников, казарма лучников, казарма мушкетёров, хижина работяг и её выросший вид,
+каменоломня.
 Каждая вписана в участок 6 x 6 м, вход со стороны +Y.
 Руины любого такого дома — ruins_yard на тот же участок; упавшая дозорная вышка — ruins_small.
 Blender -b --factory-startup -P tools/blender/build_buildings.py [-- preview only=a,b]"""
@@ -1433,6 +1434,60 @@ def ruins_small():
     return fit_plot(join(parts, "ruins_small"), 1.55)
 
 
+@model("quarry", 1800)
+def quarry():
+    """Вырубленный уступ со ступенями к забою, леса, журавль, тачка, штабель и кирки.
+    Камень того же свежего скола, что у залежи stone_node, чтобы читался ресурс."""
+    cut = mix(P.stone_light, C.fresh, 0.45)
+    fresh = C.fresh
+    pale = mix(C.fresh, P.stone_light, 0.4)
+    timber = mix(P.wood, P.wood_dark, 0.25)
+    parts = []
+    # забой: три ряда тёсаного камня, лицо к +Y
+    courses = ((-1.7, 0.0, 0.52, cut), (-1.55, 0.52, 0.5, pale), (-1.4, 1.02, 0.48, fresh))
+    for row, (y, z, h, tone) in enumerate(courses):
+        x = -1.55
+        i = 0
+        while x < 1.5:
+            w = 0.78 if (i + row) % 2 == 0 else 0.92
+            parts.append(block((w - 0.05, 0.62, h), at=(x + w * 0.5, y, z), col=mix(tone, fresh, 0.08 * (i % 3)), seed=11 + row * 7 + i, bevel=0.02, jit=0.008, vary=0.04))
+            x += w
+            i += 1
+    # ступени спускаются к зрителю
+    for i, (y, h) in enumerate(((-0.85, 0.42), (-0.22, 0.28), (0.42, 0.16))):
+        parts.append(slab((3.15, 0.62, h), at=(0.05, y, 0.0), col=mix(pale, fresh, 0.12 * i), base=True))
+    # леса слева от ступеней
+    for x, y in ((-2.25, -0.95), (-2.25, 0.15), (-1.35, -0.95), (-1.35, 0.15)):
+        parts.append(beam((x, y, 0.0), (x, y, 2.05), 0.08, 0.08, col=timber))
+    parts.append(beam((-2.25, -0.95, 1.35), (-2.25, 0.15, 1.35), 0.07, 0.07, col=timber))
+    parts.append(beam((-1.35, -0.95, 1.35), (-1.35, 0.15, 1.35), 0.07, 0.07, col=timber))
+    parts.append(beam((-2.25, -0.95, 1.35), (-1.35, -0.95, 1.35), 0.07, 0.07, col=timber))
+    parts.append(beam((-2.25, 0.15, 1.35), (-1.35, 0.15, 1.35), 0.07, 0.07, col=timber))
+    for y in (-0.7, -0.25, 0.05):
+        parts.append(slab((0.82, 0.16, 0.04), at=(-1.8, y, 1.38), col=mix(P.wood_light, timber, 0.35)))
+    for i in range(4):
+        parts.append(slab((0.08, 0.32, 0.04), at=(-2.25, -0.4, 0.32 + i * 0.38), col=timber))
+    # журавль: мачта, укосина над забоем, верёвка с крюком
+    parts.append(beam((1.85, 0.15, 0.0), (1.85, 0.15, 2.55), 0.12, 0.12, col=mix(P.wood_dark, P.bark, 0.3)))
+    parts.append(beam((1.85, 0.15, 2.4), (0.15, -1.05, 2.15), 0.08, 0.1, col=timber))
+    parts.append(beam((1.85, 0.15, 0.45), (1.2, -0.55, 1.7), 0.07, 0.07, col=timber))
+    parts.append(rope([(0.15, -1.05, 2.1), (0.15, -1.05, 0.55)], r=0.015, seg=4, col=P.rope))
+    parts.append(slab((0.1, 0.1, 0.06), at=(0.15, -1.05, 0.5), col=P.iron, mat=METAL()))
+    for o in ashlar_stack():
+        move(o, at=(-0.15, 1.7, 0))
+        parts.append(o)
+    cart = join(barrow(), "barrow")
+    move(cart, at=(1.35, 1.45, 0), rot=(0, 0, 24))
+    parts.append(cart)
+    for i, at in enumerate(((0.2, 2.15, 0), (-1.25, 1.15, 0))):
+        tool = join(pick_tool(), "pick%d" % i)
+        move(tool, at=at, rot=(0, 0, -18 if i == 0 else 32))
+        parts.append(tool)
+    for i, at in enumerate(((0.85, -0.15, 0.0), (-0.35, 0.55, 0.0))):
+        parts.append(block((0.34, 0.26, 0.16), at=at, rot=(0, 0, 16 * i), col=mix(fresh, pale, 0.3), seed=80 + i, bevel=0.02, jit=0.008))
+    return fit_plot(join(parts, "quarry"), 2.9)
+
+
 SHEETS = [
     ("bld_forge", ["forge"], dict(yaw=28)),
     ("bld_workshop", ["workshop"], dict(yaw=28)),
@@ -1443,6 +1498,7 @@ SHEETS = [
     ("bld_bow", ["barracks_bow"], dict(yaw=28, pitches=(26, 64))),
     ("bld_musket", ["barracks_musket"], dict(yaw=28, pitches=(26, 64))),
     ("bld_hut", ["hut"], dict(yaw=28, pitches=(26, 64))),
+    ("bld_quarry", ["quarry"], dict(yaw=28, pitches=(26, 55))),
     ("bld_hut_big", ["hut_big"], dict(yaw=28, pitches=(26, 64))),
     ("bld_ruins", ["ruins_yard", "ruins_small"], dict(yaw=28, pitches=(26, 56), gap=1.6)),
 ]

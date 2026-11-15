@@ -344,11 +344,11 @@ func _update_prompts(h: GameState.Hero) -> void:
 			lines.append(["", "Свободная башня: чтобы ставить орудия, нужна мастерская", false])
 	if h.mount < 0 and h.alive:
 		var face := Vector3(-sin(h.yaw), 0, -cos(h.yaw))
-		var node := st.node_in_reach(h, face)
-		if node != null:
-			var info: Dictionary = Defs.NODES[node.kind]
-			var what := "Рубить дерево" if node.kind == "tree" else "Добывать: %s" % String(Defs.RES_NAME[info["res"]]).to_lower()
-			lines.append(["ЛКМ / P", "%s (+%d за удар)" % [what, int(info["gain"])], h.carried() < st.carry_cap()])
+		var got: Dictionary = st.gather_target(h, face)
+		if not got.is_empty():
+			var res := String(got["res"])
+			var what := "Рубить дерево" if res == "wood" else "Добывать: %s" % String(Defs.RES_NAME[res]).to_lower()
+			lines.append(["ЛКМ / P", "%s (+%d за удар)" % [what, int(got["gain"])], h.carried() < st.carry_cap()])
 	if opts.has("repair"):
 		var s: GameState.Struct = opts["repair"]
 		var res: String = Defs.STRUCT[s.kind]["repair"]

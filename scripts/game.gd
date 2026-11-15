@@ -76,6 +76,12 @@ func start(p_mode: String, seed_value: int) -> void:
 			s.hp = s.max_hp
 		st.stock["wood"] = maxi(int(st.stock.get("wood", 0)), 80)
 		st.stock["stone"] = maxi(int(st.stock.get("stone", 0)), 80)
+	if args.has("quarry"):
+		sim.fill_quarry()
+	if args.has("workers") and args.has("quarry"):
+		for s in st.structs:
+			if s.kind == "hut" and s.built:
+				s.mode = 1
 	if args.has("northgate"):
 		sim.open_gate_cuts()
 	if args.has("day"):
@@ -593,8 +599,10 @@ func _on_fx(kind: String, pos: Vector3, a: Variant, b: Variant) -> void:
 			if seen:
 				fx.boom(pos, float(a))
 		"chop":
-			var n := st.nodes[a]
-			var col: Color = Defs.RES_COLOR[Defs.NODES[n.kind]["res"]]
+			var idx := int(a)
+			var col := Defs.RES_COLOR["stone"]
+			if idx >= 0 and idx < st.nodes.size():
+				col = Defs.RES_COLOR[Defs.NODES[st.nodes[idx].kind]["res"]]
 			fx.burst(pos + Vector3(0, 1.2, 0), col, 8, 5.5, 0.17, 0.6, -16.0, 90.0, true)
 			if int(b) > 0:
 				fx.text(pos + Vector3(0, 2.4, 0), "+%d" % int(b), col.lightened(0.25))

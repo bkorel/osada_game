@@ -97,6 +97,8 @@ const STRUCT := {
 	"barracks_sword": {"name": "Казарма мечников", "hp": 400.0, "repair": "wood", "cost": {"wood": 40, "stone": 30}, "hint": "готовит мечников и командира", "top": 4.5, "train": ["commander", "swordsman"], "cap": 6, "cap2": 12, "upgrade": {"wood": 60, "stone": 40, "iron": 15}, "every": 18.0},
 	"barracks_bow": {"name": "Казарма лучников", "hp": 350.0, "repair": "wood", "cost": {"wood": 40, "stone": 20}, "hint": "готовит лучников", "top": 5.0, "train": ["archer"], "cap": 6, "cap2": 10, "upgrade": {"wood": 50, "stone": 30, "iron": 10}, "every": 18.0},
 	"hut": {"name": "Хижина работяг", "hp": 250.0, "repair": "wood", "cost": {"wood": 30, "stone": 10}, "hint": "работяги носят дерево и камень и чинят стены", "top": 2.4, "train": ["worker"], "cap": 3, "every": 25.0},
+	# hp 0 — breakable() ложно: враги не целятся, не жгут и не рушат. blocks площадка не включает, путь не меняется.
+	"quarry": {"name": "Каменоломня", "hp": 0.0, "cost": {"wood": 40}, "hint": "камень не кончается, работяги носят его на склад"},
 }
 const WALL2_COST := {"stone": 12, "wood": 6, "iron": 4}
 const WALL2_HP := 2000.0
@@ -197,6 +199,8 @@ const WORKER_REPAIR_MUL := 0.5
 const WORKER_CAMP_CLEAR := 20.0
 const WORKER_HIDE := 4.8
 const HUT_MODE := ["дерево", "камень", "поровну"]
+const QUARRY_GAIN := 1           # камня за удар: у залежи stone 3, у валуна 2; здесь медленнее, зато запас не кончается
+const QUARRY_CAMP := 22.0        # метров от стоянки до площадки, иначе работяги сами её обойдут
 
 # Охрана двора: враг ближе aggro к площадке перед казармой — идут бить.
 # Дальше leash от площадки себя не уводят; цель потеряна — обратно в строй.

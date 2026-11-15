@@ -442,3 +442,105 @@ func _build_decor() -> void:
 			continue
 		decor.append({"model": outer[_rng.randi() % outer.size()], "pos": Vector3(x, h - 0.4, z), "yaw": _rng.randf() * TAU, "scale": _rng.randf_range(1.1, 1.8)})
 		count += 1
+	# После залежей и без нового _rng: сервер и клиент получают одну и ту же площадку.
+	_place_quarry()
+
+
+## Каменоломня у каменной залежи, ближайшей к южным воротам.
+## Кольца клеток от этой залежи: первая годная и есть площадка. Вода, скала, дорога,
+## стоянка ближе 22 м и прямая врагов к замку пропускаются.
+func _place_quarry() -> void:
+	var gate := Vector2(0.0, Defs.WALL)
+	var anchor := Vector2(30.0, 60.0)
+	var best := 1.0e9
+	for raw in nodes:
+		var n: Dictionary = raw
+		if String(n.get("kind", "")) != "stone":
+			continue
+		var p: Vector3 = n["pos"]
+		var d := Vector2(p.x, p.z).distance_to(gate)
+		if d < best:
+			best = d
+			anchor = Vector2(p.x, p.z)
+	var ctr := cell_center(cell_of(anchor.x, anchor.y))
+	var busy := {}
+	for raw_s in structs:
+		var s: Dictionary = raw_s
+		var owned: PackedInt32Array = s["cells"]
+		for c in owned:
+			busy[int(c)] = true
+	var found := Vector2(1.0e9, 1.0e9)
+	var found_d := 1.0e9
+	for ring in 32:
+		var hit := false
+		for ix in range(-ring, ring + 1):
+			for iz in range(-ring, ring + 1):
+				if ring > 0 and maxi(absi(ix), absi(iz)) != ring:
+					continue
+				var x := ctr.x + float(ix) * Defs.CELL
+				var z := ctr.z + float(iz) * Defs.CELL
+				if not _quarry_pad_ok(x, z, busy):
+					continue
+				var dist := Vector2(x - anchor.x, z - anchor.y).length()
+				if dist < found_d - 0.01 or (absf(dist - found_d) <= 0.01 and (x < found.x or (is_equal_approx(x, found.x) and z < found.y))):
+					found_d = dist
+					found = Vector2(x, z)
+					hit = true
+		if hit:
+			break
+	if found.x > 1.0e8:
+		return
+	# Лицо модели смотрит на юг, к камере и к воротам.
+	_add("quarry", Vector3(found.x, height(found.x, found.y), found.y), PI, _cells_rect(found.x - 3.0, found.x + 3.0, found.y - 3.0, found.y + 3.0), {"built": false, "blocks": false})
+
+
+func _quarry_pad_ok(x: float, z: float, busy: Dictionary) -> bool:
+	if maxf(absf(x), absf(z)) > 78.0:
+		return false
+	for raw in Defs.CAMPS:
+		var camp: Dictionary = raw
+		var at: Vector3 = camp["at"]
+		if Vector2(x - at.x, z - at.z).length() < Defs.QUARRY_CAMP:
+			return false
+	if _on_enemy_lane(x, z):
+		return false
+	# Запас вокруг центра, чтобы забой не сел на залежь: рабочий круг около 3 м.
+	if not _free_spot(x, z, 3.0):
+		return false
+	var list := _cells_rect(x - 3.0, x + 3.0, z - 3.0, z + 3.0)
+	if list.size() != 9:
+		return false
+	var h0 := height(x, z)
+	for c in list:
+		var cell := int(c)
+		if busy.has(cell):
+			return false
+		if cells[cell] != OPEN:
+			return false
+		var at := cell_center(cell)
+		if absf(at.x) <= Defs.WALL + 2.0 and absf(at.z) <= Defs.WALL + 2.0:
+			return false
+		if road_mask(at.x, at.z) > 0.05:
+			return false
+		if absf(height(at.x, at.z) - h0) > 1.6:
+			return false
+		if not _free_spot(at.x, at.z, 0.8):
+			return false
+	return true
+
+
+## Прямая от входа волны к замку. На ней работяг раздавит колонна, и это не «у скал».
+func _on_enemy_lane(x: float, z: float) -> bool:
+	var p := Vector2(x, z)
+	var goal := Vector2(0.0, 0.0)
+	for i in Defs.SPAWNS.size():
+		var s: Vector3 = Defs.SPAWNS[i]
+		var a := Vector2(s.x, s.z)
+		var ab := goal - a
+		var len2 := ab.length_squared()
+		if len2 < 1.0:
+			continue
+		var t := clampf((p - a).dot(ab) / len2, 0.0, 1.0)
+		if p.distance_to(a + ab * t) < 8.0:
+			return true
+	return false

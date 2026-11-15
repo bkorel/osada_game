@@ -200,6 +200,15 @@ func _initialize() -> void:
 	ok = _bow_kite() and ok
 	ok = _bow_north() and ok
 	ok = _bow_snap() and ok
+	ok = _quarry_place() and ok
+	ok = _quarry_build() and ok
+	ok = _quarry_foes() and ok
+	ok = _quarry_mine() and ok
+	ok = _quarry_nearer() and ok
+	ok = _quarry_unbuilt() and ok
+	ok = _quarry_beast() and ok
+	ok = _quarry_hero() and ok
+	ok = _quarry_hint() and ok
 	ok = _train_ring() and ok
 	ok = _sword_upgrade() and ok
 	ok = _squad_train() and ok
@@ -4629,3 +4638,430 @@ func _train_net() -> bool:
 	var gf: float = float(got.get("frac", -1.0))
 	print("  круг, сеть: доля %.2f против %.2f, вид %s/%s" % [gf, hf, gk, hk])
 	return hk != "" and hk == gk and absf(hf - gf) <= 0.03
+
+
+# ---------- каменоломня ----------
+
+func _quarry_gate_steps(sim: Sim, q: GameState.Struct) -> int:
+	var origin := sim._friend_goal_cell(Vector3(0.0, 0.0, Defs.WALL + 6.0))
+	var reach := sim._dial_friend(origin, PackedInt32Array())
+	var cell := WorldMap.cell_of(q.pos.x, q.pos.z)
+	if cell < 0 or cell >= reach.size() or int(reach[cell]) >= Sim.INF:
+		cell = sim._friend_goal_cell(q.pos)
+	if cell < 0 or cell >= reach.size():
+		return Sim.INF
+	return int(reach[cell])
+
+
+func _quarry_camp_dist(q: GameState.Struct) -> float:
+	var best := 1.0e9
+	for raw in Defs.CAMPS:
+		var camp: Dictionary = raw
+		var at: Vector3 = camp["at"]
+		best = minf(best, _xy(q.pos, at))
+	return best
+
+
+func _quarry_pad_ok(st: GameState, q: GameState.Struct) -> bool:
+	if q.cells.size() < 9:
+		return false
+	for c in q.cells:
+		var cell := int(c)
+		var ctr := WorldMap.cell_center(cell)
+		if absf(ctr.x) <= Defs.WALL + 2.0 and absf(ctr.z) <= Defs.WALL + 2.0:
+			return false
+		if st.map.cells[cell] != WorldMap.OPEN or not st.hero_can_enter(cell):
+			return false
+	return _quarry_camp_dist(q) >= 22.0
+
+
+func _spawn_costs(sim: Sim) -> Array:
+	var out: Array = []
+	for i in Defs.SPAWNS.size():
+		var p: Vector3 = Defs.SPAWNS[i]
+		out.append(int(sim._field[WorldMap.cell_of(p.x, p.z)]))
+	return out
+
+
+func _field_sum(sim: Sim) -> int:
+	var sum := 0
+	for i in sim._field.size():
+		var v := int(sim._field[i])
+		if v < Sim.INF:
+			sum += v
+	return sum
+
+
+## Площадка на зёрнах 7, 11, 23: снаружи стен, по проходимым клеткам, не ближе 22 м к стоянкам, от южных ворот есть путь.
+func _quarry_place() -> bool:
+	var bits: Array[String] = []
+	var good := true
+	for seed_v in [7, 11, 23]:
+		var seed := int(seed_v)
+		var st := GameState.new(WorldMap.new(seed))
+		var q := _of_kind(st, "quarry")
+		if q == null:
+			bits.append("%d нет" % seed)
+			good = false
+			continue
+		var sim := Sim.new(st, seed)
+		var steps := _quarry_gate_steps(sim, q)
+		var camp := _quarry_camp_dist(q)
+		bits.append("%d (%.0f, %.0f) путь %d стоянка %.0f" % [seed, q.pos.x, q.pos.z, steps, camp])
+		if not _quarry_pad_ok(st, q) or steps >= Sim.INF or steps <= 0:
+			good = false
+	var line := ""
+	for i in bits.size():
+		if i > 0:
+			line += ", "
+		line += bits[i]
+	print("  каменоломня, место: %s" % line)
+	return good
+
+
+## 40 дерева строят, камень не тратится. 39 дерева — площадка остаётся пустой.
+func _quarry_build() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	var q := _of_kind(st, "quarry")
+	if q == null:
+		print("  каменоломня, постройка: построена 0, дерево −0 (ждали 40), камень 0, при 39 построена 0")
+		return false
+	st.stock = {"wood": 40, "stone": 0, "iron": 0, "crystal": 0}
+	h.pos = q.pos
+	h.pos.y = st.ground(h.pos.x, h.pos.z)
+	sim.command(1, ["use"])
+	var wood := 40 - int(st.stock["wood"])
+	var stone := int(st.stock["stone"])
+	var built: bool = q.built
+	var st2 := GameState.new(WorldMap.new(7))
+	var sim2 := Sim.new(st2, 7)
+	var h2 := sim2.add_hero(1)
+	var q2 := _of_kind(st2, "quarry")
+	st2.stock = {"wood": 39, "stone": 0, "iron": 0, "crystal": 0}
+	h2.pos = q2.pos
+	sim2.command(1, ["use"])
+	var poor: bool = q2.built
+	var left := int(st2.stock["wood"])
+	print("  каменоломня, постройка: построена %d, дерево −%d (ждали 40), камень %d, при 39 построена %d (дерева %d)" % [1 if built else 0, wood, stone, 1 if poor else 0, left])
+	return built and wood == 40 and stone == 0 and not poor and left == 39
+
+
+## Путь врагов к камню души не меняется. За ночь 3 каменоломню не бьют и не выбирают целью.
+func _quarry_foes() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	var q := _of_kind(st, "quarry")
+	if q == null:
+		print("  каменоломня, враги: путь 0/0, прочность 0→0, цель 0")
+		return false
+	var before: Array = _spawn_costs(sim)
+	var sum0 := _field_sum(sim)
+	st.stock = {"wood": 80, "stone": 0, "iron": 0, "crystal": 0}
+	h.pos = q.pos
+	sim.command(1, ["use"])
+	_army_ticks(sim, 1.0)
+	var after: Array = _spawn_costs(sim)
+	var sum1 := _field_sum(sim)
+	var same_path := sum0 == sum1
+	for i in before.size():
+		if int(before[i]) != int(after[i]):
+			same_path = false
+	var hp0 := q.hp
+	var max0 := q.max_hp
+	var built0: bool = q.built
+	var blocks0: bool = q.blocks
+	var burn0 := q.burn
+	h.pos = Defs.HERO_SPAWN
+	h.pos.y = st.ground(h.pos.x, h.pos.z)
+	st.day = 3
+	st.phase = "day"
+	st.phase_left = 0.2
+	var aimed := {}
+	var ticks := 0
+	var limit := int(160.0 / Defs.TICK)
+	while ticks < limit and st.over == "":
+		sim.tick(Defs.TICK)
+		sim.events.clear()
+		ticks += 1
+		st.sanctuary.hp = st.sanctuary.max_hp
+		for e in st.enemies.values():
+			var foe: GameState.Enemy = e
+			if int(foe.target_struct) == q.id:
+				aimed[foe.id] = true
+		if st.phase == "day" and ticks > 30:
+			break
+	var held := q.hp == hp0 and q.max_hp == max0 and q.built == built0 and q.blocks == blocks0 and q.burn == burn0
+	var south0 := int(before[0]) if before.size() > 0 else -1
+	var south1 := int(after[0]) if after.size() > 0 else -1
+	print("  каменоломня, враги: путь %d/%d сумма %d/%d, прочность %.0f→%.0f, построена %d, цель %d" % [south0, south1, sum0, sum1, hp0, q.hp, 1 if q.built else 0, aimed.size()])
+	return same_path and held and aimed.is_empty() and q.built
+
+
+func _quarry_zero_stone(st: GameState) -> void:
+	for n in st.nodes:
+		if n.kind == "stone" or n.kind == "rock":
+			n.left = 0
+	st._rebuild_node_block()
+
+
+func _quarry_raise(sim: Sim, q: GameState.Struct) -> void:
+	var st := sim.st
+	var h: GameState.Hero = st.heroes[1]
+	st.stock["wood"] = maxi(int(st.stock.get("wood", 0)), 80)
+	h.pos = q.pos
+	h.pos.y = st.ground(h.pos.x, h.pos.z)
+	sim.command(1, ["use"])
+
+
+## Залежи камня пусты, каменоломня построена: за 100 с дня склад получает камень, забой не кончается.
+func _quarry_mine() -> bool:
+	var pack := _worker_world()
+	var hut: GameState.Struct = pack["hut"]
+	var q: GameState.Struct = _of_kind(pack["st"], "quarry")
+	if hut == null or q == null:
+		print("  каменоломня, добыча: камень +0 за 100 с, кончилась 0; залежи +0")
+		return false
+	var st: GameState = pack["st"]
+	var sim: Sim = pack["sim"]
+	sim.fill_hut()
+	hut.mode = 1
+	_quarry_raise(sim, q)
+	_quarry_zero_stone(st)
+	st.phase_left = 1000.0
+	var stone0 := int(st.stock["stone"])
+	_army_ticks(sim, 100.0)
+	var stone := int(st.stock["stone"]) - stone0
+	var hands := 0
+	for u in _worker_list(st):
+		if String(u.carry_res) == "stone":
+			hands += int(u.carry_n)
+	var ended := 0 if q.built and q.hp == q.max_hp and q.blocks == false else 1
+	var pack2 := _worker_world()
+	var st2: GameState = pack2["st"]
+	var sim2: Sim = pack2["sim"]
+	var hut2: GameState.Struct = pack2["hut"]
+	sim2.fill_hut()
+	hut2.mode = 1
+	st2.phase_left = 1000.0
+	var dep0 := int(st2.stock["stone"])
+	_army_ticks(sim2, 100.0)
+	var dep := int(st2.stock["stone"]) - dep0
+	print("  каменоломня, добыча: камень +%d за 100 с (в руках %d), кончилась %d; залежи +%d" % [stone, hands, ended, dep])
+	return stone > 0 and ended == 0 and dep > 0
+
+
+func _quarry_spot(st: GameState) -> Vector3:
+	for x in [15.0, 11.0, -13.0, 19.0, -17.0]:
+		for z in [35.0, 39.0, 43.0]:
+			if st.map.cells[WorldMap.cell_of(x, z)] != WorldMap.OPEN:
+				continue
+			if not st.hero_fits(x, z):
+				continue
+			return Vector3(x, st.ground(x, z), z)
+	return Vector3(15.0, 0.0, 35.0)
+
+
+func _quarry_at(u: GameState.Soldier, q: GameState.Struct) -> bool:
+	return int(u.node_id) < 0 and _xy(u.aim_pos, q.pos) <= 4.0
+
+
+## Одна залежь ближе каменоломни — идут к ней. Выработана — идут в каменоломню, и не в одну точку.
+func _quarry_nearer() -> bool:
+	var pack := _worker_world()
+	var hut: GameState.Struct = pack["hut"]
+	var q: GameState.Struct = _of_kind(pack["st"], "quarry")
+	if hut == null or q == null:
+		print("  каменоломня, ближе: к залежи 0, в каменоломню 0, мест 0")
+		return false
+	var st: GameState = pack["st"]
+	var sim: Sim = pack["sim"]
+	sim.fill_hut()
+	hut.mode = 1
+	_quarry_raise(sim, q)
+	var node: GameState.ResNode = null
+	for n in st.nodes:
+		if n.kind == "stone":
+			node = n
+			break
+	if node == null:
+		print("  каменоломня, ближе: к залежи 0, в каменоломню 0, мест 0")
+		return false
+	var spot := _quarry_spot(st)
+	node.pos = spot
+	node.left = int(Defs.NODES["stone"]["hits"])
+	for n in st.nodes:
+		if n == node:
+			continue
+		if n.kind == "stone" or n.kind == "rock":
+			n.left = 0
+	st._index_nodes()
+	st.phase_left = 1000.0
+	for u in _worker_list(st):
+		u.job = ""
+		u.node_id = -1
+		u.carry_n = 0
+		u.carry_res = ""
+	_army_ticks(sim, 4.0)
+	var to_node := 0
+	var alive := _worker_list(st).size()
+	for u in _worker_list(st):
+		if int(u.node_id) == node.id:
+			to_node += 1
+	node.left = 0
+	st._rebuild_node_block()
+	for u in _worker_list(st):
+		u.job = ""
+		u.node_id = -1
+		u.carry_n = 0
+		u.carry_res = ""
+		u.aim_pos = Vector3.ZERO
+	_army_ticks(sim, 4.0)
+	var to_q := 0
+	var places: Array[Vector3] = []
+	for u in _worker_list(st):
+		if not _quarry_at(u, q):
+			continue
+		to_q += 1
+		var fresh := true
+		for p in places:
+			if _xy(p, u.aim_pos) < 0.8:
+				fresh = false
+		if fresh:
+			places.append(u.aim_pos)
+	print("  каменоломня, ближе: к залежи %d из %d, в каменоломню %d, мест %d" % [to_node, alive, to_q, places.size()])
+	return alive > 0 and to_node == alive and to_q == alive and places.size() == alive
+
+
+## Не построена — работяги идут к залежам, как раньше.
+func _quarry_unbuilt() -> bool:
+	var pack := _worker_world()
+	var hut: GameState.Struct = pack["hut"]
+	var q: GameState.Struct = _of_kind(pack["st"], "quarry")
+	if hut == null or q == null or q.built:
+		print("  каменоломня, без неё: площадка 0, к залежи 0, в каменоломню 0")
+		return false
+	var st: GameState = pack["st"]
+	var sim: Sim = pack["sim"]
+	sim.fill_hut()
+	hut.mode = 1
+	st.phase_left = 1000.0
+	_army_ticks(sim, 4.0)
+	var nodes := 0
+	var quarry := 0
+	for u in _worker_list(st):
+		if int(u.node_id) >= 0:
+			nodes += 1
+		if _quarry_at(u, q):
+			quarry += 1
+	print("  каменоломня, без неё: площадка 1, к залежи %d, в каменоломню %d" % [nodes, quarry])
+	return nodes == _worker_list(st).size() and nodes > 0 and quarry == 0
+
+
+## Живая тварь стоянки в 10 м — каменоломню пропускают.
+func _quarry_beast() -> bool:
+	var pack := _worker_world()
+	var hut: GameState.Struct = pack["hut"]
+	var q: GameState.Struct = _of_kind(pack["st"], "quarry")
+	if hut == null or q == null:
+		print("  каменоломня, стоянка: выбрали 0 (ждали 0)")
+		return false
+	var st: GameState = pack["st"]
+	var sim: Sim = pack["sim"]
+	sim.fill_hut()
+	hut.mode = 1
+	_quarry_raise(sim, q)
+	_quarry_zero_stone(st)
+	st.phase_left = 1000.0
+	sim.spawn_enemy("wolf", q.pos + Vector3(10.0, 0.0, 0.0), 0)
+	for u in _worker_list(st):
+		u.job = ""
+		u.node_id = -1
+		u.carry_n = 0
+	_army_ticks(sim, 4.0)
+	var chose := 0
+	for u in _worker_list(st):
+		if _quarry_at(u, q):
+			chose += 1
+	print("  каменоломня, стоянка: выбрали %d (ждали 0), живых %d" % [chose, _worker_list(st).size()])
+	return chose == 0 and _worker_list(st).size() > 0
+
+
+## Удар по построенной даёт 2 камня. По площадке — ничего. Клиент видит то же правило.
+func _quarry_hero() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	var q := _of_kind(st, "quarry")
+	if q == null:
+		print("  каменоломня, герой: недостроенная +0, построенная +0 (ждали 2), клиент 0")
+		return false
+	h.pos = q.pos
+	h.pos.y = st.ground(h.pos.x, h.pos.z)
+	st.stock = {"wood": 0, "stone": 0, "iron": 0, "crystal": 0}
+	for n in st.nodes:
+		if _xy(n.pos, q.pos) < Defs.GATHER_REACH + 1.0:
+			n.left = 0
+	st._rebuild_node_block()
+	sim.command(1, ["atk", Vector3(0, 0, -1)])
+	_army_ticks(sim, 0.5)
+	var bare := int(h.carry["stone"])
+	st.stock["wood"] = 40
+	sim.events.clear()
+	sim.command(1, ["use"])
+	var client := GameState.new(WorldMap.new(7))
+	for ev in sim.events:
+		if String(ev[0]) == "struct" and int(ev[1]) == q.id:
+			client.apply(ev)
+	h.attack_cd = 0.0
+	sim.command(1, ["atk", Vector3(0, 0, -1)])
+	_army_ticks(sim, 0.5)
+	var got := int(h.carry["stone"])
+	var ch := GameState.Hero.new()
+	ch.id = 1
+	ch.alive = true
+	ch.pos = h.pos
+	client.heroes[1] = ch
+	var client_gain := 0
+	if client.has_method("gather_target"):
+		var raw: Variant = client.call("gather_target", ch, Vector3(0, 0, -1))
+		if raw is Dictionary:
+			var info: Dictionary = raw
+			client_gain = int(info.get("gain", 0))
+	print("  каменоломня, герой: недостроенная +%d, построенная +%d (ждали %d), клиент %d" % [bare, got, Defs.QUARRY_GAIN, client_gain])
+	return bare == 0 and got == Defs.QUARRY_GAIN and client_gain == Defs.QUARRY_GAIN and q.built
+
+
+## Текст хижины называет следующий режим, и use переключает именно на него.
+func _quarry_hint() -> bool:
+	var pack := _worker_world()
+	var hut: GameState.Struct = pack["hut"]
+	if hut == null:
+		print("  каменоломня, подсказка: нет, режим -1")
+		return false
+	var st: GameState = pack["st"]
+	var sim: Sim = pack["sim"]
+	var h: GameState.Hero = pack["hero"]
+	sim.fill_hut()
+	h.pos = hut.pos
+	h.pos.y = st.ground(h.pos.x, h.pos.z)
+	var ok_all := true
+	var shown := ""
+	var seq := ""
+	for _i in Defs.HUT_MODE.size():
+		var nxt := (int(hut.mode) + 1) % Defs.HUT_MODE.size()
+		var want: String = Defs.HUT_MODE[nxt]
+		var opt: Dictionary = st.options_for(h).get("use", {})
+		var text := String(opt.get("text", ""))
+		var line := st.hut_line(hut)
+		if text != line or text.find("сменить на " + want) < 0:
+			ok_all = false
+		shown = text
+		sim.command(1, ["use"])
+		seq += str(int(hut.mode))
+		if int(hut.mode) != nxt:
+			ok_all = false
+	print("  каменоломня, подсказка: «%s» ряд %s" % [shown, seq])
+	return ok_all and seq == "120"
