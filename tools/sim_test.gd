@@ -141,6 +141,11 @@ func _initialize() -> void:
 	ok = _tower_deploys() and ok
 	ok = _tower_wrecked() and ok
 	ok = _tower_night() and ok
+	ok = _own_boulder_wall() and ok
+	ok = _own_boulder_yard() and ok
+	ok = _own_boulder_people() and ok
+	ok = _own_boulder_soul() and ok
+	ok = _own_boulder_orc() and ok
 	print("SIM %s" % ("ok" if ok else "FAIL"))
 	quit(0 if ok else 1)
 
@@ -1076,3 +1081,187 @@ func _tower_night() -> bool:
 			sim.events.clear()
 	print("  башня не держит ночь: сама через %.2f с, волна %d, фаза %s" % [delay, st.wave_left, st.phase])
 	return delay >= 2.7 and delay <= 3.4 and st.wave_left == 0 and st.phase == "day" and st.over == ""
+
+
+## Свой валун у края целой наружной стены снимает прочность по ослаблению.
+## В 15 м от стен прочность всех стен прежняя. Сообщение стрелку — одно на выстрел.
+func _own_boulder_wall() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	var wall := _south_wall(st)
+	if wall == null:
+		print("  свой валун по стене: наружная стена не найдена")
+		return false
+	var at := _south_of(wall.cells, 0.2)
+	var dist := _dist_cells(at, wall.cells)
+	var want := _boulder_at(dist)
+	var before := wall.hp
+	_land_own(sim, at, h.id)
+	var lost := before - wall.hp
+	var said := _say_count(sim, h.id)
+	var snap: Array[float] = []
+	for s: GameState.Struct in st.structs:
+		if s.kind == "wall":
+			snap.append(s.hp)
+	var far := _south_of(wall.cells, 15.0)
+	var far_dist := _dist_cells(far, wall.cells)
+	_land_own(sim, far, h.id)
+	var same := true
+	var sum0 := 0.0
+	var sum1 := 0.0
+	var wi := 0
+	for s: GameState.Struct in st.structs:
+		if s.kind != "wall":
+			continue
+		sum0 += snap[wi]
+		sum1 += s.hp
+		if absf(s.hp - snap[wi]) > 0.001:
+			same = false
+		wi += 1
+	print("  свой валун по стене: вплотную −%.1f (ждали %.1f на %.2f м), в %.1f м стены %.0f→%.0f, сообщений %d" % [lost, want, dist, far_dist, sum0, sum1, said])
+	return _near(lost, want) and dist < 0.5 and same and absf(far_dist - 15.0) <= 0.05 and said == 1 and _say_count(sim, h.id) == 1
+
+
+## Ворота и построенная мастерская в радиусе теряют прочность. Пустое место под постройку — нет.
+func _own_boulder_yard() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	var gate := _of_kind(st, "gate")
+	var shop := _of_kind(st, "workshop")
+	var pad := _of_kind(st, "forge")
+	if gate == null or shop == null or pad == null:
+		print("  свой валун по воротам и постройке: не найдены")
+		return false
+	shop.built = true
+	shop.blocks = true
+	var gate_at := _south_of(gate.cells, 0.25)
+	var gate_dist := _dist_cells(gate_at, gate.cells)
+	var shop_dist := _dist_cells(shop.pos, shop.cells)
+	var gate_want := _boulder_at(gate_dist)
+	var shop_want := _boulder_at(shop_dist)
+	var gate0 := gate.hp
+	var shop0 := shop.hp
+	var pad0 := pad.hp
+	_land_own(sim, gate_at, h.id)
+	_land_own(sim, shop.pos, h.id)
+	_land_own(sim, pad.pos, h.id)
+	var gate_lost := gate0 - gate.hp
+	var shop_lost := shop0 - shop.hp
+	var pad_lost := pad0 - pad.hp
+	print("  свой валун по воротам и постройке: ворота −%.1f (ждали %.1f на %.2f м), мастерская −%.1f (ждали %.1f на %.2f м), место −%.1f" % [gate_lost, gate_want, gate_dist, shop_lost, shop_want, shop_dist, pad_lost])
+	return _near(gate_lost, gate_want) and gate_dist <= float(Defs.WEAPONS["catapult"]["radius"]) and _near(shop_lost, shop_want) and pad_lost == 0.0 and not pad.built
+
+
+## Герой на земле в радиусе теряет здоровье по ослаблению. Герой у орудия — нет.
+func _own_boulder_people() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var ground := sim.add_hero(1)
+	var gunner := sim.add_hero(2)
+	var tower := _catapult_tower(st)
+	if tower == null:
+		print("  свой валун по своим: башня с катапультой не найдена")
+		return false
+	var at := Vector3(58.0, 0.0, 12.0)
+	var dist := 2.0
+	ground.pos = at + Vector3(dist, 0.0, 0.0)
+	gunner.pos = at
+	gunner.mount = tower.id
+	tower.user = gunner.id
+	var want := _boulder_at(dist)
+	var ground0 := ground.hp
+	var gun0 := gunner.hp
+	_land_own(sim, at, ground.id)
+	var lost := ground0 - ground.hp
+	var gun_lost := gun0 - gunner.hp
+	var gap := Vector2(gunner.pos.x - at.x, gunner.pos.z - at.z).length()
+	print("  свой валун по своим: на земле −%.1f (ждали %.1f на %.1f м), у орудия −%.1f на %.1f м, сообщений %d" % [lost, want, dist, gun_lost, gap, _say_count(sim, ground.id)])
+	return _near(lost, want) and gun_lost == 0.0 and gap <= float(Defs.WEAPONS["catapult"]["radius"]) and gunner.mount >= 0 and _say_count(sim, ground.id) == 1
+
+
+## Свой валун рядом со святилищем не снимает с него прочность.
+func _own_boulder_soul() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	var soul := st.sanctuary
+	var at := _south_of(soul.cells, 0.25)
+	var dist := _dist_cells(at, soul.cells)
+	var before := soul.hp
+	_land_own(sim, at, h.id)
+	print("  свой валун и камень души: прочность %.0f из %.0f, до клетки %.2f м" % [soul.hp, before, dist])
+	return soul.hp == before and dist <= float(Defs.WEAPONS["catapult"]["radius"]) and _say_count(sim, h.id) == 0
+
+
+## Орк в центре взрыва теряет ровно урон катапульты — формула врагов не сдвинулась.
+func _own_boulder_orc() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var w: Dictionary = Defs.WEAPONS["catapult"]
+	var dmg := float(w["dmg"])
+	var at := Vector3(52.0, 0.0, -16.0)
+	var orc := sim.spawn_enemy("orc", at)
+	orc.pos = Vector3(at.x, orc.pos.y, at.z)
+	orc.lift = 0.0
+	orc.max_hp = dmg + 50.0
+	orc.hp = orc.max_hp
+	var before := orc.hp
+	_land_own(sim, Vector3(at.x, 0.0, at.z), -1)
+	var got := before - orc.hp
+	print("  свой валун по орку в центре: −%.1f при уроне %.1f" % [got, dmg])
+	return got == dmg
+
+
+func _boulder_at(dist: float) -> float:
+	var w: Dictionary = Defs.WEAPONS["catapult"]
+	return float(w["dmg"]) * (1.0 - 0.55 * dist / float(w["radius"]))
+
+
+func _land_own(sim: Sim, at: Vector3, owner: int) -> void:
+	var w: Dictionary = Defs.WEAPONS["catapult"]
+	var shot := GameState.Shot.new()
+	shot.kind = "boulder"
+	shot.to = at
+	shot.dmg = float(w["dmg"])
+	shot.radius = float(w["radius"])
+	shot.owner = owner
+	sim._land(shot)
+
+
+func _say_count(sim: Sim, hero_id: int) -> int:
+	var n := 0
+	for ev in sim.events:
+		var row: Array = ev
+		if String(row[0]) == "say" and int(row[1]) == hero_id and String(row[2]) == "Валун задел своих":
+			n += 1
+	return n
+
+
+func _south_wall(st: GameState) -> GameState.Struct:
+	for s: GameState.Struct in st.structs:
+		if s.kind == "wall" and absf(s.pos.x) < 0.1 and s.pos.z < -20.0:
+			return s
+	return null
+
+
+func _catapult_tower(st: GameState) -> GameState.Struct:
+	for s: GameState.Struct in st.structs:
+		if s.weapon == "catapult":
+			return s
+	return null
+
+
+## Точка у южного края клеток: gap метров снаружи, по центру вдоль стены.
+func _south_of(cells: PackedInt32Array, gap: float) -> Vector3:
+	var half := Defs.CELL * 0.5
+	var min_z := 1.0e9
+	var min_x := 1.0e9
+	var max_x := -1.0e9
+	for c in cells:
+		var ctr := WorldMap.cell_center(int(c))
+		min_z = minf(min_z, ctr.z - half)
+		min_x = minf(min_x, ctr.x - half)
+		max_x = maxf(max_x, ctr.x + half)
+	return Vector3((min_x + max_x) * 0.5, 0.0, min_z - gap)

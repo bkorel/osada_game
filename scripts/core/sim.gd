@@ -1711,6 +1711,21 @@ func _xz(a: Vector3, b: Vector3) -> float:
 	return Vector2(a.x - b.x, a.z - b.z).length()
 
 
+## Метры по земле до ближайшей клетки, не до центра строения.
+## Иначе кусок стены в 4 м не задевается, когда валун лёг у его края.
+func _dist_struct(p: Vector3, s: GameState.Struct) -> float:
+	var best := 1.0e9
+	var half := Defs.CELL * 0.5
+	for c in s.cells:
+		var ctr := WorldMap.cell_center(int(c))
+		var dx := maxf(absf(p.x - ctr.x) - half, 0.0)
+		var dz := maxf(absf(p.z - ctr.z) - half, 0.0)
+		var d := sqrt(dx * dx + dz * dz)
+		if d < best:
+			best = d
+	return best
+
+
 # ---------- снаряды ----------
 
 func _shot(kind: String, pos: Vector3) -> GameState.Shot:
@@ -1826,6 +1841,25 @@ func _land_fire(s: GameState.Shot) -> void:
 			_damage_hero(h, s.dmg)
 
 
+## Свои люди в радиусе взрыва. Герой у орудия не получает урон, как и от вражеского валуна.
+## Солдаты и работяги добавляются в этот же проход.
+func _splash_own_people(at: Vector3, radius: float, dmg: float) -> bool:
+	if radius <= 0.0:
+		return false
+	var hit := false
+	for h: GameState.Hero in st.heroes.values():
+		if not h.alive or h.mount >= 0:
+			continue
+		var dist := _xz(h.pos, at)
+		if dist > radius:
+			continue
+		var before := h.hp
+		_damage_hero(h, dmg * (1.0 - 0.55 * dist / radius))
+		if h.hp < before:
+			hit = true
+	return hit
+
+
 func _land(s: GameState.Shot) -> void:
 	if s.kind == "fire_arrow":
 		_land_fire(s)
@@ -1845,13 +1879,39 @@ func _land(s: GameState.Shot) -> void:
 		var r := s.radius + float(Defs.ENEMIES[e.kind]["r"])
 		if dist <= r:
 			_damage_enemy(e, s.dmg * (1.0 - 0.55 * dist / r), "boulder")
-	for b in st.structs:
+	var own := false
+	var hp_before := 0.0
+	for piece: GameState.Struct in st.structs:
+		# Мост — прежним правилом ниже: полный урон и больший радиус.
+		if piece.kind == "bridge":
+			continue
+		# Временно свой валун не бьёт камень души: вопрос у пользователя.
+		# Чтобы святилище тоже получало урон — удалить эту строку.
+		if piece.kind == "sanctuary":
+			continue
+		if not piece.breakable() or not piece.alive() or s.radius <= 0.0:
+			continue
+		var gap := _dist_struct(at, piece)
+		if gap > s.radius:
+			continue
+		hp_before = piece.hp
+		_damage_struct(piece, s.dmg * (1.0 - 0.55 * gap / s.radius), piece.pos + Vector3(0, 1.2, 0))
+		if piece.hp < hp_before:
+			own = true
+	for b: GameState.Struct in st.structs:
 		if b.kind == "bridge" and b.alive() and _xz(b.pos, at) <= s.radius + 2.5:
+			hp_before = b.hp
 			_damage_struct(b, s.dmg, b.pos + Vector3(0, 0.8, 0))
+			if b.hp < hp_before:
+				own = true
+	if _splash_own_people(at, s.radius, s.dmg):
+		own = true
 	for n in st.nodes:
 		if n.kind == "tree" and n.left > 0 and _xz(n.pos, at) <= s.radius * 0.8:
 			_emit(["node", n.id, 0])
 			_fx("chop", n.pos, n.id, 0)
+	if own and s.owner >= 0:
+		_say(s.owner, "Валун задел своих")
 	_fx("boom", at, 1.6)
 	if not on_struct and not st.inside_walls(at) and map.cells[WorldMap.cell_of(at.x, at.z)] == WorldMap.OPEN:
 		_emit(["crater", at.x, at.z, 2.7, 0.85])
