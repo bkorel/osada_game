@@ -3470,20 +3470,194 @@ func _move_yard(u: GameState.Soldier, spec: Dictionary, dt: float) -> void:
 	var muster := st.muster_point(home, _yard_squad(u))
 	var foe := _soldier_foe(u, muster)
 	if foe != null:
-		var dist := _xz(u.pos, foe.pos)
+		foe = _spread_foe(u, foe, spec, muster, Defs.YARD_LEASH)
+		var spot := _melee_spot(u, foe, spec)
 		var reach := float(spec["reach"]) + float(Defs.ENEMIES[foe.kind]["r"])
 		_face_soldier(u, foe.pos, dt)
-		if dist <= reach:
-			u.moving = false
-			_begin_soldier(u)
+		if not _closing(u, spot, spot, float(spec["speed"]), dt, muster, true):
+			if _xz(u.pos, foe.pos) <= reach and not u.moving:
+				_begin_soldier(u)
 			return
-		_step_soldier(u, foe.pos, float(spec["speed"]), dt, muster, true)
+		u.moving = false
+		if _xz(u.pos, foe.pos) <= reach:
+			_begin_soldier(u)
 		return
 	if _xz(u.pos, u.slot) > 0.35:
 		_step_soldier(u, u.slot, float(spec["speed"]), dt, muster, false)
 	else:
 		u.moving = false
 		u.yaw = lerp_angle(u.yaw, home.yaw, minf(8.0 * dt, 1.0))
+
+
+## Куда встать, чтобы бить этого врага, не сливаясь с соседом.
+## Место крепится к солдату, пока враг тот же, и едет вместе с ним.
+func _melee_spot(u: GameState.Soldier, foe: GameState.Enemy, spec: Dictionary) -> Vector3:
+	if u.ring_foe != foe.id or u.ring_row > 0:
+		_lock_ring(u, foe, spec)
+	var p := Vector3(foe.pos.x + u.ring_ox, 0.0, foe.pos.z + u.ring_oz)
+	p.y = st.ground(p.x, p.z)
+	return p
+
+
+## В первом ряду места нет, а в привязи есть другой враг — бьём его, а не стоим за спинами.
+func _spread_foe(u: GameState.Soldier, foe: GameState.Enemy, spec: Dictionary, anchor: Vector3, leash_r: float) -> GameState.Enemy:
+	if _holds_strike(u, foe, spec):
+		return foe
+	if _scan_ring(u, foe, spec, 0, true).x < 1.0e7:
+		return foe
+	var alt := _open_ring_foe(u, foe, spec, anchor, leash_r)
+	if alt == null:
+		return foe
+	u.target = alt.id
+	if u.ring_foe != alt.id:
+		u.ring_foe = -1
+	return alt
+
+
+func _holds_strike(u: GameState.Soldier, foe: GameState.Enemy, spec: Dictionary) -> bool:
+	if u.ring_foe != foe.id or u.ring_row != 0:
+		return false
+	var reach := float(spec["reach"]) + float(Defs.ENEMIES[foe.kind]["r"])
+	var spot := Vector3(foe.pos.x + u.ring_ox, 0.0, foe.pos.z + u.ring_oz)
+	return _xz(spot, foe.pos) <= reach + 0.2
+
+
+func _open_ring_foe(u: GameState.Soldier, foe: GameState.Enemy, spec: Dictionary, anchor: Vector3, leash_r: float) -> GameState.Enemy:
+	var best: GameState.Enemy = null
+	var best_d := 1.0e9
+	for other in st.enemies.values():
+		var o: GameState.Enemy = other
+		if o == foe or not o.alive or o.camp >= 0:
+			continue
+		if _xz(o.pos, anchor) > leash_r:
+			continue
+		if _scan_ring(u, o, spec, 0, true).x >= 1.0e7:
+			continue
+		var dist := _xz(o.pos, u.pos)
+		if dist >= best_d:
+			continue
+		best_d = dist
+		best = o
+	return best
+
+
+## true — уже на месте. Упёрся в стену на последнем шаге к нему — тоже: ближе не встать.
+func _closing(u: GameState.Soldier, spot: Vector3, step_at: Vector3, speed: float, dt: float, anchor: Vector3, leash: bool, leash_r: float = -1.0) -> bool:
+	if _xz(u.pos, spot) <= Defs.MELEE_AT:
+		return true
+	var before := u.pos
+	_step_soldier(u, step_at, speed, dt, anchor, leash, leash_r)
+	if _xz(u.pos, spot) <= Defs.MELEE_AT:
+		return true
+	return _xz(u.pos, before) <= 0.001 and _xz(step_at, spot) <= 0.05
+
+
+func _lock_ring(u: GameState.Soldier, foe: GameState.Enemy, spec: Dictionary) -> void:
+	if u.ring_foe == foe.id and u.ring_row == 0:
+		return
+	var front := _search_ring(u, foe, spec, 0)
+	if front.x < 1.0e7:
+		u.ring_foe = foe.id
+		u.ring_ox = front.x - foe.pos.x
+		u.ring_oz = front.z - foe.pos.z
+		u.ring_row = 0
+		return
+	# Свободного места в первом ряду нет — своё во втором не переигрываем каждый тик.
+	if u.ring_foe == foe.id:
+		return
+	var back := _search_ring(u, foe, spec, 1)
+	var ang := _approach_ang(u, foe)
+	var spot := back if back.x < 1.0e7 else _ring_point(foe, ang, _melee_radius(spec, foe, 1))
+	u.ring_foe = foe.id
+	u.ring_ox = spot.x - foe.pos.x
+	u.ring_oz = spot.z - foe.pos.z
+	u.ring_row = 1
+
+
+func _melee_radius(spec: Dictionary, foe: GameState.Enemy, row: int) -> float:
+	var reach := float(spec["reach"]) + float(Defs.ENEMIES[foe.kind]["r"])
+	var rad := maxf(reach - Defs.MELEE_INSET, float(Defs.ENEMIES[foe.kind]["r"]) + 0.9)
+	return rad + float(row) * Defs.MELEE_ROW
+
+
+## Сторона, с которой солдат подошёл. Уже стоя в точке врага — с юга, лишь бы угол был один.
+func _approach_ang(u: GameState.Soldier, foe: GameState.Enemy) -> float:
+	var dx := u.pos.x - foe.pos.x
+	var dz := u.pos.z - foe.pos.z
+	if dx * dx + dz * dz < 0.16:
+		return PI * 0.5
+	return atan2(dz, dx)
+
+
+## Первое свободное место на дуге. Сначала то, откуда достаёт удар:
+## у стены донжона хорда короткая, и центр занял бы её весь один.
+## Нет точки — x далеко за картой.
+func _search_ring(u: GameState.Soldier, foe: GameState.Enemy, spec: Dictionary, row: int) -> Vector3:
+	if row == 0:
+		var hit := _scan_ring(u, foe, spec, row, true)
+		if hit.x < 1.0e7:
+			return hit
+	return _scan_ring(u, foe, spec, row, false)
+
+
+func _scan_ring(u: GameState.Soldier, foe: GameState.Enemy, spec: Dictionary, row: int, hit_only: bool) -> Vector3:
+	var radius := _melee_radius(spec, foe, row)
+	var approach := _approach_ang(u, foe)
+	var step := 2.0 * asin(clampf(Defs.MELEE_GAP * 0.5 / radius, 0.0, 0.99))
+	var reach := float(spec["reach"]) + float(Defs.ENEMIES[foe.kind]["r"])
+	var n := 1
+	while (float(n) - 0.5) * step <= Defs.MELEE_ARC + 0.001 and n <= 12:
+		for s in 2:
+			var sign := -1.0 if s == 0 else 1.0
+			var off := (float(n) - 0.5) * step * sign
+			var p := _ray_spot(foe, approach + off, radius)
+			if p.x > 1.0e7 or not _ring_clear(p, foe, u):
+				continue
+			if hit_only and _xz(p, foe.pos) > reach - Defs.MELEE_AT:
+				continue
+			return p
+		n += 1
+	return Vector3(1.0e8, 0.0, 0.0)
+
+
+func _ring_point(foe: GameState.Enemy, ang: float, radius: float) -> Vector3:
+	var x := foe.pos.x + cos(ang) * radius
+	var z := foe.pos.z + sin(ang) * radius
+	return Vector3(x, st.ground(x, z), z)
+
+
+## Идеальный радиус, если клетка занята стеной — ближайшая свободная дальше по тому же лучу.
+## В створе ворот не встаём: проход иначе затыкается.
+func _ray_spot(foe: GameState.Enemy, ang: float, radius: float) -> Vector3:
+	var r := radius
+	var limit := radius + Defs.MELEE_PUSH
+	while r <= limit + 0.001:
+		var p := _ring_point(foe, ang, r)
+		if _spot_ok(p):
+			return p
+		r += 0.05
+	return Vector3(1.0e8, 0.0, 0.0)
+
+
+func _spot_ok(p: Vector3) -> bool:
+	if not st.hero_fits(p.x, p.z):
+		return false
+	var s := st.struct_at(WorldMap.cell_of(p.x, p.z))
+	if s != null and s.alive() and (s.kind == "gate" or s.kind == "cdoor"):
+		return false
+	return true
+
+
+func _ring_clear(p: Vector3, foe: GameState.Enemy, who: GameState.Soldier) -> bool:
+	var gap := Defs.MELEE_GAP - 0.05
+	for other in st.soldiers.values():
+		var s: GameState.Soldier = other
+		if s == who or not s.alive or s.ring_foe != foe.id:
+			continue
+		var q := Vector3(foe.pos.x + s.ring_ox, 0.0, foe.pos.z + s.ring_oz)
+		if _xz(p, q) < gap:
+			return false
+	return true
 
 
 func _begin_soldier(u: GameState.Soldier) -> void:
@@ -4550,17 +4724,38 @@ func _move_march(u: GameState.Soldier, band: Band, spec: Dictionary, dt: float) 
 		if blocked and band.intruder != foe.id and _xz(foe.pos, band.goal) > 4.0:
 			foe = null
 		else:
+			var leash_at := u.pos
+			var leash_r := float(spec["reach"]) + 2.0
+			if chase and u == leader and band.arrived and band.intruder < 0:
+				leash_at = band.post
+				leash_r = Defs.SORTIE_POST
+			elif chase:
+				leash_at = leader.pos if leader != null else u.pos
+				leash_r = Defs.SORTIE_LEASH
+			foe = _spread_foe(u, foe, spec, leash_at, leash_r)
+			dist = _xz(u.pos, foe.pos)
+			reach = float(spec["reach"]) + float(Defs.ENEMIES[foe.kind]["r"])
+			var spot := _melee_spot(u, foe, spec)
 			_face_soldier(u, foe.pos, dt)
-			if dist <= reach or not chase:
-				u.moving = false
-				_begin_soldier(u)
-				return
-			var chase_at := foe.pos if not blocked else _field_aim(band, u.pos)
+			var chase_at := spot
+			# До своего места сквозь стену не режем: поле уже ведёт к врагу через дверь.
+			if chase and not _clear_line(u.pos, spot):
+				chase_at = _field_aim(band, u.pos)
+			var there := false
 			if u == leader and band.arrived and band.intruder < 0:
-				_step_soldier(u, chase_at, speed, dt, band.post, true, Defs.SORTIE_POST)
-			else:
+				there = _closing(u, spot, chase_at, speed, dt, band.post, true, Defs.SORTIE_POST)
+			elif chase:
 				var hold := leader.pos if leader != null else u.pos
-				_step_soldier(u, chase_at, speed, dt, hold, true, Defs.SORTIE_LEASH)
+				there = _closing(u, spot, chase_at, speed, dt, hold, true, Defs.SORTIE_LEASH)
+			else:
+				there = _closing(u, spot, chase_at, speed, dt, u.pos, false)
+			if not there:
+				if dist <= reach and not u.moving:
+					_begin_soldier(u)
+				return
+			u.moving = false
+			if dist <= reach or not chase:
+				_begin_soldier(u)
 			return
 	if u == leader and _waiting(band):
 		u.moving = false

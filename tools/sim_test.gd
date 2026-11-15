@@ -178,6 +178,10 @@ func _initialize() -> void:
 	ok = _army_keep_door() and ok
 	ok = _army_keep_home() and ok
 	ok = _army_leader_home() and ok
+	ok = _army_ring_troll() and ok
+	ok = _army_ring_goblin() and ok
+	ok = _army_ring_still() and ok
+	ok = _army_ring_yard() and ok
 	ok = _army_busy() and ok
 	ok = _army_slow() and ok
 	ok = _worker_produce() and ok
@@ -2489,7 +2493,8 @@ func _pin_foe(st: GameState, e: GameState.Enemy, at: Vector3) -> void:
 	e.alive = true
 	e.hp = e.max_hp
 	e.cd = 1000.0
-	e.attack_t = -1.0
+	# Замах без удара: враг не шагает и не бьёт, иначе число дошедших плывёт.
+	e.attack_t = 0.0
 	e.hit_done = true
 	e.pos = Vector3(at.x, st.ground(at.x, at.z), at.z)
 
@@ -2558,7 +2563,8 @@ func _army_keep_stone() -> bool:
 	var total := int(got["total"])
 	var close := float(got["close"])
 	print("  цитадель, за камнем: в ударе %d из %d, ближний %.2f м" % [near, total, close])
-	return near >= 4
+	# Вдоль стены донжона в круг удара влезают двое: хорда короче трёх шагов.
+	return near >= 2
 
 
 ## Командир уже внутри. Мечники не должны замереть снаружи стены дольше 5 с.
@@ -2634,6 +2640,102 @@ func _army_leader_home() -> bool:
 	var dist := _xy(leader.pos, muster)
 	print("  командир домой: от площадки %.1f м, здоровье %.0f" % [dist, leader.hp])
 	return dist <= 8.0 and leader.hp > half + 0.5
+
+
+## Шестеро против одного врага. yard — охрана площадки, иначе открытый двор к югу от цитадели.
+func _ring_fight(kind: String, yard: bool) -> Dictionary:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	sim.fill_barracks(false)
+	var at := Vector3(0.0, 0.0, 18.0)
+	if yard:
+		st.phase = "day"
+		st.phase_left = 100000.0
+		var muster := _army_muster(st, _army_pad(st))
+		at = Vector3(muster.x, 0.0, muster.z + 6.0)
+	else:
+		st.phase = "night"
+		st.night_time = 1.0
+		st.phase_left = 100000.0
+		for u in _army_living(st):
+			var s: GameState.Soldier = u
+			s.pos = Vector3(at.x, st.ground(at.x, at.z + 4.0), at.z + 4.0)
+	var foe := _plant(sim, kind, at)
+	foe.max_hp = 100000.0
+	foe.hp = foe.max_hp
+	var steps := int(round(20.0 / Defs.TICK))
+	var half := steps / 2
+	var prev := {}
+	var travel := {}
+	for i in steps:
+		_pin_foe(st, foe, at)
+		_step_sim(sim)
+		if i < half:
+			continue
+		for u in _army_living(st):
+			var s: GameState.Soldier = u
+			var id := int(s.id)
+			var p: Vector3 = s.pos
+			if prev.has(id):
+				var was: Vector3 = prev[id]
+				travel[id] = float(travel.get(id, 0.0)) + _xy(p, was)
+			prev[id] = p
+	_pin_foe(st, foe, at)
+	var list := _army_living(st)
+	var near := 0
+	var blocked := 0
+	var gap := 99.0
+	var walked := 0.0
+	for i in list.size():
+		var a: GameState.Soldier = list[i]
+		var reach := float(Defs.SOLDIERS[a.kind]["reach"]) + float(Defs.ENEMIES[foe.kind]["r"])
+		if _xy(a.pos, foe.pos) <= reach:
+			near += 1
+		if not st.hero_fits(a.pos.x, a.pos.z):
+			blocked += 1
+		walked = maxf(walked, float(travel.get(a.id, 0.0)))
+		for j in range(i + 1, list.size()):
+			var b: GameState.Soldier = list[j]
+			gap = minf(gap, _xy(a.pos, b.pos))
+	return {"near": near, "gap": gap, "blocked": blocked, "walked": walked, "n": list.size()}
+
+
+## Крупный враг на открытом месте: все шестеро бьют и не стоят в одной точке.
+func _army_ring_troll() -> bool:
+	var got := _ring_fight("troll", false)
+	var near := int(got["near"])
+	var gap := float(got["gap"])
+	var n := int(got["n"])
+	print("  толпа, тролль: в ударе %d из %d, между %.2f м" % [near, n, gap])
+	return n == 6 and near == 6 and gap >= 0.9
+
+
+## Малый враг: вплотную не лезут друг в друга, преграду не занимают.
+func _army_ring_goblin() -> bool:
+	var got := _ring_fight("goblin", false)
+	var near := int(got["near"])
+	var gap := float(got["gap"])
+	var blocked := int(got["blocked"])
+	print("  толпа, гоблин: в ударе %d, между %.2f м, в стене %d" % [near, gap, blocked])
+	return gap >= 0.9 and near >= 3 and blocked == 0
+
+
+## Место закреплено: за последние 10 с драки с неподвижным троллем никто не нарезает круги.
+func _army_ring_still() -> bool:
+	var got := _ring_fight("troll", false)
+	var walked := float(got["walked"])
+	var gap := float(got["gap"])
+	print("  не дёргаются: за 10 с %.2f м, между %.2f м" % [walked, gap])
+	return walked <= 1.5 and gap >= 0.9
+
+
+## Охрана площадки днём: тот же развод, не куча на враге.
+func _army_ring_yard() -> bool:
+	var got := _ring_fight("troll", true)
+	var near := int(got["near"])
+	var gap := float(got["gap"])
+	print("  толпа, площадка: в ударе %d, между %.2f м" % [near, gap])
+	return gap >= 0.9 and near >= 3
 
 
 ## Пока на выбранной стороне есть живые враги, отряд не стоит дольше 25 с без шага и без удара.

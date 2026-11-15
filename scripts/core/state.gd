@@ -120,6 +120,10 @@ class Soldier:
 	var hit_done := false
 	var cd := 0.0
 	var target := -1               # враг, за которым вышел от площадки
+	var ring_foe := -1             # враг, у которого занято место в драке; хост, в снимок не входит
+	var ring_ox := 0.0             # сдвиг места от врага: едет вместе с ним, угол не переигрывается
+	var ring_oz := 0.0
+	var ring_row := 0              # 0 — на дистанции удара, 1 — второй ряд за спинами
 	var hidden := false            # работяга в хижине: нет на карте и не цель
 	var working := false           # рубит залежь или чинит — анимация work
 	var job := ""                  # go, chop, haul, fix, wait, home
