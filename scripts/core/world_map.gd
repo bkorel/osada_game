@@ -319,8 +319,6 @@ func _build_sites() -> void:
 			_deco("ruin_pillar", at.x + 6, at.y - 6, 0.0, 1.0, 1.2)
 			_deco("ruin_pillar", at.x + 8, at.y + 3, 1.0, 0.85, 1.2)
 			_deco("ruin_wall", at.x - 5, at.y + 8, 2.4, 1.0, 3.0)
-		elif kind == "iron" and int(site["n"]) > 3:
-			_deco("mine_entrance", at.x, at.y - 12, PI, 1.0, 4.0)
 		elif kind == "stone" and int(site["n"]) > 3:
 			_node("rock", "rock_c", at.x - 9, at.y - 6, 1.3)
 			_node("rock", "rock_c", at.x - 10, at.y + 5, 1.0)
@@ -444,6 +442,7 @@ func _build_decor() -> void:
 		count += 1
 	# После залежей и без нового _rng: сервер и клиент получают одну и ту же площадку.
 	_place_quarry()
+	_place_mine()
 
 
 ## Каменоломня у каменной залежи, ближайшей к южным воротам.
@@ -494,7 +493,7 @@ func _place_quarry() -> void:
 	_add("quarry", Vector3(found.x, height(found.x, found.y), found.y), PI, _cells_rect(found.x - 3.0, found.x + 3.0, found.y - 3.0, found.y + 3.0), {"built": false, "blocks": false})
 
 
-func _quarry_pad_ok(x: float, z: float, busy: Dictionary) -> bool:
+func _quarry_pad_ok(x: float, z: float, busy: Dictionary, slope: float = 1.6) -> bool:
 	if maxf(absf(x), absf(z)) > 78.0:
 		return false
 	for raw in Defs.CAMPS:
@@ -522,7 +521,7 @@ func _quarry_pad_ok(x: float, z: float, busy: Dictionary) -> bool:
 			return false
 		if road_mask(at.x, at.z) > 0.05:
 			return false
-		if absf(height(at.x, at.z) - h0) > 1.6:
+		if absf(height(at.x, at.z) - h0) > slope:
 			return false
 		if not _free_spot(at.x, at.z, 0.8):
 			return false
@@ -544,3 +543,63 @@ func _on_enemy_lane(x: float, z: float) -> bool:
 		if p.distance_to(a + ab * t) < 8.0:
 			return true
 	return false
+
+
+## Шахта у большой железной залежи за рекой, на месте бывшего входа.
+## Кольца от этой точки: стоянка волков сидит на самой залежи, поэтому площадка
+## сдвигается, пока не отойдёт на QUARRY_CAMP. Северный склон круче двора — допуск высоты шире.
+func _place_mine() -> void:
+	var anchor := Vector2(56.0, -90.0)
+	for site in STONE_SITES:
+		if String(site["kind"]) != "iron" or int(site["n"]) <= 3:
+			continue
+		var at: Vector2 = site["at"]
+		anchor = Vector2(at.x, at.y - 12.0)
+	var ctr := cell_center(cell_of(anchor.x, anchor.y))
+	var busy := {}
+	for raw_s in structs:
+		var s: Dictionary = raw_s
+		var owned: PackedInt32Array = s["cells"]
+		for c in owned:
+			busy[int(c)] = true
+	var found := Vector2(1.0e9, 1.0e9)
+	var found_d := 1.0e9
+	for ring in 40:
+		var hit := false
+		for ix in range(-ring, ring + 1):
+			for iz in range(-ring, ring + 1):
+				if ring > 0 and maxi(absi(ix), absi(iz)) != ring:
+					continue
+				var x := ctr.x + float(ix) * Defs.CELL
+				var z := ctr.z + float(iz) * Defs.CELL
+				if not _mine_pad_ok(x, z, busy):
+					continue
+				var dist := Vector2(x - anchor.x, z - anchor.y).length()
+				if dist < found_d - 0.01 or (absf(dist - found_d) <= 0.01 and (x < found.x or (is_equal_approx(x, found.x) and z < found.y))):
+					found_d = dist
+					found = Vector2(x, z)
+					hit = true
+		if hit:
+			break
+	if found.x > 1.0e8:
+		return
+	# Лицо mine_entrance смотрит на юг, к замку и к камере, как прежнее украшение.
+	_add("mine", Vector3(found.x, height(found.x, found.y), found.y), PI, _cells_rect(found.x - 3.0, found.x + 3.0, found.y - 3.0, found.y + 3.0), {"built": false, "blocks": false, "model": "mine_entrance"})
+
+
+func _mine_pad_ok(x: float, z: float, busy: Dictionary) -> bool:
+	if not _quarry_pad_ok(x, z, busy, 2.4):
+		return false
+	# Волки стоят в 4.5 м от центра стоянки. 22 м до центра оставляют зверя ближе 20 м,
+	# и работяги по своему же правилу шахту пропускают.
+	for raw in Defs.CAMPS:
+		var camp: Dictionary = raw
+		var at: Vector3 = camp["at"]
+		if Vector2(x - at.x, z - at.z).length() < Defs.QUARRY_CAMP + 6.0:
+			return false
+	var list := _cells_rect(x - 3.0, x + 3.0, z - 3.0, z + 3.0)
+	for c in list:
+		var at := cell_center(int(c))
+		if at.z >= river_z(at.x):
+			return false
+	return true

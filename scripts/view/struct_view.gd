@@ -167,7 +167,10 @@ func _refresh_yard() -> void:
 	if form == "ruins":
 		_static = _add_model(_ruins_model())
 		return
-	_static = _add_model(s.kind)
+	var house := s.kind
+	if s.model != "" and s.model != "?":
+		house = s.model
+	_static = _add_model(house)
 	if not quiet:
 		_static.scale = Vector3(1, 0.05, 1)
 		create_tween().tween_property(_static, "scale", Vector3.ONE, 0.5).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)

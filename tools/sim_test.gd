@@ -209,6 +209,13 @@ func _initialize() -> void:
 	ok = _quarry_beast() and ok
 	ok = _quarry_hero() and ok
 	ok = _quarry_hint() and ok
+	ok = _mine_place() and ok
+	ok = _mine_build() and ok
+	ok = _mine_foes() and ok
+	ok = _mine_modes() and ok
+	ok = _mine_dig() and ok
+	ok = _mine_cut() and ok
+	ok = _mine_hero() and ok
 	ok = _train_ring() and ok
 	ok = _sword_upgrade() and ok
 	ok = _squad_train() and ok
@@ -5065,3 +5072,323 @@ func _quarry_hint() -> bool:
 			ok_all = false
 	print("  каменоломня, подсказка: «%s» ряд %s" % [shown, seq])
 	return ok_all and seq == "120"
+
+
+# ---------- шахта ----------
+
+func _mine_gate_steps(sim: Sim, m: GameState.Struct) -> int:
+	var best: GameState.Struct = null
+	var best_d := 1.0e9
+	for s in sim.st.structs:
+		if s.kind != "gate":
+			continue
+		var d := _xy(s.pos, m.pos)
+		if d < best_d:
+			best_d = d
+			best = s
+	if best == null:
+		return Sim.INF
+	var out := best.pos + GameState.struct_forward(best) * 6.0
+	var origin := sim._friend_goal_cell(out)
+	var reach := sim._dial_friend(origin, PackedInt32Array())
+	var cell := WorldMap.cell_of(m.pos.x, m.pos.z)
+	if cell < 0 or cell >= reach.size() or int(reach[cell]) >= Sim.INF:
+		cell = sim._friend_goal_cell(m.pos)
+	if cell < 0 or cell >= reach.size():
+		return Sim.INF
+	return int(reach[cell])
+
+
+func _mine_across(st: GameState, m: GameState.Struct) -> bool:
+	if m.pos.z >= WorldMap.river_z(m.pos.x):
+		return false
+	if m.cells.size() < 9:
+		return false
+	for c in m.cells:
+		var cell := int(c)
+		var ctr := WorldMap.cell_center(cell)
+		if ctr.z >= WorldMap.river_z(ctr.x):
+			return false
+		if st.map.cells[cell] != WorldMap.OPEN or not st.hero_can_enter(cell):
+			return false
+	return _quarry_camp_dist(m) >= Defs.QUARRY_CAMP
+
+
+func _mine_raise(sim: Sim, m: GameState.Struct) -> void:
+	var st := sim.st
+	var h: GameState.Hero = st.heroes[1]
+	st.stock["wood"] = maxi(int(st.stock.get("wood", 0)), 80)
+	h.pos = m.pos
+	h.pos.y = st.ground(h.pos.x, h.pos.z)
+	sim.command(1, ["use"])
+
+
+func _iron_left(st: GameState) -> int:
+	var n := 0
+	for node in st.nodes:
+		if node.kind == "iron":
+			n += int(node.left)
+	return n
+
+
+## Площадка на зёрнах 7, 11, 23: за рекой, по проходимым клеткам, от ближайших ворот есть путь.
+func _mine_place() -> bool:
+	var bits: Array[String] = []
+	var good := true
+	for seed_v in [7, 11, 23]:
+		var seed := int(seed_v)
+		var st := GameState.new(WorldMap.new(seed))
+		var m := _of_kind(st, "mine")
+		if m == null:
+			bits.append("%d нет" % seed)
+			good = false
+			continue
+		var sim := Sim.new(st, seed)
+		var steps := _mine_gate_steps(sim, m)
+		bits.append("%d (%.0f, %.0f) путь %d река %.0f стоянка %.0f" % [seed, m.pos.x, m.pos.z, steps, WorldMap.river_z(m.pos.x), _quarry_camp_dist(m)])
+		if not _mine_across(st, m) or steps >= Sim.INF or steps <= 0:
+			good = false
+	var line := ""
+	for i in bits.size():
+		if i > 0:
+			line += ", "
+		line += bits[i]
+	print("  шахта, место: %s" % line)
+	return good
+
+
+## 50 дерева строят, остальное не тратится. 49 дерева — площадка пустая.
+func _mine_build() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	var m := _of_kind(st, "mine")
+	if m == null:
+		print("  шахта, постройка: построена 0, дерево −0 (ждали 50), железо 0, при 49 построена 0")
+		return false
+	st.stock = {"wood": 50, "stone": 0, "iron": 0, "crystal": 0}
+	h.pos = m.pos
+	h.pos.y = st.ground(h.pos.x, h.pos.z)
+	sim.command(1, ["use"])
+	var wood := 50 - int(st.stock["wood"])
+	var iron := int(st.stock["iron"])
+	var built: bool = m.built
+	var st2 := GameState.new(WorldMap.new(7))
+	var sim2 := Sim.new(st2, 7)
+	var h2 := sim2.add_hero(1)
+	var m2 := _of_kind(st2, "mine")
+	st2.stock = {"wood": 49, "stone": 0, "iron": 0, "crystal": 0}
+	h2.pos = m2.pos
+	sim2.command(1, ["use"])
+	var poor: bool = m2.built
+	print("  шахта, постройка: построена %d, дерево −%d (ждали 50), железо %d, при 49 построена %d (дерева %d)" % [1 if built else 0, wood, iron, 1 if poor else 0, int(st2.stock["wood"])])
+	return built and wood == 50 and iron == 0 and not poor and int(st2.stock["wood"]) == 49
+
+
+## Путь врагов к камню души не меняется, шахту целью не выбирают.
+func _mine_foes() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	var m := _of_kind(st, "mine")
+	if m == null:
+		print("  шахта, враги: путь 0/0, цель 0")
+		return false
+	var before: Array = _spawn_costs(sim)
+	var sum0 := _field_sum(sim)
+	st.stock = {"wood": 80, "stone": 0, "iron": 0, "crystal": 0}
+	h.pos = m.pos
+	sim.command(1, ["use"])
+	_army_ticks(sim, 1.0)
+	var after: Array = _spawn_costs(sim)
+	var sum1 := _field_sum(sim)
+	var same := sum0 == sum1
+	for i in before.size():
+		if int(before[i]) != int(after[i]):
+			same = false
+	h.pos = Defs.HERO_SPAWN
+	h.pos.y = st.ground(h.pos.x, h.pos.z)
+	st.day = 3
+	st.phase = "day"
+	st.phase_left = 0.2
+	var aimed := {}
+	var ticks := 0
+	var limit := int(40.0 / Defs.TICK)
+	while ticks < limit and st.over == "":
+		sim.tick(Defs.TICK)
+		sim.events.clear()
+		ticks += 1
+		st.sanctuary.hp = st.sanctuary.max_hp
+		for e in st.enemies.values():
+			var foe: GameState.Enemy = e
+			if int(foe.target_struct) == m.id:
+				aimed[foe.id] = true
+		if st.phase == "day" and ticks > 30:
+			break
+	var south0 := int(before[0]) if before.size() > 0 else -1
+	var south1 := int(after[0]) if after.size() > 0 else -1
+	print("  шахта, враги: путь %d/%d сумма %d/%d, прочность %.0f→%.0f, цель %d" % [south0, south1, sum0, sum1, m.max_hp, m.hp, aimed.size()])
+	return same and aimed.is_empty() and m.built and m.hp == m.max_hp and not m.blocks
+
+
+## Без шахты круг из трёх. С шахтой — из четырёх, и текст называет следующий.
+func _mine_modes() -> bool:
+	var pack := _worker_world()
+	var hut: GameState.Struct = pack["hut"]
+	if hut == null:
+		print("  шахта, режим: без неё нет, с ней нет")
+		return false
+	var st: GameState = pack["st"]
+	var sim: Sim = pack["sim"]
+	var h: GameState.Hero = pack["hero"]
+	sim.fill_hut()
+	h.pos = hut.pos
+	h.pos.y = st.ground(h.pos.x, h.pos.z)
+	var seq3 := ""
+	var clean := true
+	for _i in Defs.HUT_MODE.size():
+		var nxt := (int(hut.mode) + 1) % Defs.HUT_MODE.size()
+		var want: String = Defs.HUT_MODE[nxt]
+		var opt: Dictionary = st.options_for(h).get("use", {})
+		var text := String(opt.get("text", ""))
+		if text != st.hut_line(hut) or text.find("сменить на " + want) < 0 or text.find("железо") >= 0:
+			clean = false
+		sim.command(1, ["use"])
+		seq3 += str(int(hut.mode))
+		if int(hut.mode) != nxt:
+			clean = false
+	var m := _of_kind(st, "mine")
+	var seq4 := "нет"
+	var saw := false
+	if m != null:
+		_mine_raise(sim, m)
+		h.pos = hut.pos
+		h.pos.y = st.ground(h.pos.x, h.pos.z)
+		hut.mode = 0
+		seq4 = ""
+		for _i in 4:
+			var opt4: Dictionary = st.options_for(h).get("use", {})
+			var text4 := String(opt4.get("text", ""))
+			if text4 != st.hut_line(hut):
+				clean = false
+			if text4.find("сменить на железо") >= 0:
+				saw = true
+			var before := int(hut.mode)
+			sim.command(1, ["use"])
+			seq4 += str(int(hut.mode))
+			if before == 2 and int(hut.mode) != 3:
+				clean = false
+	print("  шахта, режим: без неё %s, с ней %s, железо %d" % [seq3, seq4, 1 if saw else 0])
+	return clean and seq3 == "120" and seq4 == "1230" and saw
+
+
+## Режим «железо»: за 200 с дня на складе прибавляется железо, залежи iron не тронуты.
+func _mine_dig() -> bool:
+	var pack := _worker_world()
+	var hut: GameState.Struct = pack["hut"]
+	var m: GameState.Struct = _of_kind(pack["st"], "mine")
+	if hut == null or m == null:
+		print("  шахта, добыча: железо +0 за 200 с, залежи 0")
+		return false
+	var st: GameState = pack["st"]
+	var sim: Sim = pack["sim"]
+	sim.fill_hut()
+	_mine_raise(sim, m)
+	hut.mode = 3
+	var left0 := _iron_left(st)
+	st.phase_left = 1000.0
+	var iron0 := int(st.stock.get("iron", 0))
+	_army_ticks(sim, 200.0)
+	var iron := int(st.stock.get("iron", 0)) - iron0
+	var left := _iron_left(st)
+	var hands := 0
+	for u in _worker_list(st):
+		if String(u.carry_res) == "iron":
+			hands += int(u.carry_n)
+	print("  шахта, добыча: железо +%d за 200 с (в руках %d), залежи %d→%d" % [iron, hands, left0, left])
+	return iron > 0 and left == left0 and m.built
+
+
+## Мост разрушен и брода нет: работяги ждут у хижины, подсказка говорит про путь.
+func _mine_cut() -> bool:
+	var pack := _worker_world()
+	var hut: GameState.Struct = pack["hut"]
+	var m: GameState.Struct = _of_kind(pack["st"], "mine")
+	if hut == null or m == null:
+		print("  шахта, путь: от хижины 0, дальше 0, подсказка 0")
+		return false
+	var st: GameState = pack["st"]
+	var sim: Sim = pack["sim"]
+	sim.fill_hut()
+	_mine_raise(sim, m)
+	hut.mode = 3
+	for s in st.structs:
+		if s.kind == "bridge":
+			s.hp = 0.0
+	for i in st.map.cells.size():
+		if st.map.cells[i] == WorldMap.FORD:
+			st.map.cells[i] = WorldMap.WATER
+	sim._dirty = true
+	var hero: GameState.Hero = pack["hero"]
+	hero.pos = hut.pos
+	hero.pos.y = st.ground(hero.pos.x, hero.pos.z)
+	st.phase_left = 1000.0
+	for u in _worker_list(st):
+		u.job = ""
+		u.node_id = -1
+		u.carry_n = 0
+	_army_ticks(sim, 6.0)
+	var far := 0.0
+	var alive := 0
+	for u in _worker_list(st):
+		alive += 1
+		far = maxf(far, _xy(u.pos, hut.pos))
+	var text := st.hut_line(hut)
+	var said := text.find("к шахте нет пути") >= 0
+	print("  шахта, путь: от хижины %.1f м (ждали ≤10), живых %d, подсказка %d" % [far, alive, 1 if said else 0])
+	return alive > 0 and far <= 10.0 and said
+
+
+## Удар по построенной даёт 1 железо. По площадке — ничего. Клиент видит то же правило.
+func _mine_hero() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	var m := _of_kind(st, "mine")
+	if m == null:
+		print("  шахта, герой: недостроенная +0, построенная +0 (ждали 1), клиент 0")
+		return false
+	h.pos = m.pos
+	h.pos.y = st.ground(h.pos.x, h.pos.z)
+	st.stock = {"wood": 0, "stone": 0, "iron": 0, "crystal": 0}
+	for n in st.nodes:
+		if _xy(n.pos, m.pos) < Defs.GATHER_REACH + 1.0:
+			n.left = 0
+	st._rebuild_node_block()
+	sim.command(1, ["atk", Vector3(0, 0, -1)])
+	_army_ticks(sim, 0.5)
+	var bare := int(h.carry["iron"])
+	st.stock["wood"] = 50
+	sim.events.clear()
+	sim.command(1, ["use"])
+	var client := GameState.new(WorldMap.new(7))
+	for ev in sim.events:
+		if String(ev[0]) == "struct" and int(ev[1]) == m.id:
+			client.apply(ev)
+	h.attack_cd = 0.0
+	sim.command(1, ["atk", Vector3(0, 0, -1)])
+	_army_ticks(sim, 0.5)
+	var got := int(h.carry["iron"])
+	var ch := GameState.Hero.new()
+	ch.id = 1
+	ch.alive = true
+	ch.pos = h.pos
+	client.heroes[1] = ch
+	var client_gain := 0
+	if client.has_method("gather_target"):
+		var raw: Variant = client.call("gather_target", ch, Vector3(0, 0, -1))
+		if raw is Dictionary:
+			var info: Dictionary = raw
+			client_gain = int(info.get("gain", 0))
+	print("  шахта, герой: недостроенная +%d, построенная +%d (ждали 1), клиент %d" % [bare, got, client_gain])
+	return bare == 0 and got == 1 and client_gain == 1 and m.built

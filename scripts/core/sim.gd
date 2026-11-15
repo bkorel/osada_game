@@ -7,6 +7,7 @@ extends RefCounted
 const INF := 1 << 28
 const WALLISH := ["wall", "cwall", "gate", "cdoor"]
 const QUARRY_NODE := -2 # node_id работяги: рубит каменоломню, а не залежь. -1 — цели нет.
+const MINE_NODE := -3 # то же для шахты. Цвет вспышки «+N» в игре смотрит на этот номер.
 
 ## Живая цель врага: герой или свой солдат. Один набор полей на все ветки удара.
 class Aim:
@@ -311,6 +312,16 @@ func fill_quarry() -> void:
 		s.hp = s.max_hp
 
 
+## Ключ запуска mine: шахта вырублена, преградой не становится. Мост и так цел с начала партии.
+func fill_mine() -> void:
+	for s in st.structs:
+		if s.kind != "mine":
+			continue
+		s.built = true
+		s.blocks = false
+		s.hp = s.max_hp
+
+
 func _spawn_point(slot: int) -> Vector3:
 	var p := Defs.HERO_SPAWN + Vector3(-1.6 if slot == 0 else 1.6, 0, 0)
 	p.y = st.ground(p.x, p.z)
@@ -426,7 +437,11 @@ func _use(h: GameState.Hero) -> void:
 			if not cut.is_empty() and _pay(h.id, opt["cost"]):
 				_become_gate(s, cut)
 		"hut":
-			s.mode = (s.mode + 1) % Defs.HUT_MODE.size()
+			var names := st.hut_mode_names()
+			var cur := s.mode
+			if cur < 0 or cur >= names.size():
+				cur = 0
+			s.mode = (cur + 1) % names.size()
 			_struct_changed(s)
 		"barracks":
 			var offer := st.barracks_upgrade(s)
@@ -970,7 +985,7 @@ func _sword_hit(h: GameState.Hero) -> void:
 			_fx("chop", best.pos, best.id, gain)
 		else:
 			var face: GameState.Struct = got["s"]
-			_fx("chop", face.pos, -1, gain)
+			_fx("chop", face.pos, -1 if String(got["what"]) == "quarry" else MINE_NODE, gain)
 
 
 func _damage_hero(h: GameState.Hero, amount: float) -> void:
@@ -2969,8 +2984,9 @@ func _worker_mend(u: GameState.Soldier, s: GameState.Struct, dt: float) -> void:
 
 
 func _worker_do_node(u: GameState.Soldier, dt: float) -> void:
-	if u.node_id == QUARRY_NODE:
-		_worker_do_quarry(u, dt)
+	var pit_kind := _pit_of_node(u.node_id)
+	if pit_kind != "":
+		_worker_do_pit(u, pit_kind, dt)
 		return
 	var n: GameState.ResNode = null
 	if u.node_id >= 0 and u.node_id < st.nodes.size():
@@ -3025,6 +3041,8 @@ func _worker_hit(u: GameState.Soldier, n: GameState.ResNode) -> void:
 
 
 func _worker_res(s: GameState.Struct) -> String:
+	if s.mode == 3 and st.built_pit("mine") != null:
+		return "iron"
 	if s.mode == 1:
 		return "stone"
 	if s.mode == 2 and int(st.stock.get("stone", 0)) < int(st.stock.get("wood", 0)):
@@ -3033,6 +3051,9 @@ func _worker_res(s: GameState.Struct) -> String:
 
 
 func _worker_wants(n: GameState.ResNode, res: String) -> bool:
+	# Железо из залежей носит только герой. Работяги в этом режиме идут в шахту.
+	if res == "iron":
+		return false
 	var info: Dictionary = Defs.NODES[n.kind]
 	if String(info["res"]) != res:
 		return false
@@ -3047,23 +3068,19 @@ func _worker_camp(n: GameState.ResNode) -> bool:
 
 ## Тварь стоянки ближе WORKER_CAMP_CLEAR — и залежь, и каменоломню пропускаем.
 func _worker_camp_at(at: Vector3) -> bool:
-	var lim2 := Defs.WORKER_CAMP_CLEAR * Defs.WORKER_CAMP_CLEAR
-	for o in st.enemies.values():
-		var e: GameState.Enemy = o
-		if not e.alive or e.camp < 0:
-			continue
-		var dx := e.pos.x - at.x
-		var dz := e.pos.z - at.z
-		if dx * dx + dz * dz < lim2:
-			return true
-	return false
+	return st.camp_near(at, Defs.WORKER_CAMP_CLEAR)
 
 
-func _worker_quarry() -> GameState.Struct:
-	for s in st.structs:
-		if s.kind == "quarry" and s.built and s.alive():
-			return s
-	return null
+func _pit_of_node(node_id: int) -> String:
+	if node_id == QUARRY_NODE:
+		return "quarry"
+	if node_id == MINE_NODE:
+		return "mine"
+	return ""
+
+
+func _pit_node(kind: String) -> int:
+	return MINE_NODE if kind == "mine" else QUARRY_NODE
 
 
 ## Обход от хижины один раз: отсюда берётся и «ближайшая», и «не дальше».
@@ -3087,6 +3104,9 @@ func _worker_claim(u: GameState.Soldier) -> void:
 	var t0 := Time.get_ticks_usec()
 	var reach := _dial_friend(origin, PackedInt32Array())
 	_us_path = maxi(_us_path, Time.get_ticks_usec() - t0)
+	if res == "iron":
+		_worker_take_mine(u, reach)
+		return
 	var best_free := -1
 	var best_free_d := INF
 	var best_free_at := Vector3.ZERO
@@ -3126,23 +3146,18 @@ func _worker_claim(u: GameState.Soldier) -> void:
 		node_at = best_taken_at
 		node_d = best_taken_d
 	# Тот же reach, что уже посчитан для залежей: второй обход на работягу не нужен.
-	var quarry_d := INF
-	var quarry_at := Vector3.ZERO
+	var pit_d := INF
+	var pit_at := Vector3.ZERO
 	if res == "stone":
-		var quarry := _worker_quarry()
-		if quarry != null and not _worker_camp_at(quarry.pos):
-			var stand := _quarry_stand(quarry, u)
-			if stand.y > -100.0:
-				var qcell := WorldMap.cell_of(stand.x, stand.z)
-				if qcell >= reach.size() or int(reach[qcell]) >= INF:
-					qcell = _friend_goal_cell(stand)
-				if qcell >= 0 and qcell < reach.size() and int(reach[qcell]) < INF:
-					quarry_d = int(reach[qcell])
-					quarry_at = stand
-	if quarry_d < node_d:
+		var offer := _pit_reach(u, "quarry", reach)
+		if not offer.is_empty():
+			var at: Vector3 = offer["at"]
+			pit_d = int(offer["d"])
+			pit_at = at
+	if pit_d < node_d:
 		u.job = "go"
 		u.node_id = QUARRY_NODE
-		u.aim_pos = quarry_at
+		u.aim_pos = pit_at
 		u.fix_id = -1
 		return
 	if node_pick < 0:
@@ -3177,14 +3192,49 @@ func _node_stand(n: GameState.ResNode, from: Vector3) -> Vector3:
 	return best
 
 
+## Место у забоя и цена уже посчитанного обхода. Пустой словарь — источника нет, он занят тварью или до него не дойти.
+func _pit_reach(u: GameState.Soldier, kind: String, reach: PackedInt32Array) -> Dictionary:
+	var s := st.built_pit(kind)
+	if s == null or _worker_camp_at(s.pos):
+		return {}
+	var stand := _pit_stand(s, u)
+	if stand.y < -100.0:
+		return {}
+	var cell := WorldMap.cell_of(stand.x, stand.z)
+	if cell >= reach.size() or int(reach[cell]) >= INF:
+		cell = _friend_goal_cell(stand)
+	if cell < 0 or cell >= reach.size() or int(reach[cell]) >= INF:
+		return {}
+	return {"d": int(reach[cell]), "at": stand}
+
+
+## Железо — только шахта. Нет пути или у входа твари: ждать у хижины, а не у реки.
+func _worker_take_mine(u: GameState.Soldier, reach: PackedInt32Array) -> void:
+	var why := st.pit_problem(st.structs[u.home], "mine")
+	var offer: Dictionary = {}
+	if why == "":
+		offer = _pit_reach(u, "mine", reach)
+	if offer.is_empty():
+		u.job = "wait"
+		u.node_id = -1
+		u.task_at = st.time
+		return
+	var at: Vector3 = offer["at"]
+	u.job = "go"
+	u.node_id = MINE_NODE
+	u.aim_pos = at
+	u.fix_id = -1
+
+
 ## Места вокруг забоя. Занятое другим работягой пропускаем, чтобы не стояли в одной точке.
-func _quarry_stand(s: GameState.Struct, u: GameState.Soldier) -> Vector3:
+func _pit_stand(s: GameState.Struct, u: GameState.Soldier) -> Vector3:
+	var mark := _pit_node(s.kind)
 	var taken: Array[Vector3] = []
 	for o in st.soldiers.values():
 		var other: GameState.Soldier = o
 		if other == u or not other.alive or other.kind != "worker":
 			continue
-		if other.node_id != QUARRY_NODE:
+		if other.node_id != mark:
 			continue
 		if other.job != "go" and other.job != "chop":
 			continue
@@ -3215,44 +3265,49 @@ func _quarry_stand(s: GameState.Struct, u: GameState.Soldier) -> Vector3:
 	return best
 
 
-func _worker_do_quarry(u: GameState.Soldier, dt: float) -> void:
-	var s := _worker_quarry()
+func _worker_do_pit(u: GameState.Soldier, kind: String, dt: float) -> void:
+	var s := st.built_pit(kind)
+	var info: Dictionary = Defs.PITS[kind]
+	var res := String(info["res"])
 	if s == null or _worker_camp_at(s.pos):
 		u.node_id = -1
 		u.job = "haul" if u.carry_n > 0 else ""
 		if u.job == "haul":
 			_worker_travel(u, _hut_door(st.structs[u.home]), dt)
 		return
-	if u.carry_n > 0 and u.carry_res != "" and u.carry_res != "stone":
+	if u.carry_n > 0 and u.carry_res != "" and u.carry_res != res:
 		u.node_id = -1
 		u.job = "haul"
 		return
 	if u.aim_pos.y < -100.0 or not st.hero_fits(u.aim_pos.x, u.aim_pos.z):
-		u.aim_pos = _quarry_stand(s, u)
+		u.aim_pos = _pit_stand(s, u)
 	if u.aim_pos.y < -100.0:
 		u.node_id = -1
 		u.job = "haul" if u.carry_n > 0 else ""
 		return
 	if _xz(u.pos, u.aim_pos) <= 0.6 and _xz(u.pos, s.pos) <= Defs.GATHER_REACH and st.hero_fits(u.pos.x, u.pos.z):
-		_worker_chop_quarry(u, s, dt)
+		_worker_chop_pit(u, s, kind, dt)
 		return
 	_worker_travel(u, u.aim_pos, dt)
 
 
-func _worker_chop_quarry(u: GameState.Soldier, s: GameState.Struct, _dt: float) -> void:
+func _worker_chop_pit(u: GameState.Soldier, s: GameState.Struct, kind: String, dt: float) -> void:
+	var info: Dictionary = Defs.PITS[kind]
+	var res := String(info["res"])
 	u.moving = false
 	u.working = true
 	u.job = "chop"
-	_face_soldier(u, s.pos, _dt)
+	_face_soldier(u, s.pos, dt)
 	if u.cd <= 0.0:
 		var room := Defs.WORKER_CARRY - u.carry_n
-		if room > 0 and (u.carry_n == 0 or u.carry_res == "" or u.carry_res == "stone"):
-			var gain := mini(Defs.QUARRY_GAIN, room)
-			u.carry_res = "stone"
+		if room > 0 and (u.carry_n == 0 or u.carry_res == "" or u.carry_res == res):
+			var gain := mini(int(info["gain"]), room)
+			u.carry_res = res
 			u.carry_n += gain
 			u.cd = Defs.WORKER_STRIKE
 			u.act_seq += 1
-			_fx("chop", s.pos, -1, gain)
+			# -1 — камень, -3 — железо: цвет надписи в игре.
+			_fx("chop", s.pos, -1 if kind == "quarry" else MINE_NODE, gain)
 	if u.carry_n >= Defs.WORKER_CARRY:
 		u.node_id = -1
 		u.job = "haul"

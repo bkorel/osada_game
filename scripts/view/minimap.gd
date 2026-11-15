@@ -47,6 +47,8 @@ func _paint_base() -> void:
 			c = Color(0.86, 0.84, 0.78) if s.kind != "sanctuary" else Color(0.4, 0.9, 1.0)
 		elif s != null and s.kind == "quarry":
 			c = Color(0.86, 0.84, 0.78) if s.built else Color(0.68, 0.66, 0.6)
+		elif s != null and s.kind == "mine":
+			c = Color(0.85, 0.5, 0.3) if s.built else Color(0.62, 0.38, 0.24)
 		_base[cell * 3] = int(c.r * 255)
 		_base[cell * 3 + 1] = int(c.g * 255)
 		_base[cell * 3 + 2] = int(c.b * 255)
@@ -105,6 +107,10 @@ func _draw() -> void:
 			var q := Color(0.9, 0.88, 0.8) if s.built else Color(0.72, 0.7, 0.64)
 			draw_circle(_to_map(s.pos), 5.2, Color(0.32, 0.3, 0.28))
 			draw_circle(_to_map(s.pos), 3.4, q)
+		elif s.kind == "mine":
+			var ore := Color(0.9, 0.55, 0.32) if s.built else Color(0.62, 0.4, 0.26)
+			draw_circle(_to_map(s.pos), 5.2, Color(0.28, 0.16, 0.1))
+			draw_circle(_to_map(s.pos), 3.4, ore)
 	for e in st.enemies.values():
 		var enemy: GameState.Enemy = e
 		if enemy.alive and fog.seen(enemy.pos.x, enemy.pos.z):

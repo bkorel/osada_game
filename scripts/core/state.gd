@@ -356,28 +356,29 @@ func _rebuild_node_block() -> void:
 					node_block[nc] = 1
 
 
-## Что добудет удар героя: залежь или построенная каменоломня. Одно правило для меча и подсказки.
-## Каменоломня берётся, только если она ближе залежи: иначе меч по-прежнему бьёт по узлу.
+## Что добудет удар героя: залежь или построенный бесконечный источник. Одно правило для меча и подсказки.
+## Источник берётся, только если он ближе залежи: иначе меч по-прежнему бьёт по узлу.
 func gather_target(h: Hero, dir: Vector3) -> Dictionary:
 	var node := node_in_reach(h, dir)
 	var limit := Defs.GATHER_REACH
 	if node != null:
 		limit = Vector2(node.pos.x - h.pos.x, node.pos.z - h.pos.z).length()
-	var quarry: Struct = null
-	var quarry_d := limit
+	var pit: Struct = null
+	var pit_d := limit
 	for s in structs:
-		if s.kind != "quarry" or not s.built or not s.alive():
+		if not Defs.PITS.has(s.kind) or not s.built or not s.alive():
 			continue
 		var to := Vector3(s.pos.x - h.pos.x, 0.0, s.pos.z - h.pos.z)
 		var d := to.length()
-		if d >= quarry_d:
+		if d >= pit_d:
 			continue
 		if d >= 1.0 and to.dot(dir) / d <= 0.1:
 			continue
-		quarry_d = d
-		quarry = s
-	if quarry != null:
-		return {"what": "quarry", "s": quarry, "res": "stone", "gain": Defs.QUARRY_GAIN, "pos": quarry.pos}
+		pit_d = d
+		pit = s
+	if pit != null:
+		var pit_info: Dictionary = Defs.PITS[pit.kind]
+		return {"what": pit.kind, "s": pit, "res": String(pit_info["res"]), "gain": int(pit_info["gain"]), "pos": pit.pos}
 	if node == null:
 		return {}
 	var info: Dictionary = Defs.NODES[node.kind]
@@ -588,13 +589,144 @@ func barracks_upgrade(s: Struct) -> Dictionary:
 	return {"cost": cost, "text": text}
 
 
+## Построенный бесконечный источник. Каменоломня и шахта — одна проверка.
+func built_pit(kind: String) -> Struct:
+	for s in structs:
+		if s.kind == kind and s.built and s.alive():
+			return s
+	return null
+
+
+## Живая тварь стоянки ближе dist. Одно правило для работяги и для подсказки хижины.
+func camp_near(at: Vector3, dist: float) -> bool:
+	var lim2 := dist * dist
+	for o in enemies.values():
+		var e: Enemy = o
+		if not e.alive or e.camp < 0:
+			continue
+		var dx := e.pos.x - at.x
+		var dz := e.pos.z - at.z
+		if dx * dx + dz * dz < lim2:
+			return true
+	return false
+
+
+## Круг режимов хижины. «Железо» входит, только когда шахта уже стоит.
+func hut_mode_names() -> Array:
+	var names: Array = Defs.HUT_MODE.duplicate()
+	if built_pit("mine") != null:
+		names.append(Defs.HUT_IRON)
+	return names
+
+
+## Почему работяги в режиме «железо» не идут. Пусто — путь есть и у шахты тихо.
+## «path» — до шахты не дойти, «camp» — у входа тварь стоянки.
+func pit_problem(home: Struct, kind: String) -> String:
+	var s := built_pit(kind)
+	if s == null or not _pit_linked(home.pos, s.pos):
+		return "path"
+	if camp_near(s.pos, Defs.WORKER_CAMP_CLEAR):
+		return "camp"
+	return ""
+
+
+func _friend_cell(cell: int) -> bool:
+	if cell < 0 or cell >= Defs.GRID * Defs.GRID:
+		return false
+	if not hero_can_enter(cell) or node_blocks(cell):
+		return false
+	return true
+
+
+func _open_near_cell(cell: int) -> int:
+	if _friend_cell(cell):
+		return cell
+	var g := Defs.GRID
+	var cx := cell % g
+	var cz := int(cell / g)
+	for rad in range(1, 8):
+		for dz in range(-rad, rad + 1):
+			var nz: int = cz + dz
+			if nz < 0 or nz >= g:
+				continue
+			for dx in range(-rad, rad + 1):
+				if maxi(absi(dx), absi(dz)) != rad:
+					continue
+				var nx: int = cx + dx
+				if nx < 0 or nx >= g:
+					continue
+				var n := nz * g + nx
+				if _friend_cell(n):
+					return n
+	return -1
+
+
+## Есть ли путь героя между двумя точками. Тот же угол, что у обхода работяг: диагональ не срезает преграду.
+func _pit_linked(a: Vector3, b: Vector3) -> bool:
+	var g := Defs.GRID
+	var n := g * g
+	var start := _open_near_cell(WorldMap.cell_of(a.x, a.z))
+	var goal := _open_near_cell(WorldMap.cell_of(b.x, b.z))
+	if start < 0 or goal < 0:
+		return false
+	if start == goal:
+		return true
+	var seen := PackedByteArray()
+	seen.resize(n)
+	var q := PackedInt32Array()
+	q.resize(n)
+	var qh := 0
+	var qt := 0
+	seen[start] = 1
+	q[qt] = start
+	qt += 1
+	var step_x: Array[int] = [1, -1, 0, 0, 1, 1, -1, -1]
+	var step_z: Array[int] = [0, 0, 1, -1, 1, -1, 1, -1]
+	while qh < qt:
+		var c := q[qh]
+		qh += 1
+		if c == goal:
+			return true
+		var cx := c % g
+		var cz := int(c / g)
+		for k in 8:
+			var dx: int = step_x[k]
+			var dz: int = step_z[k]
+			var nx: int = cx + dx
+			var nz: int = cz + dz
+			if nx < 0 or nz < 0 or nx >= g or nz >= g:
+				continue
+			var nc := nz * g + nx
+			if seen[nc] != 0 or not _friend_cell(nc):
+				continue
+			if dx != 0 and dz != 0 and (not _friend_cell(cz * g + nx) or not _friend_cell(nz * g + cx)):
+				continue
+			seen[nc] = 1
+			if qt >= q.size():
+				break
+			q[qt] = nc
+			qt += 1
+	return false
+
+
 ## Подсказка у построенной хижины: что добывают, на что переключит E, сколько работяг живо.
+## В режиме «железо» сюда же попадает причина, по которой работяги ждут у хижины.
 func hut_line(s: Struct) -> String:
-	var mode := clampi(s.mode, 0, Defs.HUT_MODE.size() - 1)
-	var label: String = Defs.HUT_MODE[mode]
-	var nxt: String = Defs.HUT_MODE[(mode + 1) % Defs.HUT_MODE.size()]
+	var names := hut_mode_names()
+	var mode := s.mode
+	if mode < 0 or mode >= names.size():
+		mode = 0
+	var label: String = names[mode]
+	var nxt: String = names[(mode + 1) % names.size()]
+	var tail := ""
+	if label == Defs.HUT_IRON:
+		var why := pit_problem(s, "mine")
+		if why == "path":
+			tail = " · к шахте нет пути"
+		elif why == "camp":
+			tail = " · у шахты твари"
 	var info: Dictionary = Defs.STRUCT[s.kind]
-	return "Хижина работяг: добывают %s · E — сменить на %s · работяг %d из %d" % [label, nxt, soldiers_alive(s.id), int(info["cap"])]
+	return "Хижина работяг: добывают %s%s · E — сменить на %s · работяг %d из %d" % [label, tail, nxt, soldiers_alive(s.id), int(info["cap"])]
 
 
 ## Куда смотрит постройка. Модель смотрит в −Z, yaw крутит её в мир.

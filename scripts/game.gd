@@ -82,6 +82,12 @@ func start(p_mode: String, seed_value: int) -> void:
 		for s in st.structs:
 			if s.kind == "hut" and s.built:
 				s.mode = 1
+	if args.has("mine"):
+		sim.fill_mine()
+	if args.has("workers") and args.has("mine"):
+		for s in st.structs:
+			if s.kind == "hut" and s.built:
+				s.mode = 3
 	if args.has("northgate"):
 		sim.open_gate_cuts()
 	if args.has("day"):
@@ -600,7 +606,7 @@ func _on_fx(kind: String, pos: Vector3, a: Variant, b: Variant) -> void:
 				fx.boom(pos, float(a))
 		"chop":
 			var idx := int(a)
-			var col := Defs.RES_COLOR["stone"]
+			var col := Defs.RES_COLOR["iron"] if idx == -3 else Defs.RES_COLOR["stone"]
 			if idx >= 0 and idx < st.nodes.size():
 				col = Defs.RES_COLOR[Defs.NODES[st.nodes[idx].kind]["res"]]
 			fx.burst(pos + Vector3(0, 1.2, 0), col, 8, 5.5, 0.17, 0.6, -16.0, 90.0, true)
