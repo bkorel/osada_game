@@ -256,6 +256,10 @@ func _build_castle() -> void:
 	# Между наружной стеной (−25) и цитаделью (−11) остаются клетки −23,−21 с запада и −13 с востока.
 	var sword := Vector3(-17, 0, -1)
 	_add("barracks_sword", sword, PI, _cells_rect(sword.x - 3, sword.x + 3, sword.z - 3, sword.z + 3), {"built": false, "blocks": false})
+	# Восточный двор, зеркало западного. Клетки казармы 15, 17, 19: до цитадели остаётся 13,
+	# до наружной стены — 21 и 23. Проход и дорога врагов к камню души не закрываются.
+	var bow := Vector3(17, 0, -1)
+	_add("barracks_bow", bow, PI, _cells_rect(bow.x - 3, bow.x + 3, bow.z - 3, bow.z + 3), {"built": false, "blocks": false})
 	# мосты и места под дозорные вышки
 	for bx in BRIDGE_X:
 		var bz := river_z(bx)

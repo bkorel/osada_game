@@ -175,6 +175,15 @@ func _initialize() -> void:
 	ok = _army_mend() and ok
 	ok = _army_busy() and ok
 	ok = _army_slow() and ok
+	ok = _bow_produce() and ok
+	ok = _bow_wall() and ok
+	ok = _bow_arc() and ok
+	ok = _bow_miss() and ok
+	ok = _bow_friend() and ok
+	ok = _bow_pad() and ok
+	ok = _bow_kite() and ok
+	ok = _bow_north() and ok
+	ok = _bow_snap() and ok
 	print("SIM %s" % ("ok" if ok else "FAIL"))
 	quit(0 if ok else 1)
 
@@ -2471,3 +2480,382 @@ func _army_slow() -> bool:
 	var path := float(sim._us_path) / 1000.0
 	print("  долгий тик с отрядом: %.2f мс, из них поле врагов %.2f, путь своих %.2f" % [ms, fields, path])
 	return path > 0.0 and path < 20.0 and sim._path_overlap == 0
+
+
+# ---------- войско: казарма лучников ----------
+
+func _bow_ready() -> bool:
+	return Defs.STRUCT.has("barracks_bow") and Defs.SOLDIERS.has("archer")
+
+
+func _bow_arm(st: GameState) -> GameState.Struct:
+	var s := _of_kind(st, "barracks_bow")
+	if s == null:
+		return null
+	s.built = true
+	s.blocks = true
+	s.hp = s.max_hp
+	st.phase_left = 100000.0
+	return s
+
+
+func _bow_archers(st: GameState) -> Array:
+	return _living_kind(st, "archer")
+
+
+## Шестеро на площадке. Казармы мечников при этом нет: командир появиться не должен.
+func _bow_fill(sim: Sim, st: GameState) -> bool:
+	if not _bow_ready():
+		return false
+	var yard := _bow_arm(st)
+	if yard == null:
+		return false
+	var cap := int(Defs.STRUCT.get("barracks_bow", {}).get("cap", 0))
+	for _i in cap:
+		sim._spawn_soldier(yard, "archer")
+	return _bow_archers(st).size() == cap
+
+
+## Враг стоит на месте: замах не кончается, удара и шага нет.
+func _hold_enemy(st: GameState, e: GameState.Enemy, at: Vector3) -> void:
+	e.alive = true
+	e.attack_t = 0.0
+	e.hit_done = true
+	e.pos = Vector3(at.x, st.ground(at.x, at.z), at.z)
+
+
+func _on_cells(s: GameState.Struct, cell: int) -> bool:
+	if s == null:
+		return false
+	for c in s.cells:
+		if int(c) == cell:
+			return true
+	return false
+
+
+func _south_gate(st: GameState) -> GameState.Struct:
+	for s: GameState.Struct in st.structs:
+		if s.kind == "gate" and s.pos.z > 0.0:
+			return s
+	return null
+
+
+## Казарма построена, склад полон: шестеро лучников, командира нет, списано по цене.
+func _bow_produce() -> bool:
+	if not _bow_ready():
+		print("  лучники: всего 0, командиров 0, дерево −0, камень −0, путь 0")
+		return false
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var yard := _bow_arm(st)
+	var info: Dictionary = Defs.STRUCT.get("barracks_bow", {})
+	var every := float(info.get("every", 0.0))
+	var cap := int(info.get("cap", 0))
+	var cost: Dictionary = Defs.SOLDIERS.get("archer", {}).get("cost", {})
+	if yard == null:
+		print("  лучники: всего 0, командиров 0, дерево −0, камень −0, путь 0")
+		return false
+	_army_stock(st, 200, 200)
+	var wood0 := int(st.stock["wood"])
+	var stone0 := int(st.stock["stone"])
+	_army_ticks(sim, every * float(cap) + 0.4)
+	var list := _army_living(st)
+	_army_ticks(sim, every + 0.3)
+	var later := _army_living(st)
+	var archers := _army_kinds(later, "archer")
+	var commanders := _army_kinds(later, "commander")
+	var wood := wood0 - int(st.stock["wood"])
+	var stone := stone0 - int(st.stock["stone"])
+	sim._dirty = true
+	sim._rebuild_fields()
+	var worst := 0
+	for i in Defs.SPAWNS.size():
+		var at: Vector3 = Defs.SPAWNS[i]
+		worst = maxi(worst, sim._field[WorldMap.cell_of(at.x, at.z)])
+	print("  лучники: всего %d, командиров %d, дерево −%d, камень −%d, путь %d" % [later.size(), commanders, wood, stone, worst])
+	var want_wood := int(cost["wood"]) * cap
+	var want_stone := int(cost["stone"]) * cap
+	return list.size() == cap and later.size() == cap and archers == cap and commanders == 0 and wood == want_wood and stone == want_stone and worst < Sim.INF
+
+
+## Отряд выступил на юг: лучники внутри у южной стены, не кучей и ни разу снаружи.
+func _bow_wall() -> bool:
+	if not _bow_ready():
+		print("  у стены: на месте 0 из 0, от стены 0.0, между 0.0, снаружи 0")
+		return false
+	var pack := _sortie_world([0])
+	var sim: Sim = pack["sim"]
+	var st: GameState = pack["st"]
+	if not _bow_fill(sim, st):
+		print("  у стены: на месте 0 из 0, от стены 0.0, между 0.0, снаружи 0")
+		return false
+	_queue_lane(sim, "goblin", 0, 1)
+	var outside := 0
+	var steps := int(round(30.0 / Defs.TICK))
+	for _i in steps:
+		_step_sim(sim)
+		for u in _bow_archers(st):
+			var p: Vector3 = u.pos
+			if not st.inside_walls(p):
+				outside += 1
+	var archers: Array = _bow_archers(st)
+	var placed := 0
+	var far := 0.0
+	var gap := 99.0
+	for i in archers.size():
+		var a: GameState.Soldier = archers[i]
+		var dz: float = Defs.WALL - a.pos.z
+		if st.inside_walls(a.pos) and dz <= 8.0 and dz > 0.5:
+			placed += 1
+		far = maxf(far, dz)
+		for j in range(i + 1, archers.size()):
+			var b: GameState.Soldier = archers[j]
+			gap = minf(gap, _xy(a.pos, b.pos))
+	if archers.size() < 2:
+		gap = 0.0
+	print("  у стены: на месте %d из %d, от стены %.1f, между %.1f, снаружи %d" % [placed, archers.size(), far, gap, outside])
+	return archers.size() == 6 and placed == 6 and gap >= 1.5 and outside == 0
+
+
+## Враг за целой стеной в пределах дальности получает урон, стена — нет.
+func _bow_arc() -> bool:
+	if not _bow_ready():
+		print("  навесом: урон 0, стена 0")
+		return false
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	if not _bow_fill(sim, st):
+		print("  навесом: урон 0, стена 0")
+		return false
+	var yard := _of_kind(st, "barracks_bow")
+	var muster := st.muster_point(yard)
+	var wall := _struct_near(st, "wall", Vector3(Defs.WALL, 0.0, muster.z))
+	var hp0 := wall.hp
+	var at := Vector3(Defs.WALL + 6.0, 0.0, wall.pos.z)
+	var orc := _plant(sim, "orc", at)
+	var before := orc.hp
+	var steps := int(round(8.0 / Defs.TICK))
+	for _i in steps:
+		_hold_enemy(st, orc, at)
+		_step_sim(sim)
+	var hurt := before - orc.hp
+	var lost := hp0 - wall.hp
+	print("  навесом: урон %.0f, стена %.0f" % [hurt, lost])
+	return hurt > 0.0 and lost <= 0.05
+
+
+## До падения ушёл дальше 1.2 м от точки прицела — стрела не берёт.
+func _bow_miss() -> bool:
+	if not _bow_ready():
+		print("  промах: урон 0, ушёл 0.0")
+		return false
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	if not _bow_fill(sim, st):
+		print("  промах: урон 0, ушёл 0.0")
+		return false
+	var yard := _of_kind(st, "barracks_bow")
+	var muster := st.muster_point(yard)
+	var wall := _struct_near(st, "wall", Vector3(Defs.WALL, 0.0, muster.z))
+	var at := Vector3(Defs.WALL + 6.0, 0.0, wall.pos.z)
+	var orc := _plant(sim, "orc", at)
+	var before := orc.hp
+	var flown := false
+	var away := 0.0
+	var steps := int(round(6.0 / Defs.TICK))
+	for _i in steps:
+		if flown:
+			_hold_enemy(st, orc, at + Vector3(0.0, 0.0, 18.0))
+		else:
+			_hold_enemy(st, orc, at)
+		_step_sim(sim)
+		if flown:
+			continue
+		for s in st.shots.values():
+			var shot: GameState.Shot = s
+			if shot.kind != "arrow" or shot.arc <= 0.0 or shot.foe:
+				continue
+			flown = true
+			away = _xy(orc.pos, shot.to)
+			for u in _bow_archers(st):
+				u.cd = 100.0
+				u.attack_t = -1.0
+				u.target = -1
+			break
+	if flown:
+		var left := int(round(3.0 / Defs.TICK))
+		for _j in left:
+			_hold_enemy(st, orc, at + Vector3(0.0, 0.0, 18.0))
+			for u in _bow_archers(st):
+				u.cd = 100.0
+				u.attack_t = -1.0
+			_step_sim(sim)
+		var aim := Vector3.ZERO
+		var any := false
+		for s in st.shots.values():
+			var shot: GameState.Shot = s
+			if shot.kind == "arrow" and shot.arc > 0.0:
+				any = true
+				aim = shot.to
+		if not any:
+			away = _xy(orc.pos, at)
+		else:
+			away = _xy(orc.pos, aim)
+	var hurt := before - orc.hp
+	print("  промах: урон %.0f, ушёл %.1f" % [hurt, away])
+	return flown and hurt <= 0.05 and away > 1.2
+
+
+## Свой мечник вплотную к цели: стрела его не задевает.
+func _bow_friend() -> bool:
+	if not _bow_ready():
+		print("  свои: мечник 0.0, враг 0")
+		return false
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	if not _bow_fill(sim, st):
+		print("  свои: мечник 0.0, враг 0")
+		return false
+	var yard := _of_kind(st, "barracks_bow")
+	var muster := st.muster_point(yard)
+	var wall := _struct_near(st, "wall", Vector3(Defs.WALL, 0.0, muster.z))
+	var at := Vector3(Defs.WALL + 6.0, 0.0, wall.pos.z)
+	var orc := _plant(sim, "orc", at)
+	var sword := _of_kind(st, "barracks_sword")
+	var man := sim._spawn_soldier(sword, "swordsman")
+	man.pos = Vector3(at.x + 0.45, st.ground(at.x + 0.45, at.z), at.z)
+	var full := man.hp
+	var before := orc.hp
+	var steps := int(round(8.0 / Defs.TICK))
+	for _i in steps:
+		_hold_enemy(st, orc, at)
+		man.pos = Vector3(at.x + 0.45, st.ground(at.x + 0.45, at.z), at.z)
+		_step_sim(sim)
+	print("  свои: мечник %.1f, враг %.0f" % [man.hp, before - orc.hp])
+	return absf(man.hp - full) <= 0.05 and orc.hp < before
+
+
+## Мечников нет: лучники остаются у площадки и достают врага в пределах дальности.
+func _bow_pad() -> bool:
+	if not _bow_ready():
+		print("  без отряда: от площадки 0.0, урон 0")
+		return false
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	if not _bow_fill(sim, st):
+		print("  без отряда: от площадки 0.0, урон 0")
+		return false
+	var yard := _of_kind(st, "barracks_bow")
+	var muster := st.muster_point(yard)
+	var at := Vector3(muster.x, 0.0, muster.z + 16.0)
+	var orc := _plant(sim, "orc", at)
+	var before := orc.hp
+	var far := 0.0
+	var steps := int(round(8.0 / Defs.TICK))
+	for _i in steps:
+		_hold_enemy(st, orc, at)
+		_step_sim(sim)
+		for u in _bow_archers(st):
+			far = maxf(far, _xy(u.pos, muster))
+	print("  без отряда: от площадки %.1f, урон %.0f" % [far, before - orc.hp])
+	return far <= 6.0 and orc.hp < before
+
+
+## Враг в 3 м: лучник отходит к площадке и вблизи не бьёт.
+func _bow_kite() -> bool:
+	if not _bow_ready():
+		print("  отход: было 0.0, стало 0.0, вблизи 0")
+		return false
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	if not _bow_fill(sim, st):
+		print("  отход: было 0.0, стало 0.0, вблизи 0")
+		return false
+	var man: GameState.Soldier = _bow_archers(st)[0]
+	for u in _bow_archers(st):
+		if u == man:
+			continue
+		u.alive = false
+		u.cd = 100.0
+	var slot := man.slot
+	var away := Vector3(slot.x, 0.0, slot.z + 8.0)
+	man.pos = Vector3(away.x, st.ground(away.x, away.z), away.z)
+	var foe_at := Vector3(away.x, 0.0, away.z + 3.0)
+	var orc := _plant(sim, "orc", foe_at)
+	var before := orc.hp
+	var was := _xy(man.pos, orc.pos)
+	var now := was
+	var close := 0.0
+	var prev := before
+	var steps := int(round(3.0 / Defs.TICK))
+	for _i in steps:
+		_hold_enemy(st, orc, foe_at)
+		_step_sim(sim)
+		now = _xy(man.pos, orc.pos)
+		if now < 4.0 and orc.hp < prev:
+			close += prev - orc.hp
+		prev = orc.hp
+		if now >= was + 0.9:
+			break
+	print("  отход: было %.1f, стало %.1f, вблизи %.0f" % [was, now, close])
+	return now >= was + 0.8 and close <= 0.05
+
+
+## Северные ворота куплены, враг только с севера: выход через них, не через южные.
+func _bow_north() -> bool:
+	var pack := _sortie_world([3])
+	var sim: Sim = pack["sim"]
+	var st: GameState = pack["st"]
+	sim.open_gate_cuts()
+	_queue_lane(sim, "orc", 3, 2)
+	var north := _north_segment(st)
+	var south := _south_gate(st)
+	var north_n := 0
+	var south_n := 0
+	var where := Vector3.ZERO
+	var steps := int(round(40.0 / Defs.TICK))
+	for _i in steps:
+		_step_sim(sim)
+		var leader := _army_leader(st)
+		if leader == null:
+			continue
+		where = leader.pos
+		var cell := WorldMap.cell_of(leader.pos.x, leader.pos.z)
+		if _on_cells(north, cell):
+			north_n += 1
+		if _on_cells(south, cell):
+			south_n += 1
+		if north_n > 0 and where.z < -(Defs.WALL + 1.5):
+			break
+	print("  северные ворота: север %d, юг %d, командир (%.1f, %.1f)" % [north_n, south_n, where.x, where.z])
+	return north_n > 0 and south_n == 0
+
+
+## Вид лучника переживает снимок подвижных.
+func _bow_snap() -> bool:
+	if not _bow_ready():
+		print("  снимок лучника: вид нет, место 99.00")
+		return false
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	if not _bow_fill(sim, st):
+		print("  снимок лучника: вид нет, место 99.00")
+		return false
+	var man: GameState.Soldier = _bow_archers(st)[0]
+	for u in _bow_archers(st):
+		if u != man:
+			u.alive = false
+	man.hp = 41.0
+	man.pos = Vector3(16.25, st.ground(16.25, 6.5), 6.5)
+	var fresh := GameState.new(WorldMap.new(7))
+	for packet in st.pack_dynamic():
+		fresh.unpack_dynamic(packet, 1)
+	var back := _bow_archers(fresh)
+	var got := "нет"
+	var place := 99.0
+	if back.size() == 1:
+		var u: GameState.Soldier = back[0]
+		got = u.kind
+		place = _xy(u.pos, man.pos)
+	print("  снимок лучника: вид %s, место %.2f" % [got, place])
+	return back.size() == 1 and got == "archer" and place <= 0.02

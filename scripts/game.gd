@@ -59,7 +59,7 @@ func start(p_mode: String, seed_value: int) -> void:
 	st = GameState.new(map)
 	sim = Sim.new(st, seed_value)
 	if args.has("army"):
-		sim.fill_barracks()
+		sim.fill_barracks(true)
 	if args.has("northgate"):
 		sim.open_gate_cuts()
 	if args.has("day"):

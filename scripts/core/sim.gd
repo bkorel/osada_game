@@ -68,6 +68,7 @@ var _aim_ok := false
 var _yards: Array[GameState.Struct] = []
 var _yards_ready := false
 var _bands := {}                 # номер отряда -> Band
+var _yard_paths := {}            # id лучника -> путь по двору, за стены не выходит
 var _pass_gen := 0               # растёт вместе с полем врагов: пути своих после этого устарели
 var _heavy := false              # в этом тике уже был один тяжёлый пересчёт
 var _meet_cache := {}
@@ -184,8 +185,9 @@ func _become_gate(s: GameState.Struct, cut: Dictionary) -> void:
 	_fx("built", s.pos, s.id)
 
 
-## Ключ запуска army: казарма уже стоит, склад полон, шестёрка в строю.
-func fill_barracks() -> void:
+## Ключ запуска army: казармы уже стоят, склад полон, бойцы в строю.
+## bows — ещё и лучники. Проверки отряда зовут без них, чтобы числа не поехали.
+func fill_barracks(bows: bool = false) -> void:
 	for s in st.structs:
 		if s.kind != "barracks_sword":
 			continue
@@ -199,6 +201,20 @@ func fill_barracks() -> void:
 				break
 			_spawn_soldier(s, kind)
 		_dirty = true
+	if bows:
+		for s in st.structs:
+			if s.kind != "barracks_bow":
+				continue
+			s.built = true
+			s.blocks = true
+			s.hp = s.max_hp
+			var info: Dictionary = Defs.STRUCT[s.kind]
+			for _i in int(info["cap"]):
+				var kind := st.recruit_kind(s)
+				if kind == "":
+					break
+				_spawn_soldier(s, kind)
+			_dirty = true
 	st.stock["wood"] = maxi(int(st.stock.get("wood", 0)), 80)
 	st.stock["stone"] = maxi(int(st.stock.get("stone", 0)), 80)
 
@@ -2350,6 +2366,9 @@ func _land(s: GameState.Shot) -> void:
 	if s.kind == "fire_arrow":
 		_land_fire(s)
 		return
+	if s.kind == "arrow":
+		_land_archer(s)
+		return
 	var at := s.to
 	var on_struct := st.struct_at(WorldMap.cell_of(at.x, at.z)) != null
 	if s.foe:
@@ -2433,6 +2452,7 @@ func _tick_soldiers(dt: float) -> void:
 	for u in lead:
 		_move_soldier(u, dt)
 	for id in gone:
+		_yard_paths.erase(id)
 		st.soldiers.erase(id)
 
 
@@ -2487,13 +2507,16 @@ func _free_slot(s: GameState.Struct, kind: String) -> int:
 		if u.alive and u.home == s.id:
 			used[u.slot_i] = true
 	var roster: Array = Defs.STRUCT[s.kind]["train"]
-	if kind == String(roster[0]):
+	# Первый вид ведёт отряд и стоит на месте 0. Казарма из одного вида командира не имеет:
+	# иначе все лучники сели бы в одну точку.
+	if roster.size() >= 2 and kind == String(roster[0]):
 		return 0
 	var cap := int(Defs.STRUCT[s.kind]["cap"])
-	for i in range(1, cap):
+	var start := 1 if roster.size() >= 2 else 0
+	for i in range(start, cap):
 		if not used.has(i):
 			return i
-	return 1
+	return start
 
 
 func _stand_at(s: GameState.Struct, index: int) -> Vector3:
@@ -2512,19 +2535,32 @@ func _stand_at(s: GameState.Struct, index: int) -> Vector3:
 
 
 ## Площадка или вылазка. Замах общий: пока меч в воздухе, шаг не делаем.
+## Лучник в этом же замахе выпускает стрелу и за ворота не ходит.
 func _move_soldier(u: GameState.Soldier, dt: float) -> void:
 	var spec: Dictionary = Defs.SOLDIERS[u.kind]
 	u.cd = maxf(u.cd - dt, 0.0)
+	if _shoots(u) and _archer_threat(u) != null:
+		u.attack_t = -1.0
+		u.hit_done = false
+		u.target = -1
+		_archer_retreat(u, spec, dt)
+		return
 	if u.attack_t >= 0.0:
 		u.attack_t += dt
 		u.moving = false
 		var alen := float(spec["alen"])
 		if not u.hit_done and u.attack_t >= alen * float(spec["hit"]):
 			u.hit_done = true
-			_soldier_hit(u, spec)
+			if _shoots(u):
+				_loose_archer(u, spec)
+			else:
+				_soldier_hit(u, spec)
 		if u.attack_t >= alen:
 			u.attack_t = -1.0
 			u.cd = float(spec["cd"])
+		return
+	if _shoots(u):
+		_move_archer(u, spec, dt)
 		return
 	var band: Band = _bands.get(u.squad) as Band
 	if band == null or band.mode == "yard" or not _marches(u):
@@ -2653,9 +2689,400 @@ func _face_soldier(u: GameState.Soldier, at: Vector3, dt: float) -> void:
 		u.yaw = lerp_angle(u.yaw, atan2(-to.x, -to.z), minf(12.0 * dt, 1.0))
 
 
-## Мечник и командир выходят за ворота. Лучник позже пометит march = false и останется во дворе.
+## Мечник и командир выходят за ворота. У лучника march = false: он остаётся во дворе.
 func _marches(u: GameState.Soldier) -> bool:
 	return bool(Defs.SOLDIERS[u.kind].get("march", true))
+
+
+func _shoots(u: GameState.Soldier) -> bool:
+	return float(Defs.SOLDIERS[u.kind].get("range", 0.0)) > 0.0
+
+
+## Враг вплотную. Летуна над головой не считаем: «подошёл» — это по земле.
+func _archer_threat(u: GameState.Soldier) -> GameState.Enemy:
+	var best: GameState.Enemy = null
+	var best_d := Defs.ARCHER_NEAR
+	var g := Defs.GRID
+	var cell := WorldMap.cell_of(u.pos.x, u.pos.z)
+	var cx := cell % g
+	var cz := int(cell / g)
+	var reach := int(ceil(Defs.ARCHER_NEAR / Defs.CELL)) + 1
+	for dz in range(-reach, reach + 1):
+		var nz: int = cz + dz
+		if nz < 0 or nz >= g:
+			continue
+		for dx in range(-reach, reach + 1):
+			var nx: int = cx + dx
+			if nx < 0 or nx >= g:
+				continue
+			var list: Array = _hash.get(nz * g + nx, [])
+			for e: GameState.Enemy in list:
+				if not e.alive or e.camp >= 0 or e.lift > 1.5:
+					continue
+				var dist := _xz(e.pos, u.pos)
+				if dist >= best_d:
+					continue
+				best_d = dist
+				best = e
+	return best
+
+
+func _archer_retreat(u: GameState.Soldier, spec: Dictionary, dt: float) -> void:
+	var via := _yard_via(u, u.slot)
+	_step_inside(u, via, float(spec["speed"]), dt)
+
+
+## Стрела по дуге в того, кого взяли на замахе. Своих и стены не задевает — это решает падение.
+func _loose_archer(u: GameState.Soldier, spec: Dictionary) -> void:
+	var foe: GameState.Enemy = st.enemies.get(u.target)
+	if foe == null or not foe.alive or foe.lift > Defs.SHOT_LIFT:
+		return
+	if _xz(u.pos, foe.pos) > float(spec["range"]) + 3.0:
+		return
+	var origin := u.pos + Vector3(0.0, 1.45, 0.0)
+	var aim := foe.pos + Vector3(0.0, 1.0, 0.0)
+	var shot := _shot("arrow", origin)
+	shot.from = origin
+	shot.to = aim
+	var flat := aim - origin
+	shot.dir = flat.normalized() if flat.length() > 0.001 else Vector3(0.0, 0.0, -1.0)
+	var dist := _xz(origin, aim)
+	shot.dur = Defs.ARCHER_FLIGHT + dist * Defs.ARCHER_FLIGHT_M
+	shot.arc = Defs.ARCHER_ARC + dist * Defs.ARCHER_ARC_M
+	shot.dmg = float(spec["shot"])
+	shot.foe = false
+
+
+## Попадание только по врагу, который к падению ещё у точки прицела. Выше потолка — как валун.
+func _land_archer(s: GameState.Shot) -> void:
+	var hit := false
+	for e in st.enemies.values():
+		var foe: GameState.Enemy = e
+		if not foe.alive or foe.lift > Defs.SHOT_LIFT:
+			continue
+		if _xz(foe.pos, s.to) > Defs.ARCHER_HIT:
+			continue
+		_damage_enemy(foe, s.dmg, "arrow")
+		hit = true
+	if not hit:
+		_fx("stick", s.to, "arrow")
+
+
+## Живой командир уже вывел мечников: лучники идут к той же стене, но остаются во дворе.
+func _band_out(band: Band) -> bool:
+	if band == null or band.mode != "out":
+		return false
+	var leader: GameState.Soldier = band.leader
+	if leader == null or not leader.alive or leader.kind != "commander":
+		return false
+	return not st.inside_walls(band.post)
+
+
+func _move_archer(u: GameState.Soldier, spec: Dictionary, dt: float) -> void:
+	var band: Band = _bands.get(u.squad) as Band
+	var post := u.slot
+	var anchor := u.slot
+	var from_pad := true
+	if u.home >= 0 and u.home < st.structs.size():
+		anchor = st.muster_point(st.structs[u.home])
+	if _band_out(band):
+		post = _archer_spot(u, band)
+		anchor = band.post
+		from_pad = false
+	var foe := _archer_aim(u, anchor, from_pad)
+	if foe != null and _xz(u.pos, post) <= Defs.ARCHER_AT:
+		_face_soldier(u, foe.pos, dt)
+		u.moving = false
+		u.target = foe.id
+		_begin_soldier(u)
+		return
+	var via := _yard_via(u, post)
+	_step_inside(u, via, float(spec["speed"]), dt)
+
+
+## Снаружи — ближайшие к месту встречи. Враг уже во дворе важнее. С площадки мерим от неё.
+func _archer_aim(u: GameState.Soldier, anchor: Vector3, from_pad: bool) -> GameState.Enemy:
+	var reach := float(Defs.SOLDIERS[u.kind]["range"])
+	var origin := anchor if from_pad else u.pos
+	var best: GameState.Enemy = null
+	var best_inside := false
+	var best_d := 1.0e9
+	for e in st.enemies.values():
+		var foe: GameState.Enemy = e
+		if not foe.alive or foe.camp >= 0 or foe.lift > Defs.SHOT_LIFT:
+			continue
+		if _xz(foe.pos, origin) > reach:
+			continue
+		var inside := st.inside_walls(foe.pos)
+		var dist := _xz(foe.pos, anchor)
+		if best != null and inside == best_inside and dist >= best_d:
+			continue
+		if best != null and not inside and best_inside:
+			continue
+		best = foe
+		best_inside = inside
+		best_d = dist
+	return best
+
+
+## Место у внутренней стороны той стены, куда вышел отряд. Шеренга, не куча.
+func _archer_spot(u: GameState.Soldier, band: Band) -> Vector3:
+	var mates: Array[GameState.Soldier] = []
+	for other in st.soldiers.values():
+		var mate: GameState.Soldier = other
+		if mate.alive and mate.squad == u.squad and _shoots(mate):
+			mates.append(mate)
+	mates.sort_custom(func(a: GameState.Soldier, b: GameState.Soldier) -> bool: return a.slot_i < b.slot_i or (a.slot_i == b.slot_i and a.id < b.id))
+	var index := 0
+	for i in mates.size():
+		if mates[i] == u:
+			index = i
+			break
+	var side := _side_of(band.post)
+	var along := band.post.x if side <= 1 else band.post.z
+	var half := Defs.ARCHER_GAP * float(maxi(mates.size() - 1, 0)) * 0.5
+	along = clampf(along, -16.0 + half, 16.0 - half)
+	var mid := float(mates.size() - 1) * 0.5
+	var at := along + (float(index) - mid) * Defs.ARCHER_GAP
+	var depth := Defs.WALL - 1.0 - Defs.ARCHER_INSET
+	var p := Vector3.ZERO
+	if side == 0:
+		p = Vector3(at, 0.0, depth)
+	elif side == 1:
+		p = Vector3(at, 0.0, -depth)
+	elif side == 2:
+		p = Vector3(depth, 0.0, at)
+	else:
+		p = Vector3(-depth, 0.0, at)
+	if not _inside_stand(p.x, p.z):
+		p = _archer_free(side, p)
+	p.y = st.ground(p.x, p.z)
+	return p
+
+
+func _archer_free(side: int, p: Vector3) -> Vector3:
+	var axis_x := side <= 1
+	var shifts: Array[float] = [2.0, -2.0, 4.0, -4.0, 6.0, -6.0]
+	for delta in shifts:
+		var q := p
+		if axis_x:
+			q.x += delta
+		else:
+			q.z += delta
+		if _inside_stand(q.x, q.z):
+			return q
+	return p
+
+
+func _inside_stand(x: float, z: float) -> bool:
+	if not st.inside_walls(Vector3(x, 0.0, z)):
+		return false
+	return st.hero_fits(x, z)
+
+
+func _step_inside(u: GameState.Soldier, target: Vector3, speed: float, dt: float) -> void:
+	var to := Vector3(target.x - u.pos.x, 0.0, target.z - u.pos.z)
+	var dist := to.length()
+	if dist < 0.28:
+		u.moving = false
+		return
+	var dir := to / dist
+	var step := dir * minf(speed * dt, dist)
+	var was := u.pos
+	var np := _foot_inside(was, step)
+	if _xz(np, was) < 0.001:
+		var side := Vector3(-dir.z, 0.0, dir.x) * speed * dt
+		np = _foot_inside(was, side)
+		if _xz(np, was) < 0.001:
+			np = _foot_inside(was, -side)
+	if _xz(np, was) < 0.001:
+		u.moving = false
+		return
+	u.pos = Vector3(np.x, st.ground(np.x, np.z), np.z)
+	var face := Vector3(u.pos.x - was.x, 0.0, u.pos.z - was.z)
+	if face.length() > 0.001:
+		u.yaw = lerp_angle(u.yaw, atan2(-face.x, -face.z), minf(10.0 * dt, 1.0))
+	u.moving = true
+
+
+## Шаг только по двору: клетка ворот уже снаружи линии стен, и лучник на неё не встаёт.
+func _foot_inside(pos: Vector3, step: Vector3) -> Vector3:
+	if _inside_stand(pos.x + step.x, pos.z + step.z):
+		return Vector3(pos.x + step.x, pos.y, pos.z + step.z)
+	if _inside_stand(pos.x + step.x, pos.z):
+		return Vector3(pos.x + step.x, pos.y, pos.z)
+	if _inside_stand(pos.x, pos.z + step.z):
+		return Vector3(pos.x, pos.y, pos.z + step.z)
+	return pos
+
+
+func _clear_inside(a: Vector3, b: Vector3) -> bool:
+	var dist := _xz(a, b)
+	if dist < 0.2:
+		return true
+	var steps := int(dist / 0.7) + 1
+	for i in range(1, steps + 1):
+		var p := a.lerp(b, float(i) / float(steps))
+		if not _inside_stand(p.x, p.z):
+			return false
+	return true
+
+
+## Прямой шаг, если двор чист. Иначе клетка поля, которое не выходит за стены.
+func _yard_via(u: GameState.Soldier, dest: Vector3) -> Vector3:
+	if _xz(u.pos, dest) <= 8.0 and _clear_inside(u.pos, dest):
+		return dest
+	var goal := _yard_goal_cell(dest)
+	var rec: Dictionary = _yard_paths.get(u.id, {})
+	var same := not rec.is_empty() and int(rec.get("goal", -2)) == goal
+	var fresh := same and st.time - float(rec.get("at", -999.0)) < 1.0
+	if not fresh:
+		if _heavy:
+			if same:
+				return _yard_step(rec, u.pos, dest)
+			return dest
+		_heavy = true
+		var t0 := Time.get_ticks_usec()
+		var field := _dial_yard(goal, WorldMap.cell_of(u.pos.x, u.pos.z))
+		_us_path = maxi(_us_path, Time.get_ticks_usec() - t0)
+		rec = {"goal": goal, "at": st.time, "field": field}
+		_yard_paths[u.id] = rec
+	return _yard_step(rec, u.pos, dest)
+
+
+func _yard_step(rec: Dictionary, pos: Vector3, dest: Vector3) -> Vector3:
+	var field: PackedInt32Array = rec["field"]
+	if field.is_empty():
+		return dest
+	var cell := WorldMap.cell_of(pos.x, pos.z)
+	if cell < 0 or cell >= field.size() or field[cell] >= INF:
+		var hop := _escape_cell(field, cell)
+		if hop >= 0:
+			return WorldMap.cell_center(hop)
+		return dest
+	var nxt := _yard_next(field, cell)
+	if nxt < 0:
+		return dest
+	return WorldMap.cell_center(nxt)
+
+
+func _yard_open_cell(cell: int) -> bool:
+	if cell < 0 or cell >= Defs.GRID * Defs.GRID:
+		return false
+	var p := WorldMap.cell_center(cell)
+	if not st.inside_walls(p):
+		return false
+	return st.hero_can_enter(cell) and not st.node_blocks(cell)
+
+
+func _yard_goal_cell(p: Vector3) -> int:
+	var g := Defs.GRID
+	var cell := WorldMap.cell_of(p.x, p.z)
+	if _yard_open_cell(cell):
+		return cell
+	var cx := cell % g
+	var cz := int(cell / g)
+	var best := -1
+	var best_d := 1.0e9
+	for rad in range(1, 6):
+		for dz in range(-rad, rad + 1):
+			var nz: int = cz + dz
+			if nz < 0 or nz >= g:
+				continue
+			for dx in range(-rad, rad + 1):
+				if maxi(absi(dx), absi(dz)) != rad:
+					continue
+				var nx: int = cx + dx
+				if nx < 0 or nx >= g:
+					continue
+				var n := nz * g + nx
+				if not _yard_open_cell(n):
+					continue
+				var ctr := WorldMap.cell_center(n)
+				var dist := _xz(ctr, p)
+				if dist < best_d:
+					best_d = dist
+					best = n
+		if best >= 0:
+			return best
+	return cell
+
+
+func _yard_next(field: PackedInt32Array, cell: int) -> int:
+	var g := Defs.GRID
+	var cx := cell % g
+	var cz := int(cell / g)
+	var best := -1
+	var best_v := field[cell]
+	var best_diag := true
+	for k in 8:
+		var dx := int(STEP_X[k])
+		var dz := int(STEP_Z[k])
+		var nx: int = cx + dx
+		var nz: int = cz + dz
+		if nx < 0 or nz < 0 or nx >= g or nz >= g:
+			continue
+		var n := nz * g + nx
+		var v := field[n]
+		if v >= INF or v > best_v:
+			continue
+		var diag := dx != 0 and dz != 0
+		if diag and (field[cz * g + nx] >= INF or field[nz * g + cx] >= INF):
+			continue
+		if v == best_v and (best < 0 or not best_diag or diag):
+			continue
+		best_v = v
+		best = n
+		best_diag = diag
+	return best
+
+
+## Шаги до места у стены. Только клетки двора, обрыв вскоре после клетки лучника.
+func _dial_yard(goal: int, home: int) -> PackedInt32Array:
+	var g := Defs.GRID
+	var n := g * g
+	var dist := PackedInt32Array()
+	dist.resize(n)
+	dist.fill(INF)
+	if goal < 0 or goal >= n or not _yard_open_cell(goal):
+		return dist
+	var q := PackedInt32Array()
+	q.resize(n)
+	var qh := 0
+	var qt := 0
+	dist[goal] = 0
+	q[qt] = goal
+	qt += 1
+	var limit := INF
+	while qh < qt:
+		var c := q[qh]
+		qh += 1
+		if dist[c] > limit:
+			break
+		var cx := c % g
+		var cz := int(c / g)
+		var base := dist[c] + 1
+		for k in 8:
+			var dx := int(STEP_X[k])
+			var dz := int(STEP_Z[k])
+			var nx: int = cx + dx
+			var nz: int = cz + dz
+			if nx < 0 or nz < 0 or nx >= g or nz >= g:
+				continue
+			var nc := nz * g + nx
+			if dist[nc] < INF or not _yard_open_cell(nc):
+				continue
+			if dx != 0 and dz != 0:
+				if not _yard_open_cell(cz * g + nx) or not _yard_open_cell(nz * g + cx):
+					continue
+			dist[nc] = base
+			if qt >= q.size():
+				break
+			q[qt] = nc
+			qt += 1
+		if home >= 0 and home < n and dist[home] < INF and limit == INF:
+			limit = dist[home] + 4
+	return dist
 
 
 func _on_yard(u: GameState.Soldier) -> bool:
@@ -2671,7 +3098,10 @@ func _is_leader(u: GameState.Soldier) -> bool:
 	if not info.has("train"):
 		return false
 	var roster: Array = info["train"]
-	return not roster.is_empty() and u.kind == String(roster[0])
+	# Один вид в списке — рядовые без командира. Иначе лучник перехватил бы отряд.
+	if roster.size() < 2:
+		return false
+	return u.kind == String(roster[0])
 
 
 func _wave_pending() -> bool:
