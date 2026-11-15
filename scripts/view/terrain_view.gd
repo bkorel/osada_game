@@ -4,6 +4,8 @@ extends Node3D
 
 const CHUNK := 24
 const GRASS_CHUNK := 48.0
+const OUTER := 120.0            # на сколько метров земля продолжается за игровым полем
+const OUTER_STEP := 4.0
 
 var map: WorldMap
 var noise_tex: NoiseTexture2D
@@ -38,8 +40,89 @@ func build(p_map: WorldMap) -> void:
 	for cz in count:
 		for cx in count:
 			_build_chunk(cx, cz)
+	_build_outer()
 	_build_water()
 	_build_grass()
+
+
+## Земля за игровым полем: грубая сетка гор и леса. По ней никто не ходит,
+## она нужна, чтобы у края карты камера видела мир, а не пустой фон.
+func _build_outer() -> void:
+	var half := Defs.HALF + OUTER
+	var n := int(half * 2.0 / OUTER_STEP) + 1
+	var hs := PackedFloat32Array()
+	hs.resize(n * n)
+	for iz in n:
+		for ix in n:
+			var x := ix * OUTER_STEP - half
+			var z := iz * OUTER_STEP - half
+			# вершины под самим полем утоплены: они прячут шов между грубой и подробной сеткой
+			var under := maxf(absf(x), absf(z)) < Defs.HALF - 0.5
+			hs[iz * n + ix] = map.height_any(x, z) - (2.0 if under else 0.0)
+	var verts := PackedVector3Array()
+	var normals := PackedVector3Array()
+	var colors := PackedColorArray()
+	var idx := PackedInt32Array()
+	for iz in n:
+		for ix in n:
+			var x := ix * OUTER_STEP - half
+			var z := iz * OUTER_STEP - half
+			var h := hs[iz * n + ix]
+			var hx := hs[iz * n + mini(ix + 1, n - 1)] - hs[iz * n + maxi(ix - 1, 0)]
+			var hz := hs[mini(iz + 1, n - 1) * n + ix] - hs[maxi(iz - 1, 0) * n + ix]
+			var nrm := Vector3(-hx, OUTER_STEP * 2.0, -hz).normalized()
+			verts.append(Vector3(x, h, z))
+			normals.append(nrm)
+			colors.append(_outer_color(x, z, h, 1.0 - nrm.y))
+	var hole := Defs.HALF - OUTER_STEP + 0.01
+	for iz in n - 1:
+		for ix in n - 1:
+			var x0 := ix * OUTER_STEP - half
+			var z0 := iz * OUTER_STEP - half
+			if x0 > -hole and x0 + OUTER_STEP < hole and z0 > -hole and z0 + OUTER_STEP < hole:
+				continue
+			var a := iz * n + ix
+			var b := a + 1
+			var c := a + n
+			var e := c + 1
+			idx.append_array([a, b, c, b, e, c])
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = verts
+	arrays[Mesh.ARRAY_NORMAL] = normals
+	arrays[Mesh.ARRAY_COLOR] = colors
+	arrays[Mesh.ARRAY_INDEX] = idx
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	mesh.surface_set_material(0, _mat)
+	var mi := MeshInstance3D.new()
+	mi.mesh = mesh
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(mi)
+
+
+## Цвет скалы: слоистый, темнее к подножию обрыва.
+func _rock(h: float) -> Color:
+	var c := Color("#8a8579").lerp(Color("#5b5750"), smoothstep(-2.0, -15.0, h))
+	return c.darkened(0.1 * (0.5 + 0.5 * sin(h * 2.6)))
+
+
+func _outer_color(x: float, z: float, h: float, slope: float) -> Color:
+	var t := _tone.get_noise_2d(x, z) * 0.5 + 0.5
+	var c := Color("#4d7333").lerp(Color("#6f9443"), t)
+	c = c.lerp(Color("#96774f"), WorldMap.road_mask(x, z) * 0.92)
+	var dr := absf(z - WorldMap.river_z(x))
+	if dr < 14.0:
+		c = c.lerp(Color("#b9a878"), 1.0 - smoothstep(-0.55, 0.25, h))
+		c = c.lerp(Color("#4c5f58"), 1.0 - smoothstep(-1.5, -0.8, h))
+	c = c.lerp(_rock(h), smoothstep(0.1, 0.24, slope))
+	# каменная кромка поля продолжается наружу и сходит на нет
+	var edge := maxf(absf(x), -z)
+	c = c.lerp(Color("#7d786e"), smoothstep(86.0, 91.0, edge) * (1.0 - smoothstep(97.0, 110.0, edge)))
+	c = c.lerp(Color("#dfe3e6"), smoothstep(27.0, 36.0, h))
+	var lin := c.srgb_to_linear()
+	lin.a = 1.0
+	return lin
 
 
 func _build_chunk(cx: int, cz: int) -> void:
@@ -101,8 +184,8 @@ func _color(x: float, z: float, h: float, slope: float, scorch: float) -> Color:
 	if dr < 14.0:
 		c = c.lerp(Color("#b9a878"), 1.0 - smoothstep(-0.55, 0.25, h))
 		c = c.lerp(Color("#4c5f58"), 1.0 - smoothstep(-1.5, -0.8, h))
-	c = c.lerp(Color("#8a8579"), smoothstep(0.16, 0.3, slope))
-	var edge := maxf(absf(x), absf(z))
+	c = c.lerp(_rock(h), smoothstep(0.16, 0.3, slope))
+	var edge := maxf(absf(x), -z)       # каменная кромка — у гор; на юге вместо гор обрыв
 	c = c.lerp(Color("#7d786e"), smoothstep(86.0, 91.0, edge))
 	var box := maxf(absf(x), absf(z))
 	if box < 31.0:
@@ -123,7 +206,7 @@ func _color(x: float, z: float, h: float, slope: float, scorch: float) -> Color:
 
 func _build_water() -> void:
 	var plane := PlaneMesh.new()
-	plane.size = Vector2(Defs.HALF * 2.0, 60.0)
+	plane.size = Vector2((Defs.HALF + OUTER) * 2.0, 48.0)     # русло гуляет на ±9 м, берега подняты до 34 м от него
 	var mi := MeshInstance3D.new()
 	mi.mesh = plane
 	mi.position = Vector3(0, WorldMap.WATER_Y, -62.0)

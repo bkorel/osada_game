@@ -21,18 +21,21 @@ void fragment() {
 	view.xyz /= view.w;
 	vec3 world = (INV_VIEW_MATRIX * vec4(view.xyz, 1.0)).xyz;
 	vec2 uv = (world.xz + half_size) / (2.0 * half_size);
-	vec2 f = vec2(0.0);
-	if (uv.x > 0.0 && uv.x < 1.0 && uv.y > 0.0 && uv.y < 1.0) {
-		f = texture(fog_tex, uv).rg;
-	}
+	// За краем поля земля видна так же, как ближайшая клетка у края, и с расстоянием уходит в дымку.
+	vec2 f = texture(fog_tex, clamp(uv, 0.0, 1.0)).rg;
+	float outside = max(max(abs(world.x), abs(world.z)) - half_size, 0.0);
+	float far = 1.0 - smoothstep(14.0, 95.0, outside);
 	float seen = smoothstep(0.05, 0.95, f.g);
-	float known = smoothstep(0.05, 0.95, f.r);
+	float known = smoothstep(0.05, 0.95, f.r) * far;
 	float lum = dot(col, vec3(0.299, 0.587, 0.114));
 	vec3 dim = mix(vec3(lum), col, 0.4) * mix(0.5, 0.36, night);
 	col = mix(dim, col, seen);
 	float n = texture(noise_tex, world.xz * 0.012 + vec2(TIME * 0.008, TIME * 0.005)).r;
 	float n2 = texture(noise_tex, world.xz * 0.05 - vec2(TIME * 0.01, 0.0)).r;
 	vec3 cloud = mist * (0.75 + 0.7 * n + 0.25 * n2);
+	// глубина под обрывом тонет в дымке
+	vec3 haze = mix(vec3(0.6, 0.67, 0.74), mist * 1.3, night);
+	col = mix(col, haze, smoothstep(-5.0, -17.0, world.y) * 0.45 * step(0.5, outside));
 	col = mix(cloud, col, known);
 	if (depth < 0.000001) {
 		col = mix(cloud, texture(screen_tex, SCREEN_UV).rgb, 0.0);

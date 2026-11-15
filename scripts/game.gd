@@ -60,7 +60,12 @@ func start(p_mode: String, seed_value: int) -> void:
 		my_id = 0
 		return
 	my_id = 1
-	sim.add_hero(1)
+	var hero := sim.add_hero(1)
+	if args.has("hero"):
+		var at: PackedStringArray = String(args["hero"]).split(",")
+		hero.pos = Vector3(float(at[0]), 0, float(at[1]))
+		if at.size() > 2:
+			_zoom = float(at[2])
 	_build_view()
 
 
@@ -157,7 +162,8 @@ func _build_view() -> void:
 	_aim_mark.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_aim_mark.visible = false
 	add_child(_aim_mark)
-	_cam_at = Defs.HERO_SPAWN
+	var me: GameState.Hero = st.heroes.get(my_id)
+	_cam_at = me.pos if me != null else Defs.HERO_SPAWN
 	_update_light(100.0)
 	hud.banner("День 1", "Собери дерево и камень, укрепи замок. Ночью придёт орда.", 6.0)
 	if args.has("cam"):
@@ -704,6 +710,8 @@ func _update_camera(dt: float) -> void:
 	var pitch := deg_to_rad(60.0 if mounted else 56.0)
 	var shake := Vector3(randf_range(-1, 1), randf_range(-1, 1), randf_range(-1, 1)) * fx.shake * 0.6
 	cam.position = _cam_at + Vector3(0, sin(pitch), cos(pitch)) * dist + shake
+	# у южного края камера висит уже над горами за полем — не даём ей уйти в склон
+	cam.position.y = maxf(cam.position.y, map.height_any(cam.position.x, cam.position.z) + 3.0)
 	cam.look_at(_cam_at + shake * 0.5, Vector3.UP)
 
 

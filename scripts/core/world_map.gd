@@ -14,7 +14,7 @@ const BRIDGE_X := [-30.0, 36.0]
 const FORD_X := 78.0
 
 const ROADS := [
-	[Vector2(0, 28), Vector2(0, 50), Vector2(0, 90)],
+	[Vector2(0, 28), Vector2(0, 50), Vector2(0, 150)],     # южная дорога уходит за поле по гребню
 	[Vector2(0, 44), Vector2(-40, 44), Vector2(-70, 20), Vector2(-90, 10)],
 	[Vector2(0, 44), Vector2(42, 44), Vector2(70, 30), Vector2(90, 24)],
 	[Vector2(-40, 44), Vector2(-46, 0), Vector2(-34, -40), Vector2(-30, -52), Vector2(-30, -72), Vector2(-28, -90)],
@@ -35,7 +35,7 @@ const STONE_SITES := [
 	{"at": Vector2(60, -40), "n": 3, "kind": "stone"},
 	{"at": Vector2(56, -78), "n": 6, "kind": "iron"},
 	{"at": Vector2(-78, 54), "n": 2, "kind": "iron"},
-	{"at": Vector2(-66, -70), "n": 3, "kind": "crystal"},
+	{"at": Vector2(-66, -78), "n": 3, "kind": "crystal"},
 	{"at": Vector2(76, 56), "n": 3, "kind": "crystal"},
 ]
 # места под дозорные вышки — по центрам клеток, чтобы преграда совпадала с моделью
@@ -93,9 +93,12 @@ func _raw_height(x: float, z: float) -> float:
 	var h := _n1.get_noise_2d(x, z) * 2.0 + _n2.get_noise_2d(x, z) * 5.5
 	var r := Vector2(x, z).length()
 	h = lerpf(0.0, h, smoothstep(33.0, 60.0, r))
-	h = lerpf(h, h * 0.55, road_mask(x, z))
+	var road := road_mask(x, z)
+	h = lerpf(h, h * 0.55, road)
 	var rz := river_z(x)
 	var dr := absf(z - rz)
+	# Берега выше воды: иначе низины у реки уходят под гладь, а ходить по ним можно — получается «озеро», по дну которого бегают.
+	h = maxf(h, lerpf(0.3, -40.0, smoothstep(34.0, 46.0, dr)))
 	h = lerpf(-1.75, h, smoothstep(3.6, 11.0, dr))
 	for bx in BRIDGE_X:
 		var w: float = (1.0 - smoothstep(3.0, 6.0, absf(x - bx))) * (1.0 - smoothstep(10.0, 17.0, dr))
@@ -105,8 +108,16 @@ func _raw_height(x: float, z: float) -> float:
 	var ford := (1.0 - smoothstep(3.5, 7.0, absf(x - FORD_X))) * (1.0 - smoothstep(6.0, 12.0, dr))
 	if ford > 0.0:
 		h = lerpf(h, -0.62 + 0.25 * smoothstep(3.0, 9.0, dr), ford)
-	var edge := maxf(absf(x), absf(z))
-	h += smoothstep(85.0, 96.0, edge) * 15.0
+	# Горы по северному, западному и восточному краю поля.
+	var far_side := maxf(absf(x), -z)
+	var rim := smoothstep(85.0, 96.0, far_side) * 15.0
+	# За полем горы растут дальше. Туда не дойти, это задник, чтобы за границей не было пустоты.
+	rim += smoothstep(0.0, 70.0, far_side - Defs.HALF) * (14.0 + 10.0 * _n2.get_noise_2d(x * 1.7 + 300.0, z * 1.7))
+	h += rim * smoothstep(5.0, 16.0, dr)      # река проходит сквозь горы, а не взбирается на них
+	# С юга поле обрывается в долину. Камера смотрит с юга, и гора на этом краю закрывала бы героя.
+	# Дорога идёт дальше по гребню.
+	var drop := smoothstep(87.0, 97.0, z) * (1.0 - road)
+	h = lerpf(h, -16.0 + h * 0.4, drop)
 	return h
 
 
@@ -128,6 +139,13 @@ func height(x: float, z: float) -> float:
 	var a := lerpf(heights[i], heights[i + 1], tx)
 	var b := lerpf(heights[i + N], heights[i + N + 1], tx)
 	return lerpf(a, b, tz)
+
+
+## Высота в любой точке, в том числе за игровым полем (там земля нужна только для вида).
+func height_any(x: float, z: float) -> float:
+	if maxf(absf(x), absf(z)) <= Defs.HALF:
+		return height(x, z)
+	return _raw_height(x, z)
 
 
 ## Воронка: опускает землю в круге и поднимает валик по краю. Возвращает затронутый прямоугольник.
@@ -165,7 +183,7 @@ func _build_cells() -> void:
 	for cell in cells.size():
 		var p := cell_center(cell)
 		var kind := OPEN
-		if absf(p.z - river_z(p.x)) < 4.3:
+		if absf(p.z - river_z(p.x)) < 6.6:      # столько же, сколько видно воды: раньше по мелководью у берега ходили
 			kind = FORD if absf(p.x - FORD_X) < 4.0 else WATER
 		if maxf(absf(p.x), absf(p.z)) > 88.0:
 			kind = ROCK
@@ -237,7 +255,7 @@ func _build_castle() -> void:
 	# мосты и места под дозорные вышки
 	for bx in BRIDGE_X:
 		var bz := river_z(bx)
-		_add("bridge", Vector3(bx, 0.0, bz), 0.0, _cells_rect(bx - 2, bx + 2, bz - 5, bz + 5), {"blocks": false})
+		_add("bridge", Vector3(bx, 0.0, bz), 0.0, _cells_rect(bx - 2, bx + 2, bz - 8, bz + 8), {"blocks": false})
 		_taken.append(Vector3(bx, bz, 9))
 	for p2 in OUTPOSTS:
 		var pos := Vector3(p2.x, height(p2.x, p2.y), p2.y)
@@ -252,7 +270,7 @@ func _build_castle() -> void:
 func _free_spot(x: float, z: float, radius: float, road_ok: bool = false) -> bool:
 	if maxf(absf(x), absf(z)) > 84.0:
 		return false
-	if absf(z - river_z(x)) < 7.5:
+	if absf(z - river_z(x)) < 9.0:
 		return false
 	if not road_ok and road_mask(x, z) > 0.05:
 		return false
@@ -386,14 +404,29 @@ func _build_decor() -> void:
 			continue
 		_deco("bush_a" if _rng.randf() < 0.6 else "bush_b", x, z, _rng.randf() * TAU, _rng.randf_range(0.8, 1.5), 0.0)
 		count += 1
-	# скалы по краю карты
+	# скалы по краю карты; с юга их нет — они заслоняли бы героя от камеры
 	var step := 7.0
 	var t := -91.0
 	while t <= 91.0:
-		for side in 4:
+		for side in range(1, 4):
 			var jitter := _rng.randf_range(-1.5, 1.5)
 			var x := t if side < 2 else (93.0 + jitter if side == 2 else -93.0 - jitter)
 			var z := (93.0 + jitter if side == 0 else -93.0 - jitter) if side < 2 else t
 			var yaw := [PI, 0.0, -PI / 2, PI / 2][side] as float
 			decor.append({"model": "cliff_a", "pos": Vector3(x, height(x, z) - 3.0, z), "yaw": yaw + _rng.randf_range(-0.2, 0.2), "scale": _rng.randf_range(1.0, 1.5)})
 		t += step
+	# лес за краем поля — только для вида
+	var outer := ["tree_pine_a", "tree_pine_b", "tree_pine_a", "tree_oak_a"]
+	count = 0
+	guard = 0
+	while count < 700 and guard < 12000:
+		guard += 1
+		var x := _rng.randf_range(-150, 150)
+		var z := _rng.randf_range(-150, 150)
+		if maxf(absf(x), absf(z)) < 100.0 or absf(z - river_z(x)) < 10.0 or road_mask(x, z) > 0.05:
+			continue
+		var h := _raw_height(x, z)
+		if absf(_raw_height(x + 2.0, z) - h) + absf(_raw_height(x, z + 2.0) - h) > 1.6:
+			continue
+		decor.append({"model": outer[_rng.randi() % outer.size()], "pos": Vector3(x, h - 0.4, z), "yaw": _rng.randf() * TAU, "scale": _rng.randf_range(1.1, 1.8)})
+		count += 1

@@ -134,7 +134,7 @@ const SPAWN_NAME := ["с юга", "с запада", "с востока", "с с
 
 # Стоянки диких тварей у ценных мест (активны всегда, не только ночью).
 const CAMPS := [
-	{"at": Vector3(-66, 0, -70), "kind": "spider", "n": 3},
+	{"at": Vector3(-66, 0, -78), "kind": "spider", "n": 3},
 	{"at": Vector3(76, 0, 56), "kind": "spider", "n": 3},
 	{"at": Vector3(56, 0, -76), "kind": "wolf", "n": 4},
 	{"at": Vector3(-74, 0, -18), "kind": "wolf", "n": 3},
