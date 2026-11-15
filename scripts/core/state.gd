@@ -217,6 +217,15 @@ func hero_can_enter(cell: int) -> bool:
 	return s.kind == "gate" or s.kind == "cdoor"
 
 
+## Помещается ли герой в точке целиком: проверяются четыре угла его следа.
+func hero_fits(x: float, z: float) -> bool:
+	var r := Defs.HERO_RADIUS
+	for off in [Vector2(r, r), Vector2(-r, r), Vector2(r, -r), Vector2(-r, -r)]:
+		if not hero_can_enter(WorldMap.cell_of(x + off.x, z + off.y)):
+			return false
+	return true
+
+
 func inside_walls(p: Vector3) -> bool:
 	return absf(p.x) < Defs.WALL - 1.0 and absf(p.z) < Defs.WALL - 1.0
 

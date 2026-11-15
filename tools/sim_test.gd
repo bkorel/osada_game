@@ -52,6 +52,45 @@ func _initialize() -> void:
 	var ms := Time.get_ticks_msec() - t0
 	print("итог: %s за %d тиков, пик врагов %d, %.3f мс на тик" % [st.over, ticks, peak, float(ms) / ticks])
 	ok = ok and st.over == "defeat"
+	# стройка: герой стоит на месте под мастерскую и строит — его должно выставить наружу
+	var st2 := GameState.new(WorldMap.new(7))
+	var sim2 := Sim.new(st2, 7)
+	var h2 := sim2.add_hero(1)
+	st2.stock = {"wood": 999, "stone": 999, "iron": 999, "crystal": 999}
+	for s in st2.structs:
+		if s.built or s.kind == "bridge":
+			continue
+		h2.pos = s.pos
+		sim2.command(1, ["use"])
+		var out := st2.hero_fits(h2.pos.x, h2.pos.z)
+		print("  стройка %s: построено %s, герой снаружи %s (отнесло на %.1f м)" % [s.kind, s.built, out, Vector2(h2.pos.x - s.pos.x, h2.pos.z - s.pos.z).length()])
+		ok = ok and s.built and out
+	# починка из руин: герой стоит в проломе и чинит стену
+	var wall: GameState.Struct = null
+	for s in st2.structs:
+		if s.kind == "wall":
+			wall = s
+			break
+	wall.hp = 0.0
+	h2.pos = wall.pos
+	for i in 40:
+		sim2.command(1, ["repair"])
+		sim2.tick(Defs.TICK)
+	print("  починка стены: прочность %d, герой снаружи %s, камня осталось %d" % [int(wall.hp), st2.hero_fits(h2.pos.x, h2.pos.z), int(st2.stock["stone"])])
+	ok = ok and wall.hp > 0.0 and st2.hero_fits(h2.pos.x, h2.pos.z)
+	# второй ярус и орудие на свободную башню
+	h2.pos = wall.pos + Vector3(0, 0, 3.0)
+	wall.hp = wall.max_hp
+	sim2.command(1, ["upgrade"])
+	print("  второй ярус: ярус %d, прочность %d" % [wall.tier, int(wall.hp)])
+	ok = ok and wall.tier == 2
+	for s in st2.structs:
+		if s.kind == "tower" and s.weapon == "":
+			h2.pos = s.pos + Vector3(-signf(s.pos.x), 0, -signf(s.pos.z)) * 4.5
+			sim2.command(1, ["weapon", "catapult"])
+			print("  орудие на башню: %s" % s.weapon)
+			ok = ok and s.weapon == "catapult"
+			break
 	# залипание: в любую ночь каждый враг должен дойти до дела, а не стоять на месте
 	for day in [1, 2, 3, 4, 6, 7, 9]:
 		ok = _night_flow(day) and ok

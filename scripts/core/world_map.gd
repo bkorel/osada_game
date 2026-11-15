@@ -38,7 +38,8 @@ const STONE_SITES := [
 	{"at": Vector2(-66, -70), "n": 3, "kind": "crystal"},
 	{"at": Vector2(76, 56), "n": 3, "kind": "crystal"},
 ]
-const OUTPOSTS := [Vector2(0, 58), Vector2(-46, 40), Vector2(48, 40), Vector2(-38, -44), Vector2(42, -44)]
+# места под дозорные вышки — по центрам клеток, чтобы преграда совпадала с моделью
+const OUTPOSTS := [Vector2(1, 59), Vector2(-47, 41), Vector2(49, 41), Vector2(-39, -45), Vector2(43, -45)]
 
 var seed_value := 1
 var heights := PackedFloat32Array()

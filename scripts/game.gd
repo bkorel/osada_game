@@ -367,6 +367,10 @@ func _unhandled_input(event: InputEvent) -> void:
 
 ## Шаг героя с упором в стены: сначала по X, потом по Z.
 func _slide(pos: Vector3, step: Vector3) -> Vector3:
+	# Герой оказался внутри преграды (стену починили вокруг него, мост рухнул под ногами) —
+	# упора нет, пока не выйдет, иначе он заперт навсегда.
+	if not st.hero_fits(pos.x, pos.z):
+		return pos + step
 	var out := pos
 	if _can_stand(out.x + step.x, out.z):
 		out.x += step.x
@@ -376,11 +380,7 @@ func _slide(pos: Vector3, step: Vector3) -> Vector3:
 
 
 func _can_stand(x: float, z: float) -> bool:
-	var r := Defs.HERO_RADIUS
-	for off in [Vector2(r, r), Vector2(-r, r), Vector2(r, -r), Vector2(-r, -r)]:
-		if not st.hero_can_enter(WorldMap.cell_of(x + off.x, z + off.y)):
-			return false
-	return true
+	return st.hero_fits(x, z)
 
 
 # ---------- события ----------

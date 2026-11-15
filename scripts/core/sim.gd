@@ -186,6 +186,7 @@ func _use(h: GameState.Hero) -> void:
 				s.hp = s.max_hp
 				_dirty = true
 				_struct_changed(s)
+				_eject()
 				_fx("built", s.pos, s.id)
 		"bridge":
 			if _pay(h.id, opt["cost"]):
@@ -198,6 +199,28 @@ func _use(h: GameState.Hero) -> void:
 				s.hp = minf(s.hp + Defs.SOUL_HEAL, s.max_hp)
 				_struct_changed(s)
 				_fx("heal", s.pos + Vector3(0, 2.5, 0), s.id)
+
+
+## Строение стало преградой (построили, подняли из руин): героев, оказавшихся внутри, ставим рядом снаружи.
+func _eject() -> void:
+	for h: GameState.Hero in st.heroes.values():
+		if not h.alive or h.mount >= 0 or st.hero_fits(h.pos.x, h.pos.z):
+			continue
+		var found := false
+		for ring in range(1, 25):
+			var r := ring * 0.4
+			for k in 16:
+				var a := TAU * k / 16.0
+				var x := h.pos.x + cos(a) * r
+				var z := h.pos.z + sin(a) * r
+				if st.hero_fits(x, z):
+					h.pos = Vector3(x, st.ground(x, z), z)
+					found = true
+					break
+			if found:
+				break
+		if found:
+			events.append(["warp", h.id, h.pos])
 
 
 func _build_weapon(h: GameState.Hero, kind: String) -> void:
@@ -250,6 +273,7 @@ func _repair(h: GameState.Hero, dt: float) -> void:
 	h.working = true
 	if was_down:
 		_dirty = true
+		_eject()
 	if was_down or s.hp >= s.max_hp or absf(s.hp - float(_sent_hp.get(s.id, -999.0))) > s.max_hp * 0.04:
 		_struct_changed(s)
 		_fx("repair", s.pos + Vector3(0, 1.5, 0), s.id)
