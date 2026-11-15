@@ -3820,17 +3820,25 @@ func _move_march(u: GameState.Soldier, band: Band, spec: Dictionary, dt: float) 
 	if foe != null:
 		var dist := _xz(u.pos, foe.pos)
 		var reach := float(spec["reach"]) + float(Defs.ENEMIES[foe.kind]["r"])
-		_face_soldier(u, foe.pos, dt)
-		if dist <= reach or not chase:
-			u.moving = false
-			_begin_soldier(u)
-			return
-		if u == leader and band.arrived and band.intruder < 0:
-			_step_soldier(u, foe.pos, speed, dt, band.post, true, Defs.SORTIE_POST)
+		# Прямая сквозь стену цитадели или камень души упирается, и солдат стоит.
+		# Поле отряда уже ведёт к врагу командира тем же обходом, что прошёл бы герой.
+		# Чужой враг, до которого поле не идёт, — не цель: дальше шагаем за командиром.
+		var blocked := chase and dist > reach and not _clear_line(u.pos, foe.pos)
+		if blocked and band.intruder != foe.id and _xz(foe.pos, band.goal) > 4.0:
+			foe = null
 		else:
-			var hold := leader.pos if leader != null else u.pos
-			_step_soldier(u, foe.pos, speed, dt, hold, true, Defs.SORTIE_LEASH)
-		return
+			_face_soldier(u, foe.pos, dt)
+			if dist <= reach or not chase:
+				u.moving = false
+				_begin_soldier(u)
+				return
+			var chase_at := foe.pos if not blocked else _field_aim(band, u.pos)
+			if u == leader and band.arrived and band.intruder < 0:
+				_step_soldier(u, chase_at, speed, dt, band.post, true, Defs.SORTIE_POST)
+			else:
+				var hold := leader.pos if leader != null else u.pos
+				_step_soldier(u, chase_at, speed, dt, hold, true, Defs.SORTIE_LEASH)
+			return
 	if u == leader and _waiting(band):
 		u.moving = false
 		return

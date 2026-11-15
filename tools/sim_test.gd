@@ -173,6 +173,11 @@ func _initialize() -> void:
 	ok = _army_breach() and ok
 	ok = _army_dawn() and ok
 	ok = _army_mend() and ok
+	ok = _army_keep_stone() and ok
+	ok = _army_keep_in() and ok
+	ok = _army_keep_door() and ok
+	ok = _army_keep_home() and ok
+	ok = _army_leader_home() and ok
 	ok = _army_busy() and ok
 	ok = _army_slow() and ok
 	ok = _worker_produce() and ok
@@ -2429,6 +2434,158 @@ func _army_mend() -> bool:
 	var want := 40.0 + Defs.SORTIE_HEAL * 2.0
 	print("  лечение: без %.1f, с лазаретом %.1f за 2.0 с (ждали %.1f)" % [bare, healed, want])
 	return absf(bare - 40.0) <= 0.2 and absf(healed - want) <= 0.3
+
+
+## Враг стоит и не бьёт: иначе он перебьёт отряд раньше срока и число дошедших станет случайным.
+func _pin_foe(st: GameState, e: GameState.Enemy, at: Vector3) -> void:
+	e.alive = true
+	e.hp = e.max_hp
+	e.cd = 1000.0
+	e.attack_t = -1.0
+	e.hit_done = true
+	e.pos = Vector3(at.x, st.ground(at.x, at.z), at.z)
+
+
+## Ночь, отряд на зерне 7. Враг внутри стен. leader_inside — командир уже у него.
+func _keep_fight(at: Vector3, leader_inside: bool, break_door: bool) -> Dictionary:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	sim.fill_barracks(false)
+	st.phase = "night"
+	st.night_time = 1.0
+	st.phase_left = 100000.0
+	if break_door:
+		for s: GameState.Struct in st.structs:
+			if s.kind == "cdoor":
+				s.hp = 0.0
+	var leader := _army_leader(st)
+	if leader_inside and leader != null:
+		leader.pos = Vector3(-4.1, st.ground(-4.1, 2.4), 2.4)
+	var foe := _plant(sim, "troll", at)
+	foe.max_hp = 100000.0
+	foe.hp = foe.max_hp
+	var worst := 0.0
+	var idle := {}
+	var prev := {}
+	var steps := int(round(40.0 / Defs.TICK))
+	for _i in steps:
+		_pin_foe(st, foe, at)
+		_step_sim(sim)
+		for u in _army_living(st):
+			var s: GameState.Soldier = u
+			var id := int(s.id)
+			var p: Vector3 = s.pos
+			var moved := false
+			if prev.has(id):
+				var was: Vector3 = prev[id]
+				moved = _xy(p, was) > 0.05
+			prev[id] = p
+			if absf(p.x) < Defs.KEEP - 1.0 and absf(p.z) < Defs.KEEP - 1.0:
+				idle[id] = 0.0
+				continue
+			var t := 0.0
+			if idle.has(id) and not moved:
+				t = float(idle[id]) + Defs.TICK
+			idle[id] = t
+			worst = maxf(worst, t)
+	_pin_foe(st, foe, at)
+	var near := 0
+	var total := 0
+	var close := 99.0
+	for u in _army_living(st):
+		var s: GameState.Soldier = u
+		total += 1
+		var d := _xy(s.pos, foe.pos)
+		close = minf(close, d)
+		var reach := float(Defs.SOLDIERS[s.kind]["reach"]) + float(Defs.ENEMIES[foe.kind]["r"])
+		if d <= reach:
+			near += 1
+	return {"near": near, "total": total, "idle": worst, "close": close}
+
+
+## Враг в донжоне за камнем души: прямая упирается в камень, обход — вокруг него.
+func _army_keep_stone() -> bool:
+	var got := _keep_fight(Vector3(0.0, 0.0, -6.0), false, false)
+	var near := int(got["near"])
+	var total := int(got["total"])
+	var close := float(got["close"])
+	print("  цитадель, за камнем: в ударе %d из %d, ближний %.2f м" % [near, total, close])
+	return near >= 4
+
+
+## Командир уже внутри. Мечники не должны замереть снаружи стены дольше 5 с.
+func _army_keep_in() -> bool:
+	var got := _keep_fight(Vector3(-5.0, 0.0, 0.0), true, false)
+	var near := int(got["near"])
+	var idle := float(got["idle"])
+	var close := float(got["close"])
+	print("  цитадель, командир внутри: в ударе %d, простой снаружи %.1f с, ближний %.2f м" % [near, idle, close])
+	return near >= 4 and idle <= 5.0
+
+
+## Та же погоня, когда врата цитадели уже разрушены.
+func _army_keep_door() -> bool:
+	var got := _keep_fight(Vector3(-5.0, 0.0, 0.0), true, true)
+	var near := int(got["near"])
+	var idle := float(got["idle"])
+	var close := float(got["close"])
+	print("  цитадель, дверь сломана: в ударе %d, простой снаружи %.1f с, ближний %.2f м" % [near, idle, close])
+	return near >= 4 and idle <= 5.0
+
+
+## Командир погиб внутри, врагов нет. Мечники выходят и доходят до площадки.
+func _army_keep_home() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	sim.fill_barracks(false)
+	st.phase = "day"
+	st.phase_left = 100000.0
+	var leader := _army_leader(st)
+	if leader != null:
+		leader.pos = Vector3(-4.1, st.ground(-4.1, 2.4), 2.4)
+		leader.alive = false
+		leader.hp = 0.0
+	var i := 0
+	for u in _living_kind(st, "swordsman"):
+		var s: GameState.Soldier = u
+		var x := -4.0 + float(i) * 2.0
+		s.pos = Vector3(x, st.ground(x, 6.0), 6.0)
+		i += 1
+	_run_sim(sim, 40.0)
+	var muster := _army_muster(st, _army_pad(st))
+	var far := 0.0
+	var n := 0
+	for u in _living_kind(st, "swordsman"):
+		var s: GameState.Soldier = u
+		far = maxf(far, _xy(s.pos, muster))
+		n += 1
+	print("  домой без командира: мечников %d, дальше всех %.1f м" % [n, far])
+	return n >= 5 and far <= 8.0
+
+
+## День, лазарет стоит. Раненый командир у южных ворот не ждёт мечников, уже стоящих на площадке.
+func _army_leader_home() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	sim.fill_barracks(false)
+	st.phase = "day"
+	st.phase_left = 100000.0
+	var inf := _of_kind(st, "infirmary")
+	inf.built = true
+	inf.blocks = true
+	inf.hp = inf.max_hp
+	var leader := _army_leader(st)
+	var muster := _army_muster(st, _army_pad(st))
+	if leader == null:
+		print("  командир домой: от площадки 0.0 м, здоровье 0")
+		return false
+	var half := leader.max_hp * 0.5
+	leader.hp = half
+	leader.pos = Vector3(0.0, st.ground(0.0, 20.0), 20.0)
+	_run_sim(sim, 30.0)
+	var dist := _xy(leader.pos, muster)
+	print("  командир домой: от площадки %.1f м, здоровье %.0f" % [dist, leader.hp])
+	return dist <= 8.0 and leader.hp > half + 0.5
 
 
 ## Пока на выбранной стороне есть живые враги, отряд не стоит дольше 25 с без шага и без удара.
