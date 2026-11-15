@@ -1,4 +1,5 @@
-"""Постройки замкового двора: кузница, осадная мастерская, лазарет, склад, стройплощадка.
+"""Постройки замкового двора: кузница, осадная мастерская, лазарет, склад, стройплощадка,
+казарма мечников, казарма лучников, хижина работяг.
 Каждая вписана в участок 6 x 6 м, вход со стороны +Y.
 Blender -b --factory-startup -P tools/blender/build_buildings.py [-- preview only=a,b]"""
 
@@ -729,12 +730,323 @@ def build_site():
     return fit_plot(join(parts, "build_site"))
 
 
+# ---------- казармы и хижина ----------
+
+def castle_shield(s=0.52, kite=True):
+	"""Щит в цветах замка, лицом к +Y, центр в нуле. kite — миндаль, иначе круг."""
+	blue, gold = P.cloth_blue, P.gold
+	if not kite:
+		return [
+			cyl(s * 0.5, 0.04, rot=(90, 0, 0), col=gold, seg=10, mat=METAL()),
+			cyl(s * 0.4, 0.045, at=(0, 0.016, 0), rot=(90, 0, 0), col=blue, seg=10),
+			slab((s * 0.11, 0.02, s * 0.48), at=(0, 0.04, 0), col=gold, mat=METAL()),
+			slab((s * 0.48, 0.02, s * 0.11), at=(0, 0.04, 0), col=gold, mat=METAL()),
+			sphere(s * 0.07, at=(0, 0.05, 0), col=gold, seg=6, mat=METAL()),
+		]
+	outline = [(-0.42, 0.4), (0.42, 0.4), (0.48, 0.02), (0.16, -0.28), (0.0, -0.56), (-0.16, -0.28), (-0.48, 0.02)]
+	n = len(outline)
+
+	def volume(y0, y1, sc, col, mat=None):
+		verts = [(x * s * sc, y0, z * s * sc) for x, z in outline] + [(x * s * sc, y1, z * s * sc) for x, z in outline]
+		faces = [(0, i + 1, i) for i in range(1, n - 1)]
+		faces += [(n, n + i, n + i + 1) for i in range(1, n - 1)]
+		for i in range(n):
+			j = (i + 1) % n
+			faces.append((i, j, n + j, n + i))
+		return raw(verts, faces, col=col, smooth=0, mat=mat, name="shield")
+
+	return [
+		volume(-0.02, 0.012, 1.08, gold, METAL()),
+		volume(0.01, 0.046, 0.9, blue),
+		slab((s * 0.12, 0.02, s * 0.5), at=(0, 0.055, -0.04), col=gold, mat=METAL()),
+		slab((s * 0.4, 0.02, s * 0.12), at=(0, 0.055, 0.04), col=gold, mat=METAL()),
+	]
+
+
+def hung_sword():
+	"""Меч клинком вниз: гарда в нуле, остриё около z=-0.72, навершие торчит вверх."""
+	blade = mix(P.steel, P.white, 0.25)
+	return [
+		slab((0.05, 0.012, 0.56), at=(0, 0, -0.34), col=blade, mat=METAL()),
+		slab((0.016, 0.01, 0.14), at=(0, 0, -0.66), col=blade, mat=METAL()),
+		slab((0.18, 0.016, 0.032), at=(0, 0, -0.02), col=P.gold, mat=METAL()),
+		slab((0.026, 0.026, 0.13), at=(0, 0, 0.07), col=P.leather_dark),
+		sphere(0.03, at=(0, 0, 0.16), col=P.gold, seg=6, mat=METAL()),
+	]
+
+
+def sword_rack():
+	"""Стойка у входа: мечи на перекладине и два круглых щита у столбов."""
+	parts = []
+	for sx in (-1, 1):
+		parts.append(slab((0.08, 0.08, 1.25), at=(sx * 0.58, 0, 0), col=DK, base=True))
+		parts.append(block((0.2, 0.16, 0.08), at=(sx * 0.58, 0, 0), col=P.stone_dark, seed=11 + sx, bevel=0.03))
+	parts.append(slab((1.28, 0.06, 0.07), at=(0, 0, 1.18), col=DK))
+	for i, x in enumerate((-0.36, -0.12, 0.12, 0.36)):
+		for o in hung_sword():
+			move(o, at=(x, 0.05, 1.16), rot=(10, 0, -8 + i * 5))
+			parts.append(o)
+	for sx in (-1, 1):
+		for o in castle_shield(0.5, kite=False):
+			move(o, at=(sx * 0.78, 0.3, 0.2), rot=(48, 0, 0))
+			parts.append(o)
+	return parts
+
+
+def training_dummy():
+	"""Столб-чучело: крестовина, соломенная голова, щит замка на груди."""
+	straw = mix(P.thatch, P.leather, 0.25)
+	parts = [
+		log((0, 0, 0), (0, 0, 0.16), 0.16, col=P.bark, seg=7, r2=0.14, end=C.cut),
+		log((0, 0, 0.14), (0, 0, 1.18), 0.065, col=mix(P.wood, P.bark, 0.4), seg=6, r2=0.055),
+		log((-0.4, 0, 0.96), (0.4, 0, 0.96), 0.04, col=P.wood, seg=5),
+		lathe([(0.11, 0.42), (0.16, 0.72), (0.12, 1.02)], col=straw, seg=7, smooth=20),
+		sphere(0.14, at=(0, 0, 1.3), col=straw, seg=8, scale=(1, 0.82, 1.05)),
+		ring(0.15, 0.012, at=(0, 0, 0.58), h=0.028, col=P.rope, seg=7),
+		ring(0.145, 0.012, at=(0, 0, 0.9), h=0.028, col=P.rope, seg=7),
+	]
+	for o in castle_shield(0.34, kite=False):
+		move(o, at=(0, 0.2, 0.72))
+		parts.append(o)
+	return parts
+
+
+def bow_curve():
+	"""Лук в плоскости XZ, дуга к +X: силуэт открыт фасаду, а сверху видна ширина дуги."""
+	pts = []
+	for i in range(7):
+		t = i / 6
+		pts.append((math.sin(math.pi * t) * 0.4, 0.0, (t - 0.5) * 0.92))
+	return [
+		tube(pts, 0.018, col=mix(P.wood_light, P.wood, 0.2), seg=5, smooth=30),
+		beam((0.0, 0, -0.46), (0.0, 0, 0.46), 0.009, 0.009, col=mix(P.rope, P.white, 0.25)),
+		slab((0.05, 0.02, 0.1), at=(0.18, 0, 0), col=P.leather_dark),
+	]
+
+
+def bow_rack():
+	"""Стойка с тремя луками в ряд, без нахлёста."""
+	parts = []
+	for sx in (-1, 1):
+		parts.append(slab((0.07, 0.07, 1.08), at=(sx * 0.78, 0, 0), col=DK, base=True))
+	parts.append(slab((1.7, 0.06, 0.06), at=(0, 0.02, 1.0), col=DK))
+	parts.append(slab((1.45, 0.12, 0.04), at=(0, 0.02, 0.02), col=DK))
+	for x in (-0.5, 0.0, 0.5):
+		for o in bow_curve():
+			move(o, at=(x, 0.0, 0.48))
+			parts.append(o)
+	return parts
+
+
+def arrow_barrel():
+	"""Бочка, из которой торчат стрелы с синим и белым оперением."""
+	parts = [barrel(0.26, 0.56, seed=12, col=mix(P.wood, P.wood_dark, 0.2), seg=10)]
+	for i in range(8):
+		a = math.tau * i / 8
+		x, y = math.cos(a) * 0.06, math.sin(a) * 0.06
+		tilt = 7 if i % 2 == 0 else -6
+		parts.append(cyl(0.007, 0.64, at=(x, y, 0.6), rot=(tilt, 0, math.degrees(a)), col=P.wood_light, seg=4))
+		col = P.cloth_blue if i % 2 == 0 else P.cloth_white
+		parts.append(slab((0.03, 0.006, 0.07), at=(x, y, 0.9), col=col))
+		parts.append(slab((0.006, 0.03, 0.07), at=(x, y, 0.9), col=col))
+	return parts
+
+
+def archery_target():
+	"""Соломенная мишень на треноге. Круги наклонены кверху — так их видно сверху."""
+	layers = [
+		(0.5, 0.07, 0.0, mix(P.thatch, P.wood_light, 0.2)),
+		(0.38, 0.02, 0.04, P.cloth_white),
+		(0.26, 0.02, 0.055, P.cloth_red),
+		(0.15, 0.02, 0.07, P.cloth_blue),
+		(0.06, 0.015, 0.085, P.gold),
+	]
+	face = [cyl(r, h, at=(0, y, 0), rot=(90, 0, 0), col=col, seg=12) for r, h, y, col in layers]
+	face.append(ring(0.48, 0.016, rot=(90, 0, 0), h=0.04, col=P.rope, seg=12))
+	for o in face:
+		move(o, at=(0, 0.02, 1.15), rot=(52, 0, 0))
+	hub = Vector((0, -0.18, 1.0))
+	for a in (0.3, 2.4, 4.4):
+		foot = Vector((math.cos(a) * 0.78, math.sin(a) * 0.62, 0.02))
+		face.append(beam(foot, hub, 0.042, 0.042, col=mix(P.wood, P.wood_dark, 0.3)))
+	face.append(sphere(0.055, at=hub, col=P.rope, seg=6))
+	return face
+
+
+def woodpile():
+	"""Поленница между кольями: три ряда, торцы светлее коры."""
+	R = random.Random(17)
+	parts = []
+	for y, h in ((-0.22, 0.7), (0.22, 0.52)):
+		for x in (-0.42, 0.42):
+			parts.append(log((x, y, 0), (x, y, h), 0.035, col=DK, seg=5))
+	for lvl, n in enumerate((3, 2, 1)):
+		for i in range(n):
+			x = (i - (n - 1) / 2.0) * 0.18
+			z = 0.075 + lvl * 0.145
+			tone = R.choice((P.bark, mix(P.bark, P.wood, 0.45), mix(P.bark, P.wood_dark, 0.35)))
+			parts.append(log((x, -0.32, z), (x, 0.32, z), 0.068, col=tone, seg=6, end=C.cut))
+	return parts
+
+
+def chop_block():
+	"""Колода с топором, воткнутым в торец."""
+	return [
+		log((0, 0, 0), (0, 0, 0.4), 0.19, col=P.bark, seg=8, r2=0.16, end=C.cut),
+		beam((0.0, 0.0, 0.34), (0.14, -0.1, 0.92), 0.032, 0.028, col=P.wood_light),
+		slab((0.16, 0.022, 0.075), at=(0.01, 0.0, 0.36), rot=(22, 0, 18), col=P.iron, mat=METAL()),
+		slab((0.05, 0.02, 0.09), at=(0.07, -0.02, 0.33), rot=(22, 0, 18), col=mix(P.iron, P.black, 0.25), mat=METAL()),
+	]
+
+
+def pick_tool():
+	"""Кирка уже лёжа: древко вдоль Y, низ на земле, головка у дальнего конца."""
+	return [
+		slab((0.034, 0.9, 0.03), at=(0, 0.05, 0), col=P.wood, base=True),
+		beam((-0.26, 0.5, 0.035), (0.26, 0.5, 0.035), 0.03, 0.02, col=P.iron, mat=METAL()),
+		beam((-0.26, 0.5, 0.035), (-0.4, 0.62, 0.015), 0.018, 0.016, col=P.iron, mat=METAL()),
+		beam((0.26, 0.5, 0.035), (0.38, 0.58, 0.015), 0.018, 0.016, col=P.iron, mat=METAL()),
+	]
+
+
+def barrow():
+	"""Тачка: колесо спереди (−Y), ручки к +Y, в корыте камень."""
+	parts = [wheel(0.2, 0.07, at=(0, -0.34, 0.2), col=P.wood, spokes=4, seg=8, iron=False)]
+	for sx in (-1, 1):
+		parts.append(beam((sx * 0.18, 0.28, 0.02), (sx * 0.14, -0.02, 0.3), 0.035, 0.035, col=DK))
+		parts.append(beam((sx * 0.16, 0.22, 0.32), (sx * 0.2, 0.78, 0.5), 0.03, 0.03, col=P.wood_light))
+		parts.append(slab((0.035, 0.56, 0.1), at=(sx * 0.22, 0.08, 0.36), col=P.wood, rot=(0, sx * 5, 0)))
+	parts.append(slab((0.44, 0.56, 0.04), at=(0, 0.08, 0.3), col=mix(P.wood, P.wood_light, 0.25)))
+	parts.append(slab((0.46, 0.04, 0.1), at=(0, -0.2, 0.36), col=P.wood))
+	parts.append(slab((0.46, 0.04, 0.08), at=(0, 0.34, 0.34), col=mix(P.wood, P.wood_dark, 0.2)))
+	parts.append(beam((0, -0.34, 0.2), (0, -0.12, 0.3), 0.04, 0.04, col=DK))
+	parts.append(boulder(0.11, at=(-0.06, 0.02, 0.32), seed=21, sub=1, cuts=2, scale=(1.1, 0.85, 0.6), col=P.stone))
+	parts.append(boulder(0.09, at=(0.1, 0.12, 0.32), seed=22, sub=1, cuts=2, scale=(0.9, 1.0, 0.55), col=P.stone_light))
+	return parts
+
+
+@model("barracks_sword", 6000)
+def barracks_sword():
+	"""Приземистый каменный дом с тёмной тёсовой крышей. Конёк вдоль X — низкий клин."""
+	boards = mix(P.wood_dark, P.black, 0.28)
+	stone = mix(P.stone, P.stone_dark, 0.28)
+	parts, hs = house(4.25, 2.65, 1.58, 0.9, boards, wall_col=stone, foot_h=0.74, foot_col=mix(P.stone_dark, P.stone_shadow, 0.3),
+		seed=21, rows=4, cols=5, posts=(), braces=False, rail=False, frame=mix(P.wood_dark, P.stone_shadow, 0.62),
+		vary=0.08, ragged=0.04, thick=0.09, over=0.32, over_x=0.16, gable_col=mix(stone, P.stone_shadow, 0.25),
+		ridge_col=mix(boards, P.black, 0.35))
+	off = (0.0, -1.22, 0)
+	for o in parts:
+		move(o, at=off)
+	hx, hy, z0 = hs["hx"], hs["hy"], hs["z0"]
+	fy = off[1] + hy
+	dx = -0.55
+	parts += place(door(0.92, 1.52, col=mix(P.wood_dark, P.black, 0.15), seed=4), (dx, fy + 0.02, z0 - 0.06), "+y")
+	parts.append(block((1.15, 0.46, 0.14), at=(dx, fy + 0.38, 0), col=P.stone, seed=6, bevel=0.04))
+	parts += place(window(0.32, 0.62), (hx + 0.02, off[1] - 0.15, z0 + 0.85), "+x")
+	parts += place(window(0.32, 0.55), (-hx - 0.02, off[1] + 0.25, z0 + 0.9), "-x")
+	for sx in (-1, 1):
+		parts.append(block((0.4, 0.48, 1.15), at=(sx * (hx - 0.08), fy + 0.1, 0), col=mix(stone, P.stone_shadow, 0.2), seed=30 + sx, bevel=0.04))
+	# щиты вынесены перед свес: иначе сверху их закрывает крыша
+	for x, z, s in ((-1.5, 1.5, 0.64), (0.52, 1.58, 0.58), (1.48, 1.42, 0.54)):
+		parts.append(beam((x, fy + 0.04, z), (x, fy + 0.4, z), 0.045, 0.045, col=mix(P.wood_dark, P.black, 0.2)))
+		for o in castle_shield(s, kite=True):
+			move(o, at=(x, fy + 0.5, z), rot=(42, 0, 0))
+			parts.append(o)
+	for o in sword_rack():
+		move(o, at=(1.2, 1.45, 0))
+		parts.append(o)
+	for o in training_dummy():
+		move(o, at=(-1.3, 1.8, 0))
+		parts.append(o)
+	parts += pennant(1.05, off[1], hs["ridge"] + 0.02, h=0.95, col=P.cloth_blue, mark=P.gold, yaw=math.radians(16))
+	return fit_plot(join(parts, "barracks_sword"))
+
+
+@model("barracks_bow", 6000)
+def barracks_bow():
+	"""Деревянный дом на низком цоколе, выше казармы мечников. Конёк вдоль Y: фронтон смотрит на вход."""
+	cedar = mix(P.thatch, P.roof_red, 0.42)
+	timber = mix(P.wood_light, P.thatch, 0.22)
+	parts, hs = house(3.1, 3.4, 2.5, 1.95, cedar, wall_col=timber, foot_h=0.4, foot_col=P.stone,
+		seed=22, rows=7, cols=6, posts=(), braces=True, frame=DK, vary=0.12, ragged=0.06, thick=0.06,
+		over=0.36, over_x=0.18, gable_col=mix(P.wood, P.wood_light, 0.3), ridge_col=mix(cedar, P.wood_dark, 0.35))
+	for o in parts:
+		move(o, rot=(0, 0, 90))
+		move(o, at=(0, -1.18, 0))
+	cyy = -1.18
+	fy = cyy + hs["hx"]
+	hw = hs["hy"]
+	z0, z1, ridge = hs["z0"], hs["z1"], hs["ridge"]
+	parts += place(door(1.02, 2.0, col=mix(P.wood, P.wood_light, 0.15), seed=6), (0, fy + 0.03, z0 - 0.06), "+y")
+	parts.append(block((1.35, 0.42, 0.12), at=(0, fy + 0.32, 0), col=P.stone_light, seed=8, bevel=0.04))
+	parts += place(window(0.48, 0.5, lit=True, name="bow_win"), (0, fy + 0.03, z1 + 0.48), "+y")
+	parts += place(window(0.55, 0.7, shutters=mix(cedar, P.wood_dark, 0.35)), (-hw - 0.02, cyy + 0.35, z0 + 1.35), "-x")
+	parts += place(window(0.55, 0.7, shutters=mix(cedar, P.wood_dark, 0.35)), (hw + 0.02, cyy - 0.45, z0 + 1.35), "+x")
+	for o in bow_rack():
+		move(o, at=(-1.15, 1.48, 0))
+		parts.append(o)
+	for o in arrow_barrel():
+		move(o, at=(1.5, 1.28, 0))
+		parts.append(o)
+	for o in archery_target():
+		move(o, at=(0.1, 1.95, 0))
+		parts.append(o)
+	# шест выше крутого ската, полотнище поперёк взгляда, а не ребром
+	parts += pennant(0.15, cyy + 0.2, ridge + 0.02, h=1.35, col=P.cloth_blue, mark=P.gold, yaw=math.radians(20))
+	return fit_plot(join(parts, "barracks_bow"))
+
+
+@model("hut", 6000)
+def hut():
+	"""Низкая хижина под шатровой дерновой крышей. Без флага: самая скромная постройка двора."""
+	w, d = 2.5, 2.2
+	hx, hy = w / 2, d / 2
+	foot, wall_h = 0.24, 1.1
+	z0, z1 = foot, foot + wall_h
+	daub = mix(C.plaster, P.dirt, 0.48)
+	turf = mix(P.moss, P.thatch, 0.33)
+	parts = stone_ring(-hx - 0.05, hx + 0.05, -hy - 0.05, hy + 0.05, foot, mix(P.stone, P.dirt, 0.4), seed=41, depth=0.24)
+	body = slab((w, d, wall_h), at=(0, 0, z0), col=daub, base=True)
+	paint_grad(body, mix(daub, P.dirt, 0.4), mix(daub, P.thatch, 0.12))
+	parts.append(body)
+	for sx in (-1, 1):
+		for sy in (-1, 1):
+			parts.append(slab((0.11, 0.11, wall_h), at=(sx * (hx - 0.06), sy * (hy - 0.06), z0), col=mix(P.bark, P.wood_dark, 0.35), base=True))
+	for sy in (-1, 1):
+		parts.append(slab((w - 0.1, 0.045, 0.07), at=(0, sy * (hy + 0.01), z0 + 0.28), col=mix(P.wood, P.bark, 0.45)))
+		parts.append(slab((w - 0.1, 0.045, 0.07), at=(0, sy * (hy + 0.01), z1 - 0.1), col=mix(P.wood, P.bark, 0.35)))
+	parts += hip_roof(w + 0.75, d + 0.65, z1 - 0.02, 0.9, col=turf, rows=3, cols=4, thick=0.13, seed=48, ridge=0.45, vary=0.12, ragged=0.2)
+	off = (-0.35, -1.0, 0)
+	for o in parts:
+		move(o, at=off)
+	fy = off[1] + hy
+	parts += place(door(0.72, 1.02, col=mix(P.wood, P.wood_dark, 0.25), seed=9, ajar=14), (off[0] - 0.18, fy + 0.02, z0 - 0.04), "+y")
+	parts.append(block((0.9, 0.36, 0.08), at=(off[0] - 0.18, fy + 0.28, 0), col=mix(P.stone, P.dirt, 0.3), seed=9, bevel=0.03))
+	parts += place(window(0.36, 0.34), (off[0] + 0.62, fy + 0.02, z0 + 0.62), "+y")
+	for o in woodpile():
+		move(o, at=(1.95, -0.65, 0))
+		parts.append(o)
+	for o in chop_block():
+		move(o, at=(1.4, 1.3, 0))
+		parts.append(o)
+	pick = join(pick_tool(), "pick")
+	move(pick, at=(0.85, 2.05, 0), rot=(0, 0, 75))
+	parts.append(pick)
+	cart = join(barrow(), "barrow")
+	move(cart, at=(-0.4, 1.7, 0), rot=(0, 0, -18))
+	parts.append(cart)
+	return fit_plot(join(parts, "hut"))
+
+
 SHEETS = [
     ("bld_forge", ["forge"], dict(yaw=28)),
     ("bld_workshop", ["workshop"], dict(yaw=28)),
     ("bld_infirmary", ["infirmary"], dict(yaw=28)),
     ("bld_storehouse", ["storehouse"], dict(yaw=28)),
     ("bld_site", ["build_site"], dict(yaw=28)),
+    ("bld_sword", ["barracks_sword"], dict(yaw=28, pitches=(26, 64))),
+    ("bld_bow", ["barracks_bow"], dict(yaw=28, pitches=(26, 64))),
+    ("bld_hut", ["hut"], dict(yaw=28, pitches=(26, 64))),
 ]
 
 run(SHEETS)
