@@ -413,7 +413,7 @@ func unpack_dynamic(data: Array, own_id: int) -> void:
 	var kinds: Array = Defs.ENEMIES.keys()
 	var buf := StreamPeerBuffer.new()
 	buf.data_array = data[7]
-	while buf.get_available_bytes() >= 11:
+	while buf.get_available_bytes() >= 12:
 		var id := buf.get_u16()
 		var kind: String = kinds[buf.get_u8()]
 		var x := buf.get_16() / 100.0
