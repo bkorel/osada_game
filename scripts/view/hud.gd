@@ -158,7 +158,7 @@ func setup(p_state: GameState, p_fog: FogView, p_id: int) -> void:
 	bottom.add_child(_prompts)
 	_help = _label(14, DIM)
 	_help.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_help.text = "WASD — идти · ЛКМ — меч, рубить и добывать · ПКМ — арбалет · Пробел — рывок · Q — трубить в рог (начать ночь) · колесо — масштаб"
+	_help.text = "WASD — идти · ЛКМ или P — меч, рубить и добывать · ПКМ или O — арбалет · Пробел — рывок · Q — рог (начать ночь) · колесо или − / = — масштаб"
 	_shadow(_help)
 	bottom.add_child(_help)
 
@@ -325,7 +325,7 @@ func _update_prompts(h: GameState.Hero) -> void:
 	if opts.has("use"):
 		lines.append(["E", opts["use"]["text"], true if not opts["use"].has("cost") else Defs.can_pay(st.stock, opts["use"]["cost"])])
 	if h.mount >= 0:
-		lines.append(["ЛКМ", "Стрелять туда, куда смотрит курсор", true])
+		lines.append(["ЛКМ / P", "Стрелять в метку прицела. Метку ведёт мышь, без мыши — WASD", true])
 	if opts.has("weapons"):
 		if st.has_building("workshop"):
 			for i in 2:

@@ -2,7 +2,7 @@ extends Node
 ## Вход в игру: меню и запуск партии.
 ## Ключи запуска (после «--»): solo, host, join=адрес, server, seed=число.
 ## Для проверки: shot=путь at=секунды (снимок и выход), night (сразу ночь), day=N (начать с дня N),
-## reveal (без тумана), cam=x,z,масштаб, auto=catapult|ballista|chop|mine|fight (сценарий без игрока),
+## reveal (без тумана), cam=x,z,масштаб, auto=catapult|ballista|chop|mine|fight|keys (сценарий без игрока),
 ## nettest (клиент печатает полученное состояние и выходит).
 
 var _game: Game

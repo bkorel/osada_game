@@ -43,6 +43,8 @@ var _hero_light: OmniLight3D
 var _clock := 0.0
 var _shot_done := false
 var _free_cam := false
+var _kb_aim := false            # прицел с клавиатуры: включается клавишами P и O, выключается движением мыши
+var _aim_mark: MeshInstance3D
 
 
 func start(p_mode: String, seed_value: int) -> void:
@@ -143,6 +145,18 @@ func _build_view() -> void:
 	_hero_light.light_energy = 0.0
 	_hero_light.shadow_enabled = false
 	add_child(_hero_light)
+	_aim_mark = MeshInstance3D.new()
+	_aim_mark.mesh = ImmediateMesh.new()
+	var ring_mat := StandardMaterial3D.new()
+	ring_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	ring_mat.albedo_color = Color(1.0, 0.85, 0.35, 0.9)
+	ring_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	ring_mat.no_depth_test = true          # метка — часть интерфейса, её не должны закрывать кочки и деревья
+	ring_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	_aim_mark.material_override = ring_mat
+	_aim_mark.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_aim_mark.visible = false
+	add_child(_aim_mark)
 	_cam_at = Defs.HERO_SPAWN
 	_update_light(100.0)
 	hud.banner("День 1", "Собери дерево и камень, укрепи замок. Ночью придёт орда.", 6.0)
@@ -192,7 +206,7 @@ func _process(dt: float) -> void:
 		get_tree().quit()
 
 
-## Сценарий без игрока — только для проверочных снимков (ключ auto=catapult|ballista|chop|mine|fight).
+## Сценарий без игрока — только для проверочных снимков (ключ auto=catapult|ballista|chop|mine|fight|keys).
 func _auto() -> void:
 	var h: GameState.Hero = st.heroes.get(my_id)
 	if h == null or sim == null:
@@ -222,6 +236,18 @@ func _auto() -> void:
 			h.pos = tree.pos + Vector3(1.6, 0, 0.6)
 			_free_cam = false
 			sim.command(my_id, ["atk", Vector3(-1, 0, -0.3)])
+	elif what == "keys":
+		# нажимаем P, потом O так же, как это сделала бы клавиатура
+		for item in [[KEY_P, 1.0, 1.5], [KEY_O, 2.0, 2.5]]:
+			var ev := InputEventKey.new()
+			ev.physical_keycode = item[0]
+			ev.keycode = item[0]
+			ev.pressed = _clock > float(item[1]) and _clock < float(item[2])
+			if ev.pressed != Input.is_physical_key_pressed(item[0]):
+				Input.parse_input_event(ev)
+		if _clock > 3.0 and not has_meta("keys_said"):
+			set_meta("keys_said", true)
+			print("КЛАВИШИ действий героя: %d (ждём не меньше 2: удары по P и выстрел по O), прицел с клавиатуры: %s" % [h.act_seq, _kb_aim])
 	elif what == "fight":
 		h.pos = Vector3(0, 0, 31.0)
 		sim.command(my_id, ["atk", Vector3(0, 0, 1)])
@@ -276,10 +302,13 @@ func _input_frame(dt: float) -> void:
 	var h: GameState.Hero = st.heroes.get(my_id)
 	if h == null:
 		return
-	var mouse := get_viewport().get_mouse_position()
-	var hit: Variant = terrain.pick(cam.project_ray_origin(mouse), cam.project_ray_normal(mouse))
-	if hit != null:
-		_aim = hit
+	if _key(KEY_P) or _key(KEY_O):
+		_kb_aim = true
+	if not _kb_aim:
+		var mouse := get_viewport().get_mouse_position()
+		var hit: Variant = terrain.pick(cam.project_ray_origin(mouse), cam.project_ray_normal(mouse))
+		if hit != null:
+			_aim = hit
 	if st.over != "":
 		return
 	var dir := Vector3.ZERO
@@ -292,6 +321,18 @@ func _input_frame(dt: float) -> void:
 	if _key(KEY_D) or _key(KEY_RIGHT):
 		dir.x += 1.0
 	dir = dir.normalized()
+	if _kb_aim:
+		if h.mount >= 0:
+			# у орудия без мыши прицел по земле водят клавиши движения
+			var tower := st.structs[h.mount]
+			var reach := float(Defs.WEAPONS[tower.weapon]["range"]) if tower.weapon != "" else 40.0
+			var off := Vector3(_aim.x - tower.pos.x, 0, _aim.z - tower.pos.z) + dir * 34.0 * dt
+			off = off.limit_length(reach)
+			_aim = Vector3(tower.pos.x + off.x, 0, tower.pos.z + off.z)
+		else:
+			# пешком без мыши герой бьёт и стреляет туда, куда смотрит
+			_aim = h.pos + Vector3(-sin(h.yaw), 0, -cos(h.yaw)) * 6.0
+		_aim.y = st.ground(_aim.x, _aim.z)
 	var aim_dir := Vector3(_aim.x - h.pos.x, 0, _aim.z - h.pos.z)
 	aim_dir = aim_dir.normalized() if aim_dir.length() > 0.2 else Vector3(0, 0, -1)
 	if h.alive and h.mount < 0:
@@ -319,7 +360,7 @@ func _input_frame(dt: float) -> void:
 		h.dodge_cd = maxf(h.dodge_cd - dt, 0.0)
 	if not h.alive:
 		return
-	if Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
+	if Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) or _key(KEY_P):
 		if h.mount >= 0:
 			if st.structs[h.mount].cd <= 0.0:
 				_cmd(["fire", _aim])
@@ -327,7 +368,7 @@ func _input_frame(dt: float) -> void:
 			_cmd(["atk", aim_dir])
 			h.attack_cd = Defs.SWORD_CD
 			_face_lock = 0.34
-	if Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT) and h.mount < 0 and h.shoot_cd <= 0.0:
+	if (Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT) or _key(KEY_O)) and h.mount < 0 and h.shoot_cd <= 0.0:
 		_cmd(["shoot", aim_dir])
 		h.shoot_cd = Defs.BOLT_CD
 		_face_lock = 0.34
@@ -341,6 +382,11 @@ func _input_frame(dt: float) -> void:
 		h.dodge_cd = Defs.DODGE_CD
 		_cmd(["dodge", _dodge_dir])
 		fx.puff(h.pos + Vector3(0, 0.3, 0), Color(0.6, 0.55, 0.45), 6, 1.2, 0.5)
+
+
+func _input(event: InputEvent) -> void:
+	if event is InputEventMouseMotion or event is InputEventMouseButton:
+		_kb_aim = false
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -363,6 +409,10 @@ func _unhandled_input(event: InputEvent) -> void:
 				_cmd(["weapon", "catapult"])
 			KEY_Q:
 				_cmd(["horn"])
+			KEY_MINUS:
+				_zoom = minf(_zoom + 2.5, 52.0)
+			KEY_EQUAL:
+				_zoom = maxf(_zoom - 2.5, 16.0)
 
 
 ## Шаг героя с упором в стены: сначала по X, потом по Z.
@@ -634,6 +684,12 @@ func _sync_bags() -> void:
 func _update_camera(dt: float) -> void:
 	var h: GameState.Hero = st.heroes.get(my_id)
 	var mounted := h != null and h.mount >= 0
+	# метка прицела у орудия: видно, куда упадёт снаряд, и можно целиться без мыши
+	_aim_mark.visible = mounted and h.alive
+	if _aim_mark.visible:
+		var weapon: String = st.structs[h.mount].weapon
+		var spread := float(Defs.WEAPONS[weapon].get("radius", 1.2)) if weapon != "" else 1.2
+		_draw_aim_mark(_aim, spread)        # размер метки = радиус поражения
 	if h != null and not _free_cam:
 		var focus := h.pos
 		if mounted:
@@ -647,6 +703,21 @@ func _update_camera(dt: float) -> void:
 	var shake := Vector3(randf_range(-1, 1), randf_range(-1, 1), randf_range(-1, 1)) * fx.shake * 0.6
 	cam.position = _cam_at + Vector3(0, sin(pitch), cos(pitch)) * dist + shake
 	cam.look_at(_cam_at + shake * 0.5, Vector3.UP)
+
+
+## Кольцо на земле вокруг точки прицела; ложится по рельефу.
+func _draw_aim_mark(at: Vector3, radius: float) -> void:
+	var mesh: ImmediateMesh = _aim_mark.mesh
+	mesh.clear_surfaces()
+	mesh.surface_begin(Mesh.PRIMITIVE_TRIANGLE_STRIP)
+	var width := clampf(radius * 0.09, 0.16, 0.4)
+	for i in 49:
+		var a := TAU * i / 48.0
+		for r in [radius - width, radius + width]:
+			var x: float = at.x + cos(a) * r
+			var z: float = at.z + sin(a) * r
+			mesh.surface_add_vertex(Vector3(x, st.ground(x, z) + 0.2, z))
+	mesh.surface_end()
 
 
 func _update_fog(dt: float) -> void:
