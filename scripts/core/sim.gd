@@ -962,6 +962,13 @@ func _steer(e: GameState.Enemy, d: Dictionary, target: Vector3, dt: float, mul: 
 				if dd < gap and dd > 0.001:
 					push += away / dd * ((gap - dd) / gap)
 	var v := dir + push * 1.3
+	# Чужая спина погасила шаг вперёд — уходим вбок. Иначе второй так и стоит
+	# в шаге от стены, не дотягиваясь ударить и не сдвигаясь больше чем на метр.
+	if push.length_squared() > 0.04 and v.dot(dir) < 0.2:
+		var side := Vector3(-dir.z, 0.0, dir.x)
+		if e.id % 2 == 1:
+			side = -side
+		v += side
 	if v.length() > 1.0:
 		v = v.normalized()
 	var speed := float(d["speed"]) * mul
