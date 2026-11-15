@@ -173,7 +173,8 @@ func follow(pos: Vector3, yaw: float, moving: bool, dt: float) -> void:
 		_play("walk" if moving else "idle", walk_speed if moving else 1.0)
 	if _light != null:
 		if _light_hold != null:
-			_light.global_position = _light_hold.global_position + _light_off
+			# Смещение едет вместе с фигурой: у машины факелы на носу, и при развороте свет должен идти за ними.
+			_light.global_position = _light_hold.global_position + Basis(Vector3.UP, rotation.y) * _light_off
 		_light_phase += dt * _flick_hz
 		var flicker := _flick_base + _flick_a * sin(_light_phase) + _flick_b * sin(_light_phase * _flick_k)
 		_light.light_energy = lerpf(_light_day, _light_night, night) * maxf(flicker, 0.0)

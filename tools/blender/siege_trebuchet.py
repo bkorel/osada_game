@@ -9,6 +9,34 @@ COCK = 38.0       # длинное плечо в исходной позе оп�
 LONG, SHORT = 4.4, 1.5
 WHEEL_R = 0.5
 WX, WY = 1.25, 1.75
+# Факел того же профиля, что у гоблина (foes_rig.flame). Низ древка — в TORCH_AT.
+FIRE_R = 0.12
+SHAFT_H = 0.62
+SHAFT_COL = "#e86820"
+TORCH_AT = (0.80, 1.80, 0.89)
+
+
+def flame_up(name):
+    """Тот же профиль, что foes_rig.flame. Там язык после поворота идёт вдоль +Y;
+    здесь поворот не нужен: тело вращения уже стоит вдоль +Z, основание в нуле."""
+    r = FIRE_R
+    outer = lathe([(0.0, -r * 0.3), (r * 0.8, r * 0.35), (r, r * 1.0), (r * 0.62, r * 2.0), (r * 0.2, r * 2.9), (0.0, r * 3.4)],
+                  col=P.fire, seg=10, mat=glow(name, "#ff6a14", 2.0), smooth=180)
+    inner = lathe([(0.0, 0.0), (r * 0.5, r * 0.5), (r * 0.55, r * 1.1), (r * 0.25, r * 2.0), (0.0, r * 2.5)],
+                  col="#ffd35a", seg=8, mat=glow(name + "_core", "#ffd35a", 3.0), smooth=180)
+    move(inner, at=(0, r * 0.5, r * 0.25))
+    return join([outer, inner], "flame")
+
+
+def torch_up(at, name):
+    """Древко и пламя светятся, обугленная обойма — нет. Низ древка в at."""
+    x, y, z = at
+    h = SHAFT_H
+    return [
+        cyl(0.032, h, at=(x, y, z + h * 0.5), col=SHAFT_COL, seg=8, mat=glow(name + "_shaft", SHAFT_COL, 1.8)),
+        cyl(0.055, 0.12, at=(x, y, z + h - 0.03), col="#2a2420", seg=8, bevel=0.008),
+        move(flame_up(name), at=(x, y, z + h - 0.02)),
+    ]
 
 
 def arm_pt(y, z=0.0, x=0.0):
@@ -65,6 +93,9 @@ def build(show):
     # щиты армии на передней поперечине
     for sx in (1.0, -1.0):
         frame.append(shield(0.36, at=(sx * 0.42, 2.28, 0.86), rot=(-90, 0, 0)))
+    # Факелы на передних концах боковых брусьев. Кость frame: рычаг и стойки качаются отдельно.
+    for sx in (1.0, -1.0):
+        frame.extend(torch_up((sx * TORCH_AT[0], TORCH_AT[1], TORCH_AT[2]), "treb"))
     R.add(frame, "frame")
 
     for name, sx, sy in (("wheel_fr", 1, 1), ("wheel_fl", -1, 1), ("wheel_br", 1, -1), ("wheel_bl", -1, -1)):

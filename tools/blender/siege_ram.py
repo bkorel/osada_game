@@ -13,6 +13,34 @@ WX, WY = 1.0, 1.25
 RIDGE_Z, EAVE_X, EAVE_Z = 2.6, 1.14, 1.58
 LOG_Z = 1.12
 CHAIN_TOP = 2.42
+# Факел того же профиля, что у гоблина (foes_rig.flame). Низ древка — в TORCH_AT.
+FIRE_R = 0.12
+SHAFT_H = 0.62
+SHAFT_COL = "#e86820"
+TORCH_AT = (0.78, 2.36, 1.78)
+
+
+def flame_up(name):
+    """Тот же профиль, что foes_rig.flame. Там язык после поворота идёт вдоль +Y;
+    здесь поворот не нужен: тело вращения уже стоит вдоль +Z, основание в нуле."""
+    r = FIRE_R
+    outer = lathe([(0.0, -r * 0.3), (r * 0.8, r * 0.35), (r, r * 1.0), (r * 0.62, r * 2.0), (r * 0.2, r * 2.9), (0.0, r * 3.4)],
+                  col=P.fire, seg=10, mat=glow(name, "#ff6a14", 2.0), smooth=180)
+    inner = lathe([(0.0, 0.0), (r * 0.5, r * 0.5), (r * 0.55, r * 1.1), (r * 0.25, r * 2.0), (0.0, r * 2.5)],
+                  col="#ffd35a", seg=8, mat=glow(name + "_core", "#ffd35a", 3.0), smooth=180)
+    move(inner, at=(0, r * 0.5, r * 0.25))
+    return join([outer, inner], "flame")
+
+
+def torch_up(at, name):
+    """Древко и пламя светятся, обугленная обойма — нет. Низ древка в at."""
+    x, y, z = at
+    h = SHAFT_H
+    return [
+        cyl(0.032, h, at=(x, y, z + h * 0.5), col=SHAFT_COL, seg=8, mat=glow(name + "_shaft", SHAFT_COL, 1.8)),
+        cyl(0.055, 0.12, at=(x, y, z + h - 0.03), col="#2a2420", seg=8, bevel=0.008),
+        move(flame_up(name), at=(x, y, z + h - 0.02)),
+    ]
 
 
 def build(show):
@@ -66,6 +94,12 @@ def build(show):
         frame.append(shield(0.3, at=(0, y + sy * 0.045, 2.05), rot=(-90 * sy, 0, 0)))
     # коньковый брус — на нём висят цепи
     frame.append(beam((0, -2.0, CHAIN_TOP + 0.06), (0, 2.0, CHAIN_TOP + 0.06), 0.16, 0.18, col=TIMBER_DARK))
+    # Факелы на передней поперечине, перед скатом: крыша кончается около y=2.15.
+    # К раме, не к бревну — кость frame.
+    for sx in (1.0, -1.0):
+        foot = (sx * TORCH_AT[0], TORCH_AT[1], TORCH_AT[2])
+        frame.append(beam((sx * 0.78, 2.04, TORCH_AT[2]), foot, 0.07, 0.07, col=TIMBER_DARK))
+        frame.extend(torch_up(foot, "ram"))
     R.add(frame, "frame")
 
     for name, sx, sy in (("wheel_fr", 1, 1), ("wheel_fl", -1, 1), ("wheel_br", 1, -1), ("wheel_bl", -1, -1)):

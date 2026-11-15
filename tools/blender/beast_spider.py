@@ -12,7 +12,8 @@ LEG = "#2c2537"
 JOINT = "#7460a0"
 MARK = "#f04a1c"
 MARK_HI = "#ffb02e"
-EYE = "#74ff14"
+EYE = "#ff1414"
+FANG = "#74ff14"
 
 # правая сторона: точка крепления, угол в плане (от +X к +Y), вылет до стопы
 LEGS = [
@@ -33,7 +34,8 @@ def leg_axes(i, sx):
 def build(show):
     reset()
     R = Rig("spider")
-    eye_mat = glow("spider_eye", EYE, 3.0)
+    eye_mat = glow("spider_eye", EYE, 8.0)
+    fang_mat = glow("spider_fang", FANG, 3.0)
 
     R.bone("root", (0, 0, 0), (0, 0, 0.25))
     R.bone("body", (0, -0.05, 0.72), (0, 0.5, 0.72), "root")
@@ -62,7 +64,7 @@ def build(show):
         # хелицеры с клыками
         R.add(tube([(sx * 0.085, 0.62, 0.69), (sx * 0.09, 0.73, 0.6), (sx * 0.085, 0.75, 0.48)], [0.075, 0.08, 0.055], seg=10, n=5, col=SHELL_HI), "fangs")
         R.add(tube([(sx * 0.085, 0.75, 0.47), (sx * 0.07, 0.775, 0.38), (sx * 0.03, 0.76, 0.3)], [0.034, 0.024, 0.004], seg=6, n=5, col=P.bone, cap1=False), "fangs")
-        R.add(sphere(0.02, at=(sx * 0.032, 0.76, 0.305), col=EYE, seg=6, mat=eye_mat), "fangs")
+        R.add(sphere(0.02, at=(sx * 0.032, 0.76, 0.305), col=FANG, seg=6, mat=fang_mat), "fangs")
 
     # ----- брюшко -----
     rad = (0.46, 0.53, 0.41)

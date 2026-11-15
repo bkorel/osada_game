@@ -15,7 +15,8 @@ GUM = "#6e2233"
 def build(show):
     reset()
     R = Rig("wolf")
-    eye_mat = glow("wolf_eye", "#ffd21e", 6.0)
+    # Насыщенный красный, не розовый: ореол даёт сила выше порога свечения (1.3).
+    eye_mat = glow("wolf_eye", "#ff1414", 8.0)
 
     # ----- кости -----
     R.bone("root", (0, 0, 0), (0, 0, 0.25))
@@ -51,7 +52,7 @@ def build(show):
     R.add(sphere(0.04, at=(0, 1.155, 0.95), col=P.black, seg=8, scale=(1.1, 0.9, 0.85)), "head")
     R.add(sphere(1.0, at=(0, 0.93, 0.9), col=GUM, seg=8, scale=(0.06, 0.16, 0.035)), "head")
     for sx in (1.0, -1.0):
-        R.add(sphere(0.042, at=(sx * 0.09, 0.9, 1.045), col="#ffd21e", seg=8, mat=eye_mat, scale=(0.8, 1.0, 0.85)), "head")
+        R.add(sphere(0.042, at=(sx * 0.09, 0.9, 1.045), col="#ff1414", seg=8, mat=eye_mat, scale=(0.8, 1.0, 0.85)), "head")
         # насупленные брови
         R.add(limb((sx * 0.025, 0.955, 1.055), (sx * 0.15, 0.86, 1.1), 0.03, 0.034, col=DARK, seg=8), "head")
         # уши
