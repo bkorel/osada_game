@@ -93,7 +93,7 @@ func refresh() -> void:
 						fx.puff(s.pos + Vector3(0, 0.5, 0), Color(0.5, 0.42, 0.3), 14, 3.0, 1.6)
 				_static = _add_model("bridge" if alive else "bridge_broken")
 				_alive = alive
-		"workshop", "forge", "infirmary", "storehouse", "watchtower":
+		"workshop", "forge", "infirmary", "storehouse", "watchtower", "barracks_sword":
 			if _static == null or s.built != _built:
 				if _static != null:
 					_static.queue_free()

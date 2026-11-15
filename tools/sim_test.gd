@@ -151,6 +151,14 @@ func _initialize() -> void:
 	ok = _shot_ballista_tower() and ok
 	ok = _shot_crossbow_wall() and ok
 	ok = _shot_crossbow_tower() and ok
+	ok = _army_produce() and ok
+	ok = _army_empty() and ok
+	ok = _army_replace() and ok
+	ok = _army_yard() and ok
+	ok = _army_orc_hits() and ok
+	ok = _army_ranged() and ok
+	ok = _army_gate() and ok
+	ok = _army_snap() and ok
 	print("SIM %s" % ("ok" if ok else "FAIL"))
 	quit(0 if ok else 1)
 
@@ -1396,3 +1404,319 @@ func _shot_crossbow_tower() -> bool:
 		low = minf(low, h.hp)
 	print("  арбалетчик и башня: герой %.0f/%.0f, прицелов %d" % [low, Defs.HERO_HP, e.act_seq])
 	return low < Defs.HERO_HP
+
+
+# ---------- войско: казарма мечников ----------
+
+func _army_pad(st: GameState) -> GameState.Struct:
+	return _of_kind(st, "barracks_sword")
+
+
+func _army_arm(st: GameState) -> GameState.Struct:
+	var s := _army_pad(st)
+	if s == null:
+		return null
+	s.built = true
+	s.blocks = true
+	s.hp = s.max_hp
+	# Производство длиннее первого дня: ночь здесь не нужна, иначе орда собьёт счёт.
+	st.phase_left = 100000.0
+	return s
+
+
+func _army_stock(st: GameState, wood: int, stone: int) -> void:
+	st.stock = {"wood": wood, "stone": stone, "iron": 0, "crystal": 0}
+
+
+func _army_ticks(sim: Sim, seconds: float) -> void:
+	var n := int(round(seconds / Defs.TICK))
+	for _i in n:
+		sim.tick(Defs.TICK)
+		sim.events.clear()
+
+
+func _army_living(st: GameState) -> Array:
+	var out: Array = []
+	if not ("soldiers" in st):
+		return out
+	for u in st.soldiers.values():
+		if bool(u.alive):
+			out.append(u)
+	return out
+
+
+func _army_kinds(list: Array, kind: String) -> int:
+	var n := 0
+	for u in list:
+		if String(u.kind) == kind:
+			n += 1
+	return n
+
+
+func _army_muster(st: GameState, s: GameState.Struct) -> Vector3:
+	if st.has_method("muster_point"):
+		return st.muster_point(s)
+	return s.pos
+
+
+## Казарма построена, склад полон: сначала командир, потом мечники, ровно до предела, дальше нет.
+func _army_produce() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var yard := _army_arm(st)
+	var every := float(Defs.STRUCT["barracks_sword"]["every"])
+	var cap := int(Defs.STRUCT["barracks_sword"]["cap"])
+	if yard == null:
+		print("  производство: первым нет, командиров 0, мечников 0, всего 0, дерево −0, камень −0")
+		return false
+	_army_stock(st, 100, 100)
+	var wood0 := int(st.stock["wood"])
+	var stone0 := int(st.stock["stone"])
+	_army_ticks(sim, every + 0.1)
+	var first := _army_living(st)
+	var first_kind := String(first[0].kind) if first.size() == 1 else "нет"
+	_army_ticks(sim, every * float(cap - 1) + 0.2)
+	var full := _army_living(st)
+	_army_ticks(sim, every + 0.2)
+	var later := _army_living(st)
+	var commanders := _army_kinds(later, "commander")
+	var swords := _army_kinds(later, "swordsman")
+	var wood := wood0 - int(st.stock["wood"])
+	var stone := stone0 - int(st.stock["stone"])
+	var want_wood := int(Defs.SOLDIERS["commander"]["cost"]["wood"]) + int(Defs.SOLDIERS["swordsman"]["cost"]["wood"]) * (cap - 1)
+	var want_stone := int(Defs.SOLDIERS["commander"]["cost"]["stone"]) + int(Defs.SOLDIERS["swordsman"]["cost"]["stone"]) * (cap - 1)
+	sim._dirty = true
+	sim._rebuild_fields()
+	var worst := 0
+	for i in Defs.SPAWNS.size():
+		var at: Vector3 = Defs.SPAWNS[i]
+		worst = maxi(worst, sim._field[WorldMap.cell_of(at.x, at.z)])
+	print("  производство: первым %s, командиров %d, мечников %d, всего %d, дерево −%d (ждали %d), камень −%d (ждали %d), путь %d" % [first_kind, commanders, swords, later.size(), wood, want_wood, stone, want_stone, worst])
+	return first_kind == "commander" and full.size() == cap and later.size() == cap and commanders == 1 and swords == cap - 1 and wood == want_wood and stone == want_stone and worst < Sim.INF
+
+
+## Пустой склад не копит время: за минуту никого, ресурсы появились — ждёт полный срок.
+func _army_empty() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var yard := _army_arm(st)
+	var every := float(Defs.STRUCT["barracks_sword"]["every"])
+	if yard == null:
+		print("  пустой склад: за минуту 0, сразу после ресурсов 0, через срок нет")
+		return false
+	_army_stock(st, 0, 0)
+	_army_ticks(sim, 60.0)
+	var none := _army_living(st).size()
+	_army_stock(st, 40, 40)
+	_army_ticks(sim, 1.0)
+	var soon := _army_living(st).size()
+	_army_ticks(sim, every)
+	var list := _army_living(st)
+	var kind := String(list[0].kind) if list.size() == 1 else "нет"
+	print("  пустой склад: за минуту %d, сразу после ресурсов %d, через срок %s %d" % [none, soon, kind, list.size()])
+	return none == 0 and soon == 0 and list.size() == 1 and kind == "commander"
+
+
+## Командир погиб — следующий подготовленный снова командир, не мечник.
+func _army_replace() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var yard := _army_arm(st)
+	var every := float(Defs.STRUCT["barracks_sword"]["every"])
+	var cap := int(Defs.STRUCT["barracks_sword"]["cap"])
+	if yard == null:
+		print("  замена командира: следующим нет, командиров 0, мечников 0")
+		return false
+	_army_stock(st, 100, 100)
+	_army_ticks(sim, every * float(cap) + 0.3)
+	for u in _army_living(st):
+		if String(u.kind) == "commander":
+			u.alive = false
+			u.hp = 0.0
+			u.cd = 0.0
+	_army_ticks(sim, every + 0.3)
+	var list := _army_living(st)
+	var commanders := _army_kinds(list, "commander")
+	var swords := _army_kinds(list, "swordsman")
+	var next := "командир" if commanders == 1 else "мечник"
+	print("  замена командира: следующим %s, командиров %d, мечников %d, всего %d" % [next, commanders, swords, list.size()])
+	return commanders == 1 and swords == cap - 1 and list.size() == cap
+
+
+## Орк в 8 м от площадки гибнет, солдаты не уходят дальше 16 м.
+func _army_yard() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var yard := _army_arm(st)
+	var every := float(Defs.STRUCT["barracks_sword"]["every"])
+	var cap := int(Defs.STRUCT["barracks_sword"]["cap"])
+	if yard == null:
+		print("  защита двора: орк 0 из 0, дальше всех 0.0 м")
+		return false
+	_army_stock(st, 100, 100)
+	_army_ticks(sim, every * float(cap) + 0.3)
+	var pad := _army_muster(st, yard)
+	var orc := _plant(sim, "orc", pad + Vector3(0, 0, 8))
+	var max_d := 0.0
+	var steps := int(round(20.0 / Defs.TICK))
+	for _i in steps:
+		sim.tick(Defs.TICK)
+		sim.events.clear()
+		for u in _army_living(st):
+			var p: Vector3 = u.pos
+			max_d = maxf(max_d, _xy(p, pad))
+		if not orc.alive:
+			break
+	print("  защита двора: орк %.0f из %.0f, дальше всех %.1f м" % [orc.hp, orc.max_hp, max_d])
+	return orc.hp <= 0.0 and max_d <= Defs.YARD_LEASH + 0.05 and max_d > 1.0
+
+
+## Орк рядом с мечником, героя нет — мечник теряет здоровье.
+func _army_orc_hits() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	h.alive = false
+	h.respawn = 999.0
+	h.pos = Vector3(80, 0, 80)
+	var yard := _army_arm(st)
+	var every := float(Defs.STRUCT["barracks_sword"]["every"])
+	if yard == null:
+		print("  орк бьёт солдата: мечник 0 из 0")
+		return false
+	_army_stock(st, 40, 40)
+	_army_ticks(sim, every * 2.0 + 0.3)
+	var man = null
+	for u in _army_living(st):
+		if String(u.kind) == "swordsman":
+			man = u
+		else:
+			u.alive = false
+			u.hp = 0.0
+	if man == null:
+		print("  орк бьёт солдата: мечник 0 из 0")
+		return false
+	var full: float = man.max_hp
+	var at: Vector3 = man.pos
+	var orc := _plant(sim, "orc", at + Vector3(1.15, 0, 0))
+	_army_ticks(sim, 4.0)
+	print("  орк бьёт солдата: мечник %.0f из %.0f" % [man.hp, full])
+	return man.hp < full and orc.alive
+
+
+## Арбалетчик в поле ранит солдата, свой валун катапульты — тоже.
+func _army_ranged() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	h.pos = Vector3(0, 0, 8)
+	var yard := _army_arm(st)
+	var every := float(Defs.STRUCT["barracks_sword"]["every"])
+	if yard == null:
+		print("  стрелок и валун: от стрелы −0, от валуна −0.0 (ждали 0.0)")
+		return false
+	_army_stock(st, 40, 40)
+	_army_ticks(sim, every + 0.2)
+	var list := _army_living(st)
+	if list.is_empty():
+		print("  стрелок и валун: от стрелы −0, от валуна −0.0 (ждали 0.0)")
+		return false
+	var man = list[0]
+	var stand := Vector3(42.0, st.ground(42.0, 36.0), 36.0)
+	man.pos = stand
+	man.slot = stand
+	var before: float = man.hp
+	_plant(sim, "crossbowman", Vector3(42.0, 0, 50.0))
+	_army_ticks(sim, 6.0)
+	var arrow := before - float(man.hp)
+	man.hp = man.max_hp
+	man.alive = true
+	var dist := 2.0
+	var at := stand + Vector3(dist, 0, 0)
+	man.pos = at + Vector3(dist, 0, 0)
+	man.slot = man.pos
+	var full: float = man.hp
+	_land_own(sim, at, -1)
+	var boulder := full - float(man.hp)
+	var want := _boulder_at(dist)
+	print("  стрелок и валун: от стрелы −%.0f, от валуна −%.1f (ждали %.1f)" % [arrow, boulder, want])
+	return arrow > 0.0 and _near(boulder, want)
+
+
+## Солдат проходит целые ворота, орк с той же точки — нет.
+func _army_gate() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var yard := _army_arm(st)
+	var every := float(Defs.STRUCT["barracks_sword"]["every"])
+	if yard == null or not ("soldiers" in st):
+		print("  ворота: солдат z 0.0 внутри false, орк z 0.0 внутри false")
+		return false
+	_army_stock(st, 40, 40)
+	_army_ticks(sim, every + 0.2)
+	var list := _army_living(st)
+	if list.is_empty():
+		print("  ворота: солдат z 0.0 внутри false, орк z 0.0 внутри false")
+		return false
+	var man = list[0]
+	var outside := Vector3(0.0, st.ground(0.0, 31.0), 31.0)
+	var inside := Vector3(0.0, st.ground(0.0, 16.0), 16.0)
+	man.pos = outside
+	man.slot = inside
+	man.target = -1
+	_army_ticks(sim, 8.0)
+	var man_z: float = man.pos.z
+	var man_in := man_z < Defs.WALL - 1.5
+	var gate_hp := _of_kind(st, "gate").hp
+	var orc := _plant(sim, "orc", outside)
+	var orc_in := false
+	var orc_z := orc.pos.z
+	for _i in int(round(6.0 / Defs.TICK)):
+		sim.tick(Defs.TICK)
+		sim.events.clear()
+		orc_z = orc.pos.z
+		if st.inside_walls(orc.pos):
+			orc_in = true
+	print("  ворота: солдат z %.1f внутри %s, орк z %.1f внутри %s, ворота %.0f" % [man_z, man_in, orc_z, orc_in, gate_hp])
+	return man_in and not orc_in and gate_hp == _of_kind(st, "gate").max_hp
+
+
+## Снимок подвижного уносит солдат в чистое состояние: число, вид, место, здоровье.
+func _army_snap() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var yard := _army_arm(st)
+	var every := float(Defs.STRUCT["barracks_sword"]["every"])
+	if yard == null or not ("soldiers" in st):
+		print("  снимок: было 0, стало 0, вид нет, место 0.00, здоровье 0.0")
+		return false
+	_army_stock(st, 40, 40)
+	_army_ticks(sim, every + 0.2)
+	var list := _army_living(st)
+	if list.is_empty():
+		print("  снимок: было 0, стало 0, вид нет, место 0.00, здоровье 0.0")
+		return false
+	var man = list[0]
+	var kind := String(man.kind)
+	man.hp = 73.5
+	man.pos = Vector3(-16.5, st.ground(-16.5, 6.25), 6.25)
+	var home := int(man.home)
+	var squad := int(man.squad)
+	var n := _army_living(st).size()
+	var fresh := GameState.new(WorldMap.new(7))
+	for packet in st.pack_dynamic():
+		fresh.unpack_dynamic(packet, 1)
+	var back := _army_living(fresh)
+	var got = back[0] if back.size() == 1 else null
+	var place := 99.0
+	var hp := -1.0
+	var same := false
+	var got_kind := "нет"
+	if got != null:
+		got_kind = String(got.kind)
+		var gp: Vector3 = got.pos
+		place = _xy(gp, man.pos)
+		hp = float(got.hp)
+		same = got_kind == kind and int(got.home) == home and int(got.squad) == squad
+	print("  снимок: было %d, стало %d, вид %s, место %.2f, здоровье %.1f" % [n, back.size(), got_kind, place, hp])
+	return n == 1 and back.size() == 1 and same and place <= 0.02 and absf(hp - 73.5) <= 0.02

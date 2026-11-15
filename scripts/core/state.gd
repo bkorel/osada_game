@@ -20,6 +20,7 @@ class Struct:
 	var weapon := ""
 	var cd := 0.0
 	var user := -1
+	var train := 0.0               # секунды к следующему солдату; копится только пока казарма может готовить
 	var model := "?"
 	var model_at := Vector3.ZERO
 
@@ -89,9 +90,32 @@ class Enemy:
 	var home := Vector3.ZERO
 	var target_struct := -1
 	var target_hero := -1
+	var target_soldier := -1       # свой солдат, если цель не герой; вместе с target_hero не ставится
 	var next_cell := -1
 	var repath := 0.0
 	var stuck := 0.0
+
+
+## Свой боец. Не враг: чужие циклы его не видят. Отряд и дом нужны следующим шагам
+## (вылазка за командиром, лучники к отряду, расчёт на башне).
+class Soldier:
+	var id := 0
+	var kind := ""                 # вид: ключ Defs.SOLDIERS
+	var squad := 0                 # отряд казармы; второй отряд даст улучшение
+	var home := -1                 # id казармы
+	var slot_i := 0
+	var slot := Vector3.ZERO       # место в строю перед казармой
+	var pos := Vector3.ZERO
+	var yaw := 0.0
+	var hp := 1.0
+	var max_hp := 1.0
+	var alive := true
+	var moving := false
+	var act_seq := 0
+	var attack_t := -1.0
+	var hit_done := false
+	var cd := 0.0
+	var target := -1               # враг, за которым вышел от площадки
 
 
 class Shot:
@@ -133,6 +157,7 @@ var structs: Array[Struct] = []
 var nodes: Array[ResNode] = []
 var heroes := {}
 var enemies := {}
+var soldiers := {}                 # свои бойцы, отдельно от enemies
 var shots := {}
 var bags := {}
 var craters: Array = []
@@ -346,6 +371,94 @@ func carry_cap() -> int:
 	return Defs.HERO_CARRY_STORE if has_building("storehouse") else Defs.HERO_CARRY
 
 
+func soldiers_alive(home: int) -> int:
+	var n := 0
+	for u: Soldier in soldiers.values():
+		if u.alive and u.home == home:
+			n += 1
+	return n
+
+
+func _soldier_kind(home: int, kind: String) -> bool:
+	for u: Soldier in soldiers.values():
+		if u.alive and u.home == home and u.kind == kind:
+			return true
+	return false
+
+
+## Кого казарма готовит следующим. Пустая строка — предел или казарма этого не делает.
+## Первый в списке train ведёт отряд: пока его нет живого, готовят его, иначе рядового.
+func recruit_kind(s: Struct) -> String:
+	var info: Dictionary = Defs.STRUCT.get(s.kind, {})
+	if not info.has("train"):
+		return ""
+	var roster: Array = info["train"]
+	if roster.is_empty():
+		return ""
+	if soldiers_alive(s.id) >= int(info["cap"]):
+		return ""
+	var leader := String(roster[0])
+	if not _soldier_kind(s.id, leader):
+		return leader
+	if roster.size() >= 2:
+		return String(roster[1])
+	return leader
+
+
+func shortage_text(cost: Dictionary) -> String:
+	var parts: Array[String] = []
+	for key in Defs.RES:
+		if not cost.has(key):
+			continue
+		var need := int(cost[key]) - int(stock.get(key, 0))
+		if need > 0:
+			parts.append("%s %d" % [String(Defs.RES_NAME[key]).to_lower(), need])
+	return ", ".join(parts)
+
+
+## Подсказка у построенной казармы: сколько из скольких и что держит производство.
+func barracks_line(s: Struct) -> String:
+	var info: Dictionary = Defs.STRUCT[s.kind]
+	var name := String(info["name"])
+	if not s.alive():
+		return "%s: производство стоит — казарма разрушена" % name
+	var cap := int(info["cap"])
+	var n := soldiers_alive(s.id)
+	var kind := recruit_kind(s)
+	if kind == "":
+		return "%s: %d из %d" % [name, n, cap]
+	var cost: Dictionary = Defs.SOLDIERS[kind]["cost"]
+	if not Defs.can_pay(stock, cost):
+		return "%s: %d из %d — не хватает %s" % [name, n, cap, shortage_text(cost)]
+	return "%s: %d из %d" % [name, n, cap]
+
+
+## Куда смотрит постройка. Модель смотрит в −Z, yaw крутит её в мир.
+static func struct_forward(s: Struct) -> Vector3:
+	return Vector3(sin(s.yaw), 0.0, -cos(s.yaw))
+
+
+## Площадка перед фасадом: от неё меряют 12 м агро и 16 м поводка.
+func muster_point(s: Struct) -> Vector3:
+	var p := s.pos + struct_forward(s) * 6.4
+	p.y = ground(p.x, p.z)
+	return p
+
+
+## Место в строю. 0 — командир на шаг впереди, остальные шеренгой.
+func formation_slot(s: Struct, index: int) -> Vector3:
+	var forward := struct_forward(s)
+	var right := Vector3(forward.z, 0.0, -forward.x)
+	var lateral := 0.0
+	var ahead := 0.9
+	if index > 0:
+		lateral = float(index - 3) * 1.35
+		ahead = -0.4
+	var p := s.pos + forward * (6.4 + ahead) + right * lateral
+	p.y = ground(p.x, p.z)
+	return p
+
+
 func is_night() -> bool:
 	return phase == "night"
 
@@ -362,6 +475,7 @@ func options_for(h: Hero) -> Dictionary:
 	var best_use := 1e9
 	var best_rep := 1e9
 	var best_up := 1e9
+	var best_train := 1e9
 	for s in structs:
 		var d := Vector2(s.pos.x - h.pos.x, s.pos.z - h.pos.z).length()
 		var reach := Defs.REACH
@@ -375,6 +489,9 @@ func options_for(h: Hero) -> Dictionary:
 			reach = 6.5
 		if d > reach:
 			continue
+		if s.built and Defs.STRUCT[s.kind].has("train") and d < best_train:
+			best_train = d
+			out["train"] = {"text": barracks_line(s)}
 		if s.slot:
 			if s.weapon != "" and s.user < 0 and d < best_use:
 				best_use = d
@@ -459,7 +576,8 @@ var _snap_seen := {}
 var _snap_cur := -1
 
 
-## Снимок подвижных сущностей: массив пакетов. Враги упакованы в байты по 12 на штуку.
+## Снимок подвижных сущностей: массив пакетов. Враги — 12 байт, свои солдаты — 15.
+## Солдат целиком в первом пакете: их мало, дробить незачем.
 func pack_dynamic() -> Array:
 	var hs := []
 	for id in heroes:
@@ -487,8 +605,65 @@ func pack_dynamic() -> Array:
 			buf.put_u8((1 if e.alive else 0) | (2 if e.moving else 0))
 			buf.put_u8(e.act_seq & 0xff)
 			buf.put_u8(int(clampf(e.lift, 0.0, 25.0) * 10.0))
-		out.append([_snap_seq, part, parts, time, phase_left, wave_left, hs if part == 0 else [], buf.data_array, ss if part == 0 else []])
+		var troops := _pack_soldiers() if part == 0 else PackedByteArray()
+		out.append([_snap_seq, part, parts, time, phase_left, wave_left, hs if part == 0 else [], buf.data_array, ss if part == 0 else [], troops])
 	return out
+
+
+## id, вид, x, z, поворот, здоровье×100, флаги, номер атаки, дом, отряд.
+func _pack_soldiers() -> PackedByteArray:
+	var kinds: Array = Defs.SOLDIERS.keys()
+	var buf := StreamPeerBuffer.new()
+	for u: Soldier in soldiers.values():
+		buf.put_u16(u.id & 0xffff)
+		buf.put_u8(maxi(kinds.find(u.kind), 0))
+		buf.put_16(clampi(int(round(u.pos.x * 100.0)), -32767, 32767))
+		buf.put_16(clampi(int(round(u.pos.z * 100.0)), -32767, 32767))
+		buf.put_u8(int(fposmod(u.yaw, TAU) / TAU * 255.0))
+		buf.put_u16(clampi(int(round(u.hp * 100.0)), 0, 65535))
+		buf.put_u8((1 if u.alive else 0) | (2 if u.moving else 0))
+		buf.put_u8(u.act_seq & 0xff)
+		buf.put_u16(u.home & 0xffff)
+		buf.put_u8(u.squad & 0xff)
+	return buf.data_array
+
+
+func _unpack_soldiers(raw: PackedByteArray) -> void:
+	var kinds: Array = Defs.SOLDIERS.keys()
+	var buf := StreamPeerBuffer.new()
+	buf.data_array = raw
+	var seen := {}
+	while buf.get_available_bytes() >= 15:
+		var id := buf.get_u16()
+		var kind_i := buf.get_u8()
+		var x := buf.get_16() / 100.0
+		var z := buf.get_16() / 100.0
+		var yaw := buf.get_u8() / 255.0 * TAU
+		var hp := buf.get_u16() / 100.0
+		var flags := buf.get_u8()
+		var act := buf.get_u8()
+		var home := buf.get_u16()
+		var squad := buf.get_u8()
+		var kind := String(kinds[mini(kind_i, kinds.size() - 1)])
+		var u: Soldier = soldiers.get(id)
+		if u == null:
+			u = Soldier.new()
+			u.id = id
+			soldiers[id] = u
+		seen[id] = true
+		u.kind = kind
+		u.max_hp = float(Defs.SOLDIERS[kind]["hp"])
+		u.home = home
+		u.squad = squad
+		u.pos = Vector3(x, ground(x, z), z)
+		u.yaw = yaw
+		u.hp = hp
+		u.alive = (flags & 1) != 0
+		u.moving = (flags & 2) != 0
+		u.act_seq = act
+	for id in soldiers.keys():
+		if not seen.has(id):
+			soldiers.erase(id)
 
 
 func unpack_dynamic(data: Array, own_id: int) -> void:
@@ -502,6 +677,8 @@ func unpack_dynamic(data: Array, own_id: int) -> void:
 	if data[1] == 0:
 		_unpack_heroes(data[6], own_id)
 		_unpack_shots(data[8])
+		if data.size() > 9:
+			_unpack_soldiers(data[9])
 	var kinds: Array = Defs.ENEMIES.keys()
 	var buf := StreamPeerBuffer.new()
 	buf.data_array = data[7]

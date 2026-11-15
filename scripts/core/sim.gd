@@ -7,6 +7,14 @@ extends RefCounted
 const INF := 1 << 28
 const WALLISH := ["wall", "cwall", "gate", "cdoor"]
 
+## Живая цель врага: герой или свой солдат. Один набор полей на все ветки удара.
+class Aim:
+	var hero: GameState.Hero
+	var soldier: GameState.Soldier
+	var pos := Vector3.ZERO
+	var radius := Defs.HERO_RADIUS
+	var mount := -1
+
 var st: GameState
 var map: WorldMap
 var rng := RandomNumberGenerator.new()
@@ -31,6 +39,10 @@ var _wood_next := PackedInt32Array()  # клетка → шаг к ближай�
 var _wood_wait := 0.0                  # поле общее на всех лучников, чаще 0.5 с его не пересобираем
 var _drop := {}        # осадная башня: стыковка и очередь высадки
 var _born: Array = []  # отряд башни, появляется после хода — словарь врагов в обходе не меняем
+var _aim := Aim.new()   # одна цель на ход врага, без нового объекта каждый тик
+var _aim_ok := false
+var _yards: Array[GameState.Struct] = []
+var _yards_ready := false
 
 
 func _init(p_state: GameState, p_seed: int) -> void:
@@ -69,8 +81,14 @@ func _struct_changed(s: GameState.Struct) -> void:
 
 
 func _pay(hero_id: int, cost: Dictionary) -> bool:
-	if not Defs.can_pay(st.stock, cost):
+	if not _spend(cost):
 		_say(hero_id, "Не хватает: " + Defs.cost_text(cost))
+		return false
+	return true
+
+
+func _spend(cost: Dictionary) -> bool:
+	if not Defs.can_pay(st.stock, cost):
 		return false
 	var stock: Dictionary = st.stock.duplicate()
 	for key in cost:
@@ -103,6 +121,25 @@ func remove_hero(id: int) -> void:
 		_struct_changed(st.structs[h.mount])
 	st.heroes.erase(id)
 	players = maxi(st.heroes.size(), 1)
+
+
+## Ключ запуска army: казарма уже стоит, склад полон, шестёрка в строю.
+func fill_barracks() -> void:
+	for s in st.structs:
+		if s.kind != "barracks_sword":
+			continue
+		s.built = true
+		s.blocks = true
+		s.hp = s.max_hp
+		var info: Dictionary = Defs.STRUCT[s.kind]
+		for _i in int(info["cap"]):
+			var kind := st.recruit_kind(s)
+			if kind == "":
+				break
+			_spawn_soldier(s, kind)
+		_dirty = true
+	st.stock["wood"] = maxi(int(st.stock.get("wood", 0)), 80)
+	st.stock["stone"] = maxi(int(st.stock.get("stone", 0)), 80)
 
 
 func _spawn_point(slot: int) -> Vector3:
@@ -365,6 +402,7 @@ func tick(dt: float) -> void:
 		var at: Vector3 = born[1]
 		spawn_enemy(String(born[0]), at)
 	_born.clear()
+	_tick_soldiers(dt)
 	_tick_shots(dt)
 	_tick_burn(dt)
 	for s in st.structs:
@@ -647,6 +685,21 @@ func _damage_hero(h: GameState.Hero, amount: float) -> void:
 	_fx("hero_down", h.pos, h.id)
 
 
+func _damage_soldier(u: GameState.Soldier, amount: float) -> void:
+	if not u.alive or amount <= 0.0:
+		return
+	u.hp -= amount
+	_fx("soldier_hit", u.pos + Vector3(0, 1.1, 0), u.id)
+	if u.hp > 0.0:
+		return
+	u.alive = false
+	u.hp = 0.0
+	u.moving = false
+	u.target = -1
+	u.cd = 0.6
+	_fx("soldier_down", u.pos, u.id)
+
+
 # ---------- враги ----------
 
 func _damage_enemy(e: GameState.Enemy, amount: float, how: String) -> void:
@@ -726,23 +779,24 @@ func _move_enemy(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
 	if d["role"] == "incendiary":
 		_incendiary(e, d, dt)
 		return
-	var hero := _pick_hero(e, d)
+	_pick_aim(e, d)
 	if e.camp >= 0:
-		_guard(e, d, hero, dt)
+		_guard(e, d, dt)
 		return
 	var move: String = d["move"]
 	if move == "fly":
-		_fly(e, d, hero, dt)
+		_fly(e, d, dt)
 		return
-	if hero != null:
-		var dist := _xz(e.pos, hero.pos)
-		var reach := float(d["range"]) if d["role"] == "shooter" else float(d["reach"]) + Defs.HERO_RADIUS
+	if _aim_ok:
+		var aim_pos := _aim.pos
+		var dist := _xz(e.pos, aim_pos)
+		var reach := float(d["range"]) if d["role"] == "shooter" else float(d["reach"]) + _aim.radius
 		if dist <= reach:
-			_face(e, hero.pos, dt)
-			_begin(e, hero.id, -1)
+			_face(e, aim_pos, dt)
+			_begin(e, _hid, -1, _sid)
 			return
-		if hero.mount < 0:
-			_steer(e, d, hero.pos, dt, 1.0)
+		if _aim.mount < 0:
+			_steer(e, d, aim_pos, dt, 1.0)
 			return
 	if d["role"] == "siege":
 		if e.repath <= 0.0:
@@ -758,9 +812,66 @@ func _move_enemy(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
 	_follow(e, d, dt)
 
 
-func _pick_hero(e: GameState.Enemy, d: Dictionary) -> GameState.Hero:
+var _hid := -1
+var _sid := -1
+
+
+func _clear_aim() -> void:
+	_aim.hero = null
+	_aim.soldier = null
+	_aim.mount = -1
+	_aim_ok = false
+	_hid = -1
+	_sid = -1
+
+
+func _set_hero_aim(h: GameState.Hero) -> void:
+	_aim.hero = h
+	_aim.soldier = null
+	_aim.pos = h.pos
+	_aim.radius = Defs.HERO_RADIUS
+	_aim.mount = h.mount
+	_aim_ok = true
+	_hid = h.id
+	_sid = -1
+
+
+func _set_soldier_aim(u: GameState.Soldier) -> void:
+	_aim.hero = null
+	_aim.soldier = u
+	_aim.pos = u.pos
+	_aim.radius = float(Defs.SOLDIERS[u.kind]["r"])
+	_aim.mount = -1
+	_aim_ok = true
+	_hid = -1
+	_sid = u.id
+
+
+func _aim_alive() -> bool:
+	if _aim.hero != null:
+		return _aim.hero.alive
+	return _aim.soldier != null and _aim.soldier.alive
+
+
+func _damage_aim(amount: float) -> void:
+	if _aim.hero != null:
+		_damage_hero(_aim.hero, amount)
+	elif _aim.soldier != null:
+		_damage_soldier(_aim.soldier, amount)
+
+
+## Ближайший герой или солдат в радиусе агро. Машины и сапёр не выбирают никого.
+## При равной дистанции остаётся герой: без солдат выбор тот же, что был раньше.
+func _pick_aim(e: GameState.Enemy, d: Dictionary) -> void:
+	# Прямые поля, без вызова: это каждый враг каждый тик, в том числе когда солдат ещё нет.
+	_aim.hero = null
+	_aim.soldier = null
+	_aim.mount = -1
+	_aim_ok = false
+	_hid = -1
+	_sid = -1
 	if d.get("machine", false) or d["role"] == "bomber":
-		return null
+		return
 	var role: String = d["role"]
 	var aggro := 7.5
 	if e.camp >= 0:
@@ -772,11 +883,11 @@ func _pick_hero(e: GameState.Enemy, d: Dictionary) -> GameState.Hero:
 	elif role == "siege":
 		aggro = 4.5
 	elif role == "healer":
-		# Посох бьёт, только если герой уже вплотную: сам шаман за ним не идёт.
+		# Посох бьёт, только если цель уже вплотную: сам шаман за ней не идёт.
 		aggro = float(d["reach"]) + Defs.HERO_RADIUS
-	var best: GameState.Hero = null
 	var best_d := aggro
 	var ranged: bool = role == "shooter" or d["move"] == "fly"
+	var climb: bool = d["move"] == "climb"
 	for h: GameState.Hero in st.heroes.values():
 		if not h.alive:
 			continue
@@ -785,14 +896,54 @@ func _pick_hero(e: GameState.Enemy, d: Dictionary) -> GameState.Hero:
 			continue
 		if h.mount >= 0 and not ranged:
 			continue
-		if not ranged and e.camp < 0 and not _clear(e.pos, h.pos, d["move"] == "climb"):
+		if not ranged and e.camp < 0 and not _clear(e.pos, h.pos, climb):
 			continue
 		# Прямой выстрел — только если та же линия, что ведёт снаряд, не упирается в строение.
 		if role == "shooter" and _shot_line(e.pos + Vector3(0, 1.4, 0), h.pos + Vector3(0, 1.0, 0), -1) <= 1.0:
 			continue
 		best_d = dist
-		best = h
-	return best
+		_aim.hero = h
+		_aim.pos = h.pos
+		_aim.radius = Defs.HERO_RADIUS
+		_aim.mount = h.mount
+		_aim_ok = true
+		_hid = h.id
+	if st.soldiers.is_empty():
+		return
+	for u: GameState.Soldier in st.soldiers.values():
+		if not u.alive:
+			continue
+		var dist := _xz(e.pos, u.pos)
+		# Строго ближе уже выбранного героя: равная дистанция героя не отбирает.
+		if _aim.hero != null:
+			if dist >= best_d:
+				continue
+		elif dist > best_d:
+			continue
+		if not ranged and e.camp < 0 and not _clear(e.pos, u.pos, climb):
+			continue
+		if role == "shooter" and _shot_line(e.pos + Vector3(0, 1.4, 0), u.pos + Vector3(0, 1.0, 0), -1) <= 1.0:
+			continue
+		best_d = dist
+		_set_soldier_aim(u)
+
+
+## Цель уже назначенного удара. Нет объекта — удар срывается, по строению не переносится.
+func _load_target(e: GameState.Enemy) -> bool:
+	_clear_aim()
+	if e.target_hero >= 0:
+		var h: GameState.Hero = st.heroes.get(e.target_hero)
+		if h == null:
+			return false
+		_set_hero_aim(h)
+		return true
+	if e.target_soldier >= 0:
+		var u: GameState.Soldier = st.soldiers.get(e.target_soldier)
+		if u == null:
+			return false
+		_set_soldier_aim(u)
+		return true
+	return false
 
 
 ## Лечит готовым зарядом. Нет раненых — заряд не тратится и остаётся готов:
@@ -903,7 +1054,7 @@ func _shaman_follow(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
 		e.moving = false
 
 
-func _begin(e: GameState.Enemy, hero_id: int, struct_id: int) -> void:
+func _begin(e: GameState.Enemy, hero_id: int, struct_id: int, soldier_id: int = -1) -> void:
 	e.moving = false
 	if e.cd > 0.0:
 		return
@@ -911,6 +1062,7 @@ func _begin(e: GameState.Enemy, hero_id: int, struct_id: int) -> void:
 	e.hit_done = false
 	e.act_seq += 1
 	e.target_hero = hero_id
+	e.target_soldier = soldier_id
 	e.target_struct = struct_id
 
 
@@ -919,21 +1071,22 @@ func _strike(e: GameState.Enemy, d: Dictionary) -> void:
 	if role == "incendiary":
 		_loose_fire(e, d)
 		return
-	if e.target_hero >= 0:
-		var h: GameState.Hero = st.heroes.get(e.target_hero)
-		if h == null or not h.alive:
+	if e.target_hero >= 0 or e.target_soldier >= 0:
+		if not _load_target(e) or not _aim_alive():
 			return
+		var aim_pos := _aim.pos
+		var aim_r := _aim.radius
 		if role == "shooter":
 			var s := _shot("arrow", e.pos + Vector3(0, 1.4, 0))
-			var aim := h.pos + Vector3(0, 1.0, 0)
+			var aim := aim_pos + Vector3(0, 1.0, 0)
 			s.dir = (aim - s.pos).normalized()
 			s.speed = 30.0
 			s.dur = (aim - s.pos).length() / s.speed + 0.25
 			s.dmg = float(d["dmg"])
 			s.foe = true
 			return
-		if _xz(e.pos, h.pos) <= float(d["reach"]) + Defs.HERO_RADIUS + 1.2:
-			_damage_hero(h, float(d["dmg"]))
+		if _xz(e.pos, aim_pos) <= float(d["reach"]) + aim_r + 1.2:
+			_damage_aim(float(d["dmg"]))
 		return
 	if e.target_struct < 0:
 		return
@@ -976,17 +1129,23 @@ func _blast(at: Vector3, radius: float, hero_dmg: float, struct_dmg: float, main
 	for h: GameState.Hero in st.heroes.values():
 		if h.alive and h.mount < 0 and _xz(h.pos, at) <= radius:
 			_damage_hero(h, hero_dmg)
+	if st.soldiers.is_empty():
+		return
+	for u: GameState.Soldier in st.soldiers.values():
+		if u.alive and _xz(u.pos, at) <= radius:
+			_damage_soldier(u, hero_dmg)
 
 
-func _guard(e: GameState.Enemy, d: Dictionary, hero: GameState.Hero, dt: float) -> void:
+func _guard(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
 	var from_home := _xz(e.pos, e.home)
-	if hero != null and from_home < 34.0 and hero.mount < 0:
-		var dist := _xz(e.pos, hero.pos)
-		if dist <= float(d["reach"]) + Defs.HERO_RADIUS:
-			_face(e, hero.pos, dt)
-			_begin(e, hero.id, -1)
+	if _aim_ok and from_home < 34.0 and _aim.mount < 0:
+		var pos := _aim.pos
+		var dist := _xz(e.pos, pos)
+		if dist <= float(d["reach"]) + _aim.radius:
+			_face(e, pos, dt)
+			_begin(e, _hid, -1, _sid)
 		else:
-			_steer(e, d, hero.pos, dt, 1.0)
+			_steer(e, d, pos, dt, 1.0)
 		return
 	if from_home > 1.5:
 		_steer(e, d, e.home, dt, 0.7)
@@ -994,13 +1153,18 @@ func _guard(e: GameState.Enemy, d: Dictionary, hero: GameState.Hero, dt: float) 
 		e.moving = false
 
 
-func _fly(e: GameState.Enemy, d: Dictionary, hero: GameState.Hero, dt: float) -> void:
+func _fly(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
 	var alt := float(d.get("alt", 7.0))
 	var target := st.sanctuary.pos
 	var reach := float(d["reach"]) + 1.5
-	if hero != null:
-		target = hero.pos
-		reach = float(d["reach"]) + Defs.HERO_RADIUS
+	var aim_pos := _aim.pos
+	var aim_r := _aim.radius
+	var aim_hero := _hid
+	var aim_soldier := _sid
+	var has_aim := _aim_ok
+	if has_aim:
+		target = aim_pos
+		reach = float(d["reach"]) + aim_r
 	var swarm := float(d.get("swarm", 0.0))
 	var aim := target
 	if swarm > 0.0:
@@ -1012,13 +1176,13 @@ func _fly(e: GameState.Enemy, d: Dictionary, hero: GameState.Hero, dt: float) ->
 	var dist := dist_target if swarm <= 0.0 else _xz(e.pos, aim)
 	var want := alt
 	if dist_target < 12.0:
-		want = maxf(2.2, (target.y - st.ground(e.pos.x, e.pos.z)) + 2.0) if hero != null else 3.0
+		want = maxf(2.2, (target.y - st.ground(e.pos.x, e.pos.z)) + 2.0) if has_aim else 3.0
 	e.lift = move_toward(e.lift, want, 6.0 * dt)
 	var hold := reach if swarm <= 0.0 else 0.35
 	if dist <= hold:
 		_face(e, target, dt)
 		if e.attack_t < 0.0:
-			_begin(e, hero.id if hero != null else -1, -1 if hero != null else st.sanctuary.id)
+			_begin(e, aim_hero if has_aim else -1, -1 if has_aim else st.sanctuary.id, aim_soldier if has_aim else -1)
 		if swarm > 0.0 and dist > 0.02:
 			var step := Vector3(aim.x - e.pos.x, 0, aim.z - e.pos.z) / dist
 			e.pos += step * minf(float(d["speed"]) * dt, dist)
@@ -1054,8 +1218,9 @@ func _nearest_wood(from: Vector3, limit: float) -> GameState.Struct:
 
 
 ## strict — граница не входит («ближе close»). Иначе граница входит, как у стрелка.
-func _hero_in(e: GameState.Enemy, limit: float, strict: bool) -> GameState.Hero:
-	var best: GameState.Hero = null
+## Солдат занимает цель, только если он строго ближе уже выбранного героя.
+func _aim_in(e: GameState.Enemy, limit: float, strict: bool) -> bool:
+	_clear_aim()
 	var best_d := limit
 	for h: GameState.Hero in st.heroes.values():
 		if not h.alive:
@@ -1067,8 +1232,24 @@ func _hero_in(e: GameState.Enemy, limit: float, strict: bool) -> GameState.Hero:
 		elif dist > best_d:
 			continue
 		best_d = dist
-		best = h
-	return best
+		_set_hero_aim(h)
+	if st.soldiers.is_empty():
+		return _aim_ok
+	for u: GameState.Soldier in st.soldiers.values():
+		if not u.alive:
+			continue
+		var dist := _xz(e.pos, u.pos)
+		if _aim.hero != null:
+			if dist >= best_d:
+				continue
+		elif strict:
+			if dist >= best_d:
+				continue
+		elif dist > best_d:
+			continue
+		best_d = dist
+		_set_soldier_aim(u)
+	return _aim_ok
 
 
 func _incendiary(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
@@ -1080,18 +1261,22 @@ func _incendiary(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
 		_face(e, wood.pos, dt)
 		_begin(e, -1, wood.id)
 		return
-	var close_hero := _hero_in(e, float(d["close"]), true)
-	if close_hero != null:
-		_face(e, close_hero.pos, dt)
-		_begin(e, close_hero.id, -1)
+	if _aim_in(e, float(d["close"]), true):
+		var pos := _aim.pos
+		var hid := _hid
+		var sid := _sid
+		_face(e, pos, dt)
+		_begin(e, hid, -1, sid)
 		return
 	var cell := WorldMap.cell_of(e.pos.x, e.pos.z)
 	var next := _wood_next[cell] if cell < _wood_next.size() else -1
 	if next < 0:
-		var far := _hero_in(e, reach, false)
-		if far != null:
-			_face(e, far.pos, dt)
-			_begin(e, far.id, -1)
+		if _aim_in(e, reach, false):
+			var pos := _aim.pos
+			var hid := _hid
+			var sid := _sid
+			_face(e, pos, dt)
+			_begin(e, hid, -1, sid)
 			return
 		_follow(e, d, dt)
 		return
@@ -1120,11 +1305,10 @@ func _loose_fire(e: GameState.Enemy, d: Dictionary) -> void:
 		aim = s.pos + Vector3(0, 1.8, 0)
 		struct_dmg = float(d["struct"])
 		struct_id = s.id
-	elif e.target_hero >= 0:
-		var h: GameState.Hero = st.heroes.get(e.target_hero)
-		if h == null or not h.alive:
+	elif e.target_hero >= 0 or e.target_soldier >= 0:
+		if not _load_target(e) or not _aim_alive():
 			return
-		aim = h.pos + Vector3(0, 1.0, 0)
+		aim = _aim.pos + Vector3(0, 1.0, 0)
 		hero_dmg = float(d["dmg"])
 	else:
 		return
@@ -1771,6 +1955,17 @@ func _tick_shots(dt: float) -> void:
 					_damage_hero(h, s.dmg)
 					done = true
 					break
+			if not done and not st.soldiers.is_empty():
+				for u: GameState.Soldier in st.soldiers.values():
+					if not u.alive:
+						continue
+					var chest := u.pos + Vector3(0, 1.0, 0)
+					if _seg_t(prev, s.pos, chest) >= block_t:
+						continue
+					if _seg_dist(prev, s.pos, chest) < 0.85:
+						_damage_soldier(u, s.dmg)
+						done = true
+						break
 		else:
 			for e: GameState.Enemy in st.enemies.values():
 				if not e.alive or s.hit.has(e.id):
@@ -1941,6 +2136,11 @@ func _land_fire(s: GameState.Shot) -> void:
 	for h: GameState.Hero in st.heroes.values():
 		if h.alive and _xz(h.pos, s.to) <= 1.15:
 			_damage_hero(h, s.dmg)
+	if st.soldiers.is_empty():
+		return
+	for u: GameState.Soldier in st.soldiers.values():
+		if u.alive and _xz(u.pos, s.to) <= 1.15:
+			_damage_soldier(u, s.dmg)
 
 
 ## Свои люди в радиусе взрыва. Герой у орудия не получает урон, как и от вражеского валуна.
@@ -1958,6 +2158,18 @@ func _splash_own_people(at: Vector3, radius: float, dmg: float) -> bool:
 		var before := h.hp
 		_damage_hero(h, dmg * (1.0 - 0.55 * dist / radius))
 		if h.hp < before:
+			hit = true
+	if st.soldiers.is_empty():
+		return hit
+	for u: GameState.Soldier in st.soldiers.values():
+		if not u.alive:
+			continue
+		var gap := _xz(u.pos, at)
+		if gap > radius:
+			continue
+		var was := u.hp
+		_damage_soldier(u, dmg * (1.0 - 0.55 * gap / radius))
+		if u.hp < was:
 			hit = true
 	return hit
 
@@ -2017,6 +2229,228 @@ func _land(s: GameState.Shot) -> void:
 	_fx("boom", at, 1.6)
 	if not on_struct and not st.inside_walls(at) and map.cells[WorldMap.cell_of(at.x, at.z)] == WorldMap.OPEN:
 		_emit(["crater", at.x, at.z, 2.7, 0.85])
+
+
+# ---------- свои солдаты ----------
+
+## Казарма готовит сама. Склад пуст, предел или руины — таймер не растёт.
+func _tick_soldiers(dt: float) -> void:
+	_tick_barracks(dt)
+	if st.soldiers.is_empty():
+		return
+	var gone: Array[int] = []
+	for u: GameState.Soldier in st.soldiers.values():
+		if not u.alive:
+			u.cd -= dt
+			if u.cd <= 0.0:
+				gone.append(u.id)
+			continue
+		_move_soldier(u, dt)
+	for id in gone:
+		st.soldiers.erase(id)
+
+
+## Список казарм собирается один раз: ночной тик без них не перебирает все стены.
+func _tick_barracks(dt: float) -> void:
+	if not _yards_ready:
+		_yards_ready = true
+		for s: GameState.Struct in st.structs:
+			if Defs.STRUCT[s.kind].has("train"):
+				_yards.append(s)
+	for s: GameState.Struct in _yards:
+		var info: Dictionary = Defs.STRUCT[s.kind]
+		if not s.built or not s.alive():
+			continue
+		var kind := st.recruit_kind(s)
+		if kind == "":
+			continue
+		var cost: Dictionary = Defs.SOLDIERS[kind]["cost"]
+		if not Defs.can_pay(st.stock, cost):
+			continue
+		s.train += dt
+		if s.train < float(info["every"]):
+			continue
+		if not _spend(cost):
+			continue
+		s.train = 0.0
+		_spawn_soldier(s, kind)
+
+
+func _spawn_soldier(s: GameState.Struct, kind: String) -> GameState.Soldier:
+	var spec: Dictionary = Defs.SOLDIERS[kind]
+	var u := GameState.Soldier.new()
+	u.id = _next_id
+	_next_id += 1
+	u.kind = kind
+	u.squad = 0
+	u.home = s.id
+	u.slot_i = _free_slot(s, kind)
+	u.slot = _stand_at(s, u.slot_i)
+	u.pos = u.slot
+	u.max_hp = float(spec["hp"])
+	u.hp = u.max_hp
+	var forward := GameState.struct_forward(s)
+	u.yaw = atan2(-forward.x, -forward.z)
+	st.soldiers[u.id] = u
+	return u
+
+
+func _free_slot(s: GameState.Struct, kind: String) -> int:
+	var used := {}
+	for u: GameState.Soldier in st.soldiers.values():
+		if u.alive and u.home == s.id:
+			used[u.slot_i] = true
+	var roster: Array = Defs.STRUCT[s.kind]["train"]
+	if kind == String(roster[0]):
+		return 0
+	var cap := int(Defs.STRUCT[s.kind]["cap"])
+	for i in range(1, cap):
+		if not used.has(i):
+			return i
+	return 1
+
+
+func _stand_at(s: GameState.Struct, index: int) -> Vector3:
+	var p := st.formation_slot(s, index)
+	if st.hero_fits(p.x, p.z):
+		return p
+	for ring in range(1, 8):
+		var r := ring * 0.45
+		for k in 8:
+			var a := TAU * float(k) / 8.0
+			var x := p.x + cos(a) * r
+			var z := p.z + sin(a) * r
+			if st.hero_fits(x, z):
+				return Vector3(x, st.ground(x, z), z)
+	return p
+
+
+## Шаг 1: стоят у своей казармы и бьют того, кто подошёл к площадке.
+## Вылазка за командиром подменит выбор цели, дом и отряд уже на солдате.
+func _move_soldier(u: GameState.Soldier, dt: float) -> void:
+	var spec: Dictionary = Defs.SOLDIERS[u.kind]
+	u.cd = maxf(u.cd - dt, 0.0)
+	if u.attack_t >= 0.0:
+		u.attack_t += dt
+		u.moving = false
+		var alen := float(spec["alen"])
+		if not u.hit_done and u.attack_t >= alen * float(spec["hit"]):
+			u.hit_done = true
+			_soldier_hit(u, spec)
+		if u.attack_t >= alen:
+			u.attack_t = -1.0
+			u.cd = float(spec["cd"])
+		return
+	var home := st.structs[u.home]
+	var muster := st.muster_point(home)
+	var foe := _soldier_foe(u, muster)
+	if foe != null:
+		var dist := _xz(u.pos, foe.pos)
+		var reach := float(spec["reach"]) + float(Defs.ENEMIES[foe.kind]["r"])
+		_face_soldier(u, foe.pos, dt)
+		if dist <= reach:
+			u.moving = false
+			_begin_soldier(u)
+			return
+		_step_soldier(u, foe.pos, float(spec["speed"]), dt, muster, true)
+		return
+	if _xz(u.pos, u.slot) > 0.35:
+		_step_soldier(u, u.slot, float(spec["speed"]), dt, muster, false)
+	else:
+		u.moving = false
+		u.yaw = lerp_angle(u.yaw, home.yaw, minf(8.0 * dt, 1.0))
+
+
+func _begin_soldier(u: GameState.Soldier) -> void:
+	if u.cd > 0.0 or u.attack_t >= 0.0:
+		return
+	u.attack_t = 0.0
+	u.hit_done = false
+	u.act_seq += 1
+
+
+func _soldier_hit(u: GameState.Soldier, spec: Dictionary) -> void:
+	var foe: GameState.Enemy = st.enemies.get(u.target)
+	if foe == null or not foe.alive:
+		return
+	var reach := float(spec["reach"]) + float(Defs.ENEMIES[foe.kind]["r"]) + 0.45
+	if _xz(u.pos, foe.pos) <= reach:
+		_damage_enemy(foe, float(spec["dmg"]), "sword")
+
+
+## Враг ближе 12 м к площадке — цель. Уже взятого держат до 16 м. Стоянки сами не ищем.
+func _soldier_foe(u: GameState.Soldier, muster: Vector3) -> GameState.Enemy:
+	var current: GameState.Enemy = st.enemies.get(u.target) if u.target >= 0 else null
+	if current != null and current.alive and current.camp < 0 and _xz(current.pos, muster) <= Defs.YARD_LEASH:
+		return current
+	u.target = -1
+	var best: GameState.Enemy = null
+	var best_d := 1.0e9
+	var g := Defs.GRID
+	var reach := int(ceil(Defs.YARD_AGGRO / Defs.CELL)) + 1
+	var cell := WorldMap.cell_of(muster.x, muster.z)
+	var cx := cell % g
+	var cz := cell / g
+	for dz in range(-reach, reach + 1):
+		var nz: int = cz + dz
+		if nz < 0 or nz >= g:
+			continue
+		for dx in range(-reach, reach + 1):
+			var nx: int = cx + dx
+			if nx < 0 or nx >= g:
+				continue
+			var list: Array = _hash.get(nz * g + nx, [])
+			for e: GameState.Enemy in list:
+				if not e.alive or e.camp >= 0:
+					continue
+				if _xz(e.pos, muster) >= Defs.YARD_AGGRO:
+					continue
+				var dist := _xz(e.pos, u.pos)
+				if dist >= best_d:
+					continue
+				best_d = dist
+				best = e
+	if best != null:
+		u.target = best.id
+	return best
+
+
+func _step_soldier(u: GameState.Soldier, target: Vector3, speed: float, dt: float, muster: Vector3, leash: bool) -> void:
+	var to := Vector3(target.x - u.pos.x, 0.0, target.z - u.pos.z)
+	var dist := to.length()
+	if dist < 0.04:
+		u.moving = false
+		return
+	var dir := to / dist
+	var step := dir * minf(speed * dt, dist)
+	var np := _foot_step(u.pos, step)
+	if leash and _xz(np, muster) > Defs.YARD_LEASH and _xz(np, muster) >= _xz(u.pos, muster) - 0.001:
+		u.moving = false
+		return
+	if Vector2(np.x - u.pos.x, np.z - u.pos.z).length_squared() < 0.0000004:
+		u.moving = false
+		return
+	u.pos = Vector3(np.x, st.ground(np.x, np.z), np.z)
+	u.yaw = lerp_angle(u.yaw, atan2(-dir.x, -dir.z), minf(10.0 * dt, 1.0))
+	u.moving = true
+
+
+## Ворота и врата цитадели пропускают, как героя: тот же след.
+func _foot_step(pos: Vector3, step: Vector3) -> Vector3:
+	var ahead := Vector3(pos.x + step.x, pos.y, pos.z + step.z)
+	if st.hero_fits(ahead.x, ahead.z):
+		return ahead
+	if st.hero_fits(pos.x + step.x, pos.z):
+		return Vector3(pos.x + step.x, pos.y, pos.z)
+	if st.hero_fits(pos.x, pos.z + step.z):
+		return Vector3(pos.x, pos.y, pos.z + step.z)
+	return pos
+
+
+func _face_soldier(u: GameState.Soldier, at: Vector3, dt: float) -> void:
+	var to := Vector3(at.x - u.pos.x, 0.0, at.z - u.pos.z)
+	if to.length() > 0.05:
+		u.yaw = lerp_angle(u.yaw, atan2(-to.x, -to.z), minf(12.0 * dt, 1.0))
 
 
 # ---------- поля путей ----------

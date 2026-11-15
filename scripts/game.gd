@@ -27,6 +27,7 @@ var sky_mat: ProceduralSkyMaterial
 var _structs: Array[StructView] = []
 var _heroes := {}
 var _enemies := {}
+var _soldiers := {}
 var _shots := {}
 var _bags := {}
 var _acc := 0.0
@@ -57,6 +58,8 @@ func start(p_mode: String, seed_value: int) -> void:
 	map = WorldMap.new(seed_value)
 	st = GameState.new(map)
 	sim = Sim.new(st, seed_value)
+	if args.has("army"):
+		sim.fill_barracks()
 	if args.has("day"):
 		st.day = clampi(int(args["day"]), 1, Defs.NIGHTS)
 	if args.has("night"):
@@ -195,6 +198,7 @@ func _process(dt: float) -> void:
 		_tick_sim(dt)
 	_sync_heroes(dt)
 	_sync_enemies(dt)
+	_sync_soldiers(dt)
 	_sync_shots(dt)
 	_sync_bags()
 	_update_camera(dt)
@@ -209,7 +213,11 @@ func _process(dt: float) -> void:
 		for s in st.structs:
 			if s.breakable() and s.built and s.hp < s.max_hp:
 				broken += 1
-		print("NETTEST режим=%s мой_id=%d героев=%d врагов=%d фаза=%s день=%d осталось_врагов=%d повреждено_строений=%d мой_герой=%s" % [mode, my_id, st.heroes.size(), st.enemies.size(), st.phase, st.day, st.wave_left, broken, "есть" if me != null else "нет"])
+		var troops := 0
+		for u in st.soldiers.values():
+			if u.alive:
+				troops += 1
+		print("NETTEST режим=%s мой_id=%d героев=%d врагов=%d солдат=%d фаза=%s день=%d осталось_врагов=%d повреждено_строений=%d мой_герой=%s" % [mode, my_id, st.heroes.size(), st.enemies.size(), troops, st.phase, st.day, st.wave_left, broken, "есть" if me != null else "нет"])
 		get_tree().quit()
 	if args.has("shot") and not _shot_done and _clock >= float(args.get("at", "3")):
 		_shot_done = true
@@ -590,6 +598,12 @@ func _on_fx(kind: String, pos: Vector3, a: Variant, b: Variant) -> void:
 			fx.burst(pos, Color(0.7, 0.1, 0.08), 6, 4.5, 0.15, 0.45, -14.0, 80.0)
 		"hero_down":
 			fx.puff(pos + Vector3(0, 0.8, 0), Color(0.5, 0.2, 0.2), 10, 1.6, 0.9)
+		"soldier_hit":
+			if _soldiers.has(a) and is_instance_valid(_soldiers[a]):
+				_soldiers[a].hit_flash()
+			fx.burst(pos, Color(0.45, 0.55, 0.85), 5, 4.0, 0.12, 0.4, -12.0, 80.0)
+		"soldier_down":
+			fx.puff(pos + Vector3(0, 0.7, 0), Color(0.35, 0.45, 0.7), 8, 1.4, 0.8)
 		"respawn":
 			fx.burst(pos + Vector3(0, 1.0, 0), Color(0.45, 0.9, 1.0), 20, 6.0, 0.15, 0.9, 2.0, 180.0, false, 2.2)
 		"dusk":
@@ -691,6 +705,38 @@ func _sync_enemies(dt: float) -> void:
 			if is_instance_valid(_enemies[id]):
 				_enemies[id].die()
 			_enemies.erase(id)
+
+
+func _sync_soldiers(dt: float) -> void:
+	for id in st.soldiers:
+		var u: GameState.Soldier = st.soldiers[id]
+		var view: UnitView = _soldiers.get(id)
+		if view == null:
+			if not u.alive:
+				continue
+			var spec: Dictionary = Defs.SOLDIERS[u.kind]
+			view = UnitView.new()
+			add_child(view)
+			# Синий силуэт как у героя, но слабее: за стеной свой строй читается, героя не перекрывает.
+			view.setup(u.kind, Color(0.3, 0.5, 0.9), Color(0.35, 0.75, 1.0), float(spec["h"]), Color(0.35, 0.65, 1.0, 0.32), true)
+			view.walk_speed = clampf(float(spec["speed"]) / 2.4, 0.6, 2.2)
+			view.set_meta("seq", u.act_seq)
+			view.place(u.pos, u.yaw)
+			_soldiers[id] = view
+		view.follow(u.pos, u.yaw, u.moving, dt)
+		view.set_hp(u.hp / u.max_hp)
+		if u.act_seq != int(view.get_meta("seq")):
+			view.set_meta("seq", u.act_seq)
+			var spec: Dictionary = Defs.SOLDIERS[u.kind]
+			view.act("attack", float(spec["alen"]))
+		if not u.alive:
+			view.die()
+			_soldiers.erase(id)
+	for id in _soldiers.keys():
+		if not st.soldiers.has(id):
+			if is_instance_valid(_soldiers[id]):
+				_soldiers[id].die()
+			_soldiers.erase(id)
 
 
 func _sync_shots(dt: float) -> void:

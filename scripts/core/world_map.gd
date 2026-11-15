@@ -252,6 +252,10 @@ func _build_castle() -> void:
 	for kind in pads:
 		var p: Vector3 = pads[kind]
 		_add(kind, p, PI, _cells_rect(p.x - 3, p.x + 3, p.z - 3, p.z + 3), {"built": false, "blocks": false})
+	# Западный двор. (−18, 0) не центр клетки — берём ближайший такой же 3×3, как у соседних дворов.
+	# Между наружной стеной (−25) и цитаделью (−11) остаются клетки −23,−21 с запада и −13 с востока.
+	var sword := Vector3(-17, 0, -1)
+	_add("barracks_sword", sword, PI, _cells_rect(sword.x - 3, sword.x + 3, sword.z - 3, sword.z + 3), {"built": false, "blocks": false})
 	# мосты и места под дозорные вышки
 	for bx in BRIDGE_X:
 		var bz := river_z(bx)
@@ -369,7 +373,7 @@ func _build_decor() -> void:
 	_deco("barrel", 14.9, 13.9, 1.0, 1.0, 0.0)
 	_deco("crate", -14.2, 13.0, 0.3, 1.0, 0.0)
 	_deco("crate", -13.2, 13.6, 1.1, 0.8, 0.0)
-	_deco("haystack", -19.5, 6.0, 0.0, 1.0, 0.0)
+	_deco("haystack", -22.6, 14.0, 0.0, 1.0, 0.0)
 	_deco("haystack", 19.0, -5.0, 0.0, 1.0, 0.0)
 	for sx in [-1.0, 1.0]:
 		_deco("brazier", sx * 3.2, 21.6, 0.0, 1.0, 0.0)

@@ -324,6 +324,11 @@ func _update_prompts(h: GameState.Hero) -> void:
 	var opts := st.options_for(h)
 	if opts.has("use"):
 		lines.append(["E", opts["use"]["text"], true if not opts["use"].has("cost") else Defs.can_pay(st.stock, opts["use"]["cost"])])
+	if opts.has("train"):
+		var train: Dictionary = opts["train"]
+		var line := String(train["text"])
+		var ready := line.find("не хватает") < 0 and line.find("стоит") < 0
+		lines.append(["", line, ready])
 	if h.mount >= 0:
 		lines.append(["ЛКМ / P", "Стрелять в метку прицела. Метку ведёт мышь, без мыши — WASD", true])
 	if opts.has("weapons"):
