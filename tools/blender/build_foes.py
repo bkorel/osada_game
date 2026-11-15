@@ -1,10 +1,10 @@
-"""Враги-гуманоиды: орда (гоблин, орк, тролль, огр) и осаждающие люди (рыцарь, арбалетчик, сапёр).
+"""Враги-гуманоиды: орда (гоблин, орк, тролль, огр, шаман) и осаждающие люди (рыцарь, арбалетчик, сапёр).
 
 Blender -b --factory-startup -P tools/blender/build_foes.py [-- preview] [имена...]
 
 Каждый персонаж — в своём модуле foes_<имя>.py, общая часть — foes_rig.py
 (класс Foe поверх Biped: кости кистей и стоп, позы через обратную кинематику, покадровое запекание).
-Без имён собираются все семь; с именами — только названные. С "preview" в .preview/ пишутся картинки:
+Без имён собираются все восемь; с именами — только названные. С "preview" в .preview/ пишутся картинки:
 <имя>_idle, _back, _top и контактные листы _anim, _seq (и _extra у тролля, арбалетчика, сапёра).
 В конце по каждой модели печатается строка REPORT: рост, треугольники, длины анимаций, кадры удара.
 """
@@ -16,7 +16,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from foes_rig import ONLY  # noqa: E402
 
-NAMES = ["goblin", "orc", "troll", "ogre", "knight", "crossbowman", "sapper"]
+NAMES = ["goblin", "orc", "troll", "ogre", "shaman", "knight", "crossbowman", "sapper"]
 
 for name in NAMES:
     if ONLY and name not in ONLY:
