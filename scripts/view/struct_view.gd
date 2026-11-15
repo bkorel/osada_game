@@ -484,10 +484,21 @@ func _process(dt: float) -> void:
 	if not _hinges.is_empty():
 		var want := 0.0
 		if s.alive():
+			var near := false
 			for h in st.heroes.values():
 				var hero: GameState.Hero = h
 				if hero.alive and hero.mount < 0 and Vector2(hero.pos.x - s.pos.x, hero.pos.z - s.pos.z).length() < 6.5:
-					want = 1.0
+					near = true
+					break
+			# Створки перед своими тоже, иначе отряд проходит сквозь закрытые ворота.
+			if not near:
+				for u in st.soldiers.values():
+					var soldier: GameState.Soldier = u
+					if soldier.alive and Vector2(soldier.pos.x - s.pos.x, soldier.pos.z - s.pos.z).length() < 6.5:
+						near = true
+						break
+			if near:
+				want = 1.0
 		_open = move_toward(_open, want, dt * 3.0)
 		for i in _hinges.size():
 			var hinge: Node3D = _hinges[i]

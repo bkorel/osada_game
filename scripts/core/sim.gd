@@ -15,6 +15,27 @@ class Aim:
 	var radius := Defs.HERO_RADIUS
 	var mount := -1
 
+
+## Куда идёт один отряд. Поле — число шагов до цели по клеткам, куда прошёл бы герой.
+class Band:
+	var leader: GameState.Soldier
+	var followers: Array[GameState.Soldier] = []
+	var mode := "yard"             # yard — площадка, out — вылазка, back — домой без погони
+	var dir := -1                  # выбранная точка входа
+	var goal := Vector3.ZERO
+	var post := Vector3.ZERO       # место встречи, пока держат направление
+	var arrived := false
+	var review := 0.0
+	var intruder := -1
+	var field := PackedInt32Array()
+	var field_goal := -1
+	var field_at := -999.0
+	var field_gen := -1
+
+
+const STEP_X := [1, -1, 0, 0, 1, 1, -1, -1]
+const STEP_Z := [0, 0, 1, -1, 1, -1, 1, -1]
+
 var st: GameState
 var map: WorldMap
 var rng := RandomNumberGenerator.new()
@@ -43,6 +64,16 @@ var _aim := Aim.new()   # одна цель на ход врага, без но�
 var _aim_ok := false
 var _yards: Array[GameState.Struct] = []
 var _yards_ready := false
+var _bands := {}                 # номер отряда -> Band
+var _pass_gen := 0               # растёт вместе с полем врагов: пути своих после этого устарели
+var _heavy := false              # в этом тике уже был один тяжёлый пересчёт
+var _meet_cache := {}
+var _meet_gen := -1
+var _open := PackedByteArray()   # 1 — герой проходит, 2 — нет; кэш на поколение преград
+var _open_gen := -1
+var _tick_fields := 0            # мкс поля врагов в текущем тике, 0 если не пересобирали
+var _us_path := 0                # самый долгий поиск пути своих, мкс
+var _path_overlap := 0           # сколько раз путь своих шёл в тик поля врагов
 
 
 func _init(p_state: GameState, p_seed: int) -> void:
@@ -414,11 +445,17 @@ func tick(dt: float) -> void:
 	_tick_spawns(dt)
 	_field_wait -= dt
 	_wood_wait -= dt
+	# Поле врагов и путь отряда — оба тяжёлые. За тик гоняем не больше одного.
+	_heavy = false
+	_tick_fields = 0
 	var due := _dirty and _field_wait <= 0.0
 	if _nodes_dirty and st.time >= _nodes_ready:
 		due = true
 	if due:
+		var t_field := Time.get_ticks_usec()
 		_rebuild_fields()
+		_tick_fields = Time.get_ticks_usec() - t_field
+		_heavy = true
 	_hash.clear()
 	for e: GameState.Enemy in st.enemies.values():
 		if e.alive:
@@ -538,7 +575,7 @@ func _start_night() -> void:
 	var span := minf(50.0, units.size() * 0.9)
 	for i in units.size():
 		var from: Vector3 = Defs.SPAWNS[dirs[slot_of[i]]]
-		_queue.append({"t": 3.0 + span * i / maxf(units.size(), 1.0), "kind": units[i], "pos": from + Vector3(rng.randf_range(-5, 5), 0, rng.randf_range(-5, 5))})
+		_queue.append({"t": 3.0 + span * i / maxf(units.size(), 1.0), "kind": units[i], "pos": from + Vector3(rng.randf_range(-5, 5), 0, rng.randf_range(-5, 5)), "lane": dirs[slot_of[i]]})
 	_emit(["phase", "night", st.day, 0.0])
 	_emit(["wave", plan["faction"], dirs, units.size()])
 	_fx("dusk", Vector3.ZERO)
@@ -549,7 +586,12 @@ func _tick_spawns(_dt: float) -> void:
 		return
 	while not _queue.is_empty() and float(_queue[0]["t"]) <= st.night_time:
 		var item: Dictionary = _queue.pop_front()
-		spawn_enemy(item["kind"], item["pos"])
+		var born := spawn_enemy(item["kind"], item["pos"])
+		var lane := int(item.get("lane", -1))
+		if lane < 0:
+			var at: Vector3 = item["pos"]
+			lane = _lane_of(at)
+		born.lane = lane
 
 
 func spawn_enemy(kind: String, pos: Vector3, camp: int = -1) -> GameState.Enemy:
@@ -2265,17 +2307,31 @@ func _land(s: GameState.Shot) -> void:
 # ---------- свои солдаты ----------
 
 ## Казарма готовит сама. Склад пуст, предел или руины — таймер не растёт.
+## Командир шагает раньше мечников: те держатся за его новым местом.
 func _tick_soldiers(dt: float) -> void:
 	_tick_barracks(dt)
 	if st.soldiers.is_empty():
 		return
+	var mend := st.phase == "day" and st.has_building("infirmary")
+	_prepare_bands()
 	var gone: Array[int] = []
+	var lead: Array[GameState.Soldier] = []
+	var rest: Array[GameState.Soldier] = []
 	for u: GameState.Soldier in st.soldiers.values():
 		if not u.alive:
 			u.cd -= dt
 			if u.cd <= 0.0:
 				gone.append(u.id)
 			continue
+		if mend and _on_yard(u):
+			u.hp = minf(u.hp + Defs.SORTIE_HEAL * dt, u.max_hp)
+		var band: Band = _bands.get(u.squad) as Band
+		if band != null and band.leader == u:
+			lead.append(u)
+		else:
+			rest.append(u)
+	lead.append_array(rest)
+	for u in lead:
 		_move_soldier(u, dt)
 	for id in gone:
 		st.soldiers.erase(id)
@@ -2356,8 +2412,7 @@ func _stand_at(s: GameState.Struct, index: int) -> Vector3:
 	return p
 
 
-## Шаг 1: стоят у своей казармы и бьют того, кто подошёл к площадке.
-## Вылазка за командиром подменит выбор цели, дом и отряд уже на солдате.
+## Площадка или вылазка. Замах общий: пока меч в воздухе, шаг не делаем.
 func _move_soldier(u: GameState.Soldier, dt: float) -> void:
 	var spec: Dictionary = Defs.SOLDIERS[u.kind]
 	u.cd = maxf(u.cd - dt, 0.0)
@@ -2372,6 +2427,15 @@ func _move_soldier(u: GameState.Soldier, dt: float) -> void:
 			u.attack_t = -1.0
 			u.cd = float(spec["cd"])
 		return
+	var band: Band = _bands.get(u.squad) as Band
+	if band == null or band.mode == "yard" or not _marches(u):
+		_move_yard(u, spec, dt)
+	else:
+		_move_march(u, band, spec, dt)
+
+
+## Стоят у своей казармы и бьют того, кто подошёл к площадке.
+func _move_yard(u: GameState.Soldier, spec: Dictionary, dt: float) -> void:
 	var home := st.structs[u.home]
 	var muster := st.muster_point(home)
 	var foe := _soldier_foe(u, muster)
@@ -2409,17 +2473,22 @@ func _soldier_hit(u: GameState.Soldier, spec: Dictionary) -> void:
 		_damage_enemy(foe, float(spec["dmg"]), "sword")
 
 
-## Враг ближе 12 м к площадке — цель. Уже взятого держат до 16 м. Стоянки сами не ищем.
-func _soldier_foe(u: GameState.Soldier, muster: Vector3) -> GameState.Enemy:
+## Враг ближе aggro к якорю — цель. Уже взятого держат, пока он внутри leash. Стоянки сами не ищем.
+## Без радиусов — охрана двора: якорь это площадка.
+func _soldier_foe(u: GameState.Soldier, anchor: Vector3, aggro: float = -1.0, leash_r: float = -1.0) -> GameState.Enemy:
+	if aggro < 0.0:
+		aggro = Defs.YARD_AGGRO
+	if leash_r < 0.0:
+		leash_r = Defs.YARD_LEASH
 	var current: GameState.Enemy = st.enemies.get(u.target) if u.target >= 0 else null
-	if current != null and current.alive and current.camp < 0 and _xz(current.pos, muster) <= Defs.YARD_LEASH:
+	if current != null and current.alive and current.camp < 0 and _xz(current.pos, anchor) <= leash_r:
 		return current
 	u.target = -1
 	var best: GameState.Enemy = null
 	var best_d := 1.0e9
 	var g := Defs.GRID
-	var reach := int(ceil(Defs.YARD_AGGRO / Defs.CELL)) + 1
-	var cell := WorldMap.cell_of(muster.x, muster.z)
+	var reach := int(ceil(aggro / Defs.CELL)) + 1
+	var cell := WorldMap.cell_of(anchor.x, anchor.z)
 	var cx := cell % g
 	var cz := cell / g
 	for dz in range(-reach, reach + 1):
@@ -2434,7 +2503,7 @@ func _soldier_foe(u: GameState.Soldier, muster: Vector3) -> GameState.Enemy:
 			for e: GameState.Enemy in list:
 				if not e.alive or e.camp >= 0:
 					continue
-				if _xz(e.pos, muster) >= Defs.YARD_AGGRO:
+				if _xz(e.pos, anchor) >= aggro:
 					continue
 				var dist := _xz(e.pos, u.pos)
 				if dist >= best_d:
@@ -2446,7 +2515,7 @@ func _soldier_foe(u: GameState.Soldier, muster: Vector3) -> GameState.Enemy:
 	return best
 
 
-func _step_soldier(u: GameState.Soldier, target: Vector3, speed: float, dt: float, muster: Vector3, leash: bool) -> void:
+func _step_soldier(u: GameState.Soldier, target: Vector3, speed: float, dt: float, anchor: Vector3, leash: bool, leash_r: float = -1.0) -> void:
 	var to := Vector3(target.x - u.pos.x, 0.0, target.z - u.pos.z)
 	var dist := to.length()
 	if dist < 0.04:
@@ -2455,7 +2524,8 @@ func _step_soldier(u: GameState.Soldier, target: Vector3, speed: float, dt: floa
 	var dir := to / dist
 	var step := dir * minf(speed * dt, dist)
 	var np := _foot_step(u.pos, step)
-	if leash and _xz(np, muster) > Defs.YARD_LEASH and _xz(np, muster) >= _xz(u.pos, muster) - 0.001:
+	var lim := Defs.YARD_LEASH if leash_r < 0.0 else leash_r
+	if leash and _xz(np, anchor) > lim and _xz(np, anchor) >= _xz(u.pos, anchor) - 0.001:
 		u.moving = false
 		return
 	if Vector2(np.x - u.pos.x, np.z - u.pos.z).length_squared() < 0.0000004:
@@ -2484,6 +2554,730 @@ func _face_soldier(u: GameState.Soldier, at: Vector3, dt: float) -> void:
 		u.yaw = lerp_angle(u.yaw, atan2(-to.x, -to.z), minf(12.0 * dt, 1.0))
 
 
+## Мечник и командир выходят за ворота. Лучник позже пометит march = false и останется во дворе.
+func _marches(u: GameState.Soldier) -> bool:
+	return bool(Defs.SOLDIERS[u.kind].get("march", true))
+
+
+func _on_yard(u: GameState.Soldier) -> bool:
+	if u.home < 0 or u.home >= st.structs.size():
+		return false
+	return _xz(u.pos, st.muster_point(st.structs[u.home])) <= 8.0
+
+
+func _is_leader(u: GameState.Soldier) -> bool:
+	if u.home < 0 or u.home >= st.structs.size():
+		return false
+	var info: Dictionary = Defs.STRUCT.get(st.structs[u.home].kind, {})
+	if not info.has("train"):
+		return false
+	var roster: Array = info["train"]
+	return not roster.is_empty() and u.kind == String(roster[0])
+
+
+func _wave_pending() -> bool:
+	if not _queue.is_empty():
+		return true
+	for e in st.enemies.values():
+		var foe: GameState.Enemy = e
+		if foe.alive and foe.camp < 0:
+			return true
+	return false
+
+
+## Ближайший живой враг волны уже во дворе. Его важнее любого направления.
+func _intruder(from: Vector3) -> GameState.Enemy:
+	var best: GameState.Enemy = null
+	var best_d := 1.0e9
+	for e in st.enemies.values():
+		var foe: GameState.Enemy = e
+		if not foe.alive or foe.camp >= 0 or not st.inside_walls(foe.pos):
+			continue
+		var dist := _xz(foe.pos, from)
+		if dist < best_d:
+			best_d = dist
+			best = foe
+	return best
+
+
+func _dir_pool() -> Array:
+	if st.wave_dirs.is_empty():
+		return range(Defs.SPAWNS.size())
+	return st.wave_dirs
+
+
+func _lane_of(pos: Vector3) -> int:
+	var best := 0
+	var best_d := 1.0e20
+	for d in _dir_pool():
+		var i := int(d)
+		var spawn: Vector3 = Defs.SPAWNS[i]
+		var dist := _xz(pos, spawn)
+		if dist < best_d:
+			best_d = dist
+			best = i
+	return best
+
+
+## Живые и ещё не вышедшие. Тяжёлого считаем по цене, не по головам.
+## Направление запоминаем при первом счёте: у стены ближайший вход уже врёт.
+func _dir_weights() -> PackedFloat32Array:
+	var w := PackedFloat32Array()
+	w.resize(Defs.SPAWNS.size())
+	w.fill(0.0)
+	for e in st.enemies.values():
+		var foe: GameState.Enemy = e
+		if not foe.alive or foe.camp >= 0:
+			continue
+		if foe.lane < 0:
+			if st.inside_walls(foe.pos):
+				continue
+			foe.lane = _lane_of(foe.pos)
+		if foe.lane >= 0 and foe.lane < w.size():
+			w[foe.lane] += float(Defs.ENEMIES[foe.kind]["cost"])
+	for item in _queue:
+		var q: Dictionary = item
+		var lane := int(q.get("lane", -1))
+		if lane < 0:
+			var at: Vector3 = q["pos"]
+			lane = _lane_of(at)
+		if lane < 0 or lane >= w.size():
+			continue
+		w[lane] += float(Defs.ENEMIES[String(q["kind"])]["cost"])
+	return w
+
+
+func _best_dir(weights: PackedFloat32Array) -> int:
+	var best := -1
+	var best_w := 0.0
+	for d in _dir_pool():
+		var i := int(d)
+		if i < 0 or i >= weights.size():
+			continue
+		if weights[i] > best_w:
+			best_w = weights[i]
+			best = i
+	return best
+
+
+## Пустое своё меняем сразу. Чужое — только если заметно тяжелее, иначе отряд дёргается.
+func _keep_dir(cur: int, weights: PackedFloat32Array) -> int:
+	var best := _best_dir(weights)
+	if cur < 0 or cur >= weights.size() or weights[cur] <= 0.001:
+		return best
+	if best >= 0 and best != cur and weights[best] >= weights[cur] * Defs.SORTIE_BIAS:
+		return best
+	return cur
+
+
+func _prepare_bands() -> void:
+	var groups := {}
+	for u: GameState.Soldier in st.soldiers.values():
+		if not u.alive:
+			continue
+		if not groups.has(u.squad):
+			var fresh: Array[GameState.Soldier] = []
+			groups[u.squad] = fresh
+		var list: Array[GameState.Soldier] = groups[u.squad] as Array[GameState.Soldier]
+		list.append(u)
+	var seen := {}
+	var pending := _wave_pending()
+	for key in groups:
+		var squad := int(key)
+		var units: Array[GameState.Soldier] = groups[key] as Array[GameState.Soldier]
+		var band: Band = _bands.get(squad) as Band
+		if band == null:
+			band = Band.new()
+			_bands[squad] = band
+		seen[squad] = true
+		_drive_band(band, units, pending)
+	var drop: Array = []
+	for key in _bands.keys():
+		if not seen.has(int(key)):
+			drop.append(key)
+	for key in drop:
+		_bands.erase(key)
+
+
+func _drive_band(band: Band, units: Array[GameState.Soldier], pending: bool) -> void:
+	var followers: Array[GameState.Soldier] = []
+	var leader: GameState.Soldier = null
+	var home := -1
+	for u in units:
+		if home < 0:
+			home = u.home
+		if leader == null and _is_leader(u):
+			leader = u
+			home = u.home
+		elif _marches(u):
+			followers.append(u)
+	followers.sort_custom(func(a: GameState.Soldier, b: GameState.Soldier) -> bool: return a.slot_i < b.slot_i)
+	band.leader = leader
+	band.followers = followers
+	var muster := st.muster_point(st.structs[home]) if home >= 0 else Vector3.ZERO
+	var away := false
+	for u in units:
+		if _marches(u) and _xz(u.pos, muster) > 6.5:
+			away = true
+			break
+	var breach: GameState.Enemy = null
+	if leader != null and st.phase == "night":
+		breach = _intruder(leader.pos)
+	if leader != null and st.phase == "night" and (pending or breach != null):
+		band.mode = "out"
+		if breach != null:
+			band.intruder = breach.id
+			band.goal = breach.pos
+			band.arrived = false
+		else:
+			band.intruder = -1
+			if band.dir < 0 or st.time >= band.review:
+				var weights := _dir_weights()
+				var nxt := _keep_dir(band.dir, weights)
+				if nxt != band.dir:
+					band.arrived = false
+				band.dir = nxt
+				band.review = st.time + Defs.SORTIE_REVIEW
+			if band.dir < 0:
+				band.mode = "back" if away else "yard"
+				band.goal = muster
+			else:
+				var meet := _meet_point(band.dir)
+				# Место встречи сдвинулось вместе с проломом — старый «уже на месте» держит у стены.
+				if _xz(meet, band.post) > Defs.SORTIE_POST + 1.5:
+					band.arrived = false
+				band.goal = meet
+				band.post = meet
+				var hold := _xz(leader.pos, meet)
+				if hold <= Defs.SORTIE_POST:
+					band.arrived = true
+				elif hold > Defs.SORTIE_POST + 1.5:
+					band.arrived = false
+	else:
+		band.intruder = -1
+		band.dir = -1
+		band.review = 0.0
+		band.arrived = false
+		band.goal = muster
+		band.mode = "back" if away else "yard"
+	if band.mode != "yard":
+		_ensure_field(band, units)
+
+
+func _move_march(u: GameState.Soldier, band: Band, spec: Dictionary, dt: float) -> void:
+	_unstick(u)
+	var speed := float(spec["speed"])
+	var leader: GameState.Soldier = band.leader
+	var foe: GameState.Enemy = null
+	var chase := band.mode == "out" and leader != null and (band.arrived or band.intruder >= 0)
+	if chase:
+		foe = _soldier_foe(u, leader.pos, Defs.SORTIE_AGGRO, Defs.SORTIE_LEASH)
+	else:
+		foe = _touch_foe(u, spec)
+	if foe != null:
+		var dist := _xz(u.pos, foe.pos)
+		var reach := float(spec["reach"]) + float(Defs.ENEMIES[foe.kind]["r"])
+		_face_soldier(u, foe.pos, dt)
+		if dist <= reach or not chase:
+			u.moving = false
+			_begin_soldier(u)
+			return
+		if u == leader and band.arrived and band.intruder < 0:
+			_step_soldier(u, foe.pos, speed, dt, band.post, true, Defs.SORTIE_POST)
+		else:
+			var hold := leader.pos if leader != null else u.pos
+			_step_soldier(u, foe.pos, speed, dt, hold, true, Defs.SORTIE_LEASH)
+		return
+	if u == leader and _waiting(band):
+		u.moving = false
+		return
+	var dest := band.goal
+	if band.mode == "back":
+		dest = u.slot
+	elif u != leader and leader != null:
+		# Близко — место в шеренге. Отстал или забежал — к командиру, не к своей цели.
+		if _xz(u.pos, leader.pos) <= 5.5:
+			dest = _form_point(leader, u, band.followers)
+		else:
+			dest = leader.pos
+	if _xz(u.pos, dest) <= 0.4:
+		u.moving = false
+		return
+	var via := dest
+	# Последние метры домой — скользим к своему месту: поле ведёт к площадке, не в слот.
+	var home_last := band.mode == "back" and _xz(u.pos, dest) <= 10.0
+	var far := _xz(u.pos, dest) >= 16.0 or not _clear_line(u.pos, dest)
+	if far and not home_last:
+		var follow := u == leader or leader == null or band.mode == "back" or _behind_leader(band, u, leader)
+		if follow:
+			via = _field_aim(band, u.pos)
+	var leash := false
+	var leash_r := -1.0
+	var anchor := band.post
+	if u == leader and band.arrived and band.intruder < 0 and band.mode == "out":
+		leash = true
+		leash_r = Defs.SORTIE_POST
+	var was := u.pos
+	_step_soldier(u, via, speed, dt, anchor, leash, leash_r)
+	# Центр следующей клетки попал в угол башни. Прямой шаг — только если до цели чисто,
+	# иначе северный обход упирается в стену цитадели вместо ворот.
+	if _xz(u.pos, was) < 0.001 and _xz(via, dest) > 0.2 and _clear_line(u.pos, dest):
+		_step_soldier(u, dest, speed, dt, anchor, leash, leash_r)
+
+
+## В упор — бьём в ответ. Дальше не идём: по дороге домой и на марше не гоняемся.
+func _touch_foe(u: GameState.Soldier, spec: Dictionary) -> GameState.Enemy:
+	var best: GameState.Enemy = null
+	var best_d := 1.0e9
+	var g := Defs.GRID
+	var cell := WorldMap.cell_of(u.pos.x, u.pos.z)
+	var cx := cell % g
+	var cz := int(cell / g)
+	var reach := int(ceil(Defs.SORTIE_BACK_FIGHT / Defs.CELL)) + 1
+	for dz in range(-reach, reach + 1):
+		var nz: int = cz + dz
+		if nz < 0 or nz >= g:
+			continue
+		for dx in range(-reach, reach + 1):
+			var nx: int = cx + dx
+			if nx < 0 or nx >= g:
+				continue
+			var list: Array = _hash.get(nz * g + nx, [])
+			for e: GameState.Enemy in list:
+				if not e.alive or e.camp >= 0:
+					continue
+				var dist := _xz(e.pos, u.pos)
+				var arm := float(spec["reach"]) + float(Defs.ENEMIES[e.kind]["r"]) + 0.15
+				if dist > arm or dist >= best_d:
+					continue
+				best_d = dist
+				best = e
+	if best != null:
+		u.target = best.id
+	else:
+		u.target = -1
+	return best
+
+
+func _waiting(band: Band) -> bool:
+	var leader: GameState.Soldier = band.leader
+	if leader == null:
+		return false
+	for u in band.followers:
+		if _xz(u.pos, leader.pos) > Defs.SORTIE_WAIT:
+			return true
+	return false
+
+
+func _form_point(leader: GameState.Soldier, u: GameState.Soldier, followers: Array[GameState.Soldier]) -> Vector3:
+	var index := 0
+	for i in followers.size():
+		if followers[i] == u:
+			index = i
+			break
+	var mid := (float(followers.size()) - 1.0) * 0.5
+	var lateral := (float(index) - mid) * Defs.SORTIE_FORM_SIDE
+	var fwd := Vector3(-sin(leader.yaw), 0.0, -cos(leader.yaw))
+	var right := Vector3(fwd.z, 0.0, -fwd.x)
+	var p := leader.pos - fwd * Defs.SORTIE_FORM_BACK + right * lateral
+	p.y = st.ground(p.x, p.z)
+	return p
+
+
+func _clear_line(a: Vector3, b: Vector3) -> bool:
+	var dist := _xz(a, b)
+	if dist < 0.2:
+		return true
+	var steps := int(dist / 0.7) + 1
+	for i in range(1, steps + 1):
+		var p := a.lerp(b, float(i) / float(steps))
+		if not st.hero_fits(p.x, p.z):
+			return false
+	return true
+
+
+## Оказался в преграде — ближайшая точка, куда герой уже помещается.
+func _unstick(u: GameState.Soldier) -> void:
+	if st.hero_fits(u.pos.x, u.pos.z):
+		return
+	for ring in range(1, 8):
+		var r := float(ring) * 0.7
+		for k in 10:
+			var a := TAU * float(k) / 10.0
+			var x := u.pos.x + cos(a) * r
+			var z := u.pos.z + sin(a) * r
+			if st.hero_fits(x, z):
+				u.pos = Vector3(x, st.ground(x, z), z)
+				return
+
+
+## Мечник ещё не обогнал командира по полю — ему по пути как раз к нему.
+func _behind_leader(band: Band, u: GameState.Soldier, leader: GameState.Soldier) -> bool:
+	var field := band.field
+	if field.is_empty():
+		return true
+	var n := field.size()
+	var cu := WorldMap.cell_of(u.pos.x, u.pos.z)
+	var cl := WorldMap.cell_of(leader.pos.x, leader.pos.z)
+	var du := field[cu] if cu < n else INF
+	var dl := field[cl] if cl < n else INF
+	return du >= dl
+
+
+func _field_aim(band: Band, pos: Vector3) -> Vector3:
+	var field := band.field
+	if field.is_empty():
+		return band.goal
+	var cell := WorldMap.cell_of(pos.x, pos.z)
+	if cell >= field.size() or field[cell] >= INF:
+		var hop := _escape_cell(field, cell)
+		if hop >= 0:
+			return WorldMap.cell_center(hop)
+		return band.goal
+	var nxt := _friend_next(field, cell)
+	# Нет спуска — мы на клетке цели. Центр текущей клетки тянет назад и отряд топчется на месте.
+	if nxt < 0:
+		return band.goal
+	return WorldMap.cell_center(nxt)
+
+
+func _escape_cell(field: PackedInt32Array, cell: int) -> int:
+	var g := Defs.GRID
+	var cx := cell % g
+	var cz := int(cell / g)
+	var best := -1
+	var best_v := INF
+	for rad in range(1, 10):
+		var found := false
+		for dz in range(-rad, rad + 1):
+			var nz: int = cz + dz
+			if nz < 0 or nz >= g:
+				continue
+			for dx in range(-rad, rad + 1):
+				if maxi(absi(dx), absi(dz)) != rad:
+					continue
+				var nx: int = cx + dx
+				if nx < 0 or nx >= g:
+					continue
+				var n := nz * g + nx
+				if n >= field.size() or field[n] >= INF:
+					continue
+				if field[n] < best_v:
+					best_v = field[n]
+					best = n
+					found = true
+		if found:
+			return best
+	return best
+
+
+func _friend_next(field: PackedInt32Array, cell: int) -> int:
+	var g := Defs.GRID
+	var cx := cell % g
+	var cz := int(cell / g)
+	var best := -1
+	var best_v := field[cell]
+	var best_diag := true
+	var use_open := _open_gen == _pass_gen and _open.size() == g * g
+	for k in 8:
+		var dx := int(STEP_X[k])
+		var dz := int(STEP_Z[k])
+		var nx: int = cx + dx
+		var nz: int = cz + dz
+		if nx < 0 or nz < 0 or nx >= g or nz >= g:
+			continue
+		var n := nz * g + nx
+		var v := field[n]
+		if v >= INF or v > best_v:
+			continue
+		var diag := dx != 0 and dz != 0
+		if diag:
+			# Сторона без числа — ещё не посчитана, а не стена. Режем угол только о настоящую преграду.
+			var s1 := cz * g + nx
+			var s2 := nz * g + cx
+			if use_open:
+				if _open[s1] != 1 or _open[s2] != 1:
+					continue
+			elif field[s1] >= INF or field[s2] >= INF:
+				continue
+		# Цена шага здесь 1. Добавка больше шага прячет единственный диагональный спуск, и отряд встаёт.
+		if v == best_v and (best < 0 or not best_diag or diag):
+			continue
+		best_v = v
+		best = n
+		best_diag = diag
+	return best
+
+
+## Не чаще раза в секунду на отряд и не в тот тик, где уже пересобрано поле врагов.
+func _ensure_field(band: Band, units: Array[GameState.Soldier]) -> void:
+	var goal := _friend_goal_cell(band.goal)
+	var changed := band.field.is_empty() or band.field_goal != goal or band.field_gen != _pass_gen
+	if not changed:
+		return
+	var due := band.field.is_empty() or st.time - band.field_at >= Defs.SORTIE_PATH_EVERY
+	if not due or _heavy:
+		return
+	_heavy = true
+	var need := PackedInt32Array()
+	for u in units:
+		if not _marches(u) and u != band.leader:
+			continue
+		var cell := WorldMap.cell_of(u.pos.x, u.pos.z)
+		if _friend_open_cell(cell):
+			need.append(cell)
+	if _tick_fields > 0:
+		_path_overlap += 1
+	var t_path := Time.get_ticks_usec()
+	band.field = _dial_friend(goal, need)
+	_us_path = maxi(_us_path, Time.get_ticks_usec() - t_path)
+	band.field_goal = goal
+	band.field_at = st.time
+	band.field_gen = _pass_gen
+
+
+func _open_grid() -> PackedByteArray:
+	if _open_gen == _pass_gen and not _open.is_empty():
+		return _open
+	var g := Defs.GRID
+	var n := g * g
+	var grid := PackedByteArray()
+	grid.resize(n)
+	var cells := map.cells
+	var block := st.block
+	var nodes := st.node_block
+	var bridges := st.bridge_at
+	for c in n:
+		var blocked := false
+		var t := cells[c]
+		if t == WorldMap.ROCK:
+			blocked = true
+		elif t == WorldMap.WATER:
+			var b := bridges[c]
+			blocked = b <= 0 or not st.structs[b - 1].alive()
+		if not blocked and nodes[c] != 0:
+			blocked = true
+		if not blocked:
+			var sb := block[c]
+			if sb > 0:
+				var s := st.structs[sb - 1]
+				if s.blocks and s.alive() and s.kind != "gate" and s.kind != "cdoor":
+					blocked = true
+		grid[c] = 2 if blocked else 1
+	_open = grid
+	_open_gen = _pass_gen
+	return _open
+
+
+func _friend_open_cell(cell: int) -> bool:
+	if cell < 0 or cell >= Defs.GRID * Defs.GRID:
+		return false
+	if _open_gen == _pass_gen and not _open.is_empty():
+		return _open[cell] == 1
+	return st.hero_can_enter(cell) and not st.node_blocks(cell)
+
+
+func _friend_goal_cell(p: Vector3) -> int:
+	var g := Defs.GRID
+	var cell := WorldMap.cell_of(p.x, p.z)
+	if _friend_open_cell(cell):
+		return cell
+	var cx := cell % g
+	var cz := int(cell / g)
+	var best := cell
+	var best_d := 1.0e9
+	for rad in range(1, 8):
+		for dz in range(-rad, rad + 1):
+			var nz: int = cz + dz
+			if nz < 0 or nz >= g:
+				continue
+			for dx in range(-rad, rad + 1):
+				if maxi(absi(dx), absi(dz)) != rad:
+					continue
+				var nx: int = cx + dx
+				if nx < 0 or nx >= g:
+					continue
+				var n := nz * g + nx
+				if not _friend_open_cell(n):
+					continue
+				var ctr := WorldMap.cell_center(n)
+				var dist := _xz(ctr, p)
+				if dist < best_d:
+					best_d = dist
+					best = n
+		if best_d < 1.0e8:
+			return best
+	return best
+
+
+## Шаги до цели. Диагональ не срезает угол преграды. Обход кончаем, когда все свои досчитаны.
+func _dial_friend(goal: int, need: PackedInt32Array) -> PackedInt32Array:
+	var g := Defs.GRID
+	var n := g * g
+	var open := _open_grid()
+	var dist := PackedInt32Array()
+	dist.resize(n)
+	dist.fill(INF)
+	if goal < 0 or goal >= n or open[goal] != 1:
+		return dist
+	var mark := PackedByteArray()
+	mark.resize(n)
+	var left := 0
+	for c in need:
+		var i := int(c)
+		if i < 0 or i >= n or mark[i] != 0:
+			continue
+		mark[i] = 1
+		left += 1
+	var q := PackedInt32Array()
+	q.resize(n)
+	var qh := 0
+	var qt := 0
+	dist[goal] = 0
+	q[qt] = goal
+	qt += 1
+	if mark[goal] == 1:
+		left -= 1
+	# Обрыв на первом своём оставлял дыру в шаге от него: клетка есть, соседей нет, отряд вставал.
+	# Досчитываем ещё несколько шагов, чтобы обойти угол ворот. Нет своих в проходимых клетках — весь двор.
+	var guard := left
+	var limit := INF
+	while qh < qt:
+		var c := q[qh]
+		qh += 1
+		if dist[c] > limit:
+			break
+		var cx := c % g
+		var cz := int(c / g)
+		var base := dist[c] + 1
+		for k in 8:
+			var dx := int(STEP_X[k])
+			var dz := int(STEP_Z[k])
+			var nx: int = cx + dx
+			var nz: int = cz + dz
+			if nx < 0 or nz < 0 or nx >= g or nz >= g:
+				continue
+			var nc := nz * g + nx
+			if open[nc] != 1 or dist[nc] < INF:
+				continue
+			if dx != 0 and dz != 0:
+				if open[cz * g + nx] != 1 or open[nz * g + cx] != 1:
+					continue
+			dist[nc] = base
+			if qt >= q.size():
+				break
+			q[qt] = nc
+			qt += 1
+			if mark[nc] == 1:
+				mark[nc] = 2
+				left -= 1
+		if guard > 0 and left <= 0 and limit == INF:
+			limit = dist[c] + 6
+	return dist
+
+
+func _meet_point(dir_i: int) -> Vector3:
+	if _meet_gen != _pass_gen:
+		_meet_cache = {}
+		_meet_gen = _pass_gen
+	if _meet_cache.has(dir_i):
+		var cached: Vector3 = _meet_cache[dir_i]
+		return cached
+	var p := _trace_meet(dir_i)
+	_meet_cache[dir_i] = p
+	return p
+
+
+## Точка на пути врага от входа, в SORTIE_MEET метрах снаружи стены или ворот.
+func _trace_meet(dir_i: int) -> Vector3:
+	var spawn: Vector3 = Defs.SPAWNS[dir_i]
+	var cell := _field_near(spawn)
+	if cell < 0:
+		return _meet_fallback(dir_i)
+	var path: Array[int] = []
+	var contact := -1
+	for _i in 420:
+		path.append(cell)
+		var nxt := _best_neighbor(_field, cell)
+		if nxt < 0:
+			break
+		var here := WorldMap.cell_center(cell)
+		var there := WorldMap.cell_center(nxt)
+		if _outer_contact(nxt, here, there):
+			contact = nxt
+			break
+		cell = nxt
+	if contact < 0 or path.is_empty():
+		return _meet_fallback(dir_i)
+	var at := _retreat_along(path, WorldMap.cell_center(contact), Defs.SORTIE_MEET)
+	at.y = st.ground(at.x, at.z)
+	if st.inside_walls(at):
+		return _meet_fallback(dir_i)
+	return at
+
+
+func _outer_contact(nxt: int, here: Vector3, there: Vector3) -> bool:
+	var s := st.struct_at(nxt)
+	if s != null and s.blocks and s.alive():
+		if s.kind == "wall" or s.kind == "gate" or s.kind == "tower" or s.kind == "gatetower":
+			if _ring_at(there) < 8.0:
+				return true
+	return _ring_at(here) >= -0.2 and _ring_at(there) < -0.2 and _ring_at(here) < 8.0
+
+
+func _field_near(pos: Vector3) -> int:
+	var g := Defs.GRID
+	var cell := WorldMap.cell_of(pos.x, pos.z)
+	if cell < _field.size() and _field[cell] < INF:
+		return cell
+	var cx := cell % g
+	var cz := int(cell / g)
+	var best := -1
+	var best_d := 999
+	for dz in range(-8, 9):
+		var nz: int = cz + dz
+		if nz < 0 or nz >= g:
+			continue
+		for dx in range(-8, 9):
+			var nx: int = cx + dx
+			if nx < 0 or nx >= g:
+				continue
+			var n := nz * g + nx
+			if _field[n] >= INF:
+				continue
+			var d := dx * dx + dz * dz
+			if d < best_d:
+				best_d = d
+				best = n
+	return best
+
+
+func _retreat_along(path: Array[int], contact: Vector3, dist: float) -> Vector3:
+	var prev := contact
+	var prev_d := 0.0
+	for i in range(path.size() - 1, -1, -1):
+		var p := WorldMap.cell_center(int(path[i]))
+		var d := _xz(p, contact)
+		if d >= dist and d > prev_d + 0.001:
+			var t := (dist - prev_d) / (d - prev_d)
+			return prev.lerp(p, t)
+		prev = p
+		prev_d = d
+	return prev
+
+
+func _meet_fallback(dir_i: int) -> Vector3:
+	var spawn: Vector3 = Defs.SPAWNS[dir_i]
+	var out := _outward(spawn)
+	var p := out * (Defs.WALL + Defs.SORTIE_MEET)
+	if absf(out.x) > 0.5:
+		p.z = clampf(spawn.z, -(Defs.WALL - 6.0), Defs.WALL - 6.0)
+	else:
+		p.x = clampf(spawn.x, -(Defs.WALL - 6.0), Defs.WALL - 6.0)
+	p.y = st.ground(p.x, p.z)
+	return p
+
+
 # ---------- поля путей ----------
 
 func _penalty(s: GameState.Struct) -> int:
@@ -2507,6 +3301,7 @@ func _rebuild_fields() -> void:
 	_nodes_dirty = false
 	_field_wait = 0.35
 	_nodes_ready = st.time + 1.0
+	_pass_gen += 1
 	_field = _dial(false)
 	_field_climb = _dial(true)
 

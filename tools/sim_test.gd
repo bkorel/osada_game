@@ -1,6 +1,9 @@
 extends SceneTree
 # Проверка правил без графики: godot --headless --path . -s tools/sim_test.gd
 
+var _tick_worst_us := 0
+var _worst_fields_us := 0
+
 func _initialize() -> void:
 	var t0 := Time.get_ticks_msec()
 	var map := WorldMap.new(7)
@@ -160,6 +163,16 @@ func _initialize() -> void:
 	ok = _army_gate() and ok
 	ok = _army_snap() and ok
 	ok = _north_gate() and ok
+	ok = _army_sortie() and ok
+	ok = _army_around() and ok
+	ok = _army_pick() and ok
+	ok = _army_ranks() and ok
+	ok = _army_leaderless() and ok
+	ok = _army_breach() and ok
+	ok = _army_dawn() and ok
+	ok = _army_mend() and ok
+	ok = _army_busy() and ok
+	ok = _army_slow() and ok
 	print("SIM %s" % ("ok" if ok else "FAIL"))
 	quit(0 if ok else 1)
 
@@ -1969,3 +1982,425 @@ func _north_net() -> bool:
 	var ev_pass := 1 if fresh.hero_can_enter(cell) and back.kind == "gate" else 0
 	print("  сеть: полный %s проход %d, событие %s проход %d" % [got.kind, full_pass, back.kind, ev_pass])
 	return seg.kind == "gate" and full_pass == 1 and ev_pass == 1 and got.model == seg.model and back.model == seg.model
+
+
+func _step_sim(sim: Sim) -> void:
+	var t0 := Time.get_ticks_usec()
+	sim.tick(Defs.TICK)
+	var spent := Time.get_ticks_usec() - t0
+	if spent > _tick_worst_us:
+		_tick_worst_us = spent
+		_worst_fields_us = sim._tick_fields
+	sim.events.clear()
+
+
+func _run_sim(sim: Sim, seconds: float) -> void:
+	var n := int(round(seconds / Defs.TICK))
+	for _i in n:
+		_step_sim(sim)
+
+
+func _sortie_world(dirs: Array) -> Dictionary:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	sim.fill_barracks()
+	st.phase = "night"
+	st.night_time = 1.0
+	st.wave_dirs = dirs
+	return {"sim": sim, "st": st}
+
+
+func _army_leader(st: GameState) -> GameState.Soldier:
+	for u in st.soldiers.values():
+		var s: GameState.Soldier = u
+		if s.alive and s.kind == "commander":
+			return s
+	return null
+
+
+func _living_kind(st: GameState, kind: String) -> Array:
+	var out: Array = []
+	for u in _army_living(st):
+		if String(u.kind) == kind:
+			out.append(u)
+	return out
+
+
+func _max_from_leader(st: GameState, leader: GameState.Soldier) -> float:
+	if leader == null:
+		return 0.0
+	var m := 0.0
+	for u in _living_kind(st, "swordsman"):
+		m = maxf(m, _xy(u.pos, leader.pos))
+	return m
+
+
+func _in_live_wall(st: GameState, p: Vector3) -> bool:
+	var s := st.struct_at(WorldMap.cell_of(p.x, p.z))
+	return s != null and s.blocks and s.alive() and (s.kind == "wall" or s.kind == "cwall")
+
+
+func _on_gate_cell(st: GameState, p: Vector3) -> bool:
+	var s := st.struct_at(WorldMap.cell_of(p.x, p.z))
+	return s != null and s.alive() and s.kind == "gate"
+
+
+## Снаружи южных ворот, у стены, но не у точки рождения волны.
+func _south_meet(p: Vector3) -> bool:
+	return p.z > Defs.WALL + 1.5 and p.z < Defs.WALL + 18.0 and absf(p.x) < 16.0
+
+
+func _north_meet(p: Vector3) -> bool:
+	return p.z < -(Defs.WALL + 1.5) and p.z > -(Defs.WALL + 18.0) and absf(p.x) < 46.0
+
+
+func _west_meet(p: Vector3) -> bool:
+	return p.x < -(Defs.WALL + 1.5) and p.x > -(Defs.WALL + 18.0) and absf(p.z) < 40.0
+
+
+## В очереди, чтобы волна не кончилась: наружу не выходят, пока t далеко.
+func _queue_lane(sim: Sim, kind: String, dir_i: int, n: int) -> void:
+	var at: Vector3 = Defs.SPAWNS[dir_i]
+	for _i in n:
+		sim._queue.append({"t": 9999.0, "kind": kind, "pos": at, "lane": dir_i})
+
+
+func _wait_south(sim: Sim, st: GameState, seconds: float) -> bool:
+	var steps := int(round(seconds / Defs.TICK))
+	for _i in steps:
+		_step_sim(sim)
+		var leader := _army_leader(st)
+		if leader != null and _south_meet(leader.pos):
+			return true
+	return false
+
+
+## Ночь, враг с юга: командир снаружи у южных ворот, мечники при нём, враг ранен солдатами.
+func _army_sortie() -> bool:
+	var pack := _sortie_world([0])
+	var sim: Sim = pack["sim"]
+	var st: GameState = pack["st"]
+	_queue_lane(sim, "goblin", 0, 1)
+	var orc := _plant(sim, "orc", Vector3(0.0, 0.0, 40.0))
+	var reached := false
+	var hurt := 0.0
+	var gap := 99.0
+	var swords := 0
+	var where := Vector3.ZERO
+	var steps := int(round(45.0 / Defs.TICK))
+	for _i in steps:
+		_step_sim(sim)
+		var leader := _army_leader(st)
+		if leader == null:
+			continue
+		where = leader.pos
+		swords = _living_kind(st, "swordsman").size()
+		gap = _max_from_leader(st, leader)
+		hurt = orc.max_hp - orc.hp
+		if _south_meet(leader.pos) and swords >= 4 and gap <= 12.0 and hurt > 0.0:
+			reached = true
+			break
+	print("  вылазка: командир (%.1f, %.1f), мечников %d, дальше всех %.1f м, урон %.0f" % [where.x, where.z, swords, gap, hurt])
+	return reached
+
+
+## Враг только с севера: выход через южные ворота, место встречи на севере, в живой стене никого.
+func _army_around() -> bool:
+	var pack := _sortie_world([3])
+	var sim: Sim = pack["sim"]
+	var st: GameState = pack["st"]
+	_queue_lane(sim, "orc", 3, 1)
+	var wall_ticks := 0
+	var gated := {}
+	var reached := false
+	var where := Vector3.ZERO
+	var gap := 99.0
+	var steps := int(round(90.0 / Defs.TICK))
+	for _i in steps:
+		_step_sim(sim)
+		for u in _army_living(st):
+			var p: Vector3 = u.pos
+			if _in_live_wall(st, p):
+				wall_ticks += 1
+			if _on_gate_cell(st, p):
+				gated[int(u.id)] = true
+		var leader := _army_leader(st)
+		if leader == null:
+			continue
+		where = leader.pos
+		gap = _max_from_leader(st, leader)
+		var swords := _living_kind(st, "swordsman")
+		if not _north_meet(leader.pos) or swords.size() < 4 or gap > 14.0:
+			continue
+		var all_gate := true
+		for u in _army_living(st):
+			if not gated.has(int(u.id)):
+				all_gate = false
+		if all_gate:
+			reached = true
+			break
+	var through := 0
+	for u in _army_living(st):
+		if gated.has(int(u.id)):
+			through += 1
+	print("  обход: командир (%.1f, %.1f), дальше всех %.1f м, через ворота %d, в стене %d" % [where.x, where.z, gap, through, wall_ticks])
+	return reached and wall_ticks == 0
+
+
+## С одной стороны врагов втрое больше — идут туда; сторона пуста — переходят на другую.
+func _army_pick() -> bool:
+	var pack := _sortie_world([0, 1])
+	var sim: Sim = pack["sim"]
+	var st: GameState = pack["st"]
+	_queue_lane(sim, "orc", 0, 3)
+	_queue_lane(sim, "orc", 1, 1)
+	var south := false
+	var where := Vector3.ZERO
+	var steps := int(round(50.0 / Defs.TICK))
+	for _i in steps:
+		_step_sim(sim)
+		var leader := _army_leader(st)
+		if leader != null and _south_meet(leader.pos):
+			south = true
+			where = leader.pos
+			break
+	var keep: Array = []
+	for item in sim._queue:
+		var q: Dictionary = item
+		if int(q.get("lane", -1)) != 0:
+			keep.append(q)
+	sim._queue = keep
+	var west := false
+	var where2 := Vector3.ZERO
+	if south:
+		steps = int(round(55.0 / Defs.TICK))
+		for _i in steps:
+			_step_sim(sim)
+			var leader2 := _army_leader(st)
+			if leader2 != null and _west_meet(leader2.pos):
+				west = true
+				where2 = leader2.pos
+				break
+	print("  выбор: юг %s в (%.1f, %.1f), запад %s в (%.1f, %.1f)" % [south, where.x, where.z, west, where2.x, where2.z])
+	return south and west
+
+
+## На марше мечник не отрывается от командира дальше 14 м. Первые секунды сбора не считаются.
+func _army_ranks() -> bool:
+	var pack := _sortie_world([3])
+	var sim: Sim = pack["sim"]
+	var st: GameState = pack["st"]
+	_queue_lane(sim, "orc", 3, 1)
+	var leader := _army_leader(st)
+	var start := leader.pos if leader != null else Vector3.ZERO
+	var worst := 0.0
+	var travelled := 0.0
+	var t := 0.0
+	var steps := int(round(45.0 / Defs.TICK))
+	for _i in steps:
+		_step_sim(sim)
+		t += Defs.TICK
+		leader = _army_leader(st)
+		if leader == null:
+			continue
+		travelled = maxf(travelled, _xy(leader.pos, start))
+		if t >= 4.0:
+			worst = maxf(worst, _max_from_leader(st, leader))
+		if travelled > 36.0 and t >= 12.0:
+			break
+	print("  строй: дальше всех %.1f м, командир прошёл %.1f м" % [worst, travelled])
+	return travelled > 20.0 and worst > 0.0 and worst <= 14.0
+
+
+## Командира убили снаружи — мечники дома и не выходят, пока не появится новый; с ним снова наружу.
+func _army_leaderless() -> bool:
+	var pack := _sortie_world([0])
+	var sim: Sim = pack["sim"]
+	var st: GameState = pack["st"]
+	_queue_lane(sim, "orc", 0, 1)
+	var left := _wait_south(sim, st, 40.0)
+	var leader := _army_leader(st)
+	if leader != null:
+		leader.alive = false
+		leader.hp = 0.0
+	var yard := _army_pad(st)
+	var muster := _army_muster(st, yard)
+	var home := false
+	var slipped := 0
+	var again := false
+	var home_d := 99.0
+	var watch := false
+	if left:
+		var steps := int(round(70.0 / Defs.TICK))
+		for _i in steps:
+			_step_sim(sim)
+			var swords := _living_kind(st, "swordsman")
+			var far := 0.0
+			var outside := 0
+			for u in swords:
+				var p: Vector3 = u.pos
+				far = maxf(far, _xy(p, muster))
+				if not st.inside_walls(p):
+					outside += 1
+			home_d = far
+			var chief := _army_leader(st)
+			if swords.size() >= 4 and outside == 0 and far <= 10.0:
+				home = true
+				watch = chief == null
+			if watch and chief == null and outside > 0:
+				slipped += outside
+			if home and chief != null and _south_meet(chief.pos):
+				again = true
+				break
+	print("  без командира: вышел %s, дома %.1f м, выходов %d, снова %s" % [left, home_d, slipped, again])
+	return left and home and slipped == 0 and again
+
+
+## Враг уже во дворе важнее направления: отряд снаружи возвращается и убивает его.
+func _army_breach() -> bool:
+	var pack := _sortie_world([0])
+	var sim: Sim = pack["sim"]
+	var st: GameState = pack["st"]
+	_queue_lane(sim, "goblin", 0, 1)
+	var left := _wait_south(sim, st, 40.0)
+	var orc: GameState.Enemy = null
+	var hp := 0.0
+	if left:
+		orc = _plant(sim, "orc", Vector3(0.0, 0.0, 6.0))
+		hp = orc.hp
+		var steps := int(round(40.0 / Defs.TICK))
+		for _i in steps:
+			_step_sim(sim)
+			hp = orc.hp
+			if not orc.alive:
+				break
+	else:
+		print("  прорыв: не вышел, орк %.0f из %.0f" % [0.0, 0.0])
+		return false
+	print("  прорыв: орк %.0f из %.0f" % [hp, orc.max_hp])
+	return not orc.alive
+
+
+## Волна кончилась и настал день — живые возвращаются каждый на своё место.
+func _army_dawn() -> bool:
+	var pack := _sortie_world([0])
+	var sim: Sim = pack["sim"]
+	var st: GameState = pack["st"]
+	_queue_lane(sim, "orc", 0, 1)
+	var left := _wait_south(sim, st, 40.0)
+	var worst := 99.0
+	var back := false
+	var n := 0
+	if left:
+		sim._queue.clear()
+		st.phase = "day"
+		st.phase_left = 400.0
+		var steps := int(round(45.0 / Defs.TICK))
+		for _i in steps:
+			_step_sim(sim)
+			var list := _army_living(st)
+			n = list.size()
+			worst = 0.0
+			var all := n >= 6
+			for u in list:
+				var d := _xy(u.pos, u.slot)
+				worst = maxf(worst, d)
+				if d > 4.0:
+					all = false
+			if all:
+				back = true
+				break
+	print("  рассвет: выходил %s, живых %d, дальше всех от места %.1f м" % [left, n, worst])
+	return left and back
+
+
+## Днём на площадке без лазарета рана стоит, с лазаретом сходится с заданной скоростью.
+func _army_mend() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	sim.fill_barracks()
+	var man: GameState.Soldier = null
+	for u in _army_living(st):
+		if String(u.kind) == "swordsman":
+			man = u
+			break
+	if man == null:
+		print("  лечение: без 0.0, с лазаретом 0.0 за 2.0 с (ждали %.1f)" % (Defs.SORTIE_HEAL * 2.0))
+		return false
+	man.hp = 40.0
+	man.pos = man.slot
+	_run_sim(sim, 2.0)
+	var bare := man.hp
+	var inf := _of_kind(st, "infirmary")
+	inf.built = true
+	inf.blocks = true
+	inf.hp = inf.max_hp
+	man.hp = 40.0
+	man.pos = man.slot
+	_run_sim(sim, 2.0)
+	var healed := man.hp
+	var want := 40.0 + Defs.SORTIE_HEAL * 2.0
+	print("  лечение: без %.1f, с лазаретом %.1f за 2.0 с (ждали %.1f)" % [bare, healed, want])
+	return absf(bare - 40.0) <= 0.2 and absf(healed - want) <= 0.3
+
+
+## Пока на выбранной стороне есть живые враги, отряд не стоит дольше 25 с без шага и без удара.
+func _army_busy() -> bool:
+	var pack := _sortie_world([0])
+	var sim: Sim = pack["sim"]
+	var st: GameState = pack["st"]
+	for i in 4:
+		_plant(sim, "goblin", Vector3(-1.5 + float(i), 0.0, 38.0))
+	var idle := 0.0
+	var worst := 0.0
+	var prev_pos := {}
+	var prev_act := {}
+	var seen := false
+	var steps := int(round(35.0 / Defs.TICK))
+	for _i in steps:
+		var foes := 0
+		for e in st.enemies.values():
+			var foe: GameState.Enemy = e
+			if foe.alive and foe.camp < 0:
+				foes += 1
+		if foes == 0:
+			break
+		seen = true
+		_step_sim(sim)
+		var active := false
+		for u in _army_living(st):
+			var id := int(u.id)
+			var p: Vector3 = u.pos
+			if prev_pos.has(id):
+				var was: Vector3 = prev_pos[id]
+				if _xy(p, was) > 0.05 or int(u.act_seq) != int(prev_act[id]):
+					active = true
+			prev_pos[id] = p
+			prev_act[id] = int(u.act_seq)
+		if active:
+			idle = 0.0
+		else:
+			idle += Defs.TICK
+			worst = maxf(worst, idle)
+	print("  не стоят: простой %.1f с" % worst)
+	return seen and worst <= 25.0
+
+
+## Ночь с отрядом: самый долгий тик. Сюда же попадает путь и бой из проверок выше.
+func _army_slow() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	sim.fill_barracks()
+	sim.add_hero(1)
+	st.phase_left = 0.05
+	# Холодный старт проверок выше сюда не входит: меряем ночь с отрядом.
+	_tick_worst_us = 0
+	_worst_fields_us = 0
+	sim._us_path = 0
+	sim._path_overlap = 0
+	_run_sim(sim, 30.0)
+	var ms := float(_tick_worst_us) / 1000.0
+	var fields := float(_worst_fields_us) / 1000.0
+	var path := float(sim._us_path) / 1000.0
+	print("  долгий тик с отрядом: %.2f мс, из них поле врагов %.2f, путь своих %.2f" % [ms, fields, path])
+	return path > 0.0 and path < 20.0 and sim._path_overlap == 0

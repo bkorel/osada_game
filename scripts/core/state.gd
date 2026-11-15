@@ -87,6 +87,7 @@ class Enemy:
 	var cd := 0.0
 	var lift := 0.0                # высота над землёй (лезет по стене, летит)
 	var camp := -1                 # индекс стоянки для диких тварей, -1 — участник штурма
+	var lane := -1                 # индекс точки входа волны; на ход врага не влияет, отряд считает вес
 	var home := Vector3.ZERO
 	var target_struct := -1
 	var target_hero := -1
