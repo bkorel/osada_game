@@ -4,9 +4,10 @@ extends Node3D
 ## постройка во дворе, мост, святилище с камнем души.
 
 # Круг подготовки лежит перед входом: модель кончается около 2 м, строй солдат — с 6 м.
-const TRAIN_RADIUS := 1.2
-const TRAIN_WIDTH := 0.22
-const TRAIN_AHEAD := 4.0
+# Кольцо подготовки лежит вокруг самого здания: участок 6×6 м, до его угла 4.25 м.
+# До соседней стены от центра 5 м, поэтому наружный край не шире 4.75.
+const TRAIN_RADIUS := 4.5
+const TRAIN_WIDTH := 0.2
 const TRAIN_LIFT := 0.08
 const TRAIN_COLOR := Color(0.35, 0.65, 1.0)
 const TRAIN_TRACK := Color(0.13, 0.2, 0.34)
@@ -495,7 +496,7 @@ func _sync_ring() -> void:
 
 func _make_ring() -> void:
 	_ring = Node3D.new()
-	_ring.position = Vector3(0.0, TRAIN_LIFT, -TRAIN_AHEAD)
+	_ring.position = Vector3(0.0, TRAIN_LIFT, 0.0)
 	add_child(_ring)
 	_ring_track_mat = _ring_mat(TRAIN_TRACK)
 	_ring_arc_mat = _ring_mat(TRAIN_COLOR)
@@ -509,7 +510,8 @@ func _make_ring() -> void:
 	_ring_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	_ring_label.outline_size = 14
 	_ring_label.outline_modulate = Color(0.05, 0.04, 0.03)
-	_ring_label.position = Vector3(0.0, TRAIN_LABEL_Y, 0.0)
+	# Подпись над кольцом перед входом, а не над крышей: так она не закрывает здание.
+	_ring_label.position = Vector3(0.0, TRAIN_LABEL_Y, -TRAIN_RADIUS)
 	_ring_label.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_ring_label.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
 	_ring.add_child(_ring_label)
@@ -534,20 +536,20 @@ func _ring_part(mesh: ImmediateMesh, mat: Material) -> MeshInstance3D:
 	return node
 
 
-## Дуга от точки у здания по часовой, если смотреть сверху. Доля 1 — полный круг.
+## Дуга от точки перед входом вокруг здания. Доля 1 — полный круг.
 func _paint_ring(mesh: ImmediateMesh, frac: float, lift: float) -> void:
 	mesh.clear_surfaces()
 	if frac <= 0.001:
 		return
-	var steps := maxi(int(ceil(frac * 64.0)), 1)
+	var steps := maxi(int(ceil(frac * 96.0)), 1)
 	var inner := TRAIN_RADIUS - TRAIN_WIDTH
 	var outer := TRAIN_RADIUS + TRAIN_WIDTH
 	mesh.surface_begin(Mesh.PRIMITIVE_TRIANGLE_STRIP)
 	for i in steps + 1:
 		var t := frac * float(i) / float(steps)
 		var a := t * TAU
-		var x := sin(a)
-		var z := cos(a)
+		var x := -sin(a)
+		var z := -cos(a)
 		mesh.surface_add_vertex(Vector3(x * inner, lift, z * inner))
 		mesh.surface_add_vertex(Vector3(x * outer, lift, z * outer))
 	mesh.surface_end()
