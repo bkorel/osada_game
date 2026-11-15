@@ -143,6 +143,8 @@ var wave_faction := ""
 var block := PackedInt32Array()    # клетка -> id строения + 1, если оно стоит на клетке
 var bridge_at := PackedInt32Array()
 var sanctuary: Struct
+var node_block := PackedByteArray() # клетка закрыта живой залежью: для врагов
+var _node_bin := {}                  # клетка -> залежи, чей центр в ней: для круга героя
 
 
 func _init(p_map: WorldMap) -> void:
@@ -186,6 +188,7 @@ func _init(p_map: WorldMap) -> void:
 		n.scale = d["scale"]
 		n.left = d["left"]
 		nodes.append(n)
+	_index_nodes()
 
 
 # ---------- вопросы к состоянию ----------
@@ -217,13 +220,98 @@ func hero_can_enter(cell: int) -> bool:
 	return s.kind == "gate" or s.kind == "cdoor"
 
 
-## Помещается ли герой в точке целиком: проверяются четыре угла его следа.
+## Помещается ли герой в точке целиком: четыре угла следа и круги живых залежей.
 func hero_fits(x: float, z: float) -> bool:
 	var r := Defs.HERO_RADIUS
 	for off in [Vector2(r, r), Vector2(-r, r), Vector2(r, -r), Vector2(-r, -r)]:
 		if not hero_can_enter(WorldMap.cell_of(x + off.x, z + off.y)):
 			return false
-	return true
+	return not _hits_node(x, z)
+
+
+## Радиус круга преграды: базовый из Defs, умноженный на масштаб этой залежи.
+func node_radius(n: ResNode) -> float:
+	var base: float = float(Defs.NODES[n.kind]["r"])
+	return base * n.scale
+
+
+func node_blocks(cell: int) -> bool:
+	return cell >= 0 and cell < node_block.size() and node_block[cell] != 0
+
+
+## Круг героя пересекает круг живой залежи. Смотрим только клетку точки и соседние:
+## радиус с масштабом плюс радиус героя меньше стороны клетки, дальше залежь не достаёт.
+func _hits_node(x: float, z: float) -> bool:
+	var g := Defs.GRID
+	var cell := WorldMap.cell_of(x, z)
+	var cx := cell % g
+	var cz := int(cell / g)
+	var hr := Defs.HERO_RADIUS
+	for dz in [-1, 0, 1]:
+		var nz: int = cz + int(dz)
+		if nz < 0 or nz >= g:
+			continue
+		for dx in [-1, 0, 1]:
+			var nx: int = cx + int(dx)
+			if nx < 0 or nx >= g:
+				continue
+			var bin: Array = _node_bin.get(nz * g + nx, [])
+			for n: ResNode in bin:
+				if n.left <= 0:
+					continue
+				var rad := node_radius(n)
+				var ddx := n.pos.x - x
+				var ddz := n.pos.z - z
+				var lim := hr + rad
+				if ddx * ddx + ddz * ddz < lim * lim:
+					return true
+	return false
+
+
+func _index_nodes() -> void:
+	_node_bin = {}
+	node_block.resize(Defs.GRID * Defs.GRID)
+	for n in nodes:
+		var c := WorldMap.cell_of(n.pos.x, n.pos.z)
+		var bin: Array = _node_bin.get(c, [])
+		bin.append(n)
+		_node_bin[c] = bin
+	_rebuild_node_block()
+
+
+## Клетка, где стоит живая залежь, закрыта всегда. Соседняя — только если круг
+## дотягивается до её центра. До центра соседней клетки больше метра, поэтому
+## ствол (около полуметра) её не занимает, а крупный валун у самого края — занимает.
+## Иначе лес запечатал бы проходы: враги идут в центр клетки, а не в каждый угол.
+func _rebuild_node_block() -> void:
+	node_block.fill(0)
+	var g := Defs.GRID
+	for n in nodes:
+		if n.left <= 0:
+			continue
+		var home := WorldMap.cell_of(n.pos.x, n.pos.z)
+		node_block[home] = 1
+		var rad := node_radius(n)
+		if rad <= 1.0:
+			continue
+		var cx := home % g
+		var cz := int(home / g)
+		for dz in [-1, 0, 1]:
+			var nz: int = cz + int(dz)
+			if nz < 0 or nz >= g:
+				continue
+			for dx in [-1, 0, 1]:
+				if int(dx) == 0 and int(dz) == 0:
+					continue
+				var nx: int = cx + int(dx)
+				if nx < 0 or nx >= g:
+					continue
+				var nc: int = nz * g + nx
+				var c := WorldMap.cell_center(nc)
+				var ddx := n.pos.x - c.x
+				var ddz := n.pos.z - c.z
+				if ddx * ddx + ddz * ddz <= rad * rad:
+					node_block[nc] = 1
 
 
 ## Залежь или дерево, по которым попадёт удар героя в сторону dir. Одно правило для сервера и подсказки.
@@ -328,6 +416,7 @@ func apply(ev: Array) -> void:
 			s.blocks = ev[8]
 		"node":
 			nodes[ev[1]].left = ev[2]
+			_rebuild_node_block()
 		"crater":
 			craters.append([ev[1], ev[2], ev[3], ev[4]])
 			map.dig(ev[1], ev[2], ev[3], ev[4])
@@ -521,6 +610,7 @@ func unpack_full(data: Dictionary) -> void:
 	var ns: PackedInt32Array = data["nodes"]
 	for i in ns.size():
 		nodes[i].left = ns[i]
+	_rebuild_node_block()
 	for c in data["craters"]:
 		apply(["crater", c[0], c[1], c[2], c[3]])
 	stock = data["stock"]

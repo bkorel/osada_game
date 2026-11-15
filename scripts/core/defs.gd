@@ -87,13 +87,14 @@ const SOUL_HEAL_COST := {"crystal": 1}
 const SOUL_HEAL := 300.0
 const WATCH_SIGHT := 30.0
 
-# Ресурсные точки: сколько ударов выдерживает и сколько даёт за удар
+# Ресурсные точки: сколько ударов выдерживает, сколько даёт за удар
+# и радиус преграды в метрах при масштабе 1 (у конкретной залежи умножается на её масштаб).
 const NODES := {
-	"tree": {"res": "wood", "hits": 3, "gain": 3},
-	"stone": {"res": "stone", "hits": 6, "gain": 3},
-	"rock": {"res": "stone", "hits": 2, "gain": 2},      # валуны по всей карте: камня мало, зато рядом
-	"iron": {"res": "iron", "hits": 6, "gain": 2},
-	"crystal": {"res": "crystal", "hits": 3, "gain": 1},
+	"tree": {"res": "wood", "hits": 3, "gain": 3, "r": 0.50},
+	"stone": {"res": "stone", "hits": 6, "gain": 3, "r": 1.00},
+	"rock": {"res": "stone", "hits": 2, "gain": 2, "r": 0.90}, # валуны по всей карте: камня мало, зато рядом
+	"iron": {"res": "iron", "hits": 6, "gain": 2, "r": 1.05},
+	"crystal": {"res": "crystal", "hits": 3, "gain": 1, "r": 0.85},
 }
 
 # Враги.

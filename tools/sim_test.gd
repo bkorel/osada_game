@@ -130,6 +130,7 @@ func _initialize() -> void:
 	ok = _shaman_heals() and ok
 	ok = _shaman_behind() and ok
 	ok = _shaman_alone() and ok
+	ok = _resource_blocks() and ok
 	print("SIM %s" % ("ok" if ok else "FAIL"))
 	quit(0 if ok else 1)
 
@@ -393,6 +394,168 @@ func _bat_swarm() -> bool:
 	print("  стая у орудия: герой %.0f из %.0f за %.1f с" % [h.hp, Defs.HERO_HP, float(ticks) * Defs.TICK])
 	print("  стая не сливается: мин. расстояние %.2f м" % min_d)
 	return h.alive and h.hp < Defs.HERO_HP and min_d >= 1.0
+
+
+## Живое дерево и валун — преграда: герой по кругу, враг по клетке, после рубки клетка свободна.
+## Орк, у которого валун стоит на прямой к камню души, обходит клетку валуна и оказывается за ним.
+func _resource_blocks() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var tree := _block_tree(st, sim)
+	var at := int(st.hero_fits(tree.pos.x, tree.pos.z))
+	var aside := int(st.hero_fits(tree.pos.x + 1.5, tree.pos.z))
+	var probe := GameState.Hero.new()
+	probe.pos = tree.pos + Vector3(1.2, 0, 0)
+	var reach := int(st.node_in_reach(probe, Vector3(-1, 0, 0)) == tree)
+	var cell := WorldMap.cell_of(tree.pos.x, tree.pos.z)
+	var can := int(sim._enemy_can_enter(cell, false))
+	var can_climb := int(sim._enemy_can_enter(cell, true))
+	var field_before := sim._field[cell]
+	# Так же снимает дерево катапульта: одно событие node с остатком 0.
+	sim._emit(["node", tree.id, 0])
+	var after := int(st.hero_fits(tree.pos.x, tree.pos.z))
+	var can_after := int(sim._enemy_can_enter(cell, false))
+	for _i in 40:
+		sim.tick(Defs.TICK)
+		sim.events.clear()
+	var field_after := sim._field[cell]
+	print("  герой и дерево: центр %d, в 1.5 м %d, достаёт %d, после рубки %d" % [at, aside, reach, after])
+	print("  враг и дерево: проход %d, лазает %d, поле %d, после проход %d, поле %d" % [can, can_climb, field_before, can_after, field_after])
+	var around := _orc_around_rock(sim)
+	var hero_ok := at == 0 and aside == 1 and reach == 1 and after == 1
+	var enemy_ok := can == 0 and can_climb == 0 and can_after == 1 and field_before >= Sim.INF and field_after < Sim.INF
+	return hero_ok and enemy_ok and around
+
+
+## Дерево на открытой земле: и центр, и точка в полутора метрах проходимы по клетке,
+## у соседней клетки есть путь к замку. Первое дерево файла не берём — его рубит другая проверка.
+func _block_tree(st: GameState, sim: Sim) -> GameState.ResNode:
+	var skip: GameState.ResNode = null
+	for n in st.nodes:
+		if n.kind == "tree":
+			skip = n
+			break
+	for n in st.nodes:
+		if n == skip or n.kind != "tree" or n.left <= 0:
+			continue
+		if not _pad_open(st, n.pos.x, n.pos.z) or not _pad_open(st, n.pos.x + 1.5, n.pos.z):
+			continue
+		var cell := WorldMap.cell_of(n.pos.x, n.pos.z)
+		var g := Defs.GRID
+		var cx := cell % g
+		var cz := int(cell / g)
+		var exit := false
+		for d in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
+			var nx: int = cx + int(d.x)
+			var nz: int = cz + int(d.y)
+			if nx < 0 or nz < 0 or nx >= g or nz >= g:
+				continue
+			var nb: int = nz * g + nx
+			if st.hero_can_enter(nb) and not _node_stands(st, nb) and sim._field[nb] < Sim.INF:
+				exit = true
+				break
+		if exit:
+			return n
+	return skip
+
+
+func _pad_open(st: GameState, x: float, z: float) -> bool:
+	var r := Defs.HERO_RADIUS
+	for off in [Vector2(r, r), Vector2(-r, r), Vector2(r, -r), Vector2(-r, -r)]:
+		if not st.hero_can_enter(WorldMap.cell_of(x + off.x, z + off.y)):
+			return false
+	return true
+
+
+func _node_stands(st: GameState, cell: int) -> bool:
+	for n in st.nodes:
+		if n.left > 0 and WorldMap.cell_of(n.pos.x, n.pos.z) == cell:
+			return true
+	return false
+
+
+## Орк и герой стоят по разные стороны валуна, в пределах агро. Пока клетка валуна
+## проходима, орк идёт сквозь неё по прямой. Когда клетка закрыта — обходит и
+## оказывается за валуном, ни разу в неё не вступив.
+func _orc_around_rock(sim: Sim) -> bool:
+	var st := sim.st
+	var goal := st.sanctuary.pos
+	var rock: GameState.ResNode = null
+	var start := Vector3.ZERO
+	var fore := Vector3.ZERO
+	for n in st.nodes:
+		if n.kind != "rock" or n.left <= 0:
+			continue
+		var away := Vector3(n.pos.x - goal.x, 0, n.pos.z - goal.z)
+		var dist := away.length()
+		if dist < 34.0 or dist > 72.0:
+			continue
+		away /= dist
+		if maxf(absf(away.x), absf(away.z)) < 0.94:
+			continue
+		var back := n.pos + away * 3.2
+		var front := n.pos - away * 3.2
+		if WorldMap.cell_of(back.x, back.z) == WorldMap.cell_of(n.pos.x, n.pos.z):
+			continue
+		if WorldMap.cell_of(front.x, front.z) == WorldMap.cell_of(n.pos.x, n.pos.z):
+			continue
+		if not _ground_clear(st, back, front):
+			continue
+		if _near_camp(back) or _near_camp(front):
+			continue
+		if _node_stands(st, WorldMap.cell_of(back.x, back.z)) or _node_stands(st, WorldMap.cell_of(front.x, front.z)):
+			continue
+		rock = n
+		start = back
+		fore = front
+		break
+	if rock == null:
+		print("  обход валуна: тиков %d, в клетке %d, за валуном %d" % [0, 1, 0])
+		return false
+	var h := sim.add_hero(1)
+	h.mount = -1
+	h.alive = true
+	h.pos = Vector3(fore.x, st.ground(fore.x, fore.z), fore.z)
+	var e := sim.spawn_enemy("orc", start)
+	var moved := Vector2(e.pos.x - start.x, e.pos.z - start.z).length()
+	var cell := WorldMap.cell_of(rock.pos.x, rock.pos.z)
+	var axis := Vector3(goal.x - rock.pos.x, 0, goal.z - rock.pos.z).normalized()
+	var entered := 0
+	var passed := 0
+	var ticks := 0
+	if moved <= 2.0:
+		for _i in 30 * 20:
+			sim.tick(Defs.TICK)
+			sim.events.clear()
+			ticks += 1
+			if not e.alive:
+				break
+			if WorldMap.cell_of(e.pos.x, e.pos.z) == cell:
+				entered += 1
+			var along := Vector3(e.pos.x - rock.pos.x, 0, e.pos.z - rock.pos.z).dot(axis)
+			if along > 2.0 and entered == 0:
+				passed = 1
+				break
+	print("  обход валуна: тиков %d, в клетке %d, за валуном %d" % [ticks, entered, passed])
+	return moved <= 2.0 and entered == 0 and passed == 1
+
+
+func _ground_clear(st: GameState, a: Vector3, b: Vector3) -> bool:
+	for i in 9:
+		var p := a.lerp(b, float(i) / 8.0)
+		var cell := WorldMap.cell_of(p.x, p.z)
+		var kind := st.map.cells[cell]
+		if kind == WorldMap.WATER or kind == WorldMap.ROCK or not st.hero_can_enter(cell):
+			return false
+	return _pad_open(st, a.x, a.z) and _pad_open(st, b.x, b.z)
+
+
+func _near_camp(p: Vector3) -> bool:
+	for c in Defs.CAMPS:
+		var at: Vector3 = c["at"]
+		if Vector2(p.x - at.x, p.z - at.z).length() < 22.0:
+			return true
+	return false
 
 
 func _bat_sep(bats: Array[GameState.Enemy]) -> float:

@@ -17,6 +17,8 @@ var _field := PackedInt32Array()
 var _field_climb := PackedInt32Array()
 var _dirty := true
 var _field_wait := 0.0
+var _nodes_dirty := false
+var _nodes_ready := 0.0          # раньше этого времени поле из-за залежей не пересобираем
 var _queue: Array = []
 var _next_id := 1
 var _hash := {}
@@ -40,6 +42,10 @@ func _init(p_state: GameState, p_seed: int) -> void:
 func _emit(ev: Array) -> void:
 	st.apply(ev)
 	events.append(ev)
+	# Остаток нуля снимает преграду сразу (маска в apply). Поле путей — не чаще раза в секунду:
+	# один выстрел катапульты валит несколько деревьев.
+	if ev[0] == "node" and int(ev[2]) <= 0:
+		_nodes_dirty = true
 
 
 func _fx(kind: String, pos: Vector3, a: Variant = null, b: Variant = null) -> void:
@@ -330,7 +336,10 @@ func tick(dt: float) -> void:
 	_tick_heroes(dt)
 	_tick_spawns(dt)
 	_field_wait -= dt
-	if _dirty and _field_wait <= 0.0:
+	var due := _dirty and _field_wait <= 0.0
+	if _nodes_dirty and st.time >= _nodes_ready:
+		due = true
+	if due:
 		_rebuild_fields()
 	_hash.clear()
 	for e: GameState.Enemy in st.enemies.values():
@@ -1057,6 +1066,9 @@ func _siege_target(e: GameState.Enemy, d: Dictionary) -> int:
 
 
 func _enemy_can_enter(cell: int, climb: bool) -> bool:
+	# Живая залежь закрывает клетку и ходячим, и лазающим. Летуны сюда не заходят.
+	if st.node_blocks(cell):
+		return false
 	var kind := map.cells[cell]
 	if kind == WorldMap.ROCK:
 		return false
@@ -1273,7 +1285,9 @@ func _penalty(s: GameState.Struct) -> int:
 
 func _rebuild_fields() -> void:
 	_dirty = false
+	_nodes_dirty = false
 	_field_wait = 0.35
+	_nodes_ready = st.time + 1.0
 	_field = _dial(false)
 	_field_climb = _dial(true)
 
@@ -1310,6 +1324,8 @@ func _dial(climb: bool) -> PackedInt32Array:
 					p = 40
 				else:
 					p = _penalty(s)
+		if st.node_blocks(c):
+			p = -1
 		pen[c] = p
 	var buckets: Array = [[]]
 	for c in st.sanctuary.cells:
