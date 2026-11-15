@@ -66,6 +66,16 @@ func start(p_mode: String, seed_value: int) -> void:
 		sim.fill_hut()
 	if args.has("crew"):
 		sim.fill_crew()
+	if args.has("train"):
+		for s: GameState.Struct in st.structs:
+			var info: Dictionary = Defs.STRUCT.get(s.kind, {})
+			if not info.has("train"):
+				continue
+			s.built = true
+			s.blocks = true
+			s.hp = s.max_hp
+		st.stock["wood"] = maxi(int(st.stock.get("wood", 0)), 80)
+		st.stock["stone"] = maxi(int(st.stock.get("stone", 0)), 80)
 	if args.has("northgate"):
 		sim.open_gate_cuts()
 	if args.has("day"):

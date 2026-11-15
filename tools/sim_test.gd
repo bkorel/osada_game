@@ -200,6 +200,7 @@ func _initialize() -> void:
 	ok = _bow_kite() and ok
 	ok = _bow_north() and ok
 	ok = _bow_snap() and ok
+	ok = _train_ring() and ok
 	ok = _sword_upgrade() and ok
 	ok = _squad_train() and ok
 	ok = _squad_pads() and ok
@@ -4509,3 +4510,122 @@ func _squad_snap() -> bool:
 		got = int(back[0].squad)
 	print("  снимок отряда: было %d, стало %d" % [int(man.squad), got])
 	return got == 1
+
+
+# ---------- круг подготовки ----------
+
+## Круг подготовки: доля срока, нехватка, предел, руины и та же доля у клиента.
+func _train_ring() -> bool:
+	var ok := true
+	ok = _train_half() and ok
+	ok = _train_short() and ok
+	ok = _train_cap() and ok
+	ok = _train_ruins() and ok
+	ok = _train_net() and ok
+	return ok
+
+
+func _train_half() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var yard := _army_arm(st)
+	var every := float(Defs.STRUCT["barracks_sword"]["every"])
+	if yard == null or not st.has_method("train_ring"):
+		print("  круг, доля: вид нет, на половине 0.00, после выхода 1.00")
+		return false
+	_army_stock(st, 100, 100)
+	_army_ticks(sim, every * 0.5)
+	var mid: Dictionary = st.train_ring(yard)
+	var mid_kind := String(mid.get("kind", "нет"))
+	var mid_frac: float = float(mid.get("frac", -1.0))
+	_army_ticks(sim, every * 0.5 + 0.2)
+	var after: Dictionary = st.train_ring(yard)
+	var after_frac: float = float(after.get("frac", 1.0))
+	var born := _army_living(st).size()
+	print("  круг, доля: вид %s, на половине %.2f, после выхода %.2f, солдат %d" % [mid_kind, mid_frac, after_frac, born])
+	return mid_kind == "commander" and mid_frac >= 0.45 and mid_frac <= 0.55 and born == 1 and after_frac < 0.1
+
+
+func _train_short() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var yard := _army_arm(st)
+	if yard == null or not st.has_method("train_ring"):
+		print("  круг, нехватка: доля 1.00, текст «» / «дерево 10, камень 10»")
+		return false
+	_army_stock(st, 0, 0)
+	_army_ticks(sim, 30.0)
+	var view: Dictionary = st.train_ring(yard)
+	var kind := String(view.get("kind", ""))
+	var cost: Dictionary = Defs.SOLDIERS[kind]["cost"] if Defs.SOLDIERS.has(kind) else {}
+	var want := st.shortage_text(cost)
+	var got := String(view.get("short", ""))
+	var frac: float = float(view.get("frac", -1.0))
+	_army_ticks(sim, 10.0)
+	var later: Dictionary = st.train_ring(yard)
+	var frac2: float = float(later.get("frac", -1.0))
+	print("  круг, нехватка: доля %.2f→%.2f, текст «%s» / «%s»" % [frac, frac2, got, want])
+	return kind != "" and got == want and got != "" and absf(frac2 - frac) <= 0.001 and frac < 0.05
+
+
+func _train_cap() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var yard := _army_arm(st)
+	var cap := int(Defs.STRUCT["barracks_sword"]["cap"])
+	if yard == null or not st.has_method("train_ring"):
+		print("  круг, предел: солдат 0 из %d, показ есть" % cap)
+		return false
+	_army_stock(st, 100, 100)
+	sim.fill_barracks()
+	var n := st.soldiers_alive(yard.id)
+	var view: Dictionary = st.train_ring(yard)
+	var shown := "есть" if not view.is_empty() else "нет"
+	print("  круг, предел: солдат %d из %d, показ %s" % [n, cap, shown])
+	return n == cap and view.is_empty()
+
+
+func _train_ruins() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var yard := _army_arm(st)
+	var every := float(Defs.STRUCT["barracks_sword"]["every"])
+	if yard == null or not st.has_method("train_ring"):
+		print("  круг, руины: до удара показ нет, после показ есть")
+		return false
+	_army_stock(st, 100, 100)
+	_army_ticks(sim, every * 0.5)
+	var before: Dictionary = st.train_ring(yard)
+	yard.hp = 0.0
+	var after: Dictionary = st.train_ring(yard)
+	var was := "есть" if not before.is_empty() else "нет"
+	var now := "есть" if not after.is_empty() else "нет"
+	print("  круг, руины: до удара показ %s, после показ %s" % [was, now])
+	return not before.is_empty() and after.is_empty()
+
+
+func _train_net() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var yard := _army_arm(st)
+	var every := float(Defs.STRUCT["barracks_sword"]["every"])
+	if yard == null or not st.has_method("train_ring"):
+		print("  круг, сеть: доля 0.00 против 0.50, вид нет/commander")
+		return false
+	_army_stock(st, 100, 100)
+	_army_ticks(sim, every * 0.5)
+	var host: Dictionary = st.train_ring(yard)
+	var fresh := GameState.new(WorldMap.new(7))
+	for s: GameState.Struct in st.structs:
+		fresh.apply(st.struct_event(s))
+	fresh.apply(["stock", st.stock.duplicate()])
+	for packet in st.pack_dynamic():
+		fresh.unpack_dynamic(packet, -1)
+	var back := _army_pad(fresh)
+	var got: Dictionary = fresh.train_ring(back) if back != null else {}
+	var hk := String(host.get("kind", "нет"))
+	var gk := String(got.get("kind", "нет"))
+	var hf: float = float(host.get("frac", -1.0))
+	var gf: float = float(got.get("frac", -1.0))
+	print("  круг, сеть: доля %.2f против %.2f, вид %s/%s" % [gf, hf, gk, hk])
+	return hk != "" and hk == gk and absf(hf - gf) <= 0.03

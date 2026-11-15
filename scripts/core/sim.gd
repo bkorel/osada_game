@@ -2680,18 +2680,16 @@ func _tick_barracks(dt: float) -> void:
 			if Defs.STRUCT[s.kind].has("train"):
 				_yards.append(s)
 	for s: GameState.Struct in _yards:
+		# Кого готовить и можно ли копить — одно правило с кругом на земле.
+		var show: Dictionary = st.train_ring(s)
+		if show.is_empty() or String(show.get("short", "")) != "":
+			continue
 		var info: Dictionary = Defs.STRUCT[s.kind]
-		if not s.built or not s.alive():
-			continue
-		var kind := st.recruit_kind(s)
-		if kind == "":
-			continue
-		var cost: Dictionary = Defs.SOLDIERS[kind]["cost"]
-		if not Defs.can_pay(st.stock, cost):
-			continue
 		s.train += dt
 		if s.train < float(info["every"]):
 			continue
+		var kind := String(show["kind"])
+		var cost: Dictionary = Defs.SOLDIERS[kind]["cost"]
 		if not _spend(cost):
 			continue
 		s.train = 0.0

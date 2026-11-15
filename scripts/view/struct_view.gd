@@ -3,6 +3,19 @@ extends Node3D
 ## Одно строение на экране: стена из блоков, ворота из досок, башня с орудием,
 ## постройка во дворе, мост, святилище с камнем души.
 
+# Круг подготовки лежит перед входом: модель кончается около 2 м, строй солдат — с 6 м.
+const TRAIN_RADIUS := 1.2
+const TRAIN_WIDTH := 0.22
+const TRAIN_AHEAD := 4.0
+const TRAIN_LIFT := 0.08
+const TRAIN_COLOR := Color(0.35, 0.65, 1.0)
+const TRAIN_TRACK := Color(0.13, 0.2, 0.34)
+const TRAIN_WAIT := Color(0.55, 0.55, 0.55)
+const TRAIN_WAIT_TRACK := Color(0.32, 0.32, 0.32)
+const TRAIN_FONT := 56
+const TRAIN_PIXEL := 0.012
+const TRAIN_LABEL_Y := 1.55
+
 var s: GameState.Struct
 var st: GameState
 var fx: Fx
@@ -41,6 +54,14 @@ var _burn_root: Node3D
 var _burn_light: OmniLight3D
 var _burn_phase := 0.0
 var _gate_ready := false
+var _ring: Node3D
+var _ring_track: MeshInstance3D
+var _ring_arc: MeshInstance3D
+var _ring_label: Label3D
+var _ring_track_mesh: ImmediateMesh
+var _ring_arc_mesh: ImmediateMesh
+var _ring_track_mat: StandardMaterial3D
+var _ring_arc_mat: StandardMaterial3D
 
 
 func setup(p_struct: GameState.Struct, p_state: GameState, p_fx: Fx) -> void:
@@ -442,8 +463,99 @@ func show_burn(seen: bool) -> void:
 				p.restart()
 
 
+## Кольцо на земле перед входом и подпись, кто готовится. Ночью видно: материал без света.
+func _sync_ring() -> void:
+	var info: Dictionary = Defs.STRUCT.get(s.kind, {})
+	if not info.has("train"):
+		return
+	var show: Dictionary = st.train_ring(s)
+	if show.is_empty():
+		if _ring != null:
+			_ring.visible = false
+		return
+	if _ring == null:
+		_make_ring()
+	_ring.visible = true
+	var frac: float = clampf(float(show["frac"]), 0.0, 1.0)
+	var paused := String(show["short"]) != ""
+	var arc: Color = TRAIN_WAIT if paused else TRAIN_COLOR
+	var track: Color = TRAIN_WAIT_TRACK if paused else TRAIN_TRACK
+	_ring_arc_mat.albedo_color = arc
+	_ring_track_mat.albedo_color = track
+	_paint_ring(_ring_track_mesh, 1.0, 0.0)
+	_paint_ring(_ring_arc_mesh, frac, 0.02)
+	var spec: Dictionary = Defs.SOLDIERS[String(show["kind"])]
+	var text := String(spec["name"])
+	if paused:
+		text = "%s — не хватает: %s" % [text, String(show["short"])]
+	if _ring_label.text != text:
+		_ring_label.text = text
+	_ring_label.modulate = arc.lerp(Color.WHITE, 0.42)
+
+
+func _make_ring() -> void:
+	_ring = Node3D.new()
+	_ring.position = Vector3(0.0, TRAIN_LIFT, -TRAIN_AHEAD)
+	add_child(_ring)
+	_ring_track_mat = _ring_mat(TRAIN_TRACK)
+	_ring_arc_mat = _ring_mat(TRAIN_COLOR)
+	_ring_track_mesh = ImmediateMesh.new()
+	_ring_arc_mesh = ImmediateMesh.new()
+	_ring_track = _ring_part(_ring_track_mesh, _ring_track_mat)
+	_ring_arc = _ring_part(_ring_arc_mesh, _ring_arc_mat)
+	_ring_label = Label3D.new()
+	_ring_label.font_size = TRAIN_FONT
+	_ring_label.pixel_size = TRAIN_PIXEL
+	_ring_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	_ring_label.outline_size = 14
+	_ring_label.outline_modulate = Color(0.05, 0.04, 0.03)
+	_ring_label.position = Vector3(0.0, TRAIN_LABEL_Y, 0.0)
+	_ring_label.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_ring_label.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
+	_ring.add_child(_ring_label)
+
+
+func _ring_mat(col: Color) -> StandardMaterial3D:
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.albedo_color = col
+	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	return mat
+
+
+func _ring_part(mesh: ImmediateMesh, mat: Material) -> MeshInstance3D:
+	var node := MeshInstance3D.new()
+	node.mesh = mesh
+	node.material_override = mat
+	node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	node.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
+	node.custom_aabb = AABB(Vector3(-1.8, -0.2, -1.8), Vector3(3.6, 0.5, 3.6))
+	_ring.add_child(node)
+	return node
+
+
+## Дуга от точки у здания по часовой, если смотреть сверху. Доля 1 — полный круг.
+func _paint_ring(mesh: ImmediateMesh, frac: float, lift: float) -> void:
+	mesh.clear_surfaces()
+	if frac <= 0.001:
+		return
+	var steps := maxi(int(ceil(frac * 64.0)), 1)
+	var inner := TRAIN_RADIUS - TRAIN_WIDTH
+	var outer := TRAIN_RADIUS + TRAIN_WIDTH
+	mesh.surface_begin(Mesh.PRIMITIVE_TRIANGLE_STRIP)
+	for i in steps + 1:
+		var t := frac * float(i) / float(steps)
+		var a := t * TAU
+		var x := sin(a)
+		var z := cos(a)
+		mesh.surface_add_vertex(Vector3(x * inner, lift, z * inner))
+		mesh.surface_add_vertex(Vector3(x * outer, lift, z * outer))
+	mesh.surface_end()
+
+
 func _wants_process() -> bool:
-	return s.kind in ["gate", "cdoor", "sanctuary"] or s.slot or _burn_root != null
+	var info: Dictionary = Defs.STRUCT.get(s.kind, {})
+	return s.kind in ["gate", "cdoor", "sanctuary"] or s.slot or _burn_root != null or info.has("train")
 
 
 func _sync_burn() -> void:
@@ -507,6 +619,7 @@ func _burn_spots() -> Array:
 
 
 func _process(dt: float) -> void:
+	_sync_ring()
 	if _burn_light != null and _burn_root != null and _burn_root.visible:
 		var flick: Dictionary = Defs.TORCH_FLICK
 		_burn_phase += dt * float(flick["hz"])

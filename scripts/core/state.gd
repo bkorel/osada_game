@@ -22,7 +22,7 @@ class Struct:
 	var user := -1
 	var post := 0                  # порядок назначения расчёта; 0 — поста нет
 	var crew := -1                 # id лучника на этом посту; −1 — поста нет или он ещё не вышел
-	var train := 0.0               # секунды к следующему солдату; копится только пока казарма может готовить
+	var train := 0.0               # секунды к следующему; клиенту приходит долей в снимке, не событием
 	var mode := 0                  # хижина: 0 дерево, 1 камень, 2 поровну
 	var model := "?"
 	var model_at := Vector3.ZERO
@@ -500,6 +500,28 @@ func shortage_text(cost: Dictionary) -> String:
 	return ", ".join(parts)
 
 
+## Что показывает круг у строения, которое готовит людей.
+## Пустой словарь — круга нет: это не казарма, место пустое, руины или предел.
+## kind — кого готовят, frac — доля срока 0..1, short — нехватка или пусто.
+## Пока short не пуст, таймер стоит: то же условие держит Sim._tick_barracks.
+func train_ring(s: Struct) -> Dictionary:
+	var info: Dictionary = Defs.STRUCT.get(s.kind, {})
+	if not info.has("train") or not s.built or not s.alive():
+		return {}
+	var kind := recruit_kind(s)
+	if kind == "":
+		return {}
+	var every := float(info["every"])
+	var frac := 0.0
+	if every > 0.0:
+		frac = clampf(s.train / every, 0.0, 1.0)
+	var cost: Dictionary = Defs.SOLDIERS[kind]["cost"]
+	var short := ""
+	if not Defs.can_pay(stock, cost):
+		short = shortage_text(cost)
+	return {"kind": kind, "frac": frac, "short": short}
+
+
 ## Подсказка у построенной казармы: сколько из скольких и что держит производство.
 func barracks_line(s: Struct) -> String:
 	var info: Dictionary = Defs.STRUCT[s.kind]
@@ -774,8 +796,41 @@ func pack_dynamic() -> Array:
 			buf.put_u8(e.act_seq & 0xff)
 			buf.put_u8(int(clampf(e.lift, 0.0, 25.0) * 10.0))
 		var troops := _pack_soldiers() if part == 0 else PackedByteArray()
-		out.append([_snap_seq, part, parts, time, phase_left, wave_left, hs if part == 0 else [], buf.data_array, ss if part == 0 else [], troops])
+		# Доля подготовки едет здесь, а не событием struct: таймер меняется каждый тик.
+		var trains := _pack_trains() if part == 0 else PackedByteArray()
+		out.append([_snap_seq, part, parts, time, phase_left, wave_left, hs if part == 0 else [], buf.data_array, ss if part == 0 else [], troops, trains])
 	return out
+
+
+## id и доля срока байтом 0..255. Только строения с train, шаг около 0.4%.
+func _pack_trains() -> PackedByteArray:
+	var buf := StreamPeerBuffer.new()
+	for s: Struct in structs:
+		var info: Dictionary = Defs.STRUCT.get(s.kind, {})
+		if not info.has("train"):
+			continue
+		var every := float(info["every"])
+		var frac := 0.0
+		if every > 0.0:
+			frac = clampf(s.train / every, 0.0, 1.0)
+		buf.put_u16(s.id & 0xffff)
+		buf.put_u8(clampi(int(round(frac * 255.0)), 0, 255))
+	return buf.data_array
+
+
+func _unpack_trains(raw: PackedByteArray) -> void:
+	var buf := StreamPeerBuffer.new()
+	buf.data_array = raw
+	while buf.get_available_bytes() >= 3:
+		var id := buf.get_u16()
+		var frac := buf.get_u8() / 255.0
+		if id >= structs.size():
+			continue
+		var s := structs[id]
+		var info: Dictionary = Defs.STRUCT.get(s.kind, {})
+		if not info.has("train"):
+			continue
+		s.train = frac * float(info["every"])
 
 
 ## id, вид, x, z, поворот, здоровье×100, флаги, номер атаки, дом, отряд, высота над землёй, башня поста.
@@ -858,6 +913,8 @@ func unpack_dynamic(data: Array, own_id: int) -> void:
 		_unpack_shots(data[8])
 		if data.size() > 9:
 			_unpack_soldiers(data[9])
+		if data.size() > 10:
+			_unpack_trains(data[10])
 	var kinds: Array = Defs.ENEMIES.keys()
 	var buf := StreamPeerBuffer.new()
 	buf.data_array = data[7]
