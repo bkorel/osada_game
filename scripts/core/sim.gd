@@ -157,7 +157,7 @@ func _flat(v: Vector3) -> Vector3:
 
 
 func _forge() -> float:
-	return 1.4 if st.has_building("forge") else 1.0
+	return Defs.FORGE_DMG_MUL if st.has_building("forge") else 1.0
 
 
 func _use(h: GameState.Hero) -> void:
@@ -518,7 +518,7 @@ func _tick_heroes(dt: float) -> void:
 			_emit(["stock", stock])
 			_fx("deposit", h.pos)
 		if inside and h.hp < Defs.HERO_HP:
-			h.hp = minf(h.hp + Defs.HERO_REGEN * (3.0 if st.has_building("infirmary") else 1.0) * dt, Defs.HERO_HP)
+			h.hp = minf(h.hp + Defs.HERO_REGEN * (Defs.INFIRMARY_REGEN_MUL if st.has_building("infirmary") else 1.0) * dt, Defs.HERO_HP)
 		if st.time < h.repair_until:
 			_repair(h, dt)
 		for bag: GameState.Bag in st.bags.values():
@@ -569,7 +569,7 @@ func _damage_hero(h: GameState.Hero, amount: float) -> void:
 		return
 	h.alive = false
 	h.hp = 0.0
-	h.respawn = Defs.HERO_RESPAWN * (0.5 if st.has_building("infirmary") else 1.0)
+	h.respawn = Defs.HERO_RESPAWN * (Defs.INFIRMARY_RESPAWN_MUL if st.has_building("infirmary") else 1.0)
 	h.moving = false
 	h.act = "death"
 	h.act_seq += 1

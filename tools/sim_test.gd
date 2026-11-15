@@ -91,11 +91,98 @@ func _initialize() -> void:
 			print("  орудие на башню: %s" % s.weapon)
 			ok = ok and s.weapon == "catapult"
 			break
+	# бонусы построек: одна и та же величина без постройки и с ней
+	var forge := _of_kind(st2, "forge")
+	var dmg_on := _sword_damage(sim2, h2)
+	forge.built = false
+	var dmg_off := _sword_damage(sim2, h2)
+	forge.built = true
+	print("  кузница: удар без %.1f, с кузницей %.1f" % [dmg_off, dmg_on])
+	ok = ok and dmg_off > 0.0 and dmg_on > dmg_off and _near(dmg_on / dmg_off, Defs.FORGE_DMG_MUL)
+	var store := _of_kind(st2, "storehouse")
+	store.built = false
+	var cap_off := st2.carry_cap()
+	store.built = true
+	var cap_on := st2.carry_cap()
+	print("  склад: мешок без %d, со складом %d" % [cap_off, cap_on])
+	ok = ok and cap_off == Defs.HERO_CARRY and cap_on == Defs.HERO_CARRY_STORE
+	var infirmary := _of_kind(st2, "infirmary")
+	var respawn_on := _death_respawn(sim2, h2)
+	infirmary.built = false
+	var respawn_off := _death_respawn(sim2, h2)
+	infirmary.built = true
+	print("  лазарет, возрождение: без %.2f с, с лазаретом %.2f с" % [respawn_off, respawn_on])
+	ok = ok and respawn_off > respawn_on and _near(respawn_on / respawn_off, Defs.INFIRMARY_RESPAWN_MUL)
+	var heal_on := _castle_heal(sim2, h2)
+	infirmary.built = false
+	var heal_off := _castle_heal(sim2, h2)
+	infirmary.built = true
+	print("  лазарет, лечение: без %.2f, с лазаретом %.2f" % [heal_off, heal_on])
+	ok = ok and heal_on > heal_off and _near(heal_on / heal_off, Defs.INFIRMARY_REGEN_MUL)
 	# залипание: в любую ночь каждый враг должен дойти до дела, а не стоять на месте
 	for day in [1, 2, 3, 4, 6, 7, 9]:
 		ok = _night_flow(day) and ok
 	print("SIM %s" % ("ok" if ok else "FAIL"))
 	quit(0 if ok else 1)
+
+
+func _of_kind(st: GameState, kind: String) -> GameState.Struct:
+	for s: GameState.Struct in st.structs:
+		if s.kind == kind:
+			return s
+	return null
+
+
+func _near(got: float, want: float) -> bool:
+	return absf(got - want) <= 0.05
+
+
+## Время до подъёма сразу после гибели. Без тика: на тике таймер уже уменьшается.
+func _death_respawn(sim: Sim, h: GameState.Hero) -> float:
+	h.alive = true
+	h.dodge_left = 0.0
+	h.hp = Defs.HERO_HP
+	sim._damage_hero(h, Defs.HERO_HP)
+	return h.respawn
+
+
+## Сколько здоровья вернётся в замке за одно и то же число тиков.
+## Старт далеко от потолка: иначе лечение упрётся в максимум и множитель сожмётся.
+func _castle_heal(sim: Sim, h: GameState.Hero) -> float:
+	h.alive = true
+	h.mount = -1
+	h.moving = false
+	h.swing = -1.0
+	h.repair_until = 0.0
+	h.pos = Defs.HERO_SPAWN
+	h.hp = 40.0
+	var before := h.hp
+	for i in 30:
+		sim.tick(Defs.TICK)
+	return h.hp - before
+
+
+## Урон одного удара мечом по орку рядом. Орк не умирает с удара — снятое здоровье
+## равно урону, а не остатку. Стоит вплотную, поэтому не отходит и не успевает ударить сам.
+func _sword_damage(sim: Sim, h: GameState.Hero) -> float:
+	h.alive = true
+	h.mount = -1
+	h.moving = false
+	h.attack_cd = 0.0
+	h.dodge_left = 0.0
+	h.swing = -1.0
+	h.hp = Defs.HERO_HP
+	h.pos = Defs.HERO_SPAWN
+	var e := sim.spawn_enemy("orc", h.pos + Vector3(1.6, 0, 0))
+	var before := e.hp
+	sim.command(h.id, ["atk", e.pos - h.pos])
+	for i in 8:
+		sim.tick(Defs.TICK)
+	var dealt := before - e.hp
+	if e.hp <= 0.0:
+		dealt = -1.0
+	e.alive = false
+	return dealt
 
 
 ## Ночь без героя и с неуязвимым камнем души. Враг «залип», если 25 секунд не сдвинулся,
