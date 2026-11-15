@@ -1,21 +1,29 @@
-"""Свои люди замка: мечник, командир, лучник, работяга.
+"""Свои люди замка: мечник, командир, лучник, работяга, лекарь, работяга с ножом.
 
 Та же сборка, что у героя (Biped): синий и золото, светлая сталь.
-Чего в Biped нет — лук, колчан, знамя, высокий плюмаж, шапка, топор в плоскости удара —
-собрано здесь. Оружие висит на fore_l/fore_r, как меч героя.
+Чего в Biped нет — лук, колчан, знамя, высокий плюмаж, шапка, топор в плоскости удара,
+маска чумного доктора и нож — собрано здесь. Оружие висит на fore_l/fore_r, как меч героя.
+
+Без имён собираются все; с именами — только названные, как у build_foes.py:
 
 tools/blender.sh build_allies.py preview
+tools/blender.sh build_allies.py preview doctor worker_knife
 """
 
 import math
 import sys
 import os
 
+import bmesh
+
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from biped import *  # noqa: E402,F401,F403
-from mathutils import Euler, Vector  # noqa: E402
+from mathutils import Euler, Matrix, Vector  # noqa: E402
 
-SHOW = "preview" in sys.argv
+# Аргументы после «--»: blender.sh кладёт их туда сам.
+ARGS = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
+SHOW = "preview" in ARGS
+ONLY = [a for a in ARGS if a != "preview"]
 
 TEAM = P.cloth_blue
 DARK = "#1f3f86"
@@ -23,10 +31,19 @@ MAIL = "#8d949c"
 LINEN = "#c4b18a"
 PANTS = "#6a4b32"
 FPS = 30.0
-# Кадры удара: замах меча (biped slash), выпуск стрелы, нижняя точка топора (biped work).
+# Кадры удара: замах меча (biped slash), выпуск стрелы, нижняя точка топора (biped work),
+# верх жеста лечения, выпад ножом.
 SLASH_HIT = 8
 SHOT_HIT = 14
 WORK_HIT = 13
+HEAL_HIT = 12
+KNIFE_HIT = 8
+
+# Доктор тёмный сам по себе: вощёный плащ почти чёрный, чтобы синий знак замка читался сверху.
+WAX = "#141210"
+WAX_FOLD = "#2a261f"
+MASK = "#d9d2bc"
+MASK_TIP = "#b7ad98"
 
 
 def proportions(height, shoulder=1.0, bulk=1.0):
@@ -310,6 +327,206 @@ def add_crate(b, k):
 	b.add(join([body, slat_a, slat_b, rag, rope], "crate"), "chest")
 
 
+def _drop_faces(ob, fn):
+	"""Удалить грани, для которых fn(центр) истинно. Разрез плаща, чтобы ноги не резали ткань."""
+	bm = bmesh.new()
+	bm.from_mesh(ob.data)
+	dead = [f for f in bm.faces if fn(f.calc_center_median())]
+	if dead:
+		bmesh.ops.delete(bm, geom=dead, context="FACES")
+	bm.to_mesh(ob.data)
+	bm.free()
+	return ob
+
+
+def make_knife(k):
+	"""Короткий нож вдоль +Z: рукоять у нуля, клинок вперёд. +Z кладётся вдоль предплечья."""
+	blade = 0.22 * k
+	return join([
+		cyl(0.013 * k, 0.08 * k, at=(0, 0, -0.02 * k), col=P.wood_dark, seg=6),
+		sphere(0.018 * k, at=(0, 0, -0.06 * k), col=P.iron, seg=6, mat=METAL()),
+		box((0.055 * k, 0.012 * k, 0.014 * k), at=(0, 0, 0.02 * k), col=P.iron, bevel=0.002, mat=METAL()),
+		box((0.032 * k, 0.008 * k, blade), at=(0, 0, 0.03 * k + blade * 0.5), col=P.steel, bevel=0, mat=METAL()),
+		cone(0.016 * k, 0.04 * k, at=(0, 0, 0.03 * k + blade), col=P.steel, seg=4, mat=METAL()),
+	], "knife")
+
+
+def make_staff(k, length):
+	"""Трость вдоль +Z. Хват в нуле, кадило на расстоянии length — тот конец, который в покое у земли.
+
+	Жест лечения поднимает руку вперёд-вверх, и конец, смотревший вниз, описывает дугу вверх.
+	Поэтому фонарь сидит на нижнем конце, а не на набалдашнике.
+	"""
+	glow_col = "#c6ee62"
+	mat = glow("doctor_censer", glow_col, 8.0)
+	core = glow("doctor_core", "#f4ffc8", 14.0)
+	z = length
+	return join([
+		cyl(0.015 * k, length + 0.12 * k, at=(0, 0, length * 0.5 - 0.05 * k), col=P.wood_dark, seg=8),
+		cyl(0.024 * k, 0.1 * k, at=(0, 0, 0.01 * k), col=P.leather_dark, seg=8),
+		cyl(0.028 * k, 0.024 * k, at=(0, 0, 0.04 * k), col=TEAM, seg=8),
+		sphere(0.03 * k, at=(0, 0, -0.07 * k), col=P.brass, seg=8, mat=METAL()),
+		sphere(0.05 * k, at=(0, 0, z), col=glow_col, seg=10, mat=mat),
+		sphere(0.026 * k, at=(0, 0, z), col="#f4ffc8", seg=8, mat=core),
+		cyl(0.056 * k, 0.01 * k, at=(0, 0, z), col=P.brass, seg=8, mat=METAL()),
+		sphere(0.018 * k, at=(0, 0, z + 0.04 * k), col=P.brass, seg=6, mat=METAL()),
+	], "staff")
+
+
+def doctor_hat(b):
+	"""Широкие поля и синяя лента на тулье. Поля шире плеч — сверху это тёмный диск с синим кольцом."""
+	hr, h = b.s["head_r"], b.J["head"]
+	col = "#100e0c"
+	# Поля выше маски: глаза и клюв под ними, а не в тени ребра.
+	z0 = hr * 0.46
+	b.add(lathe(
+		[
+			(hr * 0.92, z0),
+			(hr * 1.05, z0 + hr * 0.22),
+			(hr * 0.72, z0 + hr * 0.95),
+			(hr * 0.22, z0 + hr * 1.22),
+			(0.0, z0 + hr * 1.38),
+		],
+		at=h, col=col, seg=16, smooth=180), "head")
+	b.add(lathe(
+		[
+			(hr * 0.88, z0 - 0.012),
+			(hr * 2.15, z0 - 0.018),
+			(hr * 2.22, z0 + 0.004),
+			(hr * 0.9, z0 + 0.012),
+		],
+		at=h, col=col, seg=22, cap=False), "head")
+	# Лента лежит на тулье над полями и выступает наружу, иначе сверху её закрывает поле.
+	b.add(lathe(
+		[
+			(hr * 1.08, z0 + 0.014),
+			(hr * 1.24, z0 + 0.022),
+			(hr * 1.24, z0 + hr * 0.38),
+			(hr * 1.06, z0 + hr * 0.44),
+		],
+		at=h, col=TEAM, seg=16, cap=False), "head")
+
+
+def doctor_mask(b):
+	"""Клюв длиннее полей шляпы и почти горизонтальный: вниз — не достаёт груди, вперёд — виден сверху."""
+	hr, h = b.s["head_r"], b.J["head"]
+	plate = h + Vector((0.0, hr * 0.55, -0.04))
+	b.add(sphere(hr * 0.58, at=plate, col=MASK, scale=(1.3, 0.78, 1.2), seg=12), "head")
+	tilt = -102.0
+	axis = Vector((0.0, -math.sin(math.radians(tilt)), math.cos(math.radians(tilt))))
+	length = hr * 2.45
+	base = h + Vector((0.0, hr * 0.9, -0.03))
+	beak = lathe(
+		[
+			(hr * 0.28, 0.0),
+			(hr * 0.2, length * 0.22),
+			(hr * 0.1, length * 0.55),
+			(hr * 0.04, length * 0.82),
+			(0.0, length),
+		],
+		col=MASK, seg=10, smooth=180)
+	paint_grad(beak, MASK, MASK_TIP, axis=2)
+	b.add(move(beak, at=base, rot=(tilt, 0, 0)), "head")
+	tip = base + axis * length
+	b.add(sphere(hr * 0.03, at=tip + Vector((0.012, 0.008, -0.012)), col="#2c2822", seg=6), "head")
+	b.add(sphere(hr * 0.03, at=tip + Vector((-0.012, 0.008, -0.012)), col="#2c2822", seg=6), "head")
+	for sx in (-1.0, 1.0):
+		eye = h + Vector((sx * hr * 0.46, hr * 1.4, -hr * 0.34))
+		b.add(cyl(hr * 0.22, hr * 0.05, at=eye, col=P.brass, seg=14, rot=(90, 0, 0), mat=METAL()), "head")
+		b.add(sphere(hr * 0.16, at=eye + Vector((0, hr * 0.04, 0)), col="#d5eee8", scale=(1.0, 0.36, 1.0), seg=12, mat=METAL()), "head")
+
+
+def doctor_coat(b):
+	"""Плащ до щиколоток. Перед открыт, низ сзади уведён за мах ноги: шаг идёт в разрез, а не сквозь ткань.
+
+	Ниже колена ткань сидит на бедре и голени и ходит вместе с ногой.
+	"""
+	s, J = b.s, b.J
+	w = s["waist"]
+	wr, cr, sr = s["torso_r"]
+	hem = 0.10
+	length = w - hem
+	robe = lathe(
+		[
+			(wr * 1.35, -0.22),
+			(wr * 1.5, 0.02),
+			(cr * 1.28, s["chest"] - w),
+			(sr * 1.35, s["shoulder"] - w - 0.02),
+			(sr * 1.0, s["shoulder"] - w + 0.05),
+			(0.09, s["neck"] - w),
+			(0.06, s["neck"] - w + 0.05),
+			(0.0, s["neck"] - w + 0.08),
+		],
+		col=WAX, seg=16, scale=(1.04, s["torso_flat"] * 1.12, 1.0), smooth=180)
+	b.add(move(robe, at=J["waist"]), "chest")
+	# Пелерина на плечах — силуэт плаща сверху, не достаёт до маха колена.
+	capelet = lathe(
+		[
+			(sr * 1.65, -0.01),
+			(sr * 1.85, 0.05),
+			(sr * 1.2, 0.12),
+			(0.08, 0.16),
+		],
+		col=WAX, seg=16, scale=(1.12, 0.9, 1.0), smooth=180, cap=False)
+	b.add(move(capelet, at=J["shoulders"] + Vector((0, 0.02, 0.02))), "chest")
+	skirt = lathe(
+		[
+			(0.36, -length),
+			(0.31, -length * 0.62),
+			(0.26, -length * 0.28),
+			(wr * 1.5, 0.02),
+		],
+		col=WAX, seg=20, scale=(1.0, 1.06, 1.0), smooth=180, cap=False)
+	# Сдвиг назад до выреза: задний край оказывается за пяткой в шаге, перед остаётся открытым.
+	move(skirt, at=(0.0, -0.06, w))
+	_drop_faces(skirt, lambda c: c.y > -0.02)
+	paint_faces(skirt, lambda c, _n: WAX_FOLD if c.z < w - length + 0.035 else None)
+	b.add(skirt, "hips")
+	for side, sx in (("l", -1.0), ("r", 1.0)):
+		hip, knee, ank = J["hip_" + side], J["knee_" + side], J["ankle_" + side]
+		fwd = Vector((0.0, 0.05, 0.0))
+		out = Vector((sx * 0.025, 0.0, 0.0))
+		b.add(limb(hip + fwd + out, knee + fwd * 0.85 + out, s["leg_r"][0] * 1.35, s["leg_r"][1] * 1.25, col=WAX, seg=8, flat=0.42), "thigh_" + side)
+		b.add(limb(knee + fwd * 0.65 + out, ank + Vector((0.0, 0.025, 0.015)) + out, s["leg_r"][1] * 1.22, s["leg_r"][2] * 1.55, col=WAX, seg=8, flat=0.4), "shin_" + side)
+
+
+def doctor_sash(b):
+	"""Широкая синяя перевязь с правого плеча на левый бок, поверх плаща."""
+	s, J = b.s, b.J
+	a = J["shoulder_r"] + Vector((0.03, 0.1, 0.04))
+	c = Vector((-s["torso_r"][0] * 0.9, s["torso_r"][0] * 1.15, s["waist"] - 0.08))
+	b.add(limb(a, c, 0.07, 0.055, col=TEAM, seg=8, flat=0.36), "chest")
+	b.add(box((0.08, 0.02, 0.045), at=tuple(a.lerp(c, 0.48) + Vector((0, 0.03, 0))), col=P.gold, bevel=0.004, mat=METAL()), "chest")
+
+
+def doctor_sleeves(b):
+	s, J = b.s, b.J
+	for side in ("l", "r"):
+		sh, el, wr = J["shoulder_" + side], J["elbow_" + side], J["wrist_" + side]
+		b.add(limb(sh, el, s["arm_r"][0] * 1.4, s["arm_r"][1] * 1.25, col=WAX, seg=8), "arm_" + side)
+		b.add(limb(el, wr, s["arm_r"][1] * 1.22, s["arm_r"][2] * 1.5, col=WAX, seg=8), "fore_" + side)
+	b.gloves("#241c16")
+
+
+def add_satchel(b, k):
+	"""Сумка с травами на левом боку, снаружи плаща."""
+	s = b.s
+	origin = Vector((-s["torso_r"][0] * 1.35, 0.1, s["waist"] - 0.04))
+	parts = [
+		box((0.13 * k, 0.07 * k, 0.15 * k), at=origin, col=P.leather, bevel=0.01),
+		box((0.12 * k, 0.045 * k, 0.035 * k), at=origin + Vector((0, 0.015 * k, 0.08 * k)), col=P.leather_dark, bevel=0.005),
+		cyl(0.008 * k, 0.16 * k, at=origin + Vector((0, 0.01 * k, 0.1 * k)), col=P.leather_dark, seg=6, rot=(0, 90, 0)),
+		cyl(0.012 * k, 0.055 * k, at=origin + Vector((0.035 * k, 0.03 * k, 0.1 * k)), col="#8fbfb0", seg=6),
+	]
+	for i, col in enumerate((P.leaf, P.leaf_dark, P.leaf_light, "#7ea04a")):
+		ang = i * 1.35
+		parts.append(sphere(
+			0.02 * k,
+			at=origin + Vector((math.sin(ang) * 0.03 * k, 0.025 * k, 0.1 * k)),
+			col=col, scale=(0.7, 0.45, 1.35), seg=6))
+	b.add(join(parts, "satchel"), "hips")
+
+
 # ----- анимации поверх набора Biped -----
 
 def _with_action(rig, name):
@@ -439,6 +656,296 @@ def publish(b, hit, shots):
 	b.export()
 
 
+def deform(rig, action, frame, bone):
+	"""Как кость переносит точку из позы привязки в мир на этом кадре."""
+	ad, muted = _with_action(rig, action)
+	bpy.context.scene.frame_set(frame)
+	bpy.context.view_layer.update()
+	pb = rig.ob.pose.bones[bone]
+	M = pb.matrix @ pb.bone.matrix_local.inverted()
+	_restore(rig, ad, muted)
+	return M
+
+
+def place_along(ob, origin, direction):
+	"""Объект собран вдоль +Z: повернуть +Z в direction и поставить начало в origin."""
+	quat = Vector((0, 0, 1)).rotation_difference(Vector(direction).normalized())
+	ob.data.transform(Matrix.Translation(Vector(origin)) @ quat.to_matrix().to_4x4())
+	return ob
+
+
+def attach(b, ob, bone):
+	"""Вклеить деталь в уже собранный меш. Поза к этому моменту известна, привязка — нет."""
+	group = ob.vertex_groups.new(name=bone)
+	group.add(range(len(ob.data.vertices)), 1.0, "REPLACE")
+	mesh = b.rig.mesh
+	name = mesh.name
+	parent = mesh.parent
+	joined = join([mesh, ob], name)
+	joined.parent = parent
+	b.rig.mesh = joined
+	return joined
+
+
+def key_loop(rig, action, bone, euler, length, mid=None):
+	"""Замкнуть цикл: кадры 0 и length совпадают. mid затирает уже существующий средний ключ."""
+	keys = [(0, euler), (length, euler)]
+	if length >= 12:
+		keys.insert(1, (length // 2, euler if mid is None else mid))
+	key_euler(rig, action, bone, keys)
+
+
+# Покой лекаря. Кадр 0 лечения и падения совпадает с ним, трость в этой позе стоит у земли.
+DOC_IDLE = {
+	"spine": (-8, 0, 3),
+	"head": (-10, 0, -4),
+	"arm_r": (12, 28, 0),
+	"fore_r": (16, 0, 0),
+	"arm_l": (8, 16, -4),
+	"fore_l": (24, 0, 0),
+}
+
+
+def pose_doctor_loops(b):
+	A = DOC_IDLE
+	key_loop(b.rig, "idle", "spine", A["spine"], 60, (-10, 0, 2))
+	key_loop(b.rig, "idle", "head", A["head"], 60, (-8, 0, -6))
+	key_loop(b.rig, "idle", "arm_r", A["arm_r"], 60)
+	key_loop(b.rig, "idle", "fore_r", A["fore_r"], 60)
+	key_loop(b.rig, "idle", "arm_l", A["arm_l"], 60, (10, 18, -4))
+	key_loop(b.rig, "idle", "fore_l", A["fore_l"], 60)
+	# Трость качается мало: большой мах руки зарывает нижний конец в землю.
+	key_euler(b.rig, "walk", "arm_r", [(0, (-4, 26, 0)), (12, (28, 26, 0)), (24, (-4, 26, 0))])
+	key_euler(b.rig, "walk", "fore_r", [(0, (12, 0, 0)), (12, (22, 0, 0)), (24, (12, 0, 0))])
+	key_euler(b.rig, "walk", "arm_l", [(0, (22, 12, 0)), (12, (-12, 12, 0)), (24, (22, 12, 0))])
+	key_euler(b.rig, "death", "arm_r", [(0, A["arm_r"])])
+	key_euler(b.rig, "death", "fore_r", [(0, A["fore_r"])])
+	key_euler(b.rig, "death", "spine", [(0, A["spine"])])
+	key_euler(b.rig, "death", "head", [(0, A["head"])])
+
+
+def doctor_attack_keys():
+	A = DOC_IDLE
+	return {
+		"spine": [(0, A["spine"]), (6, (-2, 0, -2)), (12, (8, 0, -2)), (18, (0, 0, 0)), (24, A["spine"])],
+		"head": [(0, A["head"]), (6, (-2, 0, 2)), (12, (16, 0, 4)), (18, (4, 0, 0)), (24, A["head"])],
+		"arm_r": [(0, A["arm_r"]), (6, (72, 30, 0)), (12, (150, 34, 0)), (18, (46, 28, 0)), (24, A["arm_r"])],
+		"fore_r": [(0, A["fore_r"]), (6, (10, 0, 0)), (12, (6, 0, 0)), (18, (14, 0, 0)), (24, A["fore_r"])],
+		"arm_l": [(0, A["arm_l"]), (12, (22, 18, -6)), (24, A["arm_l"])],
+		"fore_l": [(0, A["fore_l"]), (12, (14, 0, 0)), (24, A["fore_l"])],
+		"thigh_r": [(0, (-4, 0, -6)), (24, (-4, 0, -6))],
+		"thigh_l": [(0, (6, 0, 6)), (24, (6, 0, 6))],
+		"shin_l": [(0, (-10, 0, 0)), (24, (-10, 0, 0))],
+		"hips.loc": [(0, (0, 0, -0.012)), (12, (0, -0.02, -0.016)), (24, (0, 0, -0.012))],
+	}
+
+
+def _segment_gap(p, a, b):
+	ab = b - a
+	denom = ab.length_squared
+	t = 0.0 if denom < 1e-8 else max(0.0, min(1.0, (p - a).dot(ab) / denom))
+	return ((a + ab * t) - p).length
+
+
+def _staff_at_frame(b, origin, local, length):
+	"""Кадр уже включён: хват, кадило, зазор древка до головы и предплечья до клюва."""
+	bpy.context.view_layer.update()
+	pb = b.rig.ob.pose.bones["fore_r"]
+	M = pb.matrix @ pb.bone.matrix_local.inverted()
+	grip = M @ Vector(origin)
+	direction = M.to_3x3() @ Vector(local).normalized()
+	tip = grip + direction * length
+	butt = grip - direction * 0.1
+	hp = b.rig.ob.pose.bones["head"]
+	head_m = hp.matrix @ hp.bone.matrix_local.inverted()
+	head = head_m @ b.J["head"]
+	gap = min(_segment_gap(head, butt, tip), _segment_gap(head, grip, tip))
+	hr = b.s["head_r"]
+	tilt = math.radians(-102.0)
+	axis = Vector((0.0, -math.sin(tilt), math.cos(tilt)))
+	beak = head_m @ (Vector(b.J["head"]) + Vector((0.0, hr * 0.9, -0.03)) + axis * (hr * 2.45 * 0.42))
+	shoulder = b.rig.ob.pose.bones["arm_r"].matrix.translation.copy()
+	elbow = pb.matrix.translation.copy()
+	arm_gap = min(_segment_gap(beak, shoulder, elbow), _segment_gap(beak, elbow, grip))
+	return grip, tip, gap, arm_gap
+
+
+def _to_hat(b, p):
+	"""Поза уже включена: точка в системе шляпы, поля лежат в плоскости z = hr*0.46."""
+	hp = b.rig.ob.pose.bones["head"]
+	M = (hp.matrix @ hp.bone.matrix_local.inverted()).inverted()
+	return M @ Vector(p) - Vector(b.J["head"])
+
+
+def _disc_clear(a, c, z, radius):
+	"""Насколько ось отрезка промахивается мимо диска. Отрицательное — сечёт."""
+	best = 1.0
+	dz = c.z - a.z
+	if abs(dz) >= 1e-5:
+		u = (z - a.z) / dz
+		if 0.0 <= u <= 1.0:
+			hit = a.lerp(c, u)
+			best = math.hypot(hit.x, hit.y) - radius
+	for p in (a, c):
+		if abs(p.z - z) < 0.03:
+			best = min(best, math.hypot(p.x, p.y) - radius)
+	return best
+
+
+def _hat_clearance(b, grip, tip):
+	"""Зазор древка и руки до полей и тульи. Поля шире плеч, вертикальная трость у головы их протыкает."""
+	hr = b.s["head_r"]
+	z0 = hr * 0.46
+	brim = hr * 2.24
+	g = _to_hat(b, grip)
+	t = _to_hat(b, tip)
+	elbow = _to_hat(b, b.rig.ob.pose.bones["fore_r"].matrix.translation)
+	shoulder = _to_hat(b, b.rig.ob.pose.bones["arm_r"].matrix.translation)
+	staff = _disc_clear(g, t, z0, brim + 0.02)
+	arm = min(
+		_disc_clear(shoulder, elbow, z0, brim + 0.07),
+		_disc_clear(elbow, g, z0, brim + 0.06),
+	)
+	crown_top = z0 + hr * 1.42
+	for u in (0.3, 0.5, 0.7, 0.9):
+		p = g.lerp(t, u)
+		if z0 + 0.02 < p.z < crown_top:
+			tnorm = (p.z - z0) / (hr * 1.38)
+			envelope = hr * 1.15 * max(0.0, 1.0 - tnorm) + 0.03
+			staff = min(staff, math.hypot(p.x, p.y) - envelope)
+	return staff, arm
+
+
+def choose_heal(b, origin, local, length):
+	"""Кадило выше шляпы и сбоку от полей: жест читается как подъём, рука не сечёт клюв."""
+	idle_arm = DOC_IDLE["arm_r"]
+	idle_fore = DOC_IDLE["fore_r"]
+	best = None
+	near = None
+
+	def mix(a, c, t):
+		return tuple(a[i] + (c[i] - a[i]) * t for i in range(3))
+
+	def measure(arm_e, fore_e):
+		key_euler(b.rig, "attack", "arm_r", [
+			(0, idle_arm), (6, mix(idle_arm, arm_e, 0.45)), (12, arm_e),
+			(18, mix(idle_arm, arm_e, 0.4)), (24, idle_arm),
+		])
+		key_euler(b.rig, "attack", "fore_r", [
+			(0, idle_fore), (6, mix(idle_fore, fore_e, 0.45)), (12, fore_e),
+			(18, mix(idle_fore, fore_e, 0.4)), (24, idle_fore),
+		])
+		worst = 1.0
+		peak = None
+		for frame in (6, 9, 12, 18):
+			ad, muted = _with_action(b.rig, "attack")
+			bpy.context.scene.frame_set(frame)
+			grip, tip, gap, arm_gap = _staff_at_frame(b, origin, local, length)
+			staff_c, arm_c = _hat_clearance(b, grip, tip)
+			_restore(b.rig, ad, muted)
+			worst = min(worst, staff_c, arm_c, gap - 0.26, arm_gap - 0.11)
+			if frame == 12:
+				peak = (tip.z, gap, grip.x, arm_gap, staff_c, arm_c)
+		return worst, peak
+
+	for ax in (96, 122, 146, 166):
+		for ay in (36, 58, 82, 104, -36, -58):
+			for fx in (-16, 10, 40, 72):
+				arm_e = (float(ax), float(ay), 0.0)
+				fore_e = (float(fx), 0.0, 0.0)
+				worst, peak = measure(arm_e, fore_e)
+				tip_z, _gap, hand_x, _arm, staff_c, arm_c = peak
+				if hand_x < 0.08:
+					continue
+				rank = (min(tip_z, 2.45), min(worst, 0.14))
+				if tip_z > 1.9 and worst > 0.0 and (near is None or rank > near[0]):
+					near = (rank, arm_e, fore_e, peak, worst)
+				if tip_z < 2.0 or worst < 0.035:
+					continue
+				score = min(tip_z, 2.45) + min(worst, 0.12) * 3.0
+				if best is None or score > best[0]:
+					best = (score, arm_e, fore_e, peak, worst)
+	if best is None and near is not None:
+		best = (0.0, near[1], near[2], near[3], near[4])
+		print("HEAL relaxed")
+	if best is None:
+		arm_e, fore_e = (146.0, 58.0, 0.0), (10.0, 0.0, 0.0)
+		print("HEAL fallback")
+	else:
+		arm_e, fore_e = best[1], best[2]
+		tip_z, gap, hand_x, arm_gap, staff_c, arm_c = best[3]
+		print("HEAL arm (%.0f %.0f) fore %.0f tip_z %.2f gap %.2f hand_x %.2f arm %.2f brim %.2f armbrim %.2f" % (
+			arm_e[0], arm_e[1], fore_e[0], tip_z, gap, hand_x, arm_gap, staff_c, arm_c))
+	key_euler(b.rig, "attack", "arm_r", [
+		(0, idle_arm), (6, mix(idle_arm, arm_e, 0.45)), (12, arm_e),
+		(18, mix(idle_arm, arm_e, 0.4)), (24, idle_arm),
+	])
+	key_euler(b.rig, "attack", "fore_r", [
+		(0, idle_fore), (6, mix(idle_fore, fore_e, 0.45)), (12, fore_e),
+		(18, mix(idle_fore, fore_e, 0.4)), (24, idle_fore),
+	])
+	for frame in (0, 6, 9, 12, 18, 24):
+		ad, muted = _with_action(b.rig, "attack")
+		bpy.context.scene.frame_set(frame)
+		grip, tip, gap, arm_gap = _staff_at_frame(b, origin, local, length)
+		staff_c, arm_c = _hat_clearance(b, grip, tip)
+		_restore(b.rig, ad, muted)
+		print("HEAL f%d tip_z %.2f gap %.2f hand_x %.2f arm %.2f brim %.2f" % (
+			frame, tip.z, gap, grip.x, arm_gap, min(staff_c, arm_c)))
+
+
+def plant_staff(b, k):
+	"""Поставить трость так, чтобы в покое кадило было у земли снаружи плаща."""
+	M = deform(b.rig, "idle", 0, "fore_r")
+	R = M.to_3x3()
+	hand_w = M @ b.grip("r")
+	grip_w = hand_w + Vector((0.07, 0.06, 0.02))
+	origin = M.inverted() @ grip_w
+	down = Vector((0.38, 0.1, -1.0)).normalized()
+	local = R.inverted() @ down
+	L = (grip_w.z - 0.06) / max(-down.z, 0.2)
+	length = max(L, 0.35)
+	staff = make_staff(k, length)
+	place_along(staff, origin, local)
+	attach(b, staff, "fore_r")
+	return origin, local, length
+
+
+def plant_knife(b, k):
+	"""Нож в левой руке вдоль предплечья. В покое рука опущена — остриё вниз; выпад выпрямляет её вперёд."""
+	direction = Vector(b.J["fore_dir_l"]).normalized()
+	knife = make_knife(k)
+	# Гарда у края кулака, клинок торчит дальше кисти, чуть снаружи ладони.
+	g = Vector(b.grip("l")) + direction * (0.045 * k)
+	place_along(knife, g, direction)
+	outward = Vector((-1.0, 0.0, 0.15))
+	outward = (outward - direction * outward.dot(direction)).normalized()
+	knife.data.transform(Matrix.Translation(outward * 0.02 * k))
+	attach(b, knife, "fore_l")
+	for name, frame in (("idle", 0), ("attack", KNIFE_HIT), ("work", WORK_HIT)):
+		M = deform(b.rig, name, frame, "fore_l")
+		d = (M.to_3x3() @ direction).normalized()
+		tip = M @ (g + direction * (0.24 * k))
+		print("KNIFE %s f%d dir (%.2f %.2f %.2f) tip (%.2f %.2f %.2f)" % (
+			name, frame, d.x, d.y, d.z, tip.x, tip.y, tip.z))
+
+
+def knife_attack_keys():
+	"""Выпад левой. Правая с топором остаётся внизу и чуть отводится назад. Кадр 0 совпадает с покоем."""
+	return {
+		"spine": [(0, (-2, 0, 0)), (4, (6, 0, 10)), (8, (-8, 0, -12)), (11, (-4, 0, -4)), (15, (-2, 0, 0))],
+		"head": [(0, (0, 0, 4)), (4, (2, 0, -6)), (8, (4, 0, 6)), (15, (0, 0, 4))],
+		"arm_l": [(0, (4, 5, 0)), (4, (-20, 16, 0)), (8, (84, 6, 0)), (11, (50, 4, 0)), (15, (4, 5, 0))],
+		"fore_l": [(0, (30, 0, 0)), (4, (72, 0, 0)), (8, (6, 0, 0)), (11, (18, 0, 0)), (15, (30, 0, 0))],
+		"arm_r": [(0, (4, -5, 0)), (4, (-6, -12, 0)), (8, (-22, -10, 0)), (11, (-10, -8, 0)), (15, (4, -5, 0))],
+		"fore_r": [(0, (38, 0, 0)), (4, (48, 0, 0)), (8, (58, 0, 0)), (11, (48, 0, 0)), (15, (38, 0, 0))],
+		"thigh_l": [(0, (6, 0, 6)), (8, (30, 0, 6)), (15, (6, 0, 6))],
+		"shin_l": [(0, (-10, 0, 0)), (8, (-36, 0, 0)), (15, (-10, 0, 0))],
+		"thigh_r": [(0, (-4, 0, -6)), (8, (-20, 0, -6)), (15, (-4, 0, -6))],
+		"hips.loc": [(0, (0, 0, -0.012)), (8, (0, 0.1, -0.04)), (15, (0, 0, -0.012))],
+	}
+
+
 def soldier_body(b):
 	b.body().face(brow="#5a3a22")
 	add_hands(b)
@@ -558,9 +1065,10 @@ def archer():
 	]))
 
 
-def worker():
+def _worker_body(name):
+	"""Общая фигура работяги. Нож к ней добавляется отдельно и модель worker не меняет."""
 	reset()
-	b = Biped("worker", torso=LINEN, legs=PANTS, boots=P.leather, hands=P.skin, skin=P.skin, **proportions(1.75, 1.02, 1.06))
+	b = Biped(name, torso=LINEN, legs=PANTS, boots=P.leather, hands=P.skin, skin=P.skin, **proportions(1.75, 1.02, 1.06))
 	b.body(bare_arms=True).face(brow="#5a3a22")
 	b.beard("#6b4326", size=0.88)
 	add_hands(b)
@@ -572,6 +1080,11 @@ def worker():
 	axe = make_axe(k)
 	move(axe, at=b.grip("r"), rot=(34, 0, 0))
 	b.add(axe, "fore_r")
+	return b, k
+
+
+def worker():
+	b, _k = _worker_body("worker")
 	b.build().anims("none", extra=("work",))
 	publish(b, "work f%d" % WORK_HIT, common_shots([
 		("windup", dict(action="work", frame=9, yaw=68, pitch=16, zoom=0.9)),
@@ -579,7 +1092,63 @@ def worker():
 	]))
 
 
-swordsman()
-commander()
-archer()
-worker()
+def doctor():
+	reset()
+	b = Biped("doctor", torso=WAX, legs=WAX, boots="#241910", hands="#241c16", skin="#161311", **proportions(1.85, 0.96, 0.94))
+	b.body()
+	add_hands(b)
+	k = scale_of(b)
+	doctor_coat(b)
+	doctor_sleeves(b)
+	doctor_sash(b)
+	doctor_hat(b)
+	doctor_mask(b)
+	b.boots("#241910")
+	add_satchel(b, k)
+	b.build().anims("none")
+	pose_doctor_loops(b)
+	origin, local, length = plant_staff(b, k)
+	b.rig.action("attack", 24, doctor_attack_keys())
+	choose_heal(b, origin, local, length)
+	publish(b, "attack f%d" % HEAL_HIT, common_shots([
+		("front", dict(action="idle", frame=0, yaw=0, pitch=8, zoom=0.86)),
+		("side", dict(action="idle", frame=0, yaw=92, pitch=6, zoom=0.8)),
+		("walk0", dict(action="walk", frame=0, yaw=78, pitch=12, zoom=0.8)),
+		("walk18", dict(action="walk", frame=18, yaw=78, pitch=12, zoom=0.8)),
+		("heal", dict(action="attack", frame=HEAL_HIT, yaw=62, pitch=14, zoom=0.75)),
+		("heal_up", dict(action="attack", frame=9, yaw=62, pitch=18, zoom=0.78)),
+		("heal_side", dict(action="attack", frame=HEAL_HIT, yaw=108, pitch=10, zoom=0.72)),
+	]))
+
+
+def worker_knife():
+	b, k = _worker_body("worker_knife")
+	b.build().anims("none", extra=("work",))
+	b.rig.action("attack", 15, knife_attack_keys())
+	# Замах топора — правой. Левая с ножом остаётся у бедра, иначе клинок входит в живот.
+	key_euler(b.rig, "work", "arm_l", [
+		(0, (4, 5, 0)), (9, (8, 10, 0)), (13, (4, 6, 0)), (22, (4, 5, 0)),
+	])
+	key_euler(b.rig, "work", "fore_l", [
+		(0, (30, 0, 0)), (9, (34, 0, 0)), (13, (30, 0, 0)), (22, (30, 0, 0)),
+	])
+	plant_knife(b, k)
+	publish(b, "attack f%d" % KNIFE_HIT, common_shots([
+		("windup", dict(action="work", frame=9, yaw=68, pitch=16, zoom=0.9)),
+		("work", dict(action="work", frame=WORK_HIT, yaw=68, pitch=14, zoom=0.9)),
+		("stab", dict(action="attack", frame=KNIFE_HIT, yaw=-72, pitch=8, zoom=1.0)),
+		("stab_f", dict(action="attack", frame=KNIFE_HIT, yaw=16, pitch=10, zoom=1.0)),
+	]))
+
+
+for _name, _fn in (
+	("swordsman", swordsman),
+	("commander", commander),
+	("archer", archer),
+	("worker", worker),
+	("doctor", doctor),
+	("worker_knife", worker_knife),
+):
+	if ONLY and _name not in ONLY:
+		continue
+	_fn()
