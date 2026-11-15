@@ -3,15 +3,20 @@ extends Node3D
 ## Живая заставка меню: защитники у стены и осаждающие через пустую полосу поля.
 ## Партию не ведёт — ни GameState, ни Sim. Фигуры и огонь те же, что в игре (UnitView, Models).
 
-# Широкий кадр вдоль полосы. Вертикальный fov: на 16:10 горизонт уже, чем на 16:9,
-# поэтому обе шеренги держатся ближе к середине, а не на самом краю.
-const _CAM_AT := Vector3(0.0, 5.15, -21.5)
-const _CAM_LOOK := Vector3(0.0, 2.15, 7.5)
+# Камера ниже и ближе прежней: герой на ~11 м занимает около пятой части высоты
+# при вертикальном fov 46. Шеренги держатся в полосе 16°…33° от оси, чтобы не
+# залезать под столбец меню и не прилипать к краю на 16:10.
+const _CAM_AT := Vector3(0.2, 2.7, -12.6)
+const _CAM_LOOK := Vector3(-0.2, 1.45, 6.5)
 const _CAM_FOV := 46.0
 # Камера смотрит в +Z, поэтому левый край кадра — это +X.
 # Модель смотрит в −Z: защитники (слева) глядят в −X, осаждающие (справа) — в +X.
 const _FACE_DEF := PI * 0.5
 const _FACE_FOE := -PI * 0.5
+# Замок повёрнут фасадом к полю, а не торцом стены вдоль взгляда.
+# Локальные оси pivot: X вдоль стены, +Z во двор, −Z наружу к дороге.
+const _CASTLE_YAW := 0.70
+const _CASTLE_AT := Vector3(16.9, 0.0, 30.1)
 # Небо — ранний вечер (как _update_light при dusk 0.8 и ночи 0.18).
 # Яркость факелов выше: иначе на заставке огонь не читается. Партия при старте
 # перезаписывает UnitView.night своим значением.
@@ -35,10 +40,16 @@ var _lamp_flick: Array[bool] = []
 var _smoke_mesh: QuadMesh
 var _smoke_mat: StandardMaterial3D
 var _smoke_ramp: Gradient
+var _tone := FastNoiseLite.new()
+var _noise_tex: NoiseTexture2D
+var _road := PackedVector2Array()
+var _clear: Array[Vector2] = []
 
 
 func _ready() -> void:
 	_rng.seed = 16016
+	_tone.seed = 11
+	_tone.frequency = 0.02
 	UnitView.night = _TORCH_NIGHT
 	_build_atmosphere()
 	_build_ground()
@@ -46,7 +57,8 @@ func _ready() -> void:
 	_build_defenders()
 	_build_horde()
 	_build_besiegers()
-	_build_dressing()
+	_build_horizon()
+	_build_lawn()
 	_build_camera()
 	_warm()
 
@@ -89,8 +101,8 @@ func _build_atmosphere() -> void:
 	env.glow_bloom = 0.05
 	env.glow_hdr_threshold = 1.2
 	env.adjustment_enabled = true
-	env.adjustment_saturation = 1.12
-	env.adjustment_contrast = 1.06
+	env.adjustment_saturation = 1.2
+	env.adjustment_contrast = 1.08
 	var dusk := _DUSK
 	var n := _NIGHT
 	var day_col := Color(1.0, 0.96, 0.88).lerp(Color(1.0, 0.62, 0.36), dusk)
@@ -100,22 +112,23 @@ func _build_atmosphere() -> void:
 	sky_mat.sky_horizon_color = Color(0.66, 0.76, 0.84).lerp(Color(1.0, 0.66, 0.42), dusk).lerp(Color(0.12, 0.16, 0.3), n)
 	sky_mat.ground_horizon_color = Color(0.5, 0.56, 0.5).lerp(Color(0.1, 0.13, 0.22), n)
 	sky_mat.ground_bottom_color = Color(0.22, 0.27, 0.2).lerp(Color(0.08, 0.1, 0.18), n)
-	# Низкий туман — дымка у травы, дальние фигуры не тонут.
+	# Дымка только у травы и на горизонте. Прежняя плотность гасила цвет уже в 20 м.
 	env.fog_enabled = true
-	env.fog_light_color = Color(0.7, 0.78, 0.84).lerp(Color(0.95, 0.7, 0.5), dusk).lerp(Color(0.1, 0.14, 0.26), n)
-	env.fog_light_energy = 0.85
-	env.fog_density = 0.0024
-	env.fog_sky_affect = 0.3
-	env.fog_aerial_perspective = 0.35
-	env.fog_height = 2.4
-	env.fog_height_density = 0.42
+	env.fog_light_color = Color(0.5, 0.48, 0.55).lerp(Color(0.78, 0.52, 0.36), dusk * 0.55)
+	env.fog_light_energy = 0.38
+	env.fog_density = 0.0008
+	env.fog_sky_affect = 0.16
+	env.fog_aerial_perspective = 0.14
+	env.fog_height = 0.9
+	env.fog_height_density = 0.045
 	var world := WorldEnvironment.new()
 	world.environment = env
 	add_child(world)
 	var sun := DirectionalLight3D.new()
 	sun.light_color = day_col.lerp(Color(0.5, 0.63, 1.0), n)
 	sun.light_energy = lerpf(lerpf(1.08, 0.82, dusk), 0.5, n)
-	sun.rotation_degrees = Vector3(lerpf(lerpf(-54.0, -30.0, dusk), -58.0, n), lerpf(lerpf(-34.0, -62.0, dusk), 38.0, n), 0)
+	# Низко со стороны лагеря: тёплый бок у орды, холодная тень на стене.
+	sun.rotation_degrees = Vector3(-24.0, 62.0, 0.0)
 	sun.shadow_enabled = true
 	sun.directional_shadow_max_distance = 90.0
 	sun.directional_shadow_split_1 = 0.12
@@ -123,29 +136,40 @@ func _build_atmosphere() -> void:
 	sun.directional_shadow_split_3 = 0.6
 	sun.shadow_blur = 1.4
 	add_child(sun)
-	# Холодный свет на защитниках — отдельно от факелов орды. Тени ему не нужны.
-	_lamp(Vector3(6.4, 3.3, -1.2), Color(0.42, 0.58, 1.0), 1.7, 11.0, false)
-	_lamp(Vector3(10.6, 6.2, 4.0), Color(0.32, 0.48, 0.95), 0.85, 16.0, false)
+	_lamp(Vector3(4.2, 2.5, -3.2), Color(0.45, 0.62, 1.0), 1.45, 9.5, false)
+	_lamp(_castle_point(Vector3(2.0, 7.2, 1.4)), Color(0.34, 0.5, 0.95), 0.7, 16.0, false)
 
 
 func _build_ground() -> void:
 	var noise := FastNoiseLite.new()
-	noise.seed = 11
-	noise.frequency = 0.02
-	var tex := NoiseTexture2D.new()
-	tex.width = 256
-	tex.height = 256
-	tex.seamless = true
-	tex.noise = noise
+	noise.seed = 4
+	noise.frequency = 0.012
+	noise.fractal_octaves = 4
+	_noise_tex = NoiseTexture2D.new()
+	_noise_tex.width = 256
+	_noise_tex.height = 256
+	_noise_tex.seamless = true
+	_noise_tex.noise = noise
+	var mouth := _castle_point(Vector3(0.0, 0.0, -1.6))
+	# Та же ширина и цвет, что у WorldMap.road_mask: пыль сходит между 1.8 и 4.6 м.
+	# От ворот через середину кадра к лагерю и ближе к камере: пыль видна под меню, не только у шатров.
+	_road = PackedVector2Array([
+		Vector2(mouth.x, mouth.z),
+		Vector2(6.0, 16.0),
+		Vector2(1.0, 8.0),
+		Vector2(-2.5, 3.5),
+		Vector2(-9.5, 1.2),
+		Vector2(-12.6, 0.2),
+	])
 	var mat := ShaderMaterial.new()
 	mat.shader = load("res://shaders/terrain.gdshader")
-	mat.set_shader_parameter("noise_tex", tex)
-	var x0 := -180.0
-	var x1 := 180.0
-	var z0 := -80.0
-	var z1 := 220.0
-	var nx := 19
-	var nz := 17
+	mat.set_shader_parameter("noise_tex", _noise_tex)
+	var x0 := -80.0
+	var x1 := 80.0
+	var z0 := -24.0
+	var z1 := 120.0
+	var nx := 90
+	var nz := 80
 	var verts := PackedVector3Array()
 	var normals := PackedVector3Array()
 	var colors := PackedColorArray()
@@ -154,17 +178,11 @@ func _build_ground() -> void:
 		for ix in nx:
 			var x := lerpf(x0, x1, float(ix) / float(nx - 1))
 			var z := lerpf(z0, z1, float(iz) / float(nz - 1))
-			var nx1 := noise.get_noise_2d(x + 3.0, z) - noise.get_noise_2d(x - 3.0, z)
-			var nz1 := noise.get_noise_2d(x, z + 3.0) - noise.get_noise_2d(x, z - 3.0)
+			var nx1 := _tone.get_noise_2d(x + 3.0, z) - _tone.get_noise_2d(x - 3.0, z)
+			var nz1 := _tone.get_noise_2d(x, z + 3.0) - _tone.get_noise_2d(x, z - 3.0)
 			verts.append(Vector3(x, 0.0, z))
-			normals.append(Vector3(-nx1, 1.4, -nz1).normalized())
-			var t := noise.get_noise_2d(x * 0.7, z * 0.7) * 0.5 + 0.5
-			var c := Color("#587f36").lerp(Color("#7fa348"), t)
-			c = c.lerp(Color("#a09858"), smoothstep(10.0, 0.0, absf(x)) * 0.55)
-			c = c.lerp(Color("#6d634c"), smoothstep(14.0, 3.0, absf(x - 8.0)) * 0.35)
-			var lin := c.srgb_to_linear()
-			lin.a = 1.0
-			colors.append(lin)
+			normals.append(Vector3(-nx1, 1.6, -nz1).normalized())
+			colors.append(_ground_color(x, z))
 	for iz in nz - 1:
 		for ix in nx - 1:
 			var a := iz * nx + ix
@@ -187,91 +205,255 @@ func _build_ground() -> void:
 	add_child(mi)
 
 
+## Те же тона, что TerrainView._color: зелень поля, сухие пятна и пыль дороги.
+func _ground_color(x: float, z: float) -> Color:
+	var t := _tone.get_noise_2d(x, z) * 0.5 + 0.5
+	var c := Color("#587f36").lerp(Color("#7fa348"), t)
+	var dry_n := _tone.get_noise_2d(x * 2.3 + 40.0, z * 2.3) * 0.5 + 0.5
+	c = c.lerp(Color("#a09f55"), smoothstep(0.55, 0.8, dry_n) * 0.6)
+	var far := smoothstep(24.0, 70.0, Vector2(x, z - 8.0).length())
+	c = c.lerp(Color("#4d7333").lerp(Color("#6f9443"), t), far * 0.5)
+	var road := _road_w(x, z)
+	c = c.lerp(Color("#96774f"), road * 0.92)
+	c = c.lerp(Color("#6a5140"), smoothstep(0.6, 1.0, road) * 0.35)
+	var lin := c.srgb_to_linear()
+	lin.a = 1.0
+	return lin
+
+
+func _road_w(x: float, z: float) -> float:
+	if _road.size() < 2:
+		return 0.0
+	var p := Vector2(x, z)
+	var best := 1e9
+	for i in range(1, _road.size()):
+		var a: Vector2 = _road[i - 1]
+		var b: Vector2 = _road[i]
+		var ab := b - a
+		var denom := ab.length_squared()
+		var t := 0.0
+		if denom > 0.0001:
+			t = clampf((p - a).dot(ab) / denom, 0.0, 1.0)
+		best = minf(best, p.distance_to(a + ab * t))
+	return 1.0 - smoothstep(1.8, 4.6, best)
+
+
 func _build_castle() -> void:
-	# Сегмент стены — 4 м вдоль своей X, наружу смотрит −Z. После _FACE_DEF
-	# наружная грань на x = 10, поле (и строй) — в сторону −X, к центру кадра.
-	var face := 10.0
-	var wall_x := face + 0.8
-	var gate_x := face + 2.5
-	var gate_z := 4.0
-	_prop("gatehouse", Vector3(gate_x, 0.0, gate_z), _FACE_DEF)
-	var wall_z: Array[float] = [-8.0, -4.0, 12.0]
-	for z in wall_z:
-		_prop("wall_t1", Vector3(wall_x, 0.0, z), _FACE_DEF)
-	var tower_at := Vector3(face + 2.85, 0.0, 16.2)
-	_prop("tower", tower_at, _FACE_DEF)
-	# Камера почти на уровне хода: огонь за зубцами не виден, поэтому жаровни
-	# стоят у внешней кромки и чуть выше хода — языки торчат над зубцами.
-	var crest: Array[float] = [-2.6, 1.8, 6.2]
-	for z in crest:
-		_brazier(Vector3(10.65, Defs.WALL_TOP + 0.4, z))
-	_brazier(Vector3(10.55, Defs.GATE_TOWER_TOP, gate_z - 4.0))
+	var pivot := Node3D.new()
+	pivot.name = "Castle"
+	pivot.position = _CASTLE_AT
+	pivot.rotation.y = _CASTLE_YAW
+	add_child(pivot)
+	# Ворота — главный объём. Сегмент стены только стыкует круглую башню, иначе кладка занимает треть кадра.
+	_prop("gatehouse", Vector3(0.0, 0.0, 2.5), 0.0, pivot)
+	# Башня у внешнего края ворот, но не за рамкой: сегмент на +11 м уже уходил из кадра.
+	_prop("wall_t1", Vector3(8.2, 0.0, 0.8), 0.0, pivot)
+	_prop("tower", Vector3(9.0, 0.0, 2.85), 0.0, pivot)
+	_brazier(Vector3(7.6, Defs.WALL_TOP + 0.4, 0.18), pivot)
+	_brazier(Vector3(8.8, Defs.WALL_TOP + 0.4, 0.18), pivot)
+	_brazier(Vector3(4.0, Defs.GATE_TOWER_TOP, 2.1), pivot)
+	_brazier(Vector3(-3.6, Defs.GATE_TOWER_TOP, 2.4), pivot)
 
 
 func _build_defenders() -> void:
-	# 11 фигур: герой впереди, командир со знаменем, шеренга, лучники у стены.
-	_ally("hero_blue", Vector3(5.85, 0.0, -1.45))
-	_ally("commander", Vector3(7.05, 0.0, 1.15))
-	_prop("banner_blue", Vector3(7.7, 0.0, 2.85), -0.45)
-	var z0 := -3.5
+	# Герой один на переднем плане, шеренга на несколько метров сзади — иначе он неотличим от мечников.
+	_ally("hero_blue", Vector3(4.05, 0.0, -5.15), _FACE_DEF - 0.62, false)
+	_ally("commander", Vector3(6.7, 0.0, 1.55))
+	_prop("banner_blue", Vector3(7.4, 0.0, 2.95), -0.4)
 	for i in 6:
-		_ally("swordsman", Vector3(7.65, 0.0, z0 + float(i) * 1.58))
-	var archer_z: Array[float] = [-1.15, 1.55, 4.15]
-	for z in archer_z:
-		_ally("archer", Vector3(8.95, 0.0, z))
+		_ally("swordsman", Vector3(6.85 + float(i) * 0.4, 0.0, 0.95 + float(i) * 1.2))
+	var archer_at: Array[Vector3] = [Vector3(8.7, 0.0, 1.6), Vector3(9.2, 0.0, 3.4), Vector3(9.7, 0.0, 5.3)]
+	for at in archer_at:
+		_ally("archer", at)
 
 
 func _build_horde() -> void:
-	# 11 фигур: гоблины и орки впереди, за ними тролль, огр и шаман.
-	var gz: Array[float] = [1.7, 3.15, 4.6, 6.05]
+	var gz: Array[float] = [0.15, 1.55, 2.95, 4.35]
 	for i in 4:
-		_foe("goblin", Vector3(-6.55, 0.0, gz[i]), i < 2)
-	var oz: Array[float] = [1.35, 3.15, 4.95, 6.75]
+		_foe("goblin", Vector3(-5.5, 0.0, gz[i]), i < 2)
+	var oz: Array[float] = [0.7, 2.3, 3.9, 5.6]
 	for z in oz:
-		_foe("orc", Vector3(-7.55, 0.0, z), false)
-	_foe("troll", Vector3(-9.15, 0.0, 6.7), false)
-	_foe("ogre", Vector3(-9.35, 0.0, 0.85), false)
-	_foe("shaman", Vector3(-8.7, 0.0, 3.85), false)
+		_foe("orc", Vector3(-6.9, 0.0, z), false)
+	# Огр выше строя, но не у самого края: вплотную к камере его срезало рамкой.
+	_foe("ogre", Vector3(-6.05, 0.0, 5.4), false, _FACE_FOE + 0.5)
+	_foe("troll", Vector3(-7.15, 0.0, 3.35), false)
+	_foe("shaman", Vector3(-7.7, 0.0, 6.5), false)
 
 
 func _build_besiegers() -> void:
-	# Отдельная группа: рыцари, красное знамя, факелы. Башня — силуэт сзади.
-	var z0 := -6.3
+	var z0 := 4.1
 	for i in 4:
-		_foe("knight", Vector3(-7.85, 0.0, z0 + float(i) * 1.58), false)
-	_prop("banner_red", Vector3(-9.25, 0.0, -3.55), 0.5)
-	_foe("torchbearer", Vector3(-6.45, 0.0, -5.45), true)
-	_foe("torchbearer", Vector3(-6.55, 0.0, -0.95), true)
+		_foe("knight", Vector3(-9.15, 0.0, z0 + float(i) * 1.4), false)
+	_prop("banner_red", Vector3(-10.35, 0.0, 6.3), 0.45)
+	_keep(Vector2(-10.35, 6.3))
+	_foe("torchbearer", Vector3(-7.65, 0.0, 3.15), true)
+	_foe("torchbearer", Vector3(-8.55, 0.0, 5.05), true)
 	var spec: Dictionary = Defs.ENEMIES["siege_tower"]
 	var light: Dictionary = spec["light"]
 	# У башни idle уже качает флаг. attack опускает мостик — на заставке это не нужно.
-	_actor("siege_tower", Vector3(-13.4, 0.0, 11.5), _FACE_FOE, float(spec["h"]), "", light, false, false, false)
-	_prop("tent", Vector3(-12.1, 0.0, -5.2), -0.7)
-	_prop("tent", Vector3(-12.6, 0.0, -1.6), -1.5)
-	_campfire(Vector3(-10.6, 0.0, -3.8))
-	_smoke(Vector3(-13.2, 1.4, 10.6))
-	_bat(Vector3(-10.5, 7.6, 2.5), 3.4, 0.42)
-	_bat(Vector3(-12.2, 10.4, 8.0), 4.2, 0.28)
+	var tower_at := Vector3(-16.2, 0.0, 17.5)
+	_actor("siege_tower", tower_at, _FACE_FOE, float(spec["h"]), "", light, false, false, false)
+	_keep(Vector2(tower_at.x, tower_at.z))
+	_prop("tent", Vector3(-11.4, 0.0, 3.2), -0.6)
+	_prop("tent", Vector3(-12.6, 0.0, 7.4), -1.4)
+	_prop("tent", Vector3(-14.2, 0.0, 11.6), 0.4)
+	_prop("tent", Vector3(-11.8, 0.0, 13.8), -0.9)
+	_prop("tent", Vector3(-15.6, 0.0, 15.2), 1.1)
+	var tents: Array[Vector2] = [Vector2(-11.4, 3.2), Vector2(-12.6, 7.4), Vector2(-14.2, 11.6), Vector2(-11.8, 13.8), Vector2(-15.6, 15.2)]
+	for tent_at in tents:
+		_keep(tent_at)
+	_campfire(Vector3(-10.4, 0.0, 4.6))
+	var trebuchet_at := Vector3(-13.4, 0.0, 23.5)
+	_prop("trebuchet", trebuchet_at, _FACE_FOE + 0.25)
+	_keep(Vector2(trebuchet_at.x, trebuchet_at.z))
+	_smoke(Vector3(-14.8, 1.6, 16.5))
+	_bat(Vector3(-11.5, 8.2, 9.0), 3.2, 0.42)
+	_bat(Vector3(-8.4, 10.6, 15.5), 4.0, 0.28)
 
 
-func _build_dressing() -> void:
-	_prop("tree_pine_a", Vector3(16.8, 0.0, 1.5), 0.4)
-	_prop("tree_pine_b", Vector3(15.4, 0.0, 20.0), 1.2)
-	_prop("tree_oak_a", Vector3(-17.2, 0.0, -7.0), 0.5)
-	_prop("tree_dead", Vector3(-16.4, 0.0, 8.5), 0.3)
-	_prop("tree_birch", Vector3(15.5, 0.0, -8.0), 1.8)
-	_prop("bush_a", Vector3(13.2, 0.0, -6.5), 0.6)
-	_prop("bush_b", Vector3(-14.6, 0.0, 5.5), 2.1)
-	_prop("rock_a", Vector3(13.8, 0.0, 8.5), 0.9)
-	_prop("rock_b", Vector3(-15.0, 0.0, -0.4), 1.3)
-	_prop("rock_a", Vector3(-11.2, 0.0, -8.2), 2.4)
-	_scatter_grass()
+func _build_horizon() -> void:
+	var line: Array[Vector3] = [
+		Vector3(26.0, 0.0, 34.0), Vector3(20.0, 0.0, 38.0), Vector3(14.0, 0.0, 41.0),
+		Vector3(8.0, 0.0, 39.0), Vector3(2.5, 0.0, 43.0), Vector3(-3.0, 0.0, 40.5),
+		Vector3(-8.5, 0.0, 44.0), Vector3(-14.0, 0.0, 39.0), Vector3(-19.0, 0.0, 36.0),
+		Vector3(-24.0, 0.0, 32.0), Vector3(23.0, 0.0, 42.0), Vector3(-6.0, 0.0, 36.5),
+		Vector3(11.0, 0.0, 36.0), Vector3(-16.5, 0.0, 33.0), Vector3(5.0, 0.0, 36.5),
+		Vector3(-11.0, 0.0, 42.5), Vector3(17.0, 0.0, 44.0), Vector3(-1.0, 0.0, 46.0),
+		Vector3(30.0, 0.0, 36.0), Vector3(-28.0, 0.0, 34.0), Vector3(9.0, 0.0, 46.5),
+		Vector3(-20.0, 0.0, 42.0),
+	]
+	var kinds: Array[String] = ["tree_pine_a", "tree_oak_a", "tree_pine_b", "tree_oak_b"]
+	for i in line.size():
+		_prop(kinds[i % kinds.size()], line[i], _rng.randf() * TAU, null, 1.0, false)
+	_prop("cliff_a", Vector3(27.5, 0.0, 40.0), 0.6, null, 1.85, false)
+	_prop("cliff_a", Vector3(-26.5, 0.0, 38.0), -0.5, null, 2.05, false)
+	_prop("bush_a", Vector3(12.4, 0.0, 18.5), 0.4, null, 1.0, false)
+	_prop("bush_b", Vector3(-15.2, 0.0, 20.0), 1.2, null, 1.0, false)
+	_prop("rock_a", Vector3(2.6, 0.0, -5.6), 0.7, null, 1.0, false)
+	_prop("rock_a", Vector3(-2.4, 0.0, -6.4), 1.8, null, 1.0, false)
+	_prop("rock_b", Vector3(7.2, 0.0, 11.5), 0.3, null, 1.0, false)
+	_prop("rock_a", Vector3(-4.6, 0.0, 9.2), 2.2, null, 1.0, false)
+	_prop("rock_c", Vector3(-21.0, 0.0, 26.0), -0.8, null, 1.15, false)
+	_prop("flower_red", Vector3(1.5, 0.0, -5.4), 0.4, null, 1.0, false)
+	_prop("flower_yellow", Vector3(-1.6, 0.0, -4.6), 1.1, null, 1.0, false)
+	_prop("flower_red", Vector3(6.8, 0.0, -5.2), 0.2, null, 1.0, false)
+	_prop("flower_yellow", Vector3(-5.8, 0.0, -5.5), 2.0, null, 1.0, false)
+	_prop("flower_yellow", Vector3(3.4, 0.0, 4.2), 0.6, null, 1.0, false)
+	_prop("flower_red", Vector3(-3.2, 0.0, 7.4), 1.4, null, 1.0, false)
+
+
+func _build_lawn() -> void:
+	_scatter_model("grass_tuft", 110, 0.85, 0.75, 1.35, true)
+	_scatter_model("flower_red", 14, 0.9, 0.85, 1.25, false)
+	_scatter_model("flower_yellow", 14, 0.9, 0.85, 1.25, false)
+	var mat := ShaderMaterial.new()
+	mat.shader = load("res://shaders/grass.gdshader")
+	mat.set_shader_parameter("noise_tex", _noise_tex)
+	var mesh := _blade_mesh()
+	var points: Array[Transform3D] = []
+	var tints: Array[Color] = []
+	var guard := 0
+	# Ближние травинки закрывают полкадра и сажают частоту. Внизу остаются пучки и цвет земли.
+	while points.size() < 1400 and guard < 5000:
+		guard += 1
+		var x := _rng.randf_range(-26.0, 28.0)
+		var z := _rng.randf_range(-6.0, 36.0)
+		if _rng.randf() < 0.5:
+			z = _rng.randf_range(-5.5, 8.0)
+			x = _rng.randf_range(-16.0, 16.0)
+		if not _open(x, z, 0.45):
+			continue
+		var s := _rng.randf_range(0.7, 1.15)
+		var basis := Basis(Vector3.UP, _rng.randf() * TAU).scaled(Vector3(s, s * _rng.randf_range(0.8, 1.05), s))
+		points.append(Transform3D(basis, Vector3(x, 0.0, z)))
+		var v := _rng.randf_range(0.82, 1.15)
+		var warm := _rng.randf_range(0.0, 0.22)
+		tints.append(Color(v + warm, v + warm * 0.4, v - warm * 0.5, 1.0))
+	_place_multi(mesh, Transform3D.IDENTITY, mat, points, tints)
+
+
+func _scatter_model(model: String, count: int, gap: float, s0: float, s1: float, near: bool) -> void:
+	var got: Array = Models.mesh_of(model)
+	if got.is_empty():
+		return
+	var mesh: Mesh = got[0]
+	var base: Transform3D = got[1]
+	var points: Array[Transform3D] = []
+	var tints: Array[Color] = []
+	var guard := 0
+	while points.size() < count and guard < count * 14:
+		guard += 1
+		var x := _rng.randf_range(-24.0, 26.0)
+		var z := _rng.randf_range(-9.0, 32.0)
+		if near and _rng.randf() < 0.6:
+			z = _rng.randf_range(-8.5, 6.0)
+		if not _open(x, z, gap):
+			continue
+		var s := _rng.randf_range(s0, s1)
+		var basis := Basis(Vector3.UP, _rng.randf() * TAU).scaled(Vector3(s, s * _rng.randf_range(0.85, 1.2), s))
+		points.append(Transform3D(basis, Vector3(x, 0.0, z)))
+		tints.append(Color(1, 1, 1, 1))
+	_place_multi(mesh, base, null, points, tints)
+
+
+func _place_multi(mesh: Mesh, base: Transform3D, mat: Material, points: Array[Transform3D], tints: Array[Color]) -> void:
+	if points.is_empty():
+		return
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.use_custom_data = true
+	mm.mesh = mesh
+	mm.instance_count = points.size()
+	for i in points.size():
+		var xf: Transform3D = points[i]
+		mm.set_instance_transform(i, xf * base)
+		mm.set_instance_custom_data(i, tints[i])
+	var mmi := MultiMeshInstance3D.new()
+	mmi.multimesh = mm
+	if mat != null:
+		mmi.material_override = mat
+	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(mmi)
+
+
+func _blade_mesh() -> Mesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var low := Color("#4f7f33").srgb_to_linear()
+	var high := Color("#a3cc5a").srgb_to_linear()
+	for i in 5:
+		var a := i * TAU / 5.0 + 0.3
+		var lean := Vector3(cos(a), 0, sin(a))
+		var side := Vector3(-sin(a), 0, cos(a)) * 0.045
+		var root := lean * 0.07
+		var tip := lean * (0.2 + 0.05 * (i % 2)) + Vector3(0, 0.42 + 0.08 * (i % 3), 0)
+		st.set_normal(Vector3.UP)
+		st.set_color(low)
+		st.add_vertex(root - side)
+		st.set_color(low)
+		st.add_vertex(root + side)
+		st.set_color(high)
+		st.add_vertex(tip)
+	return st.commit()
+
+
+## Дорога и пятачки под ногами без пучков: иначе трава торчит из сапог и из пыли.
+func _open(x: float, z: float, gap: float) -> bool:
+	if x > 13.0 and x < 30.0 and z > 22.0 and z < 40.0:
+		return false
+	if _road_w(x, z) > 0.32:
+		return false
+	var p := Vector2(x, z)
+	for spot in _clear:
+		if spot.distance_to(p) < gap:
+			return false
+	return true
 
 
 func _build_camera() -> void:
 	_cam = Camera3D.new()
 	_cam.fov = _CAM_FOV
-	_cam.near = 0.35
+	_cam.near = 0.3
 	_cam.far = 420.0
 	_cam.current = true
 	add_child(_cam)
@@ -287,17 +469,28 @@ func _warm() -> void:
 	_tick_air(0.016)
 
 
+func _castle_point(local: Vector3) -> Vector3:
+	var c := cos(_CASTLE_YAW)
+	var s := sin(_CASTLE_YAW)
+	return _CASTLE_AT + Vector3(local.x * c + local.z * s, local.y, -local.x * s + local.z * c)
+
+
+func _keep(at: Vector2) -> void:
+	_clear.append(at)
+
+
 # ---------- фигуры и огонь ----------
 
-func _ally(kind: String, at: Vector3) -> void:
+func _ally(kind: String, at: Vector3, yaw: float = _FACE_DEF, jitter: bool = true) -> void:
 	var h := 1.9
 	if kind != "hero_blue":
 		var spec: Dictionary = Defs.SOLDIERS[kind]
 		h = float(spec["h"])
-	_actor(kind, at, _FACE_DEF, h, "attack", {}, false, false)
+	_keep(Vector2(at.x, at.z))
+	_actor(kind, at, yaw, h, "attack", {}, false, false, jitter)
 
 
-func _foe(kind: String, at: Vector3, shadow: bool) -> void:
+func _foe(kind: String, at: Vector3, shadow: bool, yaw: float = _FACE_FOE) -> void:
 	var spec: Dictionary = Defs.ENEMIES[kind]
 	var light: Dictionary = {}
 	if spec.has("light"):
@@ -305,7 +498,8 @@ func _foe(kind: String, at: Vector3, shadow: bool) -> void:
 	var attack := "attack"
 	if spec.has("anim_attack"):
 		attack = String(spec["anim_attack"])
-	_actor(kind, at, _FACE_FOE, float(spec["h"]), attack, light, shadow, false)
+	_keep(Vector2(at.x, at.z))
+	_actor(kind, at, yaw, float(spec["h"]), attack, light, shadow, false, true)
 
 
 func _bat(center: Vector3, radius: float, speed: float) -> void:
@@ -349,38 +543,50 @@ func _actor(model_name: String, at: Vector3, yaw: float, height: float, attack: 
 	return view
 
 
-func _prop(model: String, at: Vector3, yaw: float) -> Node3D:
+func _prop(model: String, at: Vector3, yaw: float, parent: Node = null, scale: float = 1.0, shade: bool = true) -> Node3D:
 	var node := Models.make(model)
 	node.position = at
 	node.rotation.y = yaw
-	add_child(node)
+	node.scale = Vector3.ONE * scale
+	if not shade:
+		_no_shadow(node)
+	_attach(node, parent)
 	return node
 
 
-func _brazier(at: Vector3) -> void:
-	_prop("brazier", at, _rng.randf_range(-0.4, 0.4))
-	_flames(at + Vector3(0, 1.18, 0), 0.85)
-	_lamp(at + Vector3(0, 1.55, 0), Defs.TORCH_COLOR, 1.9, 9.0, true)
+func _no_shadow(node: Node) -> void:
+	if node is GeometryInstance3D:
+		(node as GeometryInstance3D).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	for sub in node.find_children("*", "GeometryInstance3D", true, false):
+		var geom: GeometryInstance3D = sub
+		geom.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+
+
+func _brazier(at: Vector3, parent: Node = null) -> void:
+	_prop("brazier", at, _rng.randf_range(-0.4, 0.4), parent)
+	_flames(at + Vector3(0, 1.18, 0), 0.85, parent)
+	_lamp(at + Vector3(0, 1.55, 0), Defs.TORCH_COLOR, 1.9, 9.0, true, parent)
 
 
 func _campfire(at: Vector3) -> void:
 	_prop("campfire", at, _rng.randf() * TAU)
+	_keep(Vector2(at.x, at.z))
 	_flames(at + Vector3(0, 0.42, 0), 1.15)
 	_lamp(at + Vector3(0, 0.9, 0), Defs.TORCH_COLOR, 2.1, 11.0, true)
 	_smoke(at + Vector3(0, 0.5, 0))
 
 
-func _flames(at: Vector3, scale: float) -> void:
+func _flames(at: Vector3, scale: float, parent: Node = null) -> void:
 	for item in UnitView.make_flames():
 		var flame: CPUParticles3D = item
 		flame.position = at
 		flame.scale = Vector3.ONE * scale
-		add_child(flame)
+		_attach(flame, parent)
 		flame.emitting = true
 		flame.restart()
 
 
-func _lamp(at: Vector3, color: Color, energy: float, reach: float, flick: bool) -> void:
+func _lamp(at: Vector3, color: Color, energy: float, reach: float, flick: bool, parent: Node = null) -> void:
 	var light := OmniLight3D.new()
 	light.position = at
 	light.light_color = color
@@ -388,11 +594,15 @@ func _lamp(at: Vector3, color: Color, energy: float, reach: float, flick: bool) 
 	light.omni_range = reach
 	light.omni_attenuation = 1.35
 	light.shadow_enabled = false
-	add_child(light)
+	_attach(light, parent)
 	_lamps.append(light)
 	_lamp_energy.append(energy)
 	_lamp_phase.append(_rng.randf() * TAU)
 	_lamp_flick.append(flick)
+
+
+func _attach(node: Node, parent: Node) -> void:
+	(self if parent == null else parent).add_child(node)
 
 
 func _smoke(at: Vector3) -> void:
@@ -458,45 +668,12 @@ func _soft_disc() -> Texture2D:
 	return ImageTexture.create_from_image(img)
 
 
-func _scatter_grass() -> void:
-	var got: Array = Models.mesh_of("grass_tuft")
-	if got.is_empty():
-		return
-	var mesh: Mesh = got[0]
-	var base: Transform3D = got[1]
-	var points: Array[Transform3D] = []
-	var guard := 0
-	while points.size() < 34 and guard < 220:
-		guard += 1
-		var x := _rng.randf_range(-22.0, 24.0)
-		var z := _rng.randf_range(-12.0, 22.0)
-		if absf(x) < 4.4:
-			continue
-		if x > 6.0 and x < 11.5 and z > -8.0 and z < 12.0:
-			continue
-		if x < -5.2 and x > -11.5 and z > -8.0 and z < 10.0:
-			continue
-		var yaw := _rng.randf() * TAU
-		var s := _rng.randf_range(0.75, 1.3)
-		points.append(Transform3D(Basis(Vector3.UP, yaw).scaled(Vector3.ONE * s), Vector3(x, 0.0, z)))
-	var mm := MultiMesh.new()
-	mm.transform_format = MultiMesh.TRANSFORM_3D
-	mm.mesh = mesh
-	mm.instance_count = points.size()
-	for i in points.size():
-		var xf: Transform3D = points[i]
-		mm.set_instance_transform(i, xf * base)
-	var mmi := MultiMeshInstance3D.new()
-	mmi.multimesh = mm
-	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	add_child(mmi)
-
-
 # ---------- кадр ----------
 
 func _drift_camera() -> void:
-	var sway := Vector3(sin(_time * 0.11) * 0.85, sin(_time * 0.07) * 0.16, cos(_time * 0.09) * 0.6)
-	var look := _CAM_LOOK + Vector3(sin(_time * 0.06) * 0.4, sin(_time * 0.05) * 0.1, cos(_time * 0.05) * 0.3)
+	# Меньше метра: на ближнем кадре сильный сдвиг заводил бы героя под кнопки.
+	var sway := Vector3(sin(_time * 0.11) * 0.4, sin(_time * 0.07) * 0.1, cos(_time * 0.09) * 0.45)
+	var look := _CAM_LOOK + Vector3(sin(_time * 0.06) * 0.25, sin(_time * 0.05) * 0.08, cos(_time * 0.05) * 0.2)
 	_cam.position = _CAM_AT + sway
 	_cam.look_at(look, Vector3.UP)
 
