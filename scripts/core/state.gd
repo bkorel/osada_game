@@ -20,6 +20,8 @@ class Struct:
 	var weapon := ""
 	var cd := 0.0
 	var user := -1
+	var post := 0                  # порядок назначения расчёта; 0 — поста нет
+	var crew := -1                 # id лучника на этом посту; −1 — поста нет или он ещё не вышел
 	var train := 0.0               # секунды к следующему солдату; копится только пока казарма может готовить
 	var mode := 0                  # хижина: 0 дерево, 1 камень, 2 поровну
 	var model := "?"
@@ -128,6 +130,7 @@ class Soldier:
 	var aim_pos := Vector3.ZERO
 	var task_at := -999.0
 	var fix_acc := 0.0
+	var crew := -1                 # id башни, если лучник назначен расчётом; −1 — в отряде
 
 
 class Shot:
@@ -383,6 +386,45 @@ func carry_cap() -> int:
 	return Defs.HERO_CARRY_STORE if has_building("storehouse") else Defs.HERO_CARRY
 
 
+## Лучник закреплён за живой башней с орудием. Пока так — он не в отряде, даже по пути наверх.
+func on_post(u: Soldier) -> bool:
+	if u == null or not u.alive or u.crew < 0 or u.crew >= structs.size():
+		return false
+	var tower := structs[u.crew]
+	return tower.post > 0 and tower.alive() and tower.weapon != "" and tower.crew == u.id
+
+
+## Уже на площадке, а не на пути к ней. С земли её достают все, сверху — только стрелки и летуны.
+func on_platform(u: Soldier) -> bool:
+	if not on_post(u):
+		return false
+	return u.pos.y >= structs[u.crew].top - 0.75
+
+
+## Живой лучник, числящийся за постом. Номер берётся из строения: снимок солдата может отстать.
+func crew_man(s: Struct) -> Soldier:
+	if s.crew < 0:
+		return null
+	var u: Soldier = soldiers.get(s.crew)
+	if u == null or not u.alive:
+		return null
+	if u.crew >= 0 and u.crew != s.id:
+		return null
+	return u
+
+
+## Подсказка у башни с орудием. Та же запись решает, что сделает команда crew.
+func crew_prompt(s: Struct) -> Dictionary:
+	if not has_building("barracks_bow"):
+		return {"what": "need", "s": s, "text": "Для расчёта нужна казарма лучников", "key": ""}
+	if s.post > 0:
+		if crew_man(s) != null:
+			return {"what": "recall", "s": s, "text": "Отозвать расчёт", "key": "C"}
+		# Клавиша показана: команда crew такой пост снимает, и игрок должен это знать.
+		return {"what": "wait", "s": s, "text": "Расчёт ждёт лучника из казармы — отозвать", "key": "C"}
+	return {"what": "assign", "s": s, "text": "Поставить расчёт: лучник из казармы", "key": "C"}
+
+
 func soldiers_alive(home: int) -> int:
 	var n := 0
 	for u: Soldier in soldiers.values():
@@ -508,6 +550,8 @@ func options_for(h: Hero) -> Dictionary:
 	var best_rep := 1e9
 	var best_up := 1e9
 	var best_train := 1e9
+	var best_crew := 1e9
+	var crew_s: Struct = null
 	for s in structs:
 		var d := Vector2(s.pos.x - h.pos.x, s.pos.z - h.pos.z).length()
 		var reach := Defs.REACH
@@ -528,6 +572,9 @@ func options_for(h: Hero) -> Dictionary:
 			best_use = d
 			out["use"] = {"what": "hut", "s": s, "text": hut_line(s)}
 		if s.slot:
+			if s.weapon != "" and s.alive() and d < best_crew:
+				best_crew = d
+				crew_s = s
 			if s.weapon != "" and s.user < 0 and d < best_use:
 				best_use = d
 				out["use"] = {"what": "mount", "s": s, "text": "Встать к орудию: %s" % String(Defs.WEAPONS[s.weapon]["name"]).to_lower()}
@@ -556,6 +603,8 @@ func options_for(h: Hero) -> Dictionary:
 		if s.kind == "wall" and s.tier == 1 and s.alive() and d < best_up:
 			best_up = d
 			out["upgrade"] = s
+	if crew_s != null:
+		out["crew"] = crew_prompt(crew_s)
 	return out
 
 
@@ -580,6 +629,10 @@ func apply(ev: Array) -> void:
 			s.model = String(ev[11])
 			if ev.size() > 12:
 				s.mode = int(ev[12])
+			if ev.size() > 13:
+				s.post = int(ev[13])
+			if ev.size() > 14:
+				s.crew = int(ev[14])
 		"node":
 			nodes[ev[1]].left = ev[2]
 			_rebuild_node_block()
@@ -610,7 +663,7 @@ func apply(ev: Array) -> void:
 
 
 func struct_event(s: Struct) -> Array:
-	return ["struct", s.id, s.hp, s.max_hp, s.tier, s.built, s.weapon, s.user, s.blocks, s.burn, s.kind, s.model, s.mode]
+	return ["struct", s.id, s.hp, s.max_hp, s.tier, s.built, s.weapon, s.user, s.blocks, s.burn, s.kind, s.model, s.mode, s.post, s.crew]
 
 
 # ---------- зеркалирование: подвижные сущности ----------
@@ -622,7 +675,7 @@ var _snap_seen := {}
 var _snap_cur := -1
 
 
-## Снимок подвижных сущностей: массив пакетов. Враги — 12 байт, свои солдаты — 15.
+## Снимок подвижных сущностей: массив пакетов. Враги — 12 байт, свои солдаты — 18.
 ## Солдат целиком в первом пакете: их мало, дробить незачем.
 func pack_dynamic() -> Array:
 	var hs := []
@@ -657,7 +710,7 @@ func pack_dynamic() -> Array:
 	return out
 
 
-## id, вид, x, z, поворот, здоровье×100, флаги, номер атаки, дом, отряд.
+## id, вид, x, z, поворот, здоровье×100, флаги, номер атаки, дом, отряд, высота над землёй, башня поста.
 func _pack_soldiers() -> PackedByteArray:
 	var kinds: Array = Defs.SOLDIERS.keys()
 	var buf := StreamPeerBuffer.new()
@@ -674,6 +727,10 @@ func _pack_soldiers() -> PackedByteArray:
 		buf.put_u8(u.act_seq & 0xff)
 		buf.put_u16(u.home & 0xffff)
 		buf.put_u8(u.squad & 0xff)
+		# Высота отдельно от x,z: на башне ноги не на земле, а клиент землю подставит сам.
+		var lift := u.pos.y - ground(u.pos.x, u.pos.z)
+		buf.put_u8(clampi(int(round(clampf(lift, 0.0, 25.5) * 10.0)), 0, 255))
+		buf.put_u16(0xffff if u.crew < 0 else u.crew & 0xffff)
 	return buf.data_array
 
 
@@ -682,7 +739,7 @@ func _unpack_soldiers(raw: PackedByteArray) -> void:
 	var buf := StreamPeerBuffer.new()
 	buf.data_array = raw
 	var seen := {}
-	while buf.get_available_bytes() >= 15:
+	while buf.get_available_bytes() >= 18:
 		var id := buf.get_u16()
 		var kind_i := buf.get_u8()
 		var x := buf.get_16() / 100.0
@@ -693,6 +750,8 @@ func _unpack_soldiers(raw: PackedByteArray) -> void:
 		var act := buf.get_u8()
 		var home := buf.get_u16()
 		var squad := buf.get_u8()
+		var lift := buf.get_u8() / 10.0
+		var crew := buf.get_u16()
 		var kind := String(kinds[mini(kind_i, kinds.size() - 1)])
 		var u: Soldier = soldiers.get(id)
 		if u == null:
@@ -704,7 +763,8 @@ func _unpack_soldiers(raw: PackedByteArray) -> void:
 		u.max_hp = float(Defs.SOLDIERS[kind]["hp"])
 		u.home = home
 		u.squad = squad
-		u.pos = Vector3(x, ground(x, z), z)
+		u.crew = -1 if crew == 0xffff else crew
+		u.pos = Vector3(x, ground(x, z) + lift, z)
 		u.yaw = yaw
 		u.hp = hp
 		u.alive = (flags & 1) != 0

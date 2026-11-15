@@ -200,6 +200,16 @@ func _initialize() -> void:
 	ok = _bow_kite() and ok
 	ok = _bow_north() and ok
 	ok = _bow_snap() and ok
+	ok = _crew_assign() and ok
+	ok = _crew_recall() and ok
+	ok = _crew_bolt() and ok
+	ok = _crew_boulder() and ok
+	ok = _crew_slow() and ok
+	ok = _crew_day() and ok
+	ok = _crew_swap() and ok
+	ok = _crew_death() and ok
+	ok = _crew_replace() and ok
+	ok = _crew_net() and ok
 	print("SIM %s" % ("ok" if ok else "FAIL"))
 	quit(0 if ok else 1)
 
@@ -3027,6 +3037,500 @@ func _bow_snap() -> bool:
 		place = _xy(u.pos, man.pos)
 	print("  снимок лучника: вид %s, место %.2f" % [got, place])
 	return back.size() == 1 and got == "archer" and place <= 0.02
+
+
+# ---------- расчёт орудия ----------
+
+func _crew_gate(st: GameState, weapon: String) -> GameState.Struct:
+	for s: GameState.Struct in st.structs:
+		if s.kind == "gatetower" and s.weapon == weapon:
+			return s
+	return null
+
+
+## Пост в событии строения: пока поля нет, события короче и порядок равен нулю.
+func _crew_ord(st: GameState, s: GameState.Struct) -> int:
+	if s == null:
+		return 0
+	var ev: Array = st.struct_event(s)
+	if ev.size() <= 13:
+		return 0
+	return int(ev[13])
+
+
+func _crew_opt(st: GameState, h: GameState.Hero) -> Dictionary:
+	return st.options_for(h).get("crew", {})
+
+
+func _beyond_outer(p: Vector3) -> bool:
+	return absf(p.x) > Defs.WALL + 1.2 or absf(p.z) > Defs.WALL + 1.2
+
+
+func _aloft(u: GameState.Soldier, tower: GameState.Struct) -> bool:
+	if u == null or tower == null or not u.alive:
+		return false
+	return u.pos.y > tower.top - 1.0 and _xy(u.pos, tower.pos) < 2.4
+
+
+func _rank_south(st: GameState, u: GameState.Soldier) -> bool:
+	var dz := Defs.WALL - u.pos.z
+	return st.inside_walls(u.pos) and dz <= 8.0 and dz > 0.5
+
+
+func _crew_hero_at(st: GameState, h: GameState.Hero, tower: GameState.Struct) -> void:
+	var p := Vector3(tower.pos.x, 0.0, tower.pos.z - 4.2)
+	h.mount = -1
+	h.alive = true
+	h.pos = Vector3(p.x, st.ground(p.x, p.z), p.z)
+
+
+func _tick_count_fire(sim: Sim, tower_id: int) -> int:
+	sim.tick(Defs.TICK)
+	var n := 0
+	for ev in sim.events:
+		var row: Array = ev
+		if row.size() > 1 and String(row[0]) == "fire" and int(row[1]) == tower_id:
+			n += 1
+	sim.events.clear()
+	return n
+
+
+## Герой у названного орудия назначает расчёт. Без поста сразу пустой лучник — ждать некого.
+func _crew_man(sim: Sim, st: GameState, weapon: String, night: bool) -> Dictionary:
+	var h := sim.add_hero(1)
+	if not _bow_fill(sim, st):
+		return {}
+	var tower := _crew_gate(st, weapon)
+	if tower == null:
+		return {}
+	_crew_hero_at(st, h, tower)
+	if night:
+		st.phase = "night"
+		st.night_time = 1.0
+	sim.command(1, ["crew"])
+	if _crew_ord(st, tower) <= 0:
+		return {"h": h, "tower": tower, "man": null}
+	var steps := int(round(18.0 / Defs.TICK))
+	for _i in steps:
+		if night:
+			st.phase = "night"
+			st.night_time = 1.0
+		_step_sim(sim)
+		for u in _bow_archers(st):
+			var a: GameState.Soldier = u
+			if _aloft(a, tower):
+				return {"h": h, "tower": tower, "man": a}
+	return {"h": h, "tower": tower, "man": null}
+
+
+func _crew_assign() -> bool:
+	if not _bow_ready():
+		print("  расчёт: на башне 0, у стены 0, снаружи 0, подсказки 0")
+		return false
+	var bare := GameState.new(WorldMap.new(7))
+	var bare_sim := Sim.new(bare, 7)
+	var bare_h := bare_sim.add_hero(1)
+	var bare_t := _crew_gate(bare, "ballista")
+	_crew_hero_at(bare, bare_h, bare_t)
+	var bare_opt := _crew_opt(bare, bare_h)
+	var need_ok := String(bare_opt.get("text", "")) == "Для расчёта нужна казарма лучников" and String(bare_opt.get("key", "x")) == ""
+	var pack := _sortie_world([0])
+	var sim: Sim = pack["sim"]
+	var st: GameState = pack["st"]
+	var h := sim.add_hero(1)
+	var tower := _crew_gate(st, "ballista")
+	if tower == null or not _bow_fill(sim, st):
+		print("  расчёт: на башне 0, у стены 0, снаружи 0, подсказки 0")
+		return false
+	_crew_hero_at(st, h, tower)
+	var put := _crew_opt(st, h)
+	var put_ok := String(put.get("text", "")) == "Поставить расчёт: лучник из казармы" and String(put.get("key", "")) == "C"
+	sim.command(1, ["crew"])
+	if _crew_ord(st, tower) <= 0:
+		var hint0 := (1 if need_ok else 0) + (1 if put_ok else 0)
+		print("  расчёт: на башне 0, у стены 0, снаружи 0, подсказки %d" % hint0)
+		return false
+	_queue_lane(sim, "goblin", 0, 1)
+	var outside := 0
+	var steps := int(round(34.0 / Defs.TICK))
+	for _i in steps:
+		_step_sim(sim)
+		for u in _bow_archers(st):
+			var a: GameState.Soldier = u
+			if _beyond_outer(a.pos):
+				outside += 1
+	var on_top := 0
+	var at_wall := 0
+	for u in _bow_archers(st):
+		var a: GameState.Soldier = u
+		if _aloft(a, tower):
+			on_top += 1
+		elif _rank_south(st, a):
+			at_wall += 1
+	var back := _crew_opt(st, h)
+	var back_ok := String(back.get("text", "")) == "Отозвать расчёт" and String(back.get("key", "")) == "C"
+	var hint := (1 if need_ok else 0) + (1 if put_ok else 0) + (1 if back_ok else 0)
+	print("  расчёт: на башне %d, у стены %d, снаружи %d, подсказки %d" % [on_top, at_wall, outside, hint])
+	return on_top == 1 and at_wall == 5 and outside == 0 and hint == 3 and _bow_archers(st).size() == 6
+
+
+func _crew_recall() -> bool:
+	if not _bow_ready():
+		print("  отзыв: было 0, на башне 0, у стены 0, пост 0, снаружи 0")
+		return false
+	var pack := _sortie_world([0])
+	var sim: Sim = pack["sim"]
+	var st: GameState = pack["st"]
+	var h := sim.add_hero(1)
+	var tower := _crew_gate(st, "ballista")
+	if tower == null or not _bow_fill(sim, st):
+		print("  отзыв: было 0, на башне 0, у стены 0, пост 0, снаружи 0")
+		return false
+	_crew_hero_at(st, h, tower)
+	sim.command(1, ["crew"])
+	if _crew_ord(st, tower) <= 0:
+		print("  отзыв: было 0, на башне 0, у стены 0, пост 0, снаружи 0")
+		return false
+	_queue_lane(sim, "goblin", 0, 1)
+	var was := 0
+	var outside := 0
+	for _i in int(round(34.0 / Defs.TICK)):
+		_step_sim(sim)
+		for u in _bow_archers(st):
+			var a: GameState.Soldier = u
+			if _beyond_outer(a.pos):
+				outside += 1
+			if _aloft(a, tower):
+				was = 1
+	sim.command(1, ["crew"])
+	var on_top := 0
+	var at_wall := 0
+	for _i in int(round(24.0 / Defs.TICK)):
+		_step_sim(sim)
+		for u in _bow_archers(st):
+			var a: GameState.Soldier = u
+			if _beyond_outer(a.pos):
+				outside += 1
+	for u in _bow_archers(st):
+		var a: GameState.Soldier = u
+		if _aloft(a, tower):
+			on_top += 1
+		elif _rank_south(st, a):
+			at_wall += 1
+	var post := _crew_ord(st, tower)
+	print("  отзыв: было %d, на башне %d, у стены %d, пост %d, снаружи %d" % [was, on_top, at_wall, post, outside])
+	return was == 1 and on_top == 0 and at_wall == 6 and post == 0 and outside == 0
+
+
+func _crew_bolt() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var pack := _crew_man(sim, st, "ballista", true)
+	var tower: GameState.Struct = pack.get("tower")
+	var man: GameState.Soldier = pack.get("man")
+	if tower == null or man == null:
+		print("  баллиста расчёта: в поле −0, за стеной −0, выстрелов 0, линия 0.00")
+		return false
+	var open_at := Vector3(tower.pos.x, 0.0, tower.pos.z + 14.0)
+	var orc := _plant(sim, "orc", open_at)
+	var full := orc.hp
+	var steps := int(round(5.0 / Defs.TICK))
+	for _i in steps:
+		_hold_enemy(st, orc, open_at)
+		st.phase = "night"
+		st.night_time = 1.0
+		_tick_count_fire(sim, tower.id)
+	var open_hurt := full - orc.hp
+	var shut_at := Vector3(-40.0, 0.0, tower.pos.z)
+	orc.hp = full
+	orc.alive = true
+	tower.cd = 0.0
+	var shut_fires := 0
+	for _i in steps:
+		_hold_enemy(st, orc, shut_at)
+		st.phase = "night"
+		st.night_time = 1.0
+		shut_fires += _tick_count_fire(sim, tower.id)
+	var shut_hurt := full - orc.hp
+	var origin := Vector3(tower.pos.x, tower.top + 1.5, tower.pos.z)
+	var aim := Vector3(shut_at.x, st.ground(shut_at.x, shut_at.z) + 0.9, shut_at.z)
+	var line := sim._shot_line(origin, aim, tower.id)
+	print("  баллиста расчёта: в поле −%.0f, за стеной −%.0f, выстрелов %d, линия %.2f" % [open_hurt, shut_hurt, shut_fires, line])
+	return open_hurt > 0.0 and shut_hurt == 0.0 and shut_fires == 0 and line <= 1.0
+
+
+func _crew_boulder() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var pack := _crew_man(sim, st, "catapult", true)
+	var tower: GameState.Struct = pack.get("tower")
+	var man: GameState.Soldier = pack.get("man")
+	if tower == null or man == null:
+		print("  катапульта расчёта: враги −0, мечник −0, камень 0")
+		return false
+	var yard := _army_arm(st)
+	var sword := sim._spawn_soldier(yard, "swordsman")
+	var center := Vector3(tower.pos.x, 0.0, tower.pos.z + 28.0)
+	var orcs: Array[GameState.Enemy] = []
+	for i in 4:
+		var ang := TAU * float(i) / 4.0
+		var at := center + Vector3(cos(ang) * 1.1, 0.0, sin(ang) * 1.1)
+		orcs.append(_plant(sim, "orc", at))
+	var foe0 := 0.0
+	for o in orcs:
+		foe0 += o.hp
+	var sword0 := sword.hp
+	var soul0 := st.sanctuary.hp
+	var steps := int(round(8.0 / Defs.TICK))
+	for _i in steps:
+		st.phase = "night"
+		st.night_time = 1.0
+		for i in orcs.size():
+			var ang := TAU * float(i) / 4.0
+			var at := center + Vector3(cos(ang) * 1.1, 0.0, sin(ang) * 1.1)
+			_hold_enemy(st, orcs[i], at)
+		sword.pos = Vector3(center.x + 1.2, st.ground(center.x + 1.2, center.z), center.z)
+		sword.attack_t = -1.0
+		sword.cd = 5.0
+		sword.alive = true
+		_tick_count_fire(sim, tower.id)
+	var foe1 := 0.0
+	for o in orcs:
+		foe1 += o.hp
+	var sword_hurt := sword0 - sword.hp
+	var soul_lost := soul0 - st.sanctuary.hp
+	print("  катапульта расчёта: враги −%.0f, мечник −%.0f, камень %.0f" % [foe0 - foe1, sword_hurt, soul_lost])
+	return foe0 - foe1 > 30.0 and sword_hurt > 0.0 and soul_lost == 0.0
+
+
+func _crew_slow() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var pack := _crew_man(sim, st, "ballista", true)
+	var tower: GameState.Struct = pack.get("tower")
+	var man: GameState.Soldier = pack.get("man")
+	if tower == null or man == null:
+		print("  слабее: расчёт 0, герой 0, доля 0.00")
+		return false
+	var cd := float(Defs.WEAPONS["ballista"]["cd"])
+	var span := 20.0
+	var hero_n := int(floor(span / cd)) + 1
+	var at := Vector3(tower.pos.x, 0.0, tower.pos.z + 14.0)
+	var orc := _plant(sim, "orc", at)
+	orc.hp = 4000.0
+	orc.max_hp = 4000.0
+	var fires := 0
+	var steps := int(round(span / Defs.TICK))
+	for _i in steps:
+		_hold_enemy(st, orc, at)
+		st.phase = "night"
+		st.night_time = 1.0
+		fires += _tick_count_fire(sim, tower.id)
+	var share := float(fires) / float(hero_n)
+	print("  слабее: расчёт %d, герой %d, доля %.2f" % [fires, hero_n, share])
+	return fires > 0 and share <= 0.6
+
+
+func _crew_day() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var pack := _crew_man(sim, st, "ballista", false)
+	var tower: GameState.Struct = pack.get("tower")
+	var man: GameState.Soldier = pack.get("man")
+	if tower == null or man == null:
+		print("  день: выстрелов 0, стоянка −0, волна −0")
+		return false
+	st.phase = "day"
+	st.phase_left = 1000.0
+	var at := Vector3(tower.pos.x, 0.0, tower.pos.z + 16.0)
+	var beast := sim.spawn_enemy("wolf", at, 0)
+	beast.pos = Vector3(at.x, st.ground(at.x, at.z), at.z)
+	var wave := _plant(sim, "goblin", at + Vector3(2.0, 0.0, 1.0))
+	var beast0 := beast.hp
+	var wave0 := wave.hp
+	var fires := 0
+	for _i in int(round(6.0 / Defs.TICK)):
+		st.phase = "day"
+		st.phase_left = 1000.0
+		_hold_enemy(st, beast, at)
+		_hold_enemy(st, wave, at + Vector3(2.0, 0.0, 1.0))
+		fires += _tick_count_fire(sim, tower.id)
+	print("  день: выстрелов %d, стоянка −%.0f, волна −%.0f" % [fires, beast0 - beast.hp, wave0 - wave.hp])
+	return fires == 0 and beast.hp == beast0 and wave.hp == wave0
+
+
+func _crew_swap() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var pack := _crew_man(sim, st, "ballista", true)
+	var tower: GameState.Struct = pack.get("tower")
+	var man: GameState.Soldier = pack.get("man")
+	var h: GameState.Hero = pack.get("h")
+	if tower == null or man == null or h == null:
+		print("  смена: орудие %d, у героя %d, лук −0, снова %d" % [0, 0, 0])
+		return false
+	var at := Vector3(tower.pos.x, 0.0, tower.pos.z + 16.0)
+	var orc := _plant(sim, "orc", at)
+	orc.max_hp = 4000.0
+	orc.hp = orc.max_hp
+	var before := 0
+	for _i in int(round(4.0 / Defs.TICK)):
+		_hold_enemy(st, orc, at)
+		st.phase = "night"
+		st.night_time = 1.0
+		before += _tick_count_fire(sim, tower.id)
+	_crew_hero_at(st, h, tower)
+	h.mount = -1
+	tower.user = -1
+	sim.command(1, ["use"])
+	var mounted := 1 if h.mount == tower.id else 0
+	orc.hp = orc.max_hp
+	var bow0 := orc.hp
+	var during := 0
+	for _i in int(round(4.5 / Defs.TICK)):
+		_hold_enemy(st, orc, at)
+		st.phase = "night"
+		st.night_time = 1.0
+		during += _tick_count_fire(sim, tower.id)
+	var bow := bow0 - orc.hp
+	sim.command(1, ["use"])
+	var after := 0
+	for _i in int(round(4.0 / Defs.TICK)):
+		_hold_enemy(st, orc, at)
+		st.phase = "night"
+		st.night_time = 1.0
+		after += _tick_count_fire(sim, tower.id)
+	var bolt := float(Defs.WEAPONS["ballista"]["dmg"])
+	print("  смена: орудие %d, у героя %d, лук −%.0f, снова %d" % [before, during, bow, after])
+	return before > 0 and mounted == 1 and during == 0 and bow > 0.0 and bow < bolt and after > 0
+
+
+func _crew_death() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var pack := _crew_man(sim, st, "catapult", true)
+	var tower: GameState.Struct = pack.get("tower")
+	var man: GameState.Soldier = pack.get("man")
+	if tower == null or man == null:
+		print("  смертность: у подножия −0, после стрелка жив 1")
+		return false
+	var full := man.hp
+	var foot := Vector3(tower.pos.x, 0.0, tower.pos.z - 2.0)
+	var orc := _plant(sim, "orc", foot)
+	for _i in int(round(4.0 / Defs.TICK)):
+		st.phase = "night"
+		st.night_time = 1.0
+		orc.pos = Vector3(foot.x, st.ground(foot.x, foot.z), foot.z)
+		orc.alive = true
+		_step_sim(sim)
+	var foot_hurt := full - man.hp
+	orc.alive = false
+	orc.cd = 0.0
+	var spot := Vector3(tower.pos.x, 0.0, tower.pos.z + 16.0)
+	var bowman := _plant(sim, "crossbowman", spot)
+	bowman.max_hp = 800.0
+	bowman.hp = bowman.max_hp
+	for _i in int(round(26.0 / Defs.TICK)):
+		st.phase = "night"
+		st.night_time = 1.0
+		bowman.pos = Vector3(spot.x, st.ground(spot.x, spot.z), spot.z)
+		bowman.alive = true
+		if bowman.hp < 200.0:
+			bowman.hp = 800.0
+		_step_sim(sim)
+		if not man.alive:
+			break
+	var alive := 1 if man.alive else 0
+	print("  смертность: у подножия −%.0f, после стрелка жив %d" % [foot_hurt, alive])
+	return foot_hurt == 0.0 and alive == 0 and man.hp <= 0.0
+
+
+func _crew_replace() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var pack := _crew_man(sim, st, "ballista", false)
+	var tower: GameState.Struct = pack.get("tower")
+	var man: GameState.Soldier = pack.get("man")
+	var h: GameState.Hero = pack.get("h")
+	if tower == null or man == null or h == null:
+		print("  замена: пост 0, дерево −0, камень −0, на башне 0, места 0, ждёт 0")
+		return false
+	st.phase = "day"
+	st.phase_left = 100000.0
+	for _i in int(round(2.0 / Defs.TICK)):
+		st.phase = "day"
+		st.phase_left = 100000.0
+		_step_sim(sim)
+	var slots := {}
+	var places := {}
+	for u in _bow_archers(st):
+		var a: GameState.Soldier = u
+		if a == man:
+			continue
+		slots[a.id] = a.slot_i
+		places[a.id] = a.pos
+	sim._damage_soldier(man, man.hp + 5.0)
+	var post := _crew_ord(st, tower)
+	_crew_hero_at(st, h, tower)
+	var wait := _crew_opt(st, h)
+	var wait_ok := 1 if String(wait.get("text", "")) == "Расчёт ждёт лучника из казармы — отозвать" and String(wait.get("key", "x")) == "C" else 0
+	var yard := _bow_arm(st)
+	var cost: Dictionary = Defs.SOLDIERS["archer"]["cost"]
+	st.stock["wood"] = 40
+	st.stock["stone"] = 20
+	var wood0 := int(st.stock["wood"])
+	var stone0 := int(st.stock["stone"])
+	yard.train = float(Defs.STRUCT["barracks_bow"]["every"]) - 0.05
+	var born: GameState.Soldier = null
+	for _i in int(round(20.0 / Defs.TICK)):
+		st.phase = "day"
+		st.phase_left = 100000.0
+		_step_sim(sim)
+		for u in _bow_archers(st):
+			var a: GameState.Soldier = u
+			if slots.has(a.id) or a == man:
+				continue
+			if _aloft(a, tower):
+				born = a
+		if born != null:
+			break
+	var same := 0
+	for id in slots.keys():
+		var u: GameState.Soldier = st.soldiers.get(id)
+		if u == null or not u.alive:
+			continue
+		var was: Vector3 = places[id]
+		if int(u.slot_i) == int(slots[id]) and _xy(u.pos, was) < 3.0 and not _aloft(u, tower):
+			same += 1
+	var wood := wood0 - int(st.stock["wood"])
+	var stone := stone0 - int(st.stock["stone"])
+	var up := 1 if born != null else 0
+	print("  замена: пост %d, дерево −%d, камень −%d, на башне %d, места %d, ждёт %d" % [post, wood, stone, up, same, wait_ok])
+	return post > 0 and wood == int(cost["wood"]) and stone == int(cost["stone"]) and up == 1 and same == slots.size() and wait_ok == 1
+
+
+func _crew_net() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var pack := _crew_man(sim, st, "ballista", false)
+	var tower: GameState.Struct = pack.get("tower")
+	var man: GameState.Soldier = pack.get("man")
+	if tower == null or man == null:
+		print("  сеть расчёта: пост 0, высота 0.00 из 0.00")
+		return false
+	var fresh := GameState.new(WorldMap.new(7))
+	for s in st.structs:
+		fresh.apply(st.struct_event(s))
+	for packet in st.pack_dynamic():
+		fresh.unpack_dynamic(packet, 1)
+	var post := _crew_ord(fresh, fresh.structs[tower.id])
+	var y := 0.0
+	for u in _bow_archers(fresh):
+		var a: GameState.Soldier = u
+		if _xy(a.pos, tower.pos) < 2.4 and a.pos.y > y:
+			y = a.pos.y
+	print("  сеть расчёта: пост %d, высота %.2f из %.2f" % [post, y, tower.top])
+	return post > 0 and absf(y - tower.top) < 0.2
 
 
 # ---------- хижина и работяги ----------

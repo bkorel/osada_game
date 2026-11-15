@@ -87,6 +87,7 @@ var _open_gen := -1
 var _tick_fields := 0            # мкс поля врагов в текущем тике, 0 если не пересобирали
 var _us_path := 0                # самый долгий поиск пути своих, мкс
 var _path_overlap := 0           # сколько раз путь своих шёл в тик поля врагов
+var _post_seq := 1               # порядок постов: несколько пустых занимаются по нему
 
 
 func _init(p_state: GameState, p_seed: int) -> void:
@@ -248,6 +249,37 @@ func fill_hut() -> void:
 	st.stock["stone"] = maxi(int(st.stock.get("stone", 0)), 40)
 
 
+## Ключ запуска crew: казарма лучников полна, на обеих надвратных башнях расчёт уже наверху.
+func fill_crew() -> void:
+	for s: GameState.Struct in st.structs:
+		if s.kind != "barracks_bow":
+			continue
+		s.built = true
+		s.blocks = true
+		s.hp = s.max_hp
+		var info: Dictionary = Defs.STRUCT[s.kind]
+		var cap := int(info["cap"])
+		while st.soldiers_alive(s.id) < cap:
+			var kind := st.recruit_kind(s)
+			if kind == "":
+				break
+			_spawn_soldier(s, kind)
+		_dirty = true
+	st.stock["wood"] = maxi(int(st.stock.get("wood", 0)), 80)
+	st.stock["stone"] = maxi(int(st.stock.get("stone", 0)), 80)
+	for s: GameState.Struct in st.structs:
+		if s.kind != "gatetower" or s.weapon == "":
+			continue
+		_assign_post(s)
+		var u := st.crew_man(s)
+		if u == null:
+			continue
+		u.pos = _crew_perch(s, false)
+		u.moving = false
+		var fwd := GameState.struct_forward(s)
+		u.yaw = atan2(-fwd.x, -fwd.z)
+
+
 func _spawn_point(slot: int) -> Vector3:
 	var p := Defs.HERO_SPAWN + Vector3(-1.6 if slot == 0 else 1.6, 0, 0)
 	p.y = st.ground(p.x, p.z)
@@ -305,6 +337,8 @@ func command(id: int, cmd: Array) -> void:
 			if st.phase == "day" and st.phase_left > 6.0:
 				_emit(["phase", "day", st.day, 6.0])
 				_fx("horn", h.pos)
+		"crew":
+			_crew(h)
 
 
 func _flat(v: Vector3) -> Vector3:
@@ -449,7 +483,11 @@ func _repair(h: GameState.Hero, dt: float) -> void:
 func _fire(h: GameState.Hero, target: Vector3) -> void:
 	if h.mount < 0 or not h.alive:
 		return
-	var s := st.structs[h.mount]
+	_loose_weapon(st.structs[h.mount], target, h.id, 1.0)
+
+
+## Общий выстрел орудия: и герой, и расчёт. owner −1 — не герой, «задел своих» ему не сказать.
+func _loose_weapon(s: GameState.Struct, target: Vector3, owner: int, cd_mul: float) -> void:
 	if s.weapon == "" or s.cd > 0.0:
 		return
 	var w: Dictionary = Defs.WEAPONS[s.weapon]
@@ -459,7 +497,7 @@ func _fire(h: GameState.Hero, target: Vector3) -> void:
 	if dist < 0.5:
 		return
 	var dir := flat / dist
-	s.cd = float(w["cd"])
+	s.cd = float(w["cd"]) * cd_mul
 	if s.weapon == "ballista":
 		var shot := _shot("bolt", origin + dir * 1.6)
 		var aim := Vector3(target.x, st.ground(target.x, target.z) + 0.9, target.z)
@@ -468,7 +506,7 @@ func _fire(h: GameState.Hero, target: Vector3) -> void:
 		shot.dur = minf((aim - shot.pos).length() + 7.0, float(w["range"])) / shot.speed
 		shot.dmg = float(w["dmg"])
 		shot.pierce = int(w["pierce"])
-		shot.owner = h.id
+		shot.owner = owner
 		shot.launch = s.id
 	else:
 		dist = clampf(dist, float(w["min"]), float(w["range"]))
@@ -481,8 +519,110 @@ func _fire(h: GameState.Hero, target: Vector3) -> void:
 		shot.arc = 5.0 + dist * 0.13
 		shot.dmg = float(w["dmg"])
 		shot.radius = float(w["radius"])
-		shot.owner = h.id
+		shot.owner = owner
 	events.append(["fire", s.id, dir])
+
+
+func _crew(h: GameState.Hero) -> void:
+	var opt: Dictionary = st.options_for(h).get("crew", {})
+	if opt.is_empty():
+		return
+	var what := String(opt.get("what", ""))
+	var s: GameState.Struct = opt["s"]
+	if what == "assign":
+		_assign_post(s)
+	elif what == "recall" or what == "wait":
+		_recall_post(s)
+
+
+func _assign_post(tower: GameState.Struct) -> void:
+	if tower.post <= 0:
+		tower.post = _post_seq
+		_post_seq += 1
+	var man := _free_archer(tower.pos)
+	if man != null:
+		_bind_crew(tower, man)
+		return
+	tower.crew = -1
+	_struct_changed(tower)
+
+
+func _bind_crew(tower: GameState.Struct, u: GameState.Soldier) -> void:
+	if u.crew >= 0 and u.crew != tower.id and u.crew < st.structs.size():
+		var old := st.structs[u.crew]
+		if old.crew == u.id:
+			old.crew = -1
+			_struct_changed(old)
+	u.crew = tower.id
+	tower.crew = u.id
+	_struct_changed(tower)
+
+
+func _recall_post(tower: GameState.Struct) -> void:
+	var man := st.crew_man(tower)
+	tower.post = 0
+	tower.crew = -1
+	_struct_changed(tower)
+	if man == null:
+		return
+	man.crew = -1
+	man.attack_t = -1.0
+	man.hit_done = false
+	if man.pos.y > 2.0:
+		man.pos = _crew_foot(tower)
+
+
+func _free_archer(near: Vector3) -> GameState.Soldier:
+	var best: GameState.Soldier = null
+	var best_d := 1.0e9
+	for u: GameState.Soldier in st.soldiers.values():
+		if not u.alive or u.kind != "archer" or u.crew >= 0:
+			continue
+		var dist := _xz(u.pos, near)
+		if dist < best_d:
+			best_d = dist
+			best = u
+	return best
+
+
+## Пустой пост с наименьшим номером. Живого расчёта нет — казарма пришлёт нового, из отряда не забираем.
+func _waiting_post() -> GameState.Struct:
+	var best: GameState.Struct = null
+	for s: GameState.Struct in st.structs:
+		if s.post <= 0 or s.weapon == "" or not s.alive():
+			continue
+		if st.crew_man(s) != null:
+			continue
+		if best == null or s.post < best.post:
+			best = s
+	return best
+
+
+func _release_crew(u: GameState.Soldier) -> void:
+	if u.crew < 0 or u.crew >= st.structs.size():
+		u.crew = -1
+		return
+	var tower := st.structs[u.crew]
+	u.crew = -1
+	if tower.crew == u.id:
+		tower.crew = -1
+		_struct_changed(tower)
+
+
+## Башня пала: живой расчёт спускается и снова в отряде. Пост за башней остаётся.
+func _drop_crew(tower: GameState.Struct) -> void:
+	var man := st.crew_man(tower)
+	if tower.crew >= 0:
+		tower.crew = -1
+		_struct_changed(tower)
+	if man == null:
+		return
+	man.crew = -1
+	man.attack_t = -1.0
+	man.hit_done = false
+	man.target = -1
+	if man.pos.y > 2.0:
+		man.pos = _crew_foot(tower)
 
 
 # ---------- шаг ----------
@@ -837,6 +977,7 @@ func _damage_soldier(u: GameState.Soldier, amount: float) -> void:
 	u.carry_n = 0
 	u.carry_res = ""
 	u.cd = 0.6
+	_release_crew(u)
 	_fx("soldier_down", u.pos, u.id)
 
 
@@ -872,6 +1013,8 @@ func _damage_struct(s: GameState.Struct, amount: float, at: Vector3) -> void:
 	_fx("struct_hit", at, s.id, amount)
 	if s.hp <= 0.0:
 		_fx("collapse", s.pos, s.id)
+		if s.slot:
+			_drop_crew(s)
 		if s.kind == "sanctuary":
 			_emit(["over", "defeat"])
 
@@ -981,7 +1124,8 @@ func _set_soldier_aim(u: GameState.Soldier) -> void:
 	_aim.soldier = u
 	_aim.pos = u.pos
 	_aim.radius = float(Defs.SOLDIERS[u.kind]["r"])
-	_aim.mount = -1
+	# На площадке — как герой у орудия: с земли к нему не идут.
+	_aim.mount = u.crew if st.on_platform(u) else -1
 	_aim_ok = true
 	_hid = -1
 	_sid = u.id
@@ -1052,6 +1196,10 @@ func _pick_aim(e: GameState.Enemy, d: Dictionary) -> void:
 		return
 	for u: GameState.Soldier in st.soldiers.values():
 		if not u.alive or u.hidden:
+			continue
+		var aloft := st.on_platform(u)
+		# На площадке — как герой у орудия: рукопашные снизу не достают.
+		if aloft and not ranged:
 			continue
 		var dist := _xz(e.pos, u.pos)
 		# Строго ближе уже выбранного героя: равная дистанция героя не отбирает.
@@ -2389,7 +2537,7 @@ func _splash_own_people(at: Vector3, radius: float, dmg: float) -> bool:
 	if st.soldiers.is_empty():
 		return hit
 	for u: GameState.Soldier in st.soldiers.values():
-		if not u.alive or u.hidden:
+		if not u.alive or u.hidden or st.on_platform(u):
 			continue
 		var gap := _xz(u.pos, at)
 		if gap > radius:
@@ -2541,6 +2689,10 @@ func _spawn_soldier(s: GameState.Struct, kind: String) -> GameState.Soldier:
 	var forward := GameState.struct_forward(s)
 	u.yaw = atan2(-forward.x, -forward.z)
 	st.soldiers[u.id] = u
+	if kind == "archer":
+		var tower := _waiting_post()
+		if tower != null:
+			_bind_crew(tower, u)
 	return u
 
 
@@ -3053,6 +3205,18 @@ func _wpath_aim(u: GameState.Soldier, goal: Vector3) -> Vector3:
 func _move_soldier(u: GameState.Soldier, dt: float) -> void:
 	var spec: Dictionary = Defs.SOLDIERS[u.kind]
 	u.cd = maxf(u.cd - dt, 0.0)
+	# Пост уже не держит, а ноги ещё наверху: вниз и обратно в отряд. Сам пост не снимаем.
+	if u.crew >= 0 and not st.on_post(u) and u.crew < st.structs.size():
+		var lost := st.structs[u.crew]
+		if u.pos.y > 3.0:
+			u.pos = _crew_foot(lost)
+		if lost.crew == u.id:
+			lost.crew = -1
+			_struct_changed(lost)
+		u.crew = -1
+	if st.on_post(u):
+		_move_crew(u, spec, dt)
+		return
 	if _shoots(u) and _archer_threat(u) != null:
 		u.attack_t = -1.0
 		u.hit_done = false
@@ -3282,6 +3446,199 @@ func _land_archer(s: GameState.Shot) -> void:
 		_fx("stick", s.to, "arrow")
 
 
+## Пост: до подножия по двору, дальше площадка. К стене с отрядом не ходит.
+func _move_crew(u: GameState.Soldier, spec: Dictionary, dt: float) -> void:
+	var tower := st.structs[u.crew]
+	var beside := tower.user >= 0
+	if beside and u.attack_t >= 0.0:
+		u.attack_t += dt
+		u.moving = false
+		var alen := float(spec["alen"])
+		if not u.hit_done and u.attack_t >= alen * float(spec["hit"]):
+			u.hit_done = true
+			_loose_archer(u, spec)
+		if u.attack_t >= alen:
+			u.attack_t = -1.0
+			u.hit_done = false
+			u.target = -1
+		u.pos = _crew_perch(tower, true)
+		return
+	if u.attack_t >= 0.0:
+		u.attack_t = -1.0
+		u.hit_done = false
+		u.target = -1
+	if _crew_reached(u, tower):
+		u.pos = _crew_perch(tower, beside)
+		u.moving = false
+		if beside:
+			_crew_bow(u, spec)
+		else:
+			var fwd := GameState.struct_forward(tower)
+			u.yaw = atan2(-fwd.x, -fwd.z)
+			_crew_weapon(u, tower)
+		return
+	var foot := _crew_foot(tower)
+	u.moving = true
+	_face_soldier(u, foot, dt)
+	if _xz(u.pos, foot) <= float(spec["speed"]) * dt + 0.28:
+		u.pos = Vector3(foot.x, st.ground(foot.x, foot.z), foot.z)
+		return
+	var via := _yard_via(u, foot)
+	_step_inside(u, via, float(spec["speed"]), dt)
+
+
+func _crew_reached(u: GameState.Soldier, tower: GameState.Struct) -> bool:
+	if u.pos.y >= tower.top - 0.75 and _xz(u.pos, tower.pos) < 3.0:
+		return true
+	var foot := _crew_foot(tower)
+	return st.inside_walls(u.pos) and _xz(u.pos, foot) <= 2.2
+
+
+## Подножие с внутренней стороны. Наружу двора точка не выбирается.
+func _crew_foot(tower: GameState.Struct) -> Vector3:
+	var inward := Vector3(-tower.pos.x, 0.0, -tower.pos.z)
+	if inward.length() < 0.1:
+		inward = Vector3(0.0, 0.0, -1.0)
+	inward = inward.normalized()
+	var side := Vector3(-inward.z, 0.0, inward.x)
+	var dists: Array[float] = [4.2, 2.8, 5.6, 7.0]
+	for dist in dists:
+		var p := tower.pos + inward * dist
+		if _inside_stand(p.x, p.z):
+			return Vector3(p.x, st.ground(p.x, p.z), p.z)
+		var signs: Array[float] = [-1.0, 1.0]
+		for sign in signs:
+			var q := p + side * 2.2 * sign
+			if _inside_stand(q.x, q.z):
+				return Vector3(q.x, st.ground(q.x, q.z), q.z)
+	return Vector3(0.0, st.ground(0.0, 0.0), 0.0)
+
+
+## Центр площадки. Когда герой встал к орудию — сдвиг вдоль стены, чтобы не встать в него.
+func _crew_perch(tower: GameState.Struct, aside: bool) -> Vector3:
+	var p := Vector3(tower.pos.x, tower.top, tower.pos.z)
+	if not aside:
+		return p
+	var along := 1.0 if tower.pos.x <= 0.0 else -1.0
+	if absf(tower.pos.z) > absf(tower.pos.x):
+		p.x += Defs.CREW_ASIDE * along
+	else:
+		p.z += Defs.CREW_ASIDE * along
+	return p
+
+
+func _crew_bow(u: GameState.Soldier, spec: Dictionary) -> void:
+	if u.cd > 0.0 or u.attack_t >= 0.0:
+		return
+	var reach := float(spec["range"])
+	var best: GameState.Enemy = null
+	var best_d := reach
+	for e: GameState.Enemy in st.enemies.values():
+		if not e.alive or e.camp >= 0:
+			continue
+		var dist := _xz(u.pos, e.pos)
+		if dist > best_d or e.pos.y - st.ground(e.pos.x, e.pos.z) > Defs.SHOT_LIFT:
+			continue
+		best_d = dist
+		best = e
+	if best == null:
+		return
+	u.target = best.id
+	u.attack_t = 0.0
+	u.hit_done = false
+	_face_soldier(u, best.pos, 1.0)
+
+
+## Ночью и только пока герой не у орудия. Цель уже с разбросом, стреляет тот же код, что у героя.
+func _crew_weapon(u: GameState.Soldier, tower: GameState.Struct) -> void:
+	if st.phase != "night" or tower.user >= 0 or tower.cd > 0.0 or tower.weapon == "":
+		return
+	var marks: Array = _crew_mark(tower)
+	if marks.is_empty():
+		return
+	var at: Vector3 = marks[0]
+	_face_soldier(u, at, 1.0)
+	_loose_weapon(tower, at, -1, Defs.CREW_CD)
+
+
+func _crew_mark(tower: GameState.Struct) -> Array:
+	if tower.weapon == "ballista":
+		return _crew_mark_bolt(tower)
+	if tower.weapon == "catapult":
+		return _crew_mark_stone(tower)
+	return []
+
+
+## Ближайший враг волны, до которого болт долетает. Разброс — поворот направления.
+func _crew_mark_bolt(tower: GameState.Struct) -> Array:
+	var w: Dictionary = Defs.WEAPONS["ballista"]
+	var origin := Vector3(tower.pos.x, tower.top + 1.5, tower.pos.z)
+	var best: GameState.Enemy = null
+	var best_d := float(w["range"])
+	for e: GameState.Enemy in st.enemies.values():
+		if not e.alive or e.camp >= 0:
+			continue
+		var dist := _xz(origin, e.pos)
+		if dist > best_d or dist < 0.5:
+			continue
+		var chest := Vector3(e.pos.x, st.ground(e.pos.x, e.pos.z) + 0.9, e.pos.z)
+		if _shot_line(origin, chest, tower.id) <= 1.0:
+			continue
+		best_d = dist
+		best = e
+	if best == null:
+		return []
+	var flat := Vector3(best.pos.x - origin.x, 0.0, best.pos.z - origin.z)
+	var ang := deg_to_rad(rng.randf_range(-Defs.CREW_SPREAD, Defs.CREW_SPREAD))
+	flat = flat.rotated(Vector3.UP, ang)
+	return [origin + flat]
+
+
+## Враг, вокруг которого в радиусе взрыва больше всего других врагов волны. Свои выстрел не отменяют.
+## Упреждение — полное время полёта валуна, и только если точка остаётся в вилке дальности.
+func _crew_mark_stone(tower: GameState.Struct) -> Array:
+	var w: Dictionary = Defs.WEAPONS["catapult"]
+	var origin := Vector3(tower.pos.x, tower.top + 1.5, tower.pos.z)
+	var lo := float(w["min"])
+	var hi := float(w["range"])
+	var radius := float(w["radius"])
+	var foes: Array[GameState.Enemy] = []
+	for e: GameState.Enemy in st.enemies.values():
+		if not e.alive or e.camp >= 0:
+			continue
+		var dist := _xz(origin, e.pos)
+		if dist < lo or dist > hi:
+			continue
+		foes.append(e)
+	if foes.is_empty():
+		return []
+	var best: GameState.Enemy = null
+	var best_n := -1
+	var best_d := 1.0e9
+	for e: GameState.Enemy in foes:
+		var n := 0
+		for other: GameState.Enemy in foes:
+			if _xz(e.pos, other.pos) <= radius:
+				n += 1
+		var dist := _xz(origin, e.pos)
+		if n > best_n or (n == best_n and dist < best_d):
+			best_n = n
+			best_d = dist
+			best = e
+	var aim := best.pos
+	if best.moving:
+		var spec: Dictionary = Defs.ENEMIES[best.kind]
+		var fly := (1.0 + best_d / 45.0) * Defs.CREW_LEAD
+		var led := aim + Vector3(-sin(best.yaw), 0.0, -cos(best.yaw)) * float(spec["speed"]) * fly
+		var led_d := _xz(origin, led)
+		if led_d >= lo and led_d <= hi:
+			aim = led
+	var scatter := rng.randf() * Defs.CREW_SCATTER
+	var ang := rng.randf() * TAU
+	aim += Vector3(cos(ang) * scatter, 0.0, sin(ang) * scatter)
+	return [aim]
+
+
 ## Живой командир уже вывел мечников: лучники идут к той же стене, но остаются во дворе.
 func _band_out(band: Band) -> bool:
 	if band == null or band.mode != "out":
@@ -3344,7 +3701,7 @@ func _archer_spot(u: GameState.Soldier, band: Band) -> Vector3:
 	var mates: Array[GameState.Soldier] = []
 	for other in st.soldiers.values():
 		var mate: GameState.Soldier = other
-		if mate.alive and mate.squad == u.squad and _shoots(mate):
+		if mate.alive and mate.squad == u.squad and _shoots(mate) and not st.on_post(mate):
 			mates.append(mate)
 	mates.sort_custom(func(a: GameState.Soldier, b: GameState.Soldier) -> bool: return a.slot_i < b.slot_i or (a.slot_i == b.slot_i and a.id < b.id))
 	var index := 0

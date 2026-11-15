@@ -28,6 +28,8 @@ var _arm: Node3D
 var _bolt: Node3D
 var _stone: Node3D
 var _recoil := 0.0
+var _aim_dir := Vector3.FORWARD
+var _have_aim := false
 var _soul: Node3D
 var _soul_light: OmniLight3D
 var _soul_mat: StandardMaterial3D
@@ -357,6 +359,12 @@ func _make_weapon() -> void:
 func aim_at(world_dir: Vector3) -> void:
 	if _weapon == null:
 		return
+	_aim_dir = world_dir
+	_have_aim = true
+	_turn_weapon(world_dir)
+
+
+func _turn_weapon(world_dir: Vector3) -> void:
 	var yaw := atan2(-world_dir.x, -world_dir.z) - s.yaw
 	if _turret != null:
 		_turret.rotation.y = lerp_angle(_turret.rotation.y, yaw - _weapon.rotation.y, 0.35)
@@ -544,6 +552,9 @@ func _process(dt: float) -> void:
 			var hero: GameState.Hero = st.heroes.get(s.user)
 			if hero != null:
 				aim_at(Vector3(hero.aim.x - s.pos.x, 0, hero.aim.z - s.pos.z))
+		elif _have_aim:
+			# Выстрел расчёта задаёт направление один раз: доворот идёт теми же шагами, что у героя.
+			_turn_weapon(_aim_dir)
 		if _recoil > 0.0:
 			var total := float(Defs.WEAPONS[_weapon_kind]["cd"])
 			_recoil = maxf(_recoil - dt / total, 0.0)

@@ -62,6 +62,8 @@ func start(p_mode: String, seed_value: int) -> void:
 		sim.fill_barracks(true)
 	if args.has("workers"):
 		sim.fill_hut()
+	if args.has("crew"):
+		sim.fill_crew()
 	if args.has("northgate"):
 		sim.open_gate_cuts()
 	if args.has("day"):
@@ -475,6 +477,8 @@ func _unhandled_input(event: InputEvent) -> void:
 				_cmd(["weapon", "catapult"])
 			KEY_Q:
 				_cmd(["horn"])
+			KEY_C:
+				_cmd(["crew"])
 			KEY_MINUS:
 				_zoom = minf(_zoom + 2.5, 52.0)
 			KEY_EQUAL:
@@ -523,6 +527,8 @@ func _on_event(ev: Array) -> void:
 				if _heroes.has(ev[1]) and is_instance_valid(_heroes[ev[1]]):
 					_heroes[ev[1]].place(ev[2], h.yaw)
 		"fire":
+			if ev.size() > 2:
+				_structs[ev[1]].aim_at(ev[2])
 			_structs[ev[1]].fire()
 			fx.shake = maxf(fx.shake, 0.12)
 		"phase":
