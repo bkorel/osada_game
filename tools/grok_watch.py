@@ -114,7 +114,8 @@ def status():
         flag = ""
         if idle > 300:
             flag = "  ← МОЛЧИТ %d мин" % (idle // 60)
-        repeat = len(tail) >= 4 and len(set(tail[-4:])) == 1
+        # Подряд одна и та же команда — признак тупика. Правки и чтения одного файла подряд — обычная работа.
+        repeat = len(tail) >= 4 and len(set(tail[-4:])) == 1 and tail[-1].startswith("Shell")
         if repeat:
             flag += "  ← ПОВТОРЯЕТ ОДНО ДЕЙСТВИЕ"
         print("%-18s идёт %3d мин | запись %3d с назад | прогонов проверки %2d | последняя: %s%s" % (name, live[name] // 60, idle, checks, verdict, flag))
