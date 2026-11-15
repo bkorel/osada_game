@@ -646,8 +646,10 @@ func _move_enemy(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
 		if e.attack_t >= alen:
 			e.attack_t = -1.0
 			e.cd = float(d["cd"])
-		e.moving = false
-		return
+		# Стая кружит и в замахе: иначе круг замирает, а места на нём съезжаются.
+		if float(d.get("swarm", 0.0)) <= 0.0 or d["move"] != "fly" or e.camp >= 0:
+			e.moving = false
+			return
 	var hero := _pick_hero(e, d)
 	if e.camp >= 0:
 		_guard(e, d, hero, dt)
@@ -803,16 +805,31 @@ func _fly(e: GameState.Enemy, d: Dictionary, hero: GameState.Hero, dt: float) ->
 	if hero != null:
 		target = hero.pos
 		reach = float(d["reach"]) + Defs.HERO_RADIUS
-	var dist := _xz(e.pos, target)
+	var swarm := float(d.get("swarm", 0.0))
+	var aim := target
+	if swarm > 0.0:
+		# Угол золотого сечения: у разных номеров места не совпадают.
+		# Время партии крутит весь круг одинаково, поэтому строй не сжимается.
+		var ang := float(e.id) * TAU * (3.0 - sqrt(5.0)) * 0.5 + st.time * 0.3
+		aim = target + Vector3(cos(ang), 0.0, sin(ang)) * swarm
+	var dist_target := _xz(e.pos, target)
+	var dist := dist_target if swarm <= 0.0 else _xz(e.pos, aim)
 	var want := alt
-	if dist < 12.0:
+	if dist_target < 12.0:
 		want = maxf(2.2, (target.y - st.ground(e.pos.x, e.pos.z)) + 2.0) if hero != null else 3.0
 	e.lift = move_toward(e.lift, want, 6.0 * dt)
-	if dist <= reach:
+	var hold := reach if swarm <= 0.0 else 0.35
+	if dist <= hold:
 		_face(e, target, dt)
-		_begin(e, hero.id if hero != null else -1, -1 if hero != null else st.sanctuary.id)
+		if e.attack_t < 0.0:
+			_begin(e, hero.id if hero != null else -1, -1 if hero != null else st.sanctuary.id)
+		if swarm > 0.0 and dist > 0.02:
+			var step := Vector3(aim.x - e.pos.x, 0, aim.z - e.pos.z) / dist
+			e.pos += step * minf(float(d["speed"]) * dt, dist)
+			e.pos.y = st.ground(e.pos.x, e.pos.z)
+			e.moving = true
 		return
-	var dir := Vector3(target.x - e.pos.x, 0, target.z - e.pos.z) / dist
+	var dir := Vector3(aim.x - e.pos.x, 0, aim.z - e.pos.z) / dist
 	e.pos += dir * float(d["speed"]) * dt
 	e.pos.y = st.ground(e.pos.x, e.pos.z)
 	e.yaw = lerp_angle(e.yaw, atan2(-dir.x, -dir.z), minf(6.0 * dt, 1.0))

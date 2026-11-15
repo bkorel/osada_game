@@ -120,11 +120,13 @@ func _initialize() -> void:
 	print("  лазарет, лечение: без %.2f, с лазаретом %.2f" % [heal_off, heal_on])
 	ok = ok and heal_on > heal_off and _near(heal_on / heal_off, Defs.INFIRMARY_REGEN_MUL)
 	# залипание: в любую ночь каждый враг должен дойти до дела, а не стоять на месте
-	for day in [1, 2, 3, 4, 6, 7, 9]:
+	for day in [1, 2, 3, 4, 5, 6, 7, 8, 9]:
 		ok = _night_flow(day) and ok
 	ok = _spider_off_wall() and ok
 	ok = _spider_crests(1) and ok
 	ok = _spider_crests(2) and ok
+	ok = _bat_one_hit() and ok
+	ok = _bat_swarm() and ok
 	print("SIM %s" % ("ok" if ok else "FAIL"))
 	quit(0 if ok else 1)
 
@@ -324,3 +326,79 @@ func _spider_crests(tier: int) -> bool:
 		min_lift = -1.0
 	print("  перелез ярус %d: мин. высота %.2f при верхе %.2f, ниже верха-0.5 на %d тиках, по ту сторону %s" % [tier, min_lift, min_top, low, crossed])
 	return crossed and low == 0 and min_lift >= 0.0
+
+
+## Один болт и один удар меча не слабее здоровья: нетопырь с них гибнет.
+func _bat_one_hit() -> bool:
+	var info: Dictionary = Defs.ENEMIES["bat"]
+	var hp := float(info["hp"])
+	print("  нетопырь: здоровье %.0f, болт %.0f, меч %.0f" % [hp, Defs.BOLT_DMG, Defs.SWORD_DMG])
+	return hp <= Defs.BOLT_DMG and hp <= Defs.SWORD_DMG
+
+
+## Стая из шести у героя, который стоит у орудия. Здоровье героя убывает, но за короткое
+## окно он жив. Когда все уже достают его, ближайшие двое не ближе метра.
+func _bat_swarm() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	var tower: GameState.Struct = null
+	for s: GameState.Struct in st.structs:
+		if s.kind == "gatetower" and s.weapon != "":
+			tower = s
+			break
+	if tower == null:
+		print("  стая у орудия: надвратная башня не найдена")
+		print("  стая не сливается: мин. расстояние %.2f м" % -1.0)
+		return false
+	h.pos = Vector3(tower.pos.x, 0.0, tower.pos.z - 5.0)
+	h.pos.y = st.ground(h.pos.x, h.pos.z)
+	sim.command(h.id, ["use"])
+	for _i in 2:
+		sim.tick(Defs.TICK)
+		sim.events.clear()
+	if h.mount != tower.id:
+		print("  стая у орудия: герой не встал, здоровье %.0f из %.0f" % [h.hp, Defs.HERO_HP])
+		print("  стая не сливается: мин. расстояние %.2f м" % -1.0)
+		return false
+	var info: Dictionary = Defs.ENEMIES["bat"]
+	# Та же добавка, что у удара летуна по герою: все шестеро уже достают.
+	var band := float(info["reach"]) + Defs.HERO_RADIUS + 1.2
+	var from := Vector3(tower.pos.x, 0.0, tower.pos.z + 16.0)
+	var bats: Array[GameState.Enemy] = []
+	for _i in 6:
+		bats.append(sim.spawn_enemy("bat", from))
+	var settle := 0
+	var ticks := 0
+	var min_d := -1.0
+	while ticks < 30 * 6 and h.alive:
+		sim.tick(Defs.TICK)
+		sim.events.clear()
+		ticks += 1
+		var close := true
+		for e: GameState.Enemy in bats:
+			if not e.alive or Vector2(e.pos.x - h.pos.x, e.pos.z - h.pos.z).length() > band:
+				close = false
+				break
+		if close:
+			settle += 1
+		else:
+			settle = 0
+		if settle >= 45 and h.hp < Defs.HERO_HP:
+			min_d = _bat_sep(bats)
+			break
+	print("  стая у орудия: герой %.0f из %.0f за %.1f с" % [h.hp, Defs.HERO_HP, float(ticks) * Defs.TICK])
+	print("  стая не сливается: мин. расстояние %.2f м" % min_d)
+	return h.alive and h.hp < Defs.HERO_HP and min_d >= 1.0
+
+
+func _bat_sep(bats: Array[GameState.Enemy]) -> float:
+	var best := 1000.0
+	for i in bats.size():
+		for j in range(i + 1, bats.size()):
+			var a: GameState.Enemy = bats[i]
+			var b: GameState.Enemy = bats[j]
+			var dist := Vector2(a.pos.x - b.pos.x, a.pos.z - b.pos.z).length()
+			if dist < best:
+				best = dist
+	return best
