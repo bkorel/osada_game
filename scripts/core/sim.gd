@@ -22,6 +22,7 @@ var _next_id := 1
 var _hash := {}
 var _sent_hp := {}
 var _say_wait := {}
+var _wall_bump: GameState.Struct = null  # стена, в которую лазающий упёрся на этом ходу
 
 
 func _init(p_state: GameState, p_seed: int) -> void:
@@ -626,6 +627,14 @@ func _tick_enemy(e: GameState.Enemy, dt: float) -> void:
 		if e.cd <= 0.0:
 			st.enemies.erase(e.id)
 		return
+	_wall_bump = null
+	_move_enemy(e, d, dt)
+	if d["move"] == "climb":
+		_climb_lift(e, dt)
+
+
+## Ход врага: куда идти и бить. Про высоту не знает — её считает _tick_enemy после возврата.
+func _move_enemy(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
 	e.cd = maxf(e.cd - dt, 0.0)
 	e.repath -= dt
 	if e.attack_t >= 0.0:
@@ -821,24 +830,36 @@ func _follow(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
 	var s := st.struct_at(next)
 	var here := st.struct_at(cell)
 	var on_wall := here != null and here.blocks and here.alive()
-	if s != null and s.blocks and s.alive():
-		if climb and WALLISH.has(s.kind):
-			var top := _wall_top(s)
-			if e.lift < top - 0.4:
-				e.lift = minf(e.lift + 6.5 * dt, top)
-				_face(e, WorldMap.cell_center(next), dt)
-				e.moving = true
-				return
-		else:
-			var c := WorldMap.cell_center(next)
-			var near := Vector3(clampf(e.pos.x, c.x - 1.0, c.x + 1.0), 0, clampf(e.pos.z, c.z - 1.0, c.z + 1.0))
-			if _xz(e.pos, near) <= float(d["reach"]):
-				_face(e, c, dt)
-				_begin(e, -1, s.id)
-				return
-	elif climb and not on_wall and e.lift > 0.0:
-		e.lift = maxf(e.lift - 9.0 * dt, 0.0)
+	if s != null and s.blocks and s.alive() and not (climb and WALLISH.has(s.kind)):
+		var c := WorldMap.cell_center(next)
+		var near := Vector3(clampf(e.pos.x, c.x - 1.0, c.x + 1.0), 0, clampf(e.pos.z, c.z - 1.0, c.z + 1.0))
+		if _xz(e.pos, near) <= float(d["reach"]):
+			_face(e, c, dt)
+			_begin(e, -1, s.id)
+			return
 	_steer(e, d, WorldMap.cell_center(next), dt, 0.5 if (climb and on_wall) else 1.0)
+
+
+func _living_wall(cell: int) -> GameState.Struct:
+	var s := st.struct_at(cell)
+	if s != null and s.blocks and s.alive() and WALLISH.has(s.kind):
+		return s
+	return null
+
+
+## После хода: упёрся в стену или стоит на ней — к её верху, иначе на землю.
+func _climb_lift(e: GameState.Enemy, dt: float) -> void:
+	var wall := _wall_bump
+	if wall == null:
+		wall = _living_wall(WorldMap.cell_of(e.pos.x, e.pos.z))
+	if wall != null:
+		var top := _wall_top(wall)
+		if e.lift < top:
+			e.lift = minf(e.lift + 6.5 * dt, top)
+		elif e.lift > top:
+			e.lift = maxf(e.lift - 9.0 * dt, top)
+	elif e.lift > 0.0:
+		e.lift = maxf(e.lift - 9.0 * dt, 0.0)
 
 
 func _wall_top(s: GameState.Struct) -> float:
@@ -914,6 +935,7 @@ func _enemy_can_enter(cell: int, climb: bool) -> bool:
 func _steer(e: GameState.Enemy, d: Dictionary, target: Vector3, dt: float, mul: float) -> void:
 	var to := Vector3(target.x - e.pos.x, 0, target.z - e.pos.z)
 	var dist := to.length()
+	var climb: bool = d["move"] == "climb"
 	if dist < 0.05:
 		e.moving = false
 		return
@@ -945,7 +967,6 @@ func _steer(e: GameState.Enemy, d: Dictionary, target: Vector3, dt: float, mul: 
 	var speed := float(d["speed"]) * mul
 	if map.cells[cell] == WorldMap.FORD:
 		speed *= 0.55
-	var climb: bool = d["move"] == "climb"
 	var step := v * speed * dt
 	var np := e.pos + step
 	# Упор в преграду. Если враг уже стоит в запретной клетке (мост рухнул под ногами,
@@ -957,6 +978,17 @@ func _steer(e: GameState.Enemy, d: Dictionary, target: Vector3, dt: float, mul: 
 			np = e.pos + Vector3(0, 0, step.z)
 		else:
 			np = e.pos
+	# В живую стену — только почти с её верха. Иначе запоминаем её: высоту доберёт ход после шага.
+	if climb:
+		var dest := WorldMap.cell_of(np.x, np.z)
+		if dest != cell:
+			var ahead := _living_wall(dest)
+			if ahead != null and e.lift < _wall_top(ahead) - 0.4:
+				_wall_bump = ahead
+				_face(e, WorldMap.cell_center(dest), dt)
+				e.moving = true
+				e.pos.y = st.ground(e.pos.x, e.pos.z)
+				return
 	e.pos = Vector3(np.x, st.ground(np.x, np.z), np.z)
 	e.yaw = lerp_angle(e.yaw, atan2(-v.x, -v.z), minf(10.0 * dt, 1.0))
 	e.moving = true

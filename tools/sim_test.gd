@@ -122,6 +122,9 @@ func _initialize() -> void:
 	# залипание: в любую ночь каждый враг должен дойти до дела, а не стоять на месте
 	for day in [1, 2, 3, 4, 6, 7, 9]:
 		ok = _night_flow(day) and ok
+	ok = _spider_off_wall() and ok
+	ok = _spider_crests(1) and ok
+	ok = _spider_crests(2) and ok
 	print("SIM %s" % ("ok" if ok else "FAIL"))
 	quit(0 if ok else 1)
 
@@ -219,3 +222,105 @@ func _night_flow(day: int) -> bool:
 			print("    залип %s в (%.1f, %.1f): клетка %d, цена пути %d" % [e.kind, e.pos.x, e.pos.z, st.map.cells[cell], sim._field[cell]])
 	print("  ночь %d: врагов %d, залипло %d" % [day, total, stuck])
 	return stuck == 0
+
+
+## Паук полез на наружную стену, по ту сторону встал герой — паук переключается на него.
+## Сойдя с клетки стены, должен опуститься на землю, а не остаться на высоте верха.
+func _spider_off_wall() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	var wall: GameState.Struct = null
+	for s: GameState.Struct in st.structs:
+		if s.kind == "wall" and absf(s.pos.x) < 4.0 and s.pos.z < -Defs.WALL + 1.0:
+			wall = s
+			break
+	if wall == null:
+		print("  паук со стены: наружная стена не найдена")
+		return false
+	var center := WorldMap.cell_center(wall.cells[0])
+	var outward := Vector3.ZERO
+	if absf(center.x) > absf(center.z):
+		outward = Vector3(signf(center.x), 0, 0)
+	else:
+		outward = Vector3(0, 0, signf(center.z))
+	var e := sim.spawn_enemy("spider", center + outward * 2.0)
+	var lifted := 0.0
+	for _i in 90:
+		sim.tick(Defs.TICK)
+		sim.events.clear()
+		if e.lift > 2.0:
+			lifted = e.lift
+			break
+	if lifted <= 2.0:
+		print("  паук со стены: не полез, высота %.2f, у (%.1f, %.1f)" % [e.lift, e.pos.x, e.pos.z])
+		return false
+	# Две клетки внутрь: удар кончается уже не на стене, но герой ещё в пределах агро.
+	h.pos = center - outward * 4.0
+	h.pos.y = st.ground(h.pos.x, h.pos.z)
+	h.mount = -1
+	h.alive = true
+	for _i in 90:
+		h.hp = Defs.HERO_HP
+		h.alive = true
+		sim.tick(Defs.TICK)
+		sim.events.clear()
+	var cell := WorldMap.cell_of(e.pos.x, e.pos.z)
+	var here: GameState.Struct = st.struct_at(cell)
+	var on_wall := here != null and here.blocks and here.alive() and Sim.WALLISH.has(here.kind)
+	print("  паук со стены: высота %.2f (лез на %.2f), на стене %s, у (%.1f, %.1f)" % [e.lift, lifted, on_wall, e.pos.x, e.pos.z])
+	return not on_wall and e.lift < 0.2
+
+
+## Паук перелезает стену к замку. Ни на одном тике он не стоит на живой стене
+## ниже её верха на 0.5 м и в итоге оказывается по другую сторону.
+func _spider_crests(tier: int) -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var wall: GameState.Struct = null
+	for s: GameState.Struct in st.structs:
+		if s.kind == "wall" and absf(s.pos.x) < 4.0 and s.pos.z < -Defs.WALL + 1.0:
+			wall = s
+			break
+	if wall == null:
+		print("  перелез ярус %d: наружная стена не найдена" % tier)
+		return false
+	if tier == 2:
+		for s: GameState.Struct in st.structs:
+			if s.kind != "wall":
+				continue
+			s.hp += Defs.WALL2_HP - s.max_hp
+			s.max_hp = Defs.WALL2_HP
+			s.tier = 2
+	var center := WorldMap.cell_center(wall.cells[0])
+	var outward := Vector3.ZERO
+	if absf(center.x) > absf(center.z):
+		outward = Vector3(signf(center.x), 0, 0)
+	else:
+		outward = Vector3(0, 0, signf(center.z))
+	var e := sim.spawn_enemy("spider", center + outward * 2.0)
+	var low := 0
+	var min_lift := 99.0
+	var min_top := 0.0
+	var crossed := false
+	for _i in 240:
+		sim.tick(Defs.TICK)
+		sim.events.clear()
+		var cell := WorldMap.cell_of(e.pos.x, e.pos.z)
+		var here: GameState.Struct = st.struct_at(cell)
+		var on := here != null and here.blocks and here.alive() and Sim.WALLISH.has(here.kind)
+		if on:
+			var top := sim._wall_top(here)
+			if e.lift < min_lift:
+				min_lift = e.lift
+				min_top = top
+			if e.lift < top - 0.5:
+				low += 1
+		var depth := Vector2(e.pos.x - center.x, e.pos.z - center.z).dot(Vector2(outward.x, outward.z))
+		if depth < -1.0 and not on:
+			crossed = true
+			break
+	if min_lift > 90.0:
+		min_lift = -1.0
+	print("  перелез ярус %d: мин. высота %.2f при верхе %.2f, ниже верха-0.5 на %d тиках, по ту сторону %s" % [tier, min_lift, min_top, low, crossed])
+	return crossed and low == 0 and min_lift >= 0.0
