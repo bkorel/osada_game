@@ -83,6 +83,7 @@ var _lich_at := {}     # лич: куда летит облако
 var _hold := {}        # лич и некромант: точка, вокруг которой ходят сзади строя
 var _jam := {}         # id → бок, которым выходим из толпы у пролома, и точка, откуда начали
 var _haul_stuck := {}  # id носильщика → точка, откуда мерили затык по дороге к залежи
+var _siege_wait := {}  # id осадного → [точка, секунда], откуда мерили застой в толпе
 var _haul_bad := {}    # id залежи → секунда, до которой к ней не идём: прямая упёрлась
 var _rite := {}        # некромант: когда снова поднимать
 var _eat: Array = []   # трупы, забранные в этом тике; стираем после обхода врагов
@@ -1848,12 +1849,22 @@ func _move_enemy(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
 	# Путь ушёл в пролом, стена осталась сбоку. Боковой шаг толпу не разбирает —
 	# выстрел идёт, даже если за тик тело уже чуть съехало.
 	# Тролль так же: цель на пути дальше броска, а целая стена рядом.
-	var stuck_step := _xz(from_pos, e.pos) < 0.02
+	var stuck_step := _xz(from_pos, e.pos) < 0.02 or (from_siege and _siege_stalled(e))
 	if e.attack_t < 0.0 and (from_back and (_slid or stuck_step) or (from_siege and stuck_step)):
 		_near_wall_shot(e, d, dt)
 
 
 var _slid := false     # этот ход ушли вбок из толпы: лучнику сзади есть повод выстрелить
+
+
+## Осадный за спинами своих в проломе качается в толпе на сантиметры и шагом «упёрся» не считается.
+## Не ушёл дальше метра за SIEGE_STALL секунд — тоже застой: бросает в ближайшую постройку.
+func _siege_stalled(e: GameState.Enemy) -> bool:
+	var rec: Variant = _siege_wait.get(e.id)
+	if rec == null or _xz(rec[0], e.pos) > 1.0:
+		_siege_wait[e.id] = [e.pos, st.time]
+		return false
+	return st.time - float(rec[1]) >= Defs.SIEGE_STALL
 var _hid := -1
 var _sid := -1
 
@@ -4114,6 +4125,7 @@ func _forget_enemy(e: GameState.Enemy) -> void:
 	_hold.erase(e.id)
 	_jam.erase(e.id)
 	_haul_stuck.erase(e.id)
+	_siege_wait.erase(e.id)
 	_rite.erase(e.id)
 	st.enemies.erase(e.id)
 
