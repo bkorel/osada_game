@@ -276,6 +276,12 @@ func _initialize() -> void:
 	ok = _sight_archers() and ok
 	ok = _sight_hero() and ok
 	ok = _yard_pass() and ok
+	ok = _lead_archers_move() and ok
+	ok = _lead_archers_still() and ok
+	ok = _lead_bolt_move() and ok
+	ok = _lead_wall() and ok
+	ok = _sword_flyer() and ok
+	ok = _lead_night3() and ok
 	print("SIM %s" % ("ok" if ok else "FAIL"))
 	quit(0 if ok else 1)
 
@@ -3090,7 +3096,8 @@ func _bow_arc() -> bool:
 	return hurt > 0.0 and lost <= 0.05
 
 
-## До падения ушёл дальше 1.2 м от точки прицела — стрела не берёт.
+## Упреждение не самонаведение. Враг шёл, стрела уже в полёте — его перенесли
+## поперёк хода на 18 м. Стрела ложится в прежнюю точку и мажет.
 func _bow_miss() -> bool:
 	if not _bow_ready():
 		print("  промах: урон 0, ушёл 0.0")
@@ -3105,15 +3112,20 @@ func _bow_miss() -> bool:
 	var wall := _struct_near(st, "wall", Vector3(Defs.WALL, 0.0, muster.z))
 	var at := Vector3(Defs.WALL + 6.0, 0.0, wall.pos.z)
 	var orc := _plant(sim, "orc", at)
+	orc.max_hp = 100000.0
+	orc.hp = orc.max_hp
+	var h := sim.add_hero(1)
+	var sign: Array = [1.0]
 	var before := orc.hp
 	var flown := false
 	var away := 0.0
-	var steps := int(round(6.0 / Defs.TICK))
+	var hold := at
+	var steps := int(round(8.0 / Defs.TICK))
 	for _i in steps:
 		if flown:
-			_hold_enemy(st, orc, at + Vector3(0.0, 0.0, 18.0))
+			_hold_enemy(st, orc, hold)
 		else:
-			_hold_enemy(st, orc, at)
+			_lead_pull(st, h, orc, true, 5.5, at.z - 8.0, at.z + 8.0, sign)
 		_step_sim(sim)
 		if flown:
 			continue
@@ -3122,7 +3134,9 @@ func _bow_miss() -> bool:
 			if shot.kind != "arrow" or shot.arc <= 0.0 or shot.foe:
 				continue
 			flown = true
-			away = _xy(orc.pos, shot.to)
+			# Поперёк хода: приманка тянет вдоль стены, сдвиг — от замка.
+			hold = orc.pos + Vector3(18.0, 0.0, 0.0)
+			away = _xy(hold, shot.to)
 			for u in _bow_archers(st):
 				u.cd = 100.0
 				u.attack_t = -1.0
@@ -3131,22 +3145,15 @@ func _bow_miss() -> bool:
 	if flown:
 		var left := int(round(3.0 / Defs.TICK))
 		for _j in left:
-			_hold_enemy(st, orc, at + Vector3(0.0, 0.0, 18.0))
+			_hold_enemy(st, orc, hold)
 			for u in _bow_archers(st):
 				u.cd = 100.0
 				u.attack_t = -1.0
 			_step_sim(sim)
-		var aim := Vector3.ZERO
-		var any := false
 		for s in st.shots.values():
 			var shot: GameState.Shot = s
-			if shot.kind == "arrow" and shot.arc > 0.0:
-				any = true
-				aim = shot.to
-		if not any:
-			away = _xy(orc.pos, at)
-		else:
-			away = _xy(orc.pos, aim)
+			if shot.kind == "arrow" and shot.arc > 0.0 and not shot.foe:
+				away = _xy(orc.pos, shot.to)
 	var hurt := before - orc.hp
 	print("  промах: урон %.0f, ушёл %.1f" % [hurt, away])
 	return flown and hurt <= 0.05 and away > 1.2
@@ -7463,3 +7470,382 @@ func _yard_pass() -> bool:
 	var ring_ok := parts == 1 and swords == 12 and archers == 10 and workers == 3 and blocked == 0
 	var circle_ok := clear_s >= 4.5 and clear_b >= 4.5
 	return gaps_ok and ring_ok and circle_ok
+
+# ---------- упреждение своих стрелков ----------
+
+## Приманка в 5.5 м по ходу: враг идёт за ней с обычной скоростью и не дотягивается ударить.
+func _lead_pull(st: GameState, h: GameState.Hero, e: GameState.Enemy, along_z: bool, gap: float, lo: float, hi: float, sign: Array) -> void:
+	var s := float(sign[0])
+	var coord := e.pos.z if along_z else e.pos.x
+	if coord > hi:
+		s = -1.0
+	elif coord < lo:
+		s = 1.0
+	sign[0] = s
+	var p := e.pos
+	if along_z:
+		p.z += s * gap
+	else:
+		p.x += s * gap
+	h.alive = true
+	h.mount = -1
+	h.hp = Defs.HERO_HP
+	h.pos = Vector3(p.x, st.ground(p.x, p.z), p.z)
+
+
+func _lead_arrows(st: GameState, seen: Dictionary) -> int:
+	var n := 0
+	for s in st.shots.values():
+		var shot: GameState.Shot = s
+		if shot.kind != "arrow" or shot.arc <= 0.0 or shot.foe or seen.has(shot.id):
+			continue
+		seen[shot.id] = true
+		n += 1
+	return n
+
+
+func _lead_bolts(st: GameState, seen: Dictionary) -> int:
+	var n := 0
+	for s in st.shots.values():
+		var shot: GameState.Shot = s
+		if shot.kind != "bolt" or shot.foe or seen.has(shot.id):
+			continue
+		seen[shot.id] = true
+		n += 1
+	return n
+
+
+## Лучники по орку, который ходит поперёк линии огня. Доля — попавшие стрелы за 20 с.
+func _lead_archers_move() -> bool:
+	if not _bow_ready():
+		print("  упреждение, лучники по идущему: доля 0% (0/0), прошёл 0")
+		return false
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	if not _bow_fill(sim, st):
+		print("  упреждение, лучники по идущему: доля 0% (0/0), прошёл 0")
+		return false
+	var yard := _of_kind(st, "barracks_bow")
+	var muster := st.muster_point(yard)
+	var at := Vector3(muster.x + 14.0, 0.0, muster.z)
+	var orc := _plant(sim, "orc", at)
+	orc.max_hp = 100000.0
+	orc.hp = orc.max_hp
+	var h := sim.add_hero(1)
+	var sign: Array = [1.0]
+	var lo := at.z - 10.0
+	var hi := at.z + 10.0
+	for _i in int(round(3.0 / Defs.TICK)):
+		_hold_enemy(st, orc, at)
+		_step_sim(sim)
+	orc.hp = orc.max_hp
+	orc.alive = true
+	var seen := {}
+	var fired := 0
+	var hurt := 0.0
+	var walked := 0.0
+	var prev := orc.pos
+	var steps := int(round(20.0 / Defs.TICK))
+	for _i in steps:
+		_lead_pull(st, h, orc, true, 5.5, lo, hi, sign)
+		var hp0 := orc.hp
+		_step_sim(sim)
+		if orc.hp < hp0:
+			hurt += hp0 - orc.hp
+		orc.hp = orc.max_hp
+		orc.alive = true
+		fired += _lead_arrows(st, seen)
+		walked += _xy(prev, orc.pos)
+		prev = orc.pos
+	for u in _bow_archers(st):
+		u.cd = 100.0
+		u.attack_t = -1.0
+		u.target = -1
+	for _i in int(round(3.0 / Defs.TICK)):
+		_lead_pull(st, h, orc, true, 5.5, lo, hi, sign)
+		var hp0 := orc.hp
+		_step_sim(sim)
+		if orc.hp < hp0:
+			hurt += hp0 - orc.hp
+		orc.hp = orc.max_hp
+		orc.alive = true
+		for man in _bow_archers(st):
+			man.cd = 100.0
+			man.attack_t = -1.0
+	var dmg := float(Defs.SOLDIERS["archer"]["shot"])
+	var hits := int(round(hurt / dmg))
+	var rate := 0.0 if fired == 0 else float(hits) / float(fired)
+	print("  упреждение, лучники по идущему: до 4%%, после %.0f%% (%d/%d), прошёл %.0f" % [rate * 100.0, hits, fired, walked])
+	return fired >= 8 and walked > 40.0 and rate >= 0.60
+
+
+## Тот же орк стоит. Доля не должна стать хуже прицела в текущую точку.
+func _lead_archers_still() -> bool:
+	if not _bow_ready():
+		print("  упреждение, лучники по стоящему: доля 0% (0/0)")
+		return false
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	if not _bow_fill(sim, st):
+		print("  упреждение, лучники по стоящему: доля 0% (0/0)")
+		return false
+	var yard := _of_kind(st, "barracks_bow")
+	var muster := st.muster_point(yard)
+	var at := Vector3(muster.x + 14.0, 0.0, muster.z)
+	var orc := _plant(sim, "orc", at)
+	orc.max_hp = 100000.0
+	orc.hp = orc.max_hp
+	var seen := {}
+	var fired := 0
+	var hurt := 0.0
+	var steps := int(round(20.0 / Defs.TICK))
+	for _i in steps:
+		_hold_enemy(st, orc, at)
+		var hp0 := orc.hp
+		_step_sim(sim)
+		if orc.hp < hp0:
+			hurt += hp0 - orc.hp
+		orc.hp = orc.max_hp
+		orc.alive = true
+		fired += _lead_arrows(st, seen)
+	for u in _bow_archers(st):
+		u.cd = 100.0
+		u.attack_t = -1.0
+	for _i in int(round(3.0 / Defs.TICK)):
+		_hold_enemy(st, orc, at)
+		var hp0 := orc.hp
+		_step_sim(sim)
+		if orc.hp < hp0:
+			hurt += hp0 - orc.hp
+		orc.hp = orc.max_hp
+		orc.alive = true
+	var dmg := float(Defs.SOLDIERS["archer"]["shot"])
+	var hits := int(round(hurt / dmg))
+	var rate := 0.0 if fired == 0 else float(hits) / float(fired)
+	print("  упреждение, лучники по стоящему: до 100%%, после %.0f%% (%d/%d)" % [rate * 100.0, hits, fired])
+	return fired >= 8 and rate >= 0.80
+
+
+## Баллиста расчёта, орк идёт поперёк в 30 м. Попаданий за 20 с заметно больше, чем без упреждения.
+func _lead_bolt_move() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var pack := _crew_man(sim, st, "ballista", true)
+	var tower: GameState.Struct = pack.get("tower")
+	var man: GameState.Soldier = pack.get("man")
+	if tower == null or man == null:
+		print("  упреждение, баллиста по идущему: попаданий 0 из 0")
+		return false
+	for s in st.structs:
+		if s.weapon == "catapult":
+			s.cd = 10000.0
+	# Сам идёт поперёк на 30 м: приманка здесь не годится, прямая до героя часто упирается
+	# в дерево, и орк сворачивает к воротам — вдоль болта, а не поперёк.
+	var h: GameState.Hero = pack["h"]
+	var at := Vector3(tower.pos.x, 0.0, tower.pos.z + 30.0)
+	var orc := _plant(sim, "orc", at)
+	orc.max_hp = 100000.0
+	orc.hp = orc.max_hp
+	var speed := float(Defs.ENEMIES["orc"]["speed"])
+	var dir := 1.0
+	var x := at.x
+	var lo := at.x - 12.0
+	var hi := at.x + 12.0
+	var seen := {}
+	var fired := 0
+	var hurt := 0.0
+	var steps := int(round(20.0 / Defs.TICK))
+	for _i in steps:
+		x += dir * speed * Defs.TICK
+		if x > hi:
+			dir = -1.0
+			x = hi
+		elif x < lo:
+			dir = 1.0
+			x = lo
+		var gz := st.ground(x, at.z)
+		orc.pos = Vector3(x, gz, at.z)
+		orc.moving = true
+		orc.step_x = dir
+		orc.step_z = 0.0
+		orc.attack_t = -1.0
+		orc.alive = true
+		orc.hp = orc.max_hp
+		h.alive = true
+		h.mount = -1
+		h.pos = Vector3(x, gz, at.z + 4.0)
+		st.phase = "night"
+		st.night_time = 1.0
+		st.sight_open()
+		var hp0 := orc.hp
+		sim._tick_soldiers(Defs.TICK)
+		sim._tick_shots(Defs.TICK)
+		st.sight_close()
+		if tower.cd > 0.0:
+			tower.cd = maxf(tower.cd - Defs.TICK, 0.0)
+		if orc.hp < hp0:
+			hurt += hp0 - orc.hp
+		orc.hp = orc.max_hp
+		orc.alive = true
+		fired += _lead_bolts(st, seen)
+		sim.events.clear()
+	tower.cd = 10000.0
+	for _i in int(round(1.0 / Defs.TICK)):
+		x += dir * speed * Defs.TICK
+		var gz := st.ground(x, at.z)
+		orc.pos = Vector3(x, gz, at.z)
+		orc.moving = true
+		orc.step_x = dir
+		orc.step_z = 0.0
+		orc.attack_t = -1.0
+		h.pos = Vector3(x, gz, at.z + 4.0)
+		st.phase = "night"
+		st.sight_open()
+		var hp0 := orc.hp
+		sim._tick_shots(Defs.TICK)
+		st.sight_close()
+		if orc.hp < hp0:
+			hurt += hp0 - orc.hp
+		orc.hp = orc.max_hp
+		orc.alive = true
+	var hits := int(round(hurt / float(Defs.WEAPONS["ballista"]["dmg"])))
+	print("  упреждение, баллиста по идущему: до 5, после %d из %d" % [hits, fired])
+	return fired >= 4 and hits >= 7
+
+
+## Орк идёт в восточную стену и встаёт у неё. Стрелы до остановки не залетают во двор.
+func _lead_wall() -> bool:
+	if not _bow_ready():
+		print("  упреждение, у стены: за стену -1, после остановки −0")
+		return false
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	if not _bow_fill(sim, st):
+		print("  упреждение, у стены: за стену -1, после остановки −0")
+		return false
+	var yard := _of_kind(st, "barracks_bow")
+	var muster := st.muster_point(yard)
+	var wall := _struct_near(st, "wall", Vector3(Defs.WALL, 0.0, muster.z))
+	var orc := _plant(sim, "orc", Vector3(wall.pos.x + 8.0, 0.0, wall.pos.z))
+	orc.max_hp = 100000.0
+	orc.hp = orc.max_hp
+	var speed := float(Defs.ENEMIES["orc"]["speed"])
+	var past := 0
+	var armed := false
+	var shots := 0
+	var guard := 0
+	var seen := {}
+	while orc.pos.x > wall.pos.x + 2.0 and guard < 600:
+		guard += 1
+		var nxt := orc.pos.x - speed * Defs.TICK
+		if nxt <= wall.pos.x + 2.0:
+			break
+		orc.pos = Vector3(nxt, st.ground(nxt, orc.pos.z), orc.pos.z)
+		orc.moving = true
+		orc.step_x = -1.0
+		orc.step_z = 0.0
+		orc.attack_t = -1.0
+		orc.alive = true
+		if not armed and orc.pos.x < wall.pos.x + 4.0:
+			armed = true
+			for u in _bow_archers(st):
+				u.cd = 0.0
+				u.attack_t = 0.0
+				u.hit_done = false
+				u.target = orc.id
+		st.sight_open()
+		sim._tick_soldiers(Defs.TICK)
+		sim._tick_shots(Defs.TICK)
+		st.sight_close()
+		for s in st.shots.values():
+			var shot: GameState.Shot = s
+			if shot.kind != "arrow" or shot.foe or shot.arc <= 0.0 or seen.has(shot.id):
+				continue
+			seen[shot.id] = true
+			shots += 1
+			if st.inside_walls(shot.to):
+				past += 1
+		sim.events.clear()
+	orc.moving = false
+	orc.step_x = 0.0
+	orc.step_z = 0.0
+	var before := orc.hp
+	var stop := orc.pos
+	for _i in int(round(6.0 / Defs.TICK)):
+		_hold_enemy(st, orc, stop)
+		orc.moving = false
+		orc.step_x = 0.0
+		orc.step_z = 0.0
+		st.sight_open()
+		sim._tick_soldiers(Defs.TICK)
+		sim._tick_shots(Defs.TICK)
+		st.sight_close()
+		for s in st.shots.values():
+			var shot: GameState.Shot = s
+			if shot.kind != "arrow" or shot.foe or shot.arc <= 0.0 or seen.has(shot.id):
+				continue
+			seen[shot.id] = true
+			if st.inside_walls(shot.to):
+				past += 1
+		sim.events.clear()
+	var hurt := before - orc.hp
+	print("  упреждение, у стены: за стену %d, после остановки −%.0f, в подходе %d" % [past, hurt, shots])
+	return past == 0 and hurt > 0.0 and shots > 0
+
+
+## Мечник под виверной на 7 м не бьёт и не идёт. Снизилась — бьёт.
+func _sword_flyer() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var yard := _army_arm(st)
+	if yard == null:
+		print("  меч и летун: на 7 м −0, отошёл 0.0, снизился −0")
+		return false
+	var man := sim._spawn_soldier(yard, "swordsman")
+	var home := man.pos
+	var at := home + Vector3(5.0, 0.0, 0.0)
+	var wy := _plant(sim, "wyvern", at)
+	wy.max_hp = 500.0
+	wy.hp = wy.max_hp
+	var before := wy.hp
+	for _i in int(round(4.0 / Defs.TICK)):
+		_pin_flyer(st, wy, at, 7.0)
+		_step_sim(sim)
+	var high := before - wy.hp
+	var stayed := _xy(man.pos, home)
+	var low_at := home + Vector3(1.0, 0.0, 0.0)
+	wy.hp = wy.max_hp
+	wy.alive = true
+	before = wy.hp
+	for _i in int(round(4.0 / Defs.TICK)):
+		_pin_flyer(st, wy, low_at, 1.0)
+		_step_sim(sim)
+	var low := before - wy.hp
+	print("  меч и летун: на 7 м −%.0f, отошёл %.1f, снизился −%.0f" % [high, stayed, low])
+	return high <= 0.05 and stayed < 1.2 and low > 0.0
+
+
+## Ночь 3, зерно 7, казармы и расчёты, герой у точки рождения, не у стены.
+func _lead_night3() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	sim.fill_barracks(true)
+	sim.fill_crew()
+	var h := sim.add_hero(1)
+	h.pos = Defs.HERO_SPAWN
+	h.pos.y = st.ground(h.pos.x, h.pos.z)
+	st.day = 3
+	st.phase_left = 0.1
+	st.sanctuary.max_hp = 1000000.0
+	st.sanctuary.hp = st.sanctuary.max_hp
+	var cap := 30 * 180
+	for _i in cap:
+		sim.tick(Defs.TICK)
+		sim.events.clear()
+		st.sanctuary.hp = st.sanctuary.max_hp
+		if st.over != "":
+			st.over = ""
+		if st.phase == "day" and st.night_time > 1.0:
+			break
+	print("  ночь 3, зерно 7: до 0/10/9/0, после лучники %d, баллиста %d, катапульта %d, меч %d" % [sim.fell_arrow, sim.fell_bolt, sim.fell_boulder, sim.fell_sword])
+	return true

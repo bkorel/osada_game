@@ -91,6 +91,10 @@ var _open := PackedByteArray()   # 1 — герой проходит, 2 — не
 var _open_gen := -1
 var _tick_fields := 0            # мкс поля врагов в текущем тике, 0 если не пересобирали
 var _us_path := 0                # самый долгий поиск пути своих, мкс
+var fell_arrow := 0              # чем добит враг; проверка ночи читает, на правила не влияет
+var fell_bolt := 0
+var fell_boulder := 0
+var fell_sword := 0
 var _path_overlap := 0           # сколько раз путь своих шёл в тик поля врагов
 var _post_seq := 1               # порядок постов: несколько пустых занимаются по нему
 
@@ -1134,6 +1138,14 @@ func _damage_enemy(e: GameState.Enemy, amount: float, how: String) -> void:
 		e.hp = 0.0
 		e.moving = false
 		e.cd = 0.6
+		if how == "arrow":
+			fell_arrow += 1
+		elif how == "bolt":
+			fell_bolt += 1
+		elif how == "boulder":
+			fell_boulder += 1
+		elif how == "sword":
+			fell_sword += 1
 		_fx("die", e.pos, e.id, e.kind)
 		_drop_crystals(e)
 
@@ -1196,9 +1208,25 @@ func _tick_enemy(e: GameState.Enemy, dt: float) -> void:
 			st.enemies.erase(e.id)
 		return
 	_wall_bump = null
+	var x0 := e.pos.x
+	var z0 := e.pos.z
 	_move_enemy(e, d, dt)
 	if d["move"] == "climb":
 		_climb_lift(e, dt)
+	_note_step(e, x0, z0)
+
+
+## Куда реально сдвинулся за этот тик. Нулевой шаг — упёрся, упреждение не ведём.
+func _note_step(e: GameState.Enemy, x0: float, z0: float) -> void:
+	var dx := e.pos.x - x0
+	var dz := e.pos.z - z0
+	if dx * dx + dz * dz < 0.000004:
+		e.step_x = 0.0
+		e.step_z = 0.0
+		return
+	var inv := 1.0 / sqrt(dx * dx + dz * dz)
+	e.step_x = dx * inv
+	e.step_z = dz * inv
 
 
 ## Ход врага: куда идти и бить. Про высоту не знает — её считает _tick_enemy после возврата.
@@ -3963,7 +3991,7 @@ func _open_ring_foe(u: GameState.Soldier, foe: GameState.Enemy, spec: Dictionary
 	var best_d := 1.0e9
 	for other in st.enemies.values():
 		var o: GameState.Enemy = other
-		if o == foe or not o.alive or o.camp >= 0:
+		if o == foe or not o.alive or o.camp >= 0 or _sword_high(o):
 			continue
 		if _xz(o.pos, anchor) > leash_r:
 			continue
@@ -4104,9 +4132,14 @@ func _begin_soldier(u: GameState.Soldier) -> void:
 	u.act_seq += 1
 
 
+## Летун выше меча — как у героя. Сел или снизился — обычная цель.
+func _sword_high(e: GameState.Enemy) -> bool:
+	return _flies(e) and e.lift > Defs.SWORD_LIFT
+
+
 func _soldier_hit(u: GameState.Soldier, spec: Dictionary) -> void:
 	var foe: GameState.Enemy = st.enemies.get(u.target)
-	if foe == null or not foe.alive:
+	if foe == null or not foe.alive or _sword_high(foe):
 		return
 	var reach := float(spec["reach"]) + float(Defs.ENEMIES[foe.kind]["r"]) + 0.45
 	if _xz(u.pos, foe.pos) <= reach:
@@ -4121,7 +4154,7 @@ func _soldier_foe(u: GameState.Soldier, anchor: Vector3, aggro: float = -1.0, le
 	if leash_r < 0.0:
 		leash_r = Defs.YARD_LEASH
 	var current: GameState.Enemy = st.enemies.get(u.target) if u.target >= 0 else null
-	if current != null and current.alive and current.camp < 0 and _xz(current.pos, anchor) <= leash_r:
+	if current != null and current.alive and current.camp < 0 and not _sword_high(current) and _xz(current.pos, anchor) <= leash_r:
 		return current
 	u.target = -1
 	var best: GameState.Enemy = null
@@ -4141,7 +4174,7 @@ func _soldier_foe(u: GameState.Soldier, anchor: Vector3, aggro: float = -1.0, le
 				continue
 			var list: Array = _hash.get(nz * g + nx, [])
 			for e: GameState.Enemy in list:
-				if not e.alive or e.camp >= 0:
+				if not e.alive or e.camp >= 0 or _sword_high(e):
 					continue
 				if _xz(e.pos, anchor) >= aggro:
 					continue
@@ -4237,6 +4270,61 @@ func _archer_retreat(u: GameState.Soldier, spec: Dictionary, dt: float) -> void:
 	_step_inside(u, via, float(spec["speed"]), dt)
 
 
+## Где этот враг будет через t секунд. Идёт — впереди по последнему шагу,
+## на скорость из Defs, умноженную на долю. Стоит, бьёт или упёрся — на месте.
+## Живая преграда, которую он не пройдёт, обрезает точку. Летун идёт над ней.
+func _lead_point(e: GameState.Enemy, t: float) -> Vector3:
+	# В замахе, у стены и стоя — точка там, где он сейчас. Идущий — впереди по шагу.
+	if t <= 0.0 or not e.moving or e.attack_t >= 0.0 or Defs.AIM_LEAD <= 0.0:
+		return e.pos
+	var len2 := e.step_x * e.step_x + e.step_z * e.step_z
+	if len2 < 0.25:
+		return e.pos
+	var inv := 1.0 / sqrt(len2)
+	var ahead := float(Defs.ENEMIES[e.kind]["speed"]) * Defs.AIM_LEAD * t
+	var dest := Vector3(e.pos.x + e.step_x * inv * ahead, e.pos.y, e.pos.z + e.step_z * inv * ahead)
+	if _flies(e):
+		return dest
+	return _lead_stop(e, dest)
+
+
+## Точка упирается в первую клетку, куда этот враг не войдёт.
+func _lead_stop(e: GameState.Enemy, dest: Vector3) -> Vector3:
+	var climb := String(Defs.ENEMIES[e.kind].get("move", "")) == "climb"
+	var dist := _xz(e.pos, dest)
+	if dist < 0.2:
+		return dest
+	var steps := int(dist / 1.0) + 1
+	var last := e.pos
+	for i in range(1, steps + 1):
+		var p := e.pos.lerp(dest, float(i) / float(steps))
+		if not _enemy_can_enter(WorldMap.cell_of(p.x, p.z), climb):
+			return last
+		last = p
+	return dest
+
+
+## Время полёта до точки. Болт — по прямой, валун и стрела — своими формулами.
+func _flight_guess(origin: Vector3, at: Vector3, kind: String) -> float:
+	if kind == "bolt":
+		var chest_y := st.ground(at.x, at.z) + 0.9
+		var gap := Vector3(at.x - origin.x, chest_y - origin.y, at.z - origin.z)
+		return gap.length() / float(Defs.WEAPONS["ballista"]["speed"])
+	var dist := _xz(origin, at)
+	if kind == "boulder":
+		return 1.0 + dist / 45.0
+	return Defs.ARCHER_FLIGHT + dist * Defs.ARCHER_FLIGHT_M
+
+
+## Куда целиться, чтобы встретить врага. Два шага, без цикла до сходимости.
+## Будущие стрелки зовут её же: kind — arrow, bolt или boulder.
+func _aim_ahead(origin: Vector3, e: GameState.Enemy, kind: String) -> Vector3:
+	var t := _flight_guess(origin, e.pos, kind)
+	var aim := _lead_point(e, t)
+	t = _flight_guess(origin, aim, kind)
+	return _lead_point(e, t)
+
+
 ## Стрела по дуге в того, кого взяли на замахе. Своих и стены не задевает — это решает падение.
 func _loose_archer(u: GameState.Soldier, spec: Dictionary) -> void:
 	var foe: GameState.Enemy = st.enemies.get(u.target)
@@ -4248,7 +4336,8 @@ func _loose_archer(u: GameState.Soldier, spec: Dictionary) -> void:
 	if not st.sight_at(foe.pos.x, foe.pos.z, 1.0 if st.is_night() else 0.0):
 		return
 	var origin := u.pos + Vector3(0.0, 1.45, 0.0)
-	var aim := foe.pos + Vector3(0.0, 1.0, 0.0)
+	var ahead := _aim_ahead(origin, foe, "arrow")
+	var aim := Vector3(ahead.x, st.ground(ahead.x, ahead.z) + 1.0, ahead.z)
 	if _flies(foe) and Defs.shot_air("arrow"):
 		aim.y += foe.lift
 	var shot := _shot("arrow", origin)
@@ -4410,6 +4499,7 @@ func _crew_mark_bolt(tower: GameState.Struct) -> Array:
 	var w: Dictionary = Defs.WEAPONS["ballista"]
 	var origin := Vector3(tower.pos.x, tower.top + 1.5, tower.pos.z)
 	var best: GameState.Enemy = null
+	var best_aim := Vector3.ZERO
 	var best_d := float(w["range"])
 	var night := 1.0 if st.is_night() else 0.0
 	for e: GameState.Enemy in st.enemies.values():
@@ -4420,23 +4510,27 @@ func _crew_mark_bolt(tower: GameState.Struct) -> Array:
 			continue
 		if not st.sight_at(e.pos.x, e.pos.z, night):
 			continue
-		var chest := Vector3(e.pos.x, st.ground(e.pos.x, e.pos.z) + 0.9, e.pos.z)
+		var aim := _aim_ahead(origin, e, "bolt")
+		var chest := Vector3(aim.x, st.ground(aim.x, aim.z) + 0.9, aim.z)
 		if _flies(e) and Defs.shot_air("bolt"):
-			chest.y = st.ground(e.pos.x, e.pos.z) + 1.0 + e.lift
+			chest.y = st.ground(aim.x, aim.z) + 1.0 + e.lift
 		if _shot_line(origin, chest, tower.id) <= 1.0:
 			continue
 		best_d = dist
 		best = e
+		best_aim = aim
 	if best == null:
 		return []
-	var flat := Vector3(best.pos.x - origin.x, 0.0, best.pos.z - origin.z)
+	var flat := Vector3(best_aim.x - origin.x, 0.0, best_aim.z - origin.z)
+	if flat.length() < 0.5:
+		return []
 	var ang := deg_to_rad(rng.randf_range(-Defs.CREW_SPREAD, Defs.CREW_SPREAD))
 	flat = flat.rotated(Vector3.UP, ang)
 	return [origin + flat]
 
 
 ## Враг, вокруг которого в радиусе взрыва больше всего других врагов волны. Свои выстрел не отменяют.
-## Упреждение — полное время полёта валуна, и только если точка остаётся в вилке дальности.
+## Упреждение — общая точка на время полёта валуна, и только если она остаётся в вилке дальности.
 func _crew_mark_stone(tower: GameState.Struct) -> Array:
 	var w: Dictionary = Defs.WEAPONS["catapult"]
 	var origin := Vector3(tower.pos.x, tower.top + 1.5, tower.pos.z)
@@ -4471,14 +4565,10 @@ func _crew_mark_stone(tower: GameState.Struct) -> Array:
 			best_n = n
 			best_d = dist
 			best = e
-	var aim := best.pos
-	if best.moving:
-		var spec: Dictionary = Defs.ENEMIES[best.kind]
-		var fly := (1.0 + best_d / 45.0) * Defs.CREW_LEAD
-		var led := aim + Vector3(-sin(best.yaw), 0.0, -cos(best.yaw)) * float(spec["speed"]) * fly
-		var led_d := _xz(origin, led)
-		if led_d >= lo and led_d <= hi:
-			aim = led
+	var aim := _aim_ahead(origin, best, "boulder")
+	var led_d := _xz(origin, aim)
+	if led_d < lo or led_d > hi:
+		aim = best.pos
 	var scatter := rng.randf() * Defs.CREW_SCATTER
 	var ang := rng.randf() * TAU
 	aim += Vector3(cos(ang) * scatter, 0.0, sin(ang) * scatter)
@@ -4851,7 +4941,7 @@ func _intruder(from: Vector3) -> GameState.Enemy:
 	var best_d := 1.0e9
 	for e in st.enemies.values():
 		var foe: GameState.Enemy = e
-		if not foe.alive or foe.camp >= 0 or not st.inside_walls(foe.pos):
+		if not foe.alive or foe.camp >= 0 or _sword_high(foe) or not st.inside_walls(foe.pos):
 			continue
 		var dist := _xz(foe.pos, from)
 		if dist < best_d:
@@ -5273,7 +5363,7 @@ func _touch_foe(u: GameState.Soldier, spec: Dictionary) -> GameState.Enemy:
 				continue
 			var list: Array = _hash.get(nz * g + nx, [])
 			for e: GameState.Enemy in list:
-				if not e.alive or e.camp >= 0:
+				if not e.alive or e.camp >= 0 or _sword_high(e):
 					continue
 				var dist := _xz(e.pos, u.pos)
 				var arm := float(spec["reach"]) + float(Defs.ENEMIES[e.kind]["r"]) + 0.15

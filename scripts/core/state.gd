@@ -84,6 +84,8 @@ class Enemy:
 	var max_hp := 1.0
 	var alive := true
 	var moving := false
+	var step_x := 0.0              # куда шагнул за последний тик; хост, в снимок не входит
+	var step_z := 0.0
 	var act_seq := 0               # растёт с каждой атакой — отрисовка запускает анимацию
 	var attack_t := -1.0
 	var hit_done := false
