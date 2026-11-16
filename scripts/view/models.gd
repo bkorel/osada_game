@@ -12,10 +12,14 @@ static func scene(model: String) -> PackedScene:
 	if _scenes.has(model):
 		return _scenes[model]
 	var path := "res://assets/models/%s.glb" % model
-	var packed: PackedScene = load(path) if ResourceLoader.exists(path) else null
+	var packed: PackedScene = null
+	# Файла нет — это ящик или стрела из кода, предупреждать не о чем.
+	# Файл есть, а сцена не открылась — вот это «Нет модели».
+	if ResourceLoader.exists(path):
+		packed = load(path)
+		if packed == null:
+			push_warning("Нет модели: " + model)
 	_scenes[model] = packed
-	if packed == null:
-		push_warning("Нет модели: " + model)
 	return packed
 
 
