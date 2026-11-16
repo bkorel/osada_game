@@ -265,6 +265,7 @@ func _initialize() -> void:
 	ok = _sight_stone() and ok
 	ok = _sight_archers() and ok
 	ok = _sight_hero() and ok
+	ok = _yard_pass() and ok
 	print("SIM %s" % ("ok" if ok else "FAIL"))
 	quit(0 if ok else 1)
 
@@ -5583,7 +5584,9 @@ func _squad_back() -> bool:
 	_queue_lane(sim, "orc", 0, 2)
 	_army_ticks(sim, 1.0)
 	var yard := _army_pad(st)
-	var pad1 := yard.pos * 2.0 - st.muster_point(yard)
+	# Северный сбор. Отражение южного через центр дома совпадает с ним, только
+	# пока шеренга строится от центра: у мечников якорь — прежний двор.
+	var pad1 := st.muster_point(yard, 1)
 	var post1 := _band_post(sim, 1)
 	var left := post1 != Vector3.ZERO
 	if left:
@@ -5705,8 +5708,10 @@ func _archer_split() -> bool:
 		chief.alive = false
 		chief.hp = 0.0
 		chief.cd = 0.0
+	# Обход хижины вдоль северной стены длиннее: щели в одну клетку больше нет.
+	# На зерне 7 десятый лучник доходит примерно за 28 с, не за 22.
 	var lone := Vector2i.ZERO
-	left = 22.0
+	left = 36.0
 	while left > 0.02:
 		sim.tick(0.5)
 		sim.events.clear()
@@ -6842,3 +6847,196 @@ func _fly_sword() -> bool:
 	var low := full - wy.hp
 	print("  летун, меч: на 7 м −%.0f, снизился −%.0f" % [high, low])
 	return high == 0.0 and low > 0.0
+
+# ---------- проходы двора ----------
+
+## Семь построек двора. По линии центра, от края участка до следующей закрытой клетки,
+## свободно либо 0 м (вплотную к преграде), либо не меньше 4 м — двух клеток.
+func _yard_kinds() -> Array[String]:
+	var kinds: Array[String] = ["workshop", "forge", "infirmary", "storehouse", "barracks_sword", "barracks_bow", "hut"]
+	return kinds
+
+
+func _yard_build(st: GameState) -> void:
+	for s: GameState.Struct in st.structs:
+		if s.kind in _yard_kinds():
+			s.built = true
+			s.blocks = true
+			s.hp = s.max_hp
+
+
+## Сколько метров открыто от края участка в одну сторону. Шаг — клетка по линии центра.
+func _side_gap(st: GameState, s: GameState.Struct, dx: int, dz: int) -> float:
+	var g := Defs.GRID
+	var origin := WorldMap.cell_of(s.pos.x, s.pos.z)
+	var ocx := origin % g
+	var ocz := int(origin / g)
+	var cross0 := ocz if dx != 0 else ocx
+	var best_cross := cross0
+	var best_d := 999
+	var have := false
+	for raw in s.cells:
+		var c := int(raw)
+		var cross := int(c / g) if dx != 0 else c % g
+		var dist := absi(cross - cross0)
+		if dist < best_d:
+			best_d = dist
+			best_cross = cross
+			have = true
+	if not have:
+		return -1.0
+	var edge := 0
+	var any := false
+	for raw in s.cells:
+		var c := int(raw)
+		var cx := c % g
+		var cz := int(c / g)
+		var cross := cz if dx != 0 else cx
+		if cross != best_cross:
+			continue
+		var along := cx if dx != 0 else cz
+		if not any or (dx + dz > 0 and along > edge) or (dx + dz < 0 and along < edge):
+			edge = along
+			any = true
+	if not any:
+		return -1.0
+	var cx := edge if dx != 0 else best_cross
+	var cz := best_cross if dx != 0 else edge
+	var free := 0
+	while free < 48:
+		cx += dx
+		cz += dz
+		if cx < 0 or cz < 0 or cx >= g or cz >= g:
+			break
+		if not st.hero_can_enter(cz * g + cx):
+			break
+		free += 1
+	return float(free) * Defs.CELL
+
+
+func _gap_ok(gap: float) -> bool:
+	return gap == 0.0 or gap >= 4.0
+
+
+## Круг подготовки радиусом 4.5 м не должен доставать стену. Для боковых казарм стена — с востока и запада.
+func _side_clear(p: Vector3) -> float:
+	var wall := Defs.WALL - 1.0
+	var keep := Defs.KEEP + 1.0
+	return minf(wall - absf(p.x), absf(p.x) - keep)
+
+
+func _north_clear(p: Vector3) -> float:
+	return (Defs.WALL - 1.0) - absf(p.z)
+
+
+func _body_cells(x: float, z: float) -> Array[int]:
+	var r := Defs.HERO_RADIUS
+	var out: Array[int] = []
+	var seen := {}
+	var corners: Array[Vector2] = [Vector2.ZERO, Vector2(r, r), Vector2(-r, r), Vector2(r, -r), Vector2(-r, -r)]
+	for off in corners:
+		var c := WorldMap.cell_of(x + off.x, z + off.y)
+		if seen.has(c):
+			continue
+		seen[c] = true
+		out.append(c)
+	return out
+
+
+## Кольцо между наружной стеной и цитаделью, без клеток, где стоит свой. Число кусков связности.
+func _yard_parts(st: GameState, busy: Dictionary) -> int:
+	var g := Defs.GRID
+	var yard := {}
+	for cz in g:
+		for cx in g:
+			var center := WorldMap.cell_center(cz * g + cx)
+			if absf(center.x) > 23.0 or absf(center.z) > 23.0:
+				continue
+			if absf(center.x) < 13.0 and absf(center.z) < 13.0:
+				continue
+			var cell := cz * g + cx
+			if not st.hero_can_enter(cell) or busy.has(cell):
+				continue
+			yard[cell] = true
+	var parts := 0
+	var seen := {}
+	for key in yard.keys():
+		var start := int(key)
+		if seen.has(start):
+			continue
+		parts += 1
+		var stack: Array[int] = [start]
+		seen[start] = true
+		while stack.size() > 0:
+			var c: int = stack.pop_back()
+			var cx := c % g
+			var cz := int(c / g)
+			var nbrs: Array[Vector2i] = [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]
+			for step in nbrs:
+				var nx: int = cx + step.x
+				var nz: int = cz + step.y
+				if nx < 0 or nz < 0 or nx >= g or nz >= g:
+					continue
+				var n := nz * g + nx
+				if not yard.has(n) or seen.has(n):
+					continue
+				seen[n] = true
+				stack.append(n)
+	return parts
+
+
+func _yard_pass() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	_yard_build(st)
+	var gaps_ok := true
+	for kind in _yard_kinds():
+		var s := _of_kind(st, kind)
+		if s == null:
+			print("  проход %s: нет постройки" % kind)
+			gaps_ok = false
+			continue
+		var west := _side_gap(st, s, -1, 0)
+		var east := _side_gap(st, s, 1, 0)
+		var north := _side_gap(st, s, 0, -1)
+		var south := _side_gap(st, s, 0, 1)
+		var good := _gap_ok(west) and _gap_ok(east) and _gap_ok(north) and _gap_ok(south)
+		print("  проход %s: запад %.0f, восток %.0f, север %.0f, юг %.0f" % [kind, west, east, north, south])
+		gaps_ok = gaps_ok and good
+	var sim := Sim.new(st, 7)
+	sim.fill_army2()
+	sim.fill_hut()
+	for n in st.nodes:
+		n.left = 0
+	st.phase_left = 100000.0
+	_army_ticks(sim, 6.0)
+	var busy := {}
+	var swords := 0
+	var archers := 0
+	var workers := 0
+	var blocked := 0
+	for u in st.soldiers.values():
+		var man: GameState.Soldier = u
+		if not man.alive:
+			continue
+		if man.kind == "worker":
+			workers += 1
+		elif man.kind == "archer":
+			archers += 1
+		else:
+			swords += 1
+		if not st.hero_fits(man.pos.x, man.pos.z):
+			blocked += 1
+		for c in _body_cells(man.pos.x, man.pos.z):
+			busy[c] = true
+	var parts := _yard_parts(st, busy)
+	var sword := _of_kind(st, "barracks_sword")
+	var bow := _of_kind(st, "barracks_bow")
+	var hut := _of_kind(st, "hut")
+	var clear_s := _side_clear(sword.pos) if sword != null else 0.0
+	var clear_b := _side_clear(bow.pos) if bow != null else 0.0
+	var clear_h := _north_clear(hut.pos) if hut != null else 0.0
+	print("  кольцо двора: частей %d, мечников %d, лучников %d, работяг %d, в преграде %d" % [parts, swords, archers, workers, blocked])
+	print("  круг: мечники %.1f м, лучники %.1f м, хижина до северной стены %.1f м" % [clear_s, clear_b, clear_h])
+	var ring_ok := parts == 1 and swords == 12 and archers == 10 and workers == 3 and blocked == 0
+	var circle_ok := clear_s >= 4.5 and clear_b >= 4.5
+	return gaps_ok and ring_ok and circle_ok

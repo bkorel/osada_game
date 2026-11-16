@@ -744,9 +744,20 @@ func muster_point(s: Struct, squad: int = 0) -> Vector3:
 	var forward := struct_forward(s)
 	if squad != 0:
 		forward = -forward
-	var p := s.pos + forward * 6.4
+	var p := _rank_anchor(s) + forward * 6.4
 	p.y = ground(p.x, p.z)
 	return p
+
+
+## Откуда строится шеренга. Узкая казарма мечников сдвинута к наружной стене,
+## чтобы по бокам осталось по 4 м. Шеренга шире участка. От нового центра мечник
+## у южного фасада оказывается на границе поводка 16 м от командира, уже стоящего
+## в цитадели: шаг к двери уводит от него, и поводок этот шаг не пускает.
+## Якорь — прежний двор перед фасадом, он по-прежнему свободен.
+func _rank_anchor(s: Struct) -> Vector3:
+	if s.kind == "barracks_sword":
+		return s.pos + Vector3(1.0, 0.0, -0.45)
+	return s.pos
 
 
 ## Место в строю. 0 — командир на шаг впереди, остальные шеренгой.
@@ -766,7 +777,7 @@ func formation_slot(s: Struct, index: int, squad: int = 0) -> Vector3:
 			rank = 1
 		lateral = float(col - 3) * 1.35
 		ahead = -0.4 - float(rank) * 1.5
-	var p := s.pos + forward * (6.4 + ahead) + right * lateral
+	var p := _rank_anchor(s) + forward * (6.4 + ahead) + right * lateral
 	p.y = ground(p.x, p.z)
 	return p
 
@@ -891,7 +902,9 @@ func _use_reach(s: Struct) -> float:
 		return 9.0
 	if s.kind == "sanctuary":
 		return 6.0
-	if s.cells.size() >= 9:
+	# Участок 3×3 — девять клеток. Казармы и хижина уже в ширину, клеток шесть,
+	# но длинная сторона те же 6 м: герой стоит снаружи неё, не на центре.
+	if s.cells.size() >= 6:
 		return 6.5
 	return Defs.REACH
 
