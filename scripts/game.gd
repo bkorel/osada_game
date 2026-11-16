@@ -219,6 +219,26 @@ func _build_view() -> void:
 		_zoom = float(parts[2]) if parts.size() > 2 else 30.0
 
 
+## Поле уже на экране, а симуляция ещё не шагнула.
+## Ключ pause ставит дерево на паузу сразу после сборки, и _process не придёт:
+## героя, камеру, туман и подписи ставим здесь, без хода партии.
+func ready_view() -> void:
+	if st == null or cam == null:
+		return
+	_sync_heroes(0.0)
+	_sync_enemies(0.0)
+	_sync_soldiers(0.0)
+	_sync_shots(0.0)
+	_sync_bags()
+	_update_camera(0.0)
+	_update_fog(0.0)
+	_sync_burn()
+	if hud != null:
+		hud._process(0.0)
+		if hud.minimap != null:
+			hud.minimap._process(0.0)
+
+
 # ---------- кадр ----------
 
 ## Кадр уже нарисованного вьюпорта в png и выход. tail дописывается в строку «СНИМОК».

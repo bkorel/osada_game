@@ -16,6 +16,7 @@ extends Node
 ## nettest (клиент печатает полученное состояние и выходит).
 ## menu (показать меню даже вместе с shot= и at=, снять кадр и выйти).
 ## victory (сразу сцена победы без партии; вместе с shot= и at= снимает кадр и выходит).
+## pause (в одиночной партии сразу меню паузы; вместе с shot= и at= снимает кадр и выходит).
 
 const _TitleScene := preload("res://scripts/view/title_scene.gd")
 const _VictoryScene := preload("res://scripts/view/victory_scene.gd")
@@ -31,6 +32,7 @@ var _menu_shot := false
 var _victory: Node
 var _victory_time := 0.0
 var _victory_shot := false
+var _pause: CanvasLayer
 
 
 func _ready() -> void:
@@ -87,6 +89,9 @@ func _start(mode: String) -> void:
 		_net.game = _game
 	_game.finished.connect(_restart)
 	_game.start(mode, _seed())
+	if mode == "solo" and _args.has("pause"):
+		_game.ready_view()
+		_open_pause()
 
 
 func _join(address: String) -> void:
@@ -127,6 +132,8 @@ func _on_net_failed(reason: String) -> void:
 
 
 func _restart() -> void:
+	# Перезагрузка сцены не снимает паузу дерева сама.
+	get_tree().paused = false
 	if _net != null:
 		_net.close()
 	get_tree().reload_current_scene()
@@ -145,6 +152,97 @@ func _process(dt: float) -> void:
 			return
 		_victory_shot = true
 		await Game.save_shot(self, String(_args["shot"]))
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	if _pause != null or _game == null or _victory != null or _game.mode != "solo":
+		return
+	if event is InputEventKey:
+		var key: InputEventKey = event
+		if key.pressed and not key.echo and key.physical_keycode == KEY_ESCAPE:
+			get_viewport().set_input_as_handled()
+			_open_pause()
+
+
+## Дерево на паузе: партия, свет суток, ролики и ввод в игру стоят.
+## Само меню — PROCESS_MODE_ALWAYS, иначе кнопки тоже замрут.
+func _open_pause() -> void:
+	if _pause != null or _game == null or _victory != null or _game.mode != "solo":
+		return
+	var menu := PauseMenu.new()
+	menu.name = "Pause"
+	menu.on_resume = _close_pause
+	menu.args = _args
+	_pause = menu
+	add_child(menu)
+	var root := Control.new()
+	root.set_anchors_preset(Control.PRESET_FULL_RECT)
+	root.mouse_filter = Control.MOUSE_FILTER_STOP
+	root.process_mode = Node.PROCESS_MODE_ALWAYS
+	menu.add_child(root)
+	root.add_child(_menu_veil())
+	# Плашка «День 1» стоит выше центра. Панель ниже неё, чтобы заголовок не наезжал.
+	var hold := CenterContainer.new()
+	hold.set_anchors_preset(Control.PRESET_FULL_RECT)
+	hold.offset_top = 200
+	hold.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(hold)
+	var panel := _menu_panel()
+	hold.add_child(panel)
+	var box := VBoxContainer.new()
+	box.custom_minimum_size = Vector2(420, 0)
+	box.add_theme_constant_override("separation", 14)
+	panel.add_child(box)
+	var title := Label.new()
+	title.text = "Пауза"
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	title.add_theme_font_size_override("font_size", 64)
+	title.add_theme_color_override("font_color", Color(0.96, 0.9, 0.76))
+	_menu_outline(title, 10)
+	box.add_child(title)
+	box.add_child(_button("Продолжить", _close_pause))
+	box.add_child(_button("Заново", _replay))
+	box.add_child(_button("В главное меню", _to_menu))
+	get_tree().paused = true
+
+
+func _close_pause() -> void:
+	get_tree().paused = false
+	if _pause == null:
+		return
+	_pause.set_process(false)
+	_pause.set_process_input(false)
+	_pause.queue_free()
+	_pause = null
+
+
+## Та же одиночная партия с тем же зерном и теми же ключами запуска.
+func _replay() -> void:
+	_close_pause()
+	_drop_game()
+	_start("solo")
+
+
+func _to_menu() -> void:
+	_close_pause()
+	_drop_game()
+	_build_menu()
+
+
+func _drop_game() -> void:
+	if _net != null:
+		_net.close()
+		if _net.get_parent() == self:
+			remove_child(_net)
+		_net.queue_free()
+		_net = null
+	if _game == null:
+		return
+	var old := _game
+	_game = null
+	if old.get_parent() == self:
+		remove_child(old)
+	old.queue_free()
 
 
 func _build_menu() -> void:
@@ -267,3 +365,32 @@ func _open_victory(duo: bool, veil: Node = null) -> void:
 	var tw := create_tween()
 	tw.tween_property(rect, "color:a", 0.0, 0.9)
 	tw.tween_callback(veil.queue_free)
+
+
+## Слой поверх партии. process_mode ALWAYS: кнопки, Esc и снимок живут, пока дерево на паузе.
+class PauseMenu extends CanvasLayer:
+	var on_resume: Callable = Callable()
+	var args: Dictionary = {}
+	var _time := 0.0
+	var _shot := false
+
+	func _init() -> void:
+		process_mode = Node.PROCESS_MODE_ALWAYS
+		layer = 80
+
+	func _input(event: InputEvent) -> void:
+		if event is InputEventKey:
+			var key: InputEventKey = event
+			if key.pressed and not key.echo and key.physical_keycode == KEY_ESCAPE:
+				get_viewport().set_input_as_handled()
+				if on_resume.is_valid():
+					on_resume.call()
+
+	func _process(dt: float) -> void:
+		if _shot or not args.has("pause") or not args.has("shot"):
+			return
+		_time += dt
+		if _time < float(args.get("at", "3")):
+			return
+		_shot = true
+		await Game.save_shot(self, String(args["shot"]))
