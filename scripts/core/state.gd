@@ -479,7 +479,12 @@ func _count_squad(home: int, squad: int, kind: String) -> int:
 
 
 ## Живой предел. До улучшения это cap, после — cap2. Ярус не сбрасывается починкой.
+## Лазарет до улучшения не готовит никого. После — двое докторов на отряд мечников.
 func train_cap(s: Struct) -> int:
+	if s.kind == "infirmary":
+		if s.tier < 2 or not s.built or not s.alive():
+			return 0
+		return sword_squads().size() * Defs.DOCTORS_PER_SQUAD
 	var info: Dictionary = Defs.STRUCT.get(s.kind, {})
 	if s.tier >= 2 and info.has("cap2"):
 		return int(info["cap2"])
@@ -493,10 +498,47 @@ func squad_count(s: Struct) -> int:
 	return 1
 
 
+## Живая казарма мечников. Доктора ходят с её отрядами, а не стоят у лазарета.
+func sword_barracks() -> Struct:
+	for s in structs:
+		if s.kind == "barracks_sword" and s.built and s.alive():
+			return s
+	return null
+
+
+## Номера отрядов живой казармы мечников. Нет казармы — пусто, докторов не готовить.
+func sword_squads() -> Array[int]:
+	var out: Array[int] = []
+	var yard := sword_barracks()
+	if yard == null:
+		return out
+	for i in squad_count(yard):
+		out.append(i)
+	return out
+
+
+## Кого лазарет готовит следующим. Пусто — нет улучшения, нет отряда или предел уже взят.
+## Сначала добивается отряд 0, потом 1, в каждом не больше DOCTORS_PER_SQUAD.
+func _doctor_plan(s: Struct) -> Dictionary:
+	if s.tier < 2 or not s.built or not s.alive():
+		return {}
+	var rooms := sword_squads()
+	if rooms.is_empty() or soldiers_alive(s.id) >= train_cap(s):
+		return {}
+	for i in rooms.size():
+		var squad := rooms[i]
+		if _count_squad(s.id, squad, "doctor") < Defs.DOCTORS_PER_SQUAD:
+			return {"kind": "doctor", "squad": squad}
+	return {}
+
+
 ## Кого и в какой отряд готовить следующим. Пустой словарь — предел или не казарма.
 ## Сначала добивается отряд 0, потом 1. В отряде сперва командир, если живого нет.
 ## Погибшего восполняют в первый недобор: при равной нехватке это тоже первый.
+## Лазарет — отдельно: доктор идёт в отряд мечников, а не в собственный список.
 func recruit_plan(s: Struct) -> Dictionary:
+	if s.kind == "infirmary":
+		return _doctor_plan(s)
 	var info: Dictionary = Defs.STRUCT.get(s.kind, {})
 	if not info.has("train"):
 		return {}
@@ -564,9 +606,15 @@ func barracks_line(s: Struct) -> String:
 	var info: Dictionary = Defs.STRUCT[s.kind]
 	var name := String(info["name"])
 	if not s.alive():
+		if s.kind == "infirmary":
+			return "%s: докторов не готовит — лазарет разрушен" % name
 		return "%s: производство стоит — казарма разрушена" % name
 	var cap := train_cap(s)
 	var n := soldiers_alive(s.id)
+	if s.kind == "infirmary" and s.tier < 2:
+		return "Лазарет: лечение и возрождение"
+	if s.kind == "infirmary" and cap <= 0:
+		return "Лазарет: нет отряда мечников — докторов не готовит"
 	var line := "%s: %d из %d" % [name, n, cap]
 	if s.kind == "barracks_sword" and s.tier >= 2:
 		line += ", отрядов два"
@@ -913,7 +961,7 @@ func _use_reach(s: Struct) -> float:
 	return Defs.REACH
 
 
-## Ближайшее, что берёт клавиша F: стена первого яруса, целая хижина или целая кузница.
+## Ближайшее, что берёт клавиша F: стена первого яруса, целая хижина, целая кузница или целый лазарет.
 ## Пустой словарь — не у чего. Текст и выбор одни для сервера и для подсказки.
 ## Кузница стене по-прежнему нужна, но это проверяет уже Sim: здесь стена остаётся кандидатом.
 func upgrade_offer(h: Hero) -> Dictionary:
@@ -938,6 +986,10 @@ func upgrade_offer(h: Hero) -> Dictionary:
 			best_d = d
 			best = s
 			best_what = "forge"
+		elif s.kind == "infirmary" and s.built and s.alive() and s.tier < 2:
+			best_d = d
+			best = s
+			best_what = "infirmary"
 	if best == null:
 		return {}
 	if best_what == "wall":
@@ -946,6 +998,10 @@ func upgrade_offer(h: Hero) -> Dictionary:
 		var hut_info: Dictionary = Defs.STRUCT["hut"]
 		var hut_cost: Dictionary = hut_info["upgrade"]
 		return {"s": best, "what": "hut", "cost": hut_cost, "text": "Улучшить хижину: до %d работяг (%s)" % [int(hut_info["cap2"]), Defs.cost_text(hut_cost)]}
+	if best_what == "infirmary":
+		var inf_info: Dictionary = Defs.STRUCT["infirmary"]
+		var inf_cost: Dictionary = inf_info["upgrade"]
+		return {"s": best, "what": "infirmary", "cost": inf_cost, "text": "Улучшить лазарет: доктора с отрядами мечников (%s)" % Defs.cost_text(inf_cost)}
 	var info: Dictionary = Defs.STRUCT["forge"]
 	var cost: Dictionary = info["upgrade"]
 	return {"s": best, "what": "forge", "cost": cost, "text": "Ножи работягам: дают отпор, когда на них нападают (%s)" % Defs.cost_text(cost)}
@@ -986,8 +1042,10 @@ func options_for(h: Hero) -> Dictionary:
 		if d > reach:
 			continue
 		if s.built and s.kind != "hut" and Defs.STRUCT[s.kind].has("train") and d < best_train:
-			best_train = d
-			out["train"] = {"text": barracks_line(s)}
+			# До улучшения лазарет людей не готовит: круг и строка «0 из 0» не нужны.
+			if s.kind != "infirmary" or s.tier >= 2:
+				best_train = d
+				out["train"] = {"text": barracks_line(s)}
 		if s.kind == "hut" and s.built and s.alive() and d < best_use:
 			best_use = d
 			out["use"] = {"what": "hut", "s": s, "text": hut_line(s)}

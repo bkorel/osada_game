@@ -177,6 +177,7 @@ func _initialize() -> void:
 	ok = _army_breach() and ok
 	ok = _army_dawn() and ok
 	ok = _army_mend() and ok
+	ok = _doctor_rules() and ok
 	ok = _army_keep_stone() and ok
 	ok = _army_keep_in() and ok
 	ok = _army_keep_door() and ok
@@ -2689,6 +2690,70 @@ func _army_mend() -> bool:
 	var want := 40.0 + Defs.SORTIE_HEAL * 2.0
 	print("  лечение: без %.1f, с лазаретом %.1f за 2.0 с (ждали %.1f)" % [bare, healed, want])
 	return absf(bare - 40.0) <= 0.2 and absf(healed - want) <= 0.3
+
+
+## Без улучшения лазарет доктора не готовит. С улучшением лечит раненого рядом и к врагу не идёт.
+func _doctor_rules() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var yard := _army_arm(st)
+	var inf := _of_kind(st, "infirmary")
+	if yard == null or inf == null:
+		print("  доктора: нет казармы или лазарета")
+		return false
+	inf.built = true
+	inf.blocks = true
+	inf.hp = inf.max_hp
+	st.stock = {"wood": 400, "stone": 200, "iron": 40, "crystal": 8}
+	var every := float(Defs.STRUCT["infirmary"]["every"])
+	var heal: Dictionary = Defs.SOLDIERS["doctor"]["heal"]
+	var amount := float(heal["hp"])
+	_army_ticks(sim, every * 2.0 + 0.5)
+	var before := _living_kind(st, "doctor").size()
+	var hero := sim.add_hero(1)
+	hero.pos = inf.pos
+	hero.pos.y = st.ground(hero.pos.x, hero.pos.z)
+	sim.command(1, ["upgrade"])
+	_army_ticks(sim, every + 0.4)
+	var docs := _living_kind(st, "doctor")
+	var trained := docs.size()
+	var gain := 0.0
+	var moved := 0.0
+	var dist0 := 0.0
+	var dist1 := 0.0
+	if trained == 1:
+		var doc: GameState.Soldier = docs[0]
+		var man := sim._spawn_soldier(yard, "swordsman")
+		var back_pos := man.pos
+		var back_slot := man.slot
+		var spot := Vector3(0.0, st.ground(0.0, 40.0), 40.0)
+		doc.pos = spot
+		man.pos = spot + Vector3(1.2, 0.0, 0.0)
+		man.pos.y = st.ground(man.pos.x, man.pos.z)
+		man.slot = man.pos
+		man.hp = 40.0
+		var hp0 := man.hp
+		_army_ticks(sim, 0.4)
+		gain = man.hp - hp0
+		man.pos = back_pos
+		man.slot = back_slot
+		doc.pos = doc.slot
+		doc.pos.y = st.ground(doc.pos.x, doc.pos.z)
+		var foe_at := st.muster_point(inf)
+		var orc := sim.spawn_enemy("orc", foe_at)
+		foe_at = orc.pos
+		dist0 = _xy(doc.pos, orc.pos)
+		var origin := doc.pos
+		var steps := int(round(2.0 / Defs.TICK))
+		for _i in steps:
+			_hold_enemy(st, orc, foe_at)
+			sim.tick(Defs.TICK)
+			sim.events.clear()
+		moved = _xy(doc.pos, origin)
+		dist1 = _xy(doc.pos, orc.pos)
+	var closed := dist0 - dist1
+	print("  доктора: до улучшения %d, ярус %d, вышло %d, лечение %+.1f (ждали %.0f), к врагу шаг %.2f, дистанция %.1f→%.1f" % [before, inf.tier, trained, gain, amount, moved, dist0, dist1])
+	return before == 0 and inf.tier == 2 and trained == 1 and absf(gain - amount) <= 0.25 and dist0 > 6.0 and moved < 0.75 and closed < 0.6
 
 
 ## Враг стоит и не бьёт: иначе он перебьёт отряд раньше срока и число дошедших станет случайным.

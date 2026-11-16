@@ -3278,6 +3278,9 @@ func _spawn_soldier(s: GameState.Struct, kind: String) -> GameState.Soldier:
 	u.home = s.id
 	u.slot_i = _free_slot(s, kind, u.squad)
 	u.slot = _stand_at(s, u.slot_i, u.squad)
+	# Доктор живёт у лазарета, а стоит и ходит с отрядом мечников.
+	if kind == "doctor":
+		u.slot = _doctor_pad(u)
 	u.pos = u.slot
 	u.max_hp = st.worker_max_hp() if kind == "worker" else float(spec["hp"])
 	u.hp = u.max_hp
@@ -4204,8 +4207,12 @@ func _wpath_aim(u: GameState.Soldier, goal: Vector3) -> Vector3:
 
 ## Площадка или вылазка. Замах общий: пока меч в воздухе, шаг не делаем.
 ## Лучник в этом же замахе выпускает стрелу и за ворота не ходит.
+## Доктор из этого замаха вынут: он лечит и держится за отрядом, к врагу не идёт.
 func _move_soldier(u: GameState.Soldier, dt: float) -> void:
 	var spec: Dictionary = Defs.SOLDIERS[u.kind]
+	if u.kind == "doctor":
+		_move_doctor(u, spec, dt)
+		return
 	u.cd = maxf(u.cd - dt, 0.0)
 	# Пост уже не держит, а ноги ещё наверху: вниз и обратно в отряд. Сам пост не снимаем.
 	if u.crew >= 0 and not st.on_post(u) and u.crew < st.structs.size():
@@ -4247,6 +4254,133 @@ func _move_soldier(u: GameState.Soldier, dt: float) -> void:
 		_move_yard(u, spec, dt)
 	else:
 		_move_march(u, band, spec, dt)
+
+
+## Лечит и держится за своим отрядом. К врагу шаг не делает: цель боя каждый тик снимается.
+func _move_doctor(u: GameState.Soldier, spec: Dictionary, dt: float) -> void:
+	u.target = -1
+	u.attack_t = -1.0
+	_doctor_tend(u)
+	var band: Band = _bands.get(u.squad) as Band
+	var dest := _doctor_dest(u, band)
+	var speed := float(spec["speed"])
+	if _xz(u.pos, dest) <= 0.45:
+		u.moving = false
+		if band != null and band.leader != null:
+			_face_soldier(u, band.leader.pos, dt)
+		return
+	var via := dest
+	var far := _xz(u.pos, dest) >= 8.0 or not _clear_line(u.pos, dest)
+	if far and band != null and not band.field.is_empty():
+		via = _field_aim(band, u.pos)
+	_step_soldier(u, via, speed, dt, dest, false)
+
+
+## На вылазке — за шеренгой. Дома и по дороге обратно — у площадки своего отряда.
+func _doctor_dest(u: GameState.Soldier, band: Band) -> Vector3:
+	var leader: GameState.Soldier = null
+	if band != null:
+		leader = band.leader
+	if band != null and band.mode == "out" and leader != null and leader.alive:
+		if _xz(u.pos, leader.pos) > 7.0:
+			return leader.pos
+		return _doctor_behind(leader, u)
+	return _doctor_pad(u)
+
+
+## Позади командира, дальше шеренги мечников, чтобы не занимать место в драке.
+func _doctor_behind(leader: GameState.Soldier, u: GameState.Soldier) -> Vector3:
+	var index := 0
+	var n := 0
+	for other: GameState.Soldier in st.soldiers.values():
+		if not other.alive or other.kind != "doctor" or other.squad != u.squad:
+			continue
+		if other.id < u.id:
+			index += 1
+		n += 1
+	var mid := (float(maxi(n, 1)) - 1.0) * 0.5
+	var lateral := (float(index) - mid) * 1.4
+	var fwd := Vector3(-sin(leader.yaw), 0.0, -cos(leader.yaw))
+	var right := Vector3(fwd.z, 0.0, -fwd.x)
+	var p := leader.pos - fwd * (Defs.SORTIE_FORM_BACK + 2.2) + right * lateral
+	p.y = st.ground(p.x, p.z)
+	return _doctor_fit(p)
+
+
+## Место у площадки отряда мечников, за спинами. Нет казармы — у двери лазарета.
+func _doctor_pad(u: GameState.Soldier) -> Vector3:
+	var yard := st.sword_barracks()
+	if yard == null:
+		var home := st.structs[u.home]
+		var fall := home.pos + GameState.struct_forward(home) * 4.8
+		fall.y = st.ground(fall.x, fall.z)
+		return _doctor_fit(fall)
+	var forward := GameState.struct_forward(yard)
+	if u.squad != 0:
+		forward = -forward
+	var right := Vector3(forward.z, 0.0, -forward.x)
+	var lateral := (float(u.slot_i) - 0.5) * 1.4
+	var p := st.muster_point(yard, u.squad) + (-forward) * 2.6 + right * lateral
+	p.y = st.ground(p.x, p.z)
+	return _doctor_fit(p)
+
+
+func _doctor_fit(p: Vector3) -> Vector3:
+	if st.hero_fits(p.x, p.z):
+		return p
+	for ring in range(1, 8):
+		var r := float(ring) * 0.45
+		for k in 8:
+			var a := TAU * float(k) / 8.0
+			var x := p.x + cos(a) * r
+			var z := p.z + sin(a) * r
+			if st.hero_fits(x, z):
+				return Vector3(x, st.ground(x, z), z)
+	return p
+
+
+## Раз в несколько секунд — всем раненым своим в радиусе, включая самого доктора.
+## Иначе единственный лекарь так и останется с раной: к лазарету он не возвращается.
+## Герой — только если дерётся рядом. Заряд не тратится, пока лечить некого.
+func _doctor_tend(u: GameState.Soldier) -> void:
+	var spec: Dictionary = Defs.SOLDIERS["doctor"]["heal"]
+	if st.time < u.task_at:
+		return
+	var radius := float(spec["range"])
+	var amount := float(spec["hp"])
+	var pts: Array = []
+	for other: GameState.Soldier in st.soldiers.values():
+		if not other.alive or other.hidden or other.hp >= other.max_hp - 0.05:
+			continue
+		if _xz(u.pos, other.pos) > radius:
+			continue
+		other.hp = minf(other.hp + amount, other.max_hp)
+		pts.append(other.pos + Vector3(0, 1.1, 0))
+	for h: GameState.Hero in st.heroes.values():
+		if not _hero_fights(h) or h.hp >= Defs.HERO_HP - 0.05:
+			continue
+		if _xz(u.pos, h.pos) > radius:
+			continue
+		h.hp = minf(h.hp + amount, Defs.HERO_HP)
+		pts.append(h.pos + Vector3(0, 1.2, 0))
+	if pts.is_empty():
+		return
+	u.task_at = st.time + float(spec["every"])
+	u.act_seq += 1
+	_fx("mend", u.pos + Vector3(0, 1.4, 0), pts)
+
+
+## Замах, свежий удар или враг уже в досягаемости меча. Раненый без драки ждёт лазарет.
+func _hero_fights(h: GameState.Hero) -> bool:
+	if not h.alive or h.mount >= 0:
+		return false
+	if h.swing >= 0.0 or h.attack_cd > 0.0:
+		return true
+	var reach := Defs.SWORD_RANGE
+	for e: GameState.Enemy in st.enemies.values():
+		if e.alive and _xz(e.pos, h.pos) <= reach:
+			return true
+	return false
 
 
 ## Стоят у своей казармы и бьют того, кто подошёл к площадке.
@@ -5515,7 +5649,7 @@ func _drive_band(band: Band, units: Array[GameState.Soldier], pending: bool, squ
 		if leader == null and _is_leader(u):
 			leader = u
 			home = u.home
-		elif _marches(u):
+		elif _marches(u) and u.kind != "doctor":
 			followers.append(u)
 	followers.sort_custom(func(a: GameState.Soldier, b: GameState.Soldier) -> bool: return a.slot_i < b.slot_i)
 	band.leader = leader
@@ -5523,7 +5657,8 @@ func _drive_band(band: Band, units: Array[GameState.Soldier], pending: bool, squ
 	var muster := st.muster_point(st.structs[home], squad) if home >= 0 else Vector3.ZERO
 	var away := false
 	for u in units:
-		if _marches(u) and _xz(u.pos, muster) > 6.5:
+		# Отставший доктор не уводит отряд в «возврат»: он догоняет сам.
+		if u.kind != "doctor" and _marches(u) and _xz(u.pos, muster) > 6.5:
 			away = true
 			break
 	var breach: GameState.Enemy = null
