@@ -356,6 +356,12 @@ func _initialize() -> void:
 	ok = _griffin_rules() and ok
 	ok = _wall2_posts() and ok
 	ok = _wall2_pitch() and ok
+	ok = _necro_nights() and ok
+	ok = _corpse_lie() and ok
+	ok = _necro_raise() and ok
+	ok = _vampire_bite() and ok
+	ok = _lich_cloud() and ok
+	ok = _ice_breath() and ok
 	print("SIM %s" % ("ok" if ok else "FAIL"))
 	quit(0 if ok else 1)
 
@@ -544,7 +550,7 @@ func _torch_columns() -> bool:
 	var st := GameState.new(map)
 	var sim := Sim.new(st, 1)
 	var seeds: Array[int] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
-	var nights: Array[int] = [3, 6, 8, 9, 10, 12, 15, 18, 20]
+	var nights: Array[int] = [3, 5, 8, 10, 13, 15, 18, 20]
 	var lanes := 0
 	var dark := 0
 	var torches := 0
@@ -9540,4 +9546,322 @@ func _forester() -> bool:
 		where = "%.0f,%.0f" % [sap.pos.x, sap.pos.z]
 	print("  лесник: без %d, подсказка %d, цена %d/%d ярус %d, саженец %s место %d ход %d не рубится %d сеть %d, ночь %d, после первой %d, дерево %d удар %d (ждали %d)" % [1 if bare else 0, 1 if named else 0, want_w, want_s, hut.tier, where, 1 if place else 0, 1 if walks else 0, 1 if no_wood else 0, 1 if mirrored else 0, 1 if night else 0, 1 if still else 0, 1 if grown else 0, 1 if chopped else 0, gain])
 	return bare and paid and named and sap != null and place and walks and no_wood and mirrored and night and still and grown and chopped
+
+
+func _mix_w(day: int, kind: String) -> int:
+	var plan: Dictionary = Defs.NIGHT_PLAN[day - 1]
+	var mix: Dictionary = plan["mix"]
+	return int(mix.get(kind, 0))
+
+
+func _pin_man(u: GameState.Soldier, at: Vector3) -> void:
+	u.pos = at
+	u.cd = 50.0
+	u.attack_t = -1.0
+	u.target = -1
+	u.moving = false
+
+
+## Круг из четырёх фракций. Ночь 4 — некрополис без ледяного дракона, ночь 5 — все.
+func _necro_nights() -> bool:
+	var cycle: Array[String] = ["horde", "beasts", "humans", "necropolis", "all"]
+	var cycle_ok := true
+	for i in Defs.NIGHT_PLAN.size():
+		var plan: Dictionary = Defs.NIGHT_PLAN[i]
+		if String(plan["faction"]) != cycle[i % 5]:
+			cycle_ok = false
+	var n4: Dictionary = Defs.NIGHT_PLAN[3]
+	var mix4: Dictionary = n4["mix"]
+	var early_kinds := {"skeleton": true, "skel_archer": true, "zombie": true}
+	var early := mix4.size() == 3
+	for kind in mix4:
+		if not early_kinds.has(String(kind)):
+			early = false
+	var n5: Dictionary = Defs.NIGHT_PLAN[4]
+	var mix5: Dictionary = n5["mix"]
+	var seen := {}
+	for kind in mix5:
+		seen[String(Defs.ENEMIES[String(kind)]["faction"])] = true
+	var all4 := seen.has("horde") and seen.has("beasts") and seen.has("humans") and seen.has("necropolis")
+	var no_ice := _mix_w(4, "ice_dragon") == 0 and _mix_w(5, "ice_dragon") == 0
+	var mix15: Dictionary = Defs.NIGHT_PLAN[14]["mix"]
+	var mix20: Dictionary = Defs.NIGHT_PLAN[19]["mix"]
+	var ice := _mix_w(14, "ice_dragon") == 1 and float(mix15["ice_dragon"]) == 0.35
+	ice = ice and _mix_w(19, "ice_dragon") == 1 and float(mix20["ice_dragon"]) == 0.35
+	var cyc := _mix_w(11, "cyclops") == 1 and _mix_w(16, "cyclops") == 1 and _mix_w(19, "cyclops") == 0
+	var drag := _mix_w(12, "dragon") == 1 and _mix_w(17, "dragon") == 1 and _mix_w(14, "dragon") == 0
+	var zep := _mix_w(13, "zeppelin") == 1 and _mix_w(18, "zeppelin") == 1 and _mix_w(12, "zeppelin") == 0
+	var mid_ok := _mix_w(9, "vampire") > 0 and _mix_w(9, "ghoul") > 0 and _mix_w(9, "lich") == 0
+	var late_ok := _mix_w(14, "lich") > 0 and _mix_w(14, "necromancer") > 0
+	var faction4 := String(n4["faction"]) == "necropolis"
+	var faction5 := String(n5["faction"]) == "all"
+	print("  ночи: круг %s, ночь 4 %s, ночь 5 %s, без дракона %s, веса %s" % [cycle_ok, faction4 and early, faction5 and all4, no_ice, ice and cyc and drag and zep and mid_ok and late_ok])
+	return cycle_ok and faction4 and early and faction5 and all4 and no_ice and ice and cyc and drag and zep and mid_ok and late_ok
+
+
+## Труп лежит 30 секунд, в том числе скелет и ледяной дракон, которые не встают.
+func _corpse_lie() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	st.phase_left = 100000.0
+	var gob := _plant(sim, "goblin", Vector3(40, 0, 40))
+	var skel := _plant(sim, "skeleton", Vector3(44, 0, 40))
+	var ice := _plant(sim, "ice_dragon", Vector3(48, 0, 40))
+	sim._damage_enemy(gob, gob.hp + 1.0, "sword")
+	sim._damage_enemy(skel, skel.hp + 1.0, "sword")
+	sim._damage_enemy(ice, ice.hp + 1.0, "sword")
+	sim.tick(Defs.TICK)
+	var fresh := st.enemies.has(gob.id) and st.enemies.has(skel.id) and st.enemies.has(ice.id)
+	st.time = gob.died + Defs.CORPSE_TIME - 0.05
+	sim.tick(Defs.TICK)
+	var held := st.enemies.has(gob.id) and not gob.alive and st.enemies.has(skel.id) and st.enemies.has(ice.id)
+	st.time = gob.died + Defs.CORPSE_TIME + 0.05
+	sim.tick(Defs.TICK)
+	var gone := not st.enemies.has(gob.id) and not st.enemies.has(skel.id) and not st.enemies.has(ice.id)
+	print("  трупы: свежие %s, на 30 с %s, дальше %s" % [fresh, held, gone])
+	return fresh and held and gone
+
+
+## Свежий труп встаёт и вылезает событием rise. Старый, скелет и ледяной дракон — нет.
+## Поднятый, убитый снова, не роняет кристаллы и не встаёт второй раз.
+func _necro_raise() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var yard := _army_arm(st)
+	if yard == null:
+		print("  подъём: нет казармы")
+		return false
+	st.stock = {"wood": 0, "stone": 0, "iron": 0, "crystal": 0}
+	var necro := _plant(sim, "necromancer", Vector3(36, 0, 36))
+	necro.cd = 0.0
+	var man := sim._spawn_soldier(yard, "swordsman")
+	man.pos = necro.pos + Vector3(2.0, 0.0, 0.0)
+	man.pos.y = st.ground(man.pos.x, man.pos.z)
+	sim._damage_soldier(man, man.hp + 5.0)
+	var risen: GameState.Enemy = null
+	var event_ok := false
+	for _i in 8:
+		sim.events.clear()
+		sim.tick(Defs.TICK)
+		for ev in sim.events:
+			var row_rise: Array = ev
+			if String(row_rise[0]) != "rise":
+				continue
+			risen = st.enemies.get(int(row_rise[1]))
+			if risen != null and String(row_rise[3]) == risen.kind and int(row_rise[1]) == risen.id:
+				event_ok = true
+		if event_ok:
+			break
+	var kinds := {"skeleton": true, "skel_archer": true, "zombie": true}
+	var fresh := risen != null and kinds.has(risen.kind) and risen.risen and not st.soldiers.has(man.id)
+	var bag := false
+	var second := false
+	var body := false
+	if fresh:
+		sim.events.clear()
+		sim._damage_enemy(risen, risen.hp + 5.0, "sword")
+		for ev in sim.events:
+			var row_bag: Array = ev
+			if String(row_bag[0]) == "bag":
+				bag = true
+		var ids := {}
+		for foe: GameState.Enemy in st.enemies.values():
+			ids[foe.id] = true
+		sim._rite[necro.id] = 0.0
+		for _i in int(2.0 / Defs.TICK):
+			sim.tick(Defs.TICK)
+			sim.events.clear()
+		for foe: GameState.Enemy in st.enemies.values():
+			if not ids.has(foe.id) and foe.risen:
+				second = true
+		body = st.enemies.has(risen.id) and not risen.alive
+	var skel := _plant(sim, "skeleton", necro.pos + Vector3(-2.0, 0.0, 1.0))
+	var n_before := st.enemies.size()
+	sim._damage_enemy(skel, skel.hp + 5.0, "sword")
+	sim._rite[necro.id] = 0.0
+	for _i in 6:
+		sim.tick(Defs.TICK)
+		sim.events.clear()
+	var skel_ok := st.enemies.has(skel.id) and not skel.alive and st.enemies.size() == n_before
+	var ice := _plant(sim, "ice_dragon", necro.pos + Vector3(0.0, 0.0, 3.0))
+	n_before = st.enemies.size()
+	sim._damage_enemy(ice, ice.hp + 5.0, "sword")
+	sim._rite[necro.id] = 0.0
+	for _i in 6:
+		sim.tick(Defs.TICK)
+		sim.events.clear()
+	var ice_ok := st.enemies.has(ice.id) and not ice.alive and st.enemies.size() == n_before
+	var old := sim._spawn_soldier(yard, "swordsman")
+	old.pos = necro.pos + Vector3(1.5, 0.0, -1.5)
+	old.pos.y = st.ground(old.pos.x, old.pos.z)
+	sim._damage_soldier(old, old.hp + 5.0)
+	old.died = st.time - Defs.CORPSE_TIME - 1.0
+	n_before = st.enemies.size()
+	sim._rite[necro.id] = 0.0
+	sim.tick(Defs.TICK)
+	var old_ok := st.enemies.size() == n_before
+	var ogre := _plant(sim, "ogre", Vector3(20, 0, 50))
+	ogre.risen = true
+	sim.events.clear()
+	sim._damage_enemy(ogre, ogre.hp + 5.0, "sword")
+	var ogre_bag := false
+	for ev in sim.events:
+		var row_ogre: Array = ev
+		if String(row_ogre[0]) == "bag":
+			ogre_bag = true
+	print("  подъём: свежий %s событие %s, второй %s мешок %s тело %s, скелет %s, дракон %s, старый %s, кристаллы %s" % [fresh, event_ok, second, bag, body, skel_ok, ice_ok, old_ok, ogre_bag])
+	return fresh and event_ok and not second and not bag and body and skel_ok and ice_ok and old_ok and not ogre_bag
+
+
+## Вампир пьёт солдата и лечится. Стены целы. Мышью оказывается за стеной.
+func _vampire_bite() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var yard := _army_arm(st)
+	if yard == null:
+		print("  вампир: нет казармы")
+		return false
+	st.stock = {"wood": 0, "stone": 0, "iron": 0, "crystal": 0}
+	var man := sim._spawn_soldier(yard, "swordsman")
+	var spot := Vector3(6.0, 0.0, 8.0)
+	spot.y = st.ground(spot.x, spot.z)
+	var shell0 := _break_hp(st)
+	var vamp := _plant(sim, "vampire", Vector3(spot.x + 8.0, 0.0, Defs.WALL + 14.0))
+	vamp.cd = 0.0
+	vamp.hp = vamp.max_hp * 0.45
+	var hp0 := vamp.hp
+	var man0 := man.hp
+	var flew := false
+	var drank := false
+	var healed := false
+	for _i in int(14.0 / Defs.TICK):
+		_pin_man(man, spot)
+		sim.tick(Defs.TICK)
+		sim.events.clear()
+		if st.inside_walls(vamp.pos) and vamp.air and vamp.lift > Defs.SWORD_LIFT:
+			flew = true
+		if man.hp < man0 - 0.5:
+			drank = true
+		if vamp.hp > hp0 + 0.5:
+			healed = true
+		if flew and drank and healed:
+			break
+	var shell := absf(_break_hp(st) - shell0) < 0.05
+	print("  вампир: мышь %s, выпил %s, залечил %s, стены %s, высота %.1f" % [flew, drank, healed, shell, vamp.lift])
+	return flew and drank and healed and shell
+
+
+## Облако бьёт солдата во дворе и не трогает стены.
+func _lich_cloud() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var yard := _army_arm(st)
+	if yard == null:
+		print("  лич: нет казармы")
+		return false
+	st.stock = {"wood": 0, "stone": 0, "iron": 0, "crystal": 0}
+	var man := sim._spawn_soldier(yard, "swordsman")
+	var spot := Vector3(6.0, 0.0, 8.0)
+	spot.y = st.ground(spot.x, spot.z)
+	var lich := _plant(sim, "lich", Vector3(spot.x, 0.0, Defs.WALL + 9.0))
+	lich.cd = 0.0
+	var man0 := man.hp
+	var shell0 := _break_hp(st)
+	for _i in int(10.0 / Defs.TICK):
+		_pin_man(man, spot)
+		sim.tick(Defs.TICK)
+		sim.events.clear()
+		if man.hp < man0 - 0.5:
+			break
+	var shell := absf(_break_hp(st) - shell0) < 0.05
+	print("  лич: человеку −%.0f, стены %s" % [man0 - man.hp, shell])
+	return man.hp < man0 - 0.5 and shell
+
+
+## Холод ранит и замедляет, дерево не горит. Меч на высоте полёта не достаёт.
+func _ice_breath() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var yard := _army_arm(st)
+	if yard == null:
+		print("  ледяной дракон: нет казармы")
+		return false
+	st.stock = {"wood": 0, "stone": 0, "iron": 0, "crystal": 0}
+	var man := sim._spawn_soldier(yard, "swordsman")
+	var h := sim.add_hero(1)
+	h.pos = st.muster_point(yard)
+	h.hp = 4000.0
+	man.hp = 4000.0
+	man.max_hp = 4000.0
+	var dragon := _plant(sim, "ice_dragon", yard.pos + Vector3(8.0, 0.0, 1.0))
+	var hero0 := h.hp
+	var man0 := man.hp
+	var people := 0.0
+	var spot := h.pos
+	var guard := int(round(25.0 / Defs.TICK))
+	while guard > 0 and not (people > 0.0 and man.slow > 0.0):
+		guard -= 1
+		man.pos = spot
+		man.cd = 50.0
+		man.attack_t = -1.0
+		man.target = -1
+		if dragon.lift <= Defs.SWORD_LIFT:
+			break
+		_step_sim(sim)
+		var loss := maxf(hero0 - h.hp, man0 - man.hp)
+		if loss > people:
+			people = loss
+	var burning := false
+	for s: GameState.Struct in st.structs:
+		if s.burn > 0.0:
+			burning = true
+	var spec_speed := float(Defs.SOLDIERS["swordsman"]["speed"])
+	var origin := man.pos
+	var best_walk := 0.0
+	var ways: Array[Vector3] = [Vector3(4, 0, 0), Vector3(-4, 0, 0), Vector3(0, 0, 4), Vector3(0, 0, -4)]
+	for way in ways:
+		man.pos = origin
+		var dest := origin + way
+		for _k in 20:
+			sim._step_soldier(man, dest, spec_speed, Defs.TICK, origin, false)
+		best_walk = maxf(best_walk, _xy(origin, man.pos))
+	var full := spec_speed * 20.0 * Defs.TICK
+	var slow_step := man.slow > 0.0 and best_walk < full * 0.72 and best_walk > full * 0.2
+	var clamp_ok := false
+	var warp_ok := false
+	if h.slow > 0.0:
+		h.mark = h.pos
+		var hop := h.pos
+		h.pos = Vector3(hop.x + 0.55, hop.y, hop.z)
+		sim.tick(Defs.TICK)
+		var hopped := _xy(hop, h.pos)
+		var allow := Defs.HERO_SPEED * h.slow_mul * Defs.TICK
+		clamp_ok = hopped < allow * 1.6 and hopped > allow * 0.4
+		h.mark = h.pos
+		var far := Vector3(h.pos.x + 5.0, 0.0, h.pos.z)
+		far.y = st.ground(far.x, far.z)
+		h.pos = far
+		sim.tick(Defs.TICK)
+		warp_ok = _xy(h.pos, far) < 0.25
+	h.slow = 0.0
+	h.attack_cd = 0.0
+	h.swing = -1.0
+	var min_lift := dragon.lift
+	var probe := 0.0
+	var swung := false
+	if min_lift > Defs.SWORD_LIFT:
+		var before := dragon.hp
+		for _i in int(round(1.4 / Defs.TICK)):
+			var stand := Vector3(dragon.pos.x + 2.2, 0.0, dragon.pos.z)
+			stand.y = st.ground(stand.x, stand.z)
+			var face := Vector3(dragon.pos.x - stand.x, 0.0, dragon.pos.z - stand.z)
+			sim.command(1, ["move", stand, atan2(-face.x, -face.z), false, stand])
+			sim.command(1, ["atk", face])
+			_step_sim(sim)
+			if dragon.lift < min_lift:
+				min_lift = dragon.lift
+		probe = before - dragon.hp
+		swung = true
+	print("  ледяной дракон: людям −%.0f горение %s шаг %.2f/%.2f холод %s, меч −%.0f высота %.1f, короткий шаг %s перенос %s" % [people, burning, best_walk, full, man.slow, probe, min_lift, clamp_ok, warp_ok])
+	return people > 0.0 and not burning and yard.burn == 0.0 and slow_step and swung and probe <= 0.05 and min_lift > Defs.SWORD_LIFT and clamp_ok and warp_ok
 

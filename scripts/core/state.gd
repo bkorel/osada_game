@@ -68,6 +68,9 @@ class Hero:
 	var repair_until := 0.0
 	var repair_acc := 0.0
 	var working := false
+	var slow := 0.0                # секунд холода; хост режет короткий шаг, в снимок не входит
+	var slow_mul := 1.0
+	var mark := Vector3.ZERO       # где стоял на прошлом тике, чтобы отличить шаг от переноса
 
 	func carried() -> int:
 		var total := 0
@@ -102,6 +105,12 @@ class Enemy:
 	var repath := 0.0
 	var pose := false              # держит позу удара: фигура замирает на последнем кадре attack
 	var slow := 0.0                # секунд заморозки осталось; ход считает хост, клиенту едет уже место
+	var air := false               # вампир мышью; в снимок битом 8
+	var form := false              # вурдалак волком; в снимок битом 16
+	var risen := false             # поднят некромантом; хост
+	var bulk := false              # поднятый из крупного трупа; хост, для потолка крупных
+	var spent := false             # труп уже отдан подъёму; хост
+	var died := -1.0               # секунда смерти, −1 пока жив; хост
 
 
 ## Свой боец. Не враг: чужие циклы его не видят. Отряд и дом нужны следующим шагам
@@ -143,6 +152,10 @@ class Soldier:
 	var ball := 0.0                # секунд до огненного шара; хост, в снимок не входит
 	var frost := 0.0               # секунд до заморозки
 	var spell := ""                # ball или frost — что выпустит текущий замах
+	var slow := 0.0                # секунд холода; ход считает хост, клиенту едет уже место
+	var slow_mul := 1.0
+	var died := -1.0               # секунда смерти, −1 пока жив; хост
+	var spent := false             # труп уже отдан подъёму; хост
 
 
 class Shot:
@@ -155,6 +168,7 @@ class Shot:
 	var t := 0.0
 	var dur := 1.0
 	var arc := 0.0
+	var hang := 0.0                # облако лича: секунд висит после дуги; хост, в снимок не входит
 	var speed := 0.0
 	var foe := false               # выпущен врагом
 	var dmg := 0.0
@@ -1291,8 +1305,8 @@ func pack_dynamic() -> Array:
 			buf.put_16(clampi(int(round(e.pos.z * 100.0)), -32767, 32767))
 			buf.put_u8(int(fposmod(e.yaw, TAU) / TAU * 255.0))
 			buf.put_u8(int(clampf(e.hp / e.max_hp, 0.0, 1.0) * 255.0))
-			# биты флагов: 1 — жив, 2 — идёт, 4 — держит позу удара
-			buf.put_u8((1 if e.alive else 0) | (2 if e.moving else 0) | (4 if e.pose else 0))
+			# биты флагов: 1 — жив, 2 — идёт, 4 — держит позу удара, 8 — летит мышью, 16 — волчья форма
+			buf.put_u8((1 if e.alive else 0) | (2 if e.moving else 0) | (4 if e.pose else 0) | (8 if e.air else 0) | (16 if e.form else 0))
 			buf.put_u8(e.act_seq & 0xff)
 			buf.put_u8(int(clampf(e.lift, 0.0, 25.0) * 10.0))
 		var troops := _pack_soldiers() if part == 0 else PackedByteArray()
@@ -1445,6 +1459,8 @@ func unpack_dynamic(data: Array, own_id: int) -> void:
 		e.alive = (flags & 1) != 0
 		e.moving = (flags & 2) != 0
 		e.pose = (flags & 4) != 0
+		e.air = (flags & 8) != 0
+		e.form = (flags & 16) != 0
 		e.act_seq = act
 		e.lift = lift
 	if data[1] == data[2] - 1:

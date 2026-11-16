@@ -27,6 +27,7 @@ const FIRST_DAY := 100.0
 const DAY_LEN := 130.0
 const NIGHT_MIN := 25.0
 const NIGHTS := 20
+const CORPSE_TIME := 30.0      # труп лежит и может встать, секунд
 
 # Герой
 const HERO_HP := 120.0
@@ -64,6 +65,8 @@ const SHOTS := {
 	"fireball": {"air": false},
 	"musket": {"air": true},
 	"blob": {"air": false},
+	# Облако лича висит и бьёт людей. Летуна в воздухе не задевает.
+	"cloud": {"air": false},
 }
 const SPLASH_FALLOFF := 0.55     # доля урона взрыва, которая теряется к краю радиуса
 const DODGE_CD := 1.6
@@ -227,7 +230,16 @@ const PLANT_MODELS := ["tree_oak_a", "tree_oak_b", "tree_birch", "tree_pine_a", 
 #        на стене или башне, иначе первая преграда на пути, как у тролля без этого ключа.
 #        Ближе reach — обычный удар, броска нет. Рост полоски и фигуры — поле h, не отдельное число.
 #  crystals — сколько кристаллов остаётся на земле, когда существо убито. Нет ключа — ничего.
-#        Циклоп — 3, дракон — 5.
+#        Циклоп — 3, дракон — 5, ледяной дракон — 4.
+#  vamp — пьёт людей и лечится долей выпитого (sip). К человеку за стеной летит мышью:
+#        bat — скорость, alt и dive — высота, land — садится, когда уже близко. Стены не грызёт.
+#  wolf — вурдалак. speed — волчий бег, reach — меч стоя. wolf.reach короче, пока бежит.
+#  back — стрелок не лезет в стену, если она уже в range: стоит и стреляет.
+#  lich — маг сзади. cloud: dps по людям, hang секунд висит, splash радиус. Стену не бьёт и не жжёт.
+#  raiser — некромант не дерётся. raise: range, every, cap живых поднятых, big из них крупных, p шанс крупного.
+#        mob и rare — кем встаёт обычный и крупный труп. Окно подъёма — CORPSE_TIME.
+#  frost — холод ледяного дракона: slow доля скорости, time секунд. Дерево не загорается.
+#  raise: "never" — этот труп не встаёт. Нет ключа — обычный. Крупный — у кого есть кристаллы.
 # Цвет и мерцание факела общие: гоблин, факелоносец и осадные машины.
 const TORCH_COLOR := Color(1.0, 0.6, 0.26)
 const TORCH_FLICK := {"hz": 13.0, "base": 0.86, "a": 0.1, "b": 0.06, "k": 2.7}
@@ -254,9 +266,17 @@ const ENEMIES := {
 	"zeppelin": {"h": 5.0, "name": "Цеппелин", "faction": "humans", "hp": 680.0, "speed": 4.8, "r": 3.2, "dmg": 0.0, "struct": 170.0, "cd": 1.6, "reach": 2.0, "hit": 16.0 / 30.0, "alen": 1.0, "pace": 4.8, "move": "fly", "role": "deploy", "range": 20.0, "shot": "boulder", "splash": 2.4, "cost": 22.0, "alt": 12.0, "machine": true, "bar": true, "drop": {"crew": ["knight", "knight", "knight", "knight"], "wait": 1.2, "every": 0.55, "leave": 2.0}},
 	# Удар модели — 24 кадра, выпуск на 12-м. Быстрее рыцаря: сзади его держит роль, а не ноги.
 	"dark_mage": {"h": 1.9, "name": "Тёмный маг", "faction": "humans", "hp": 70.0, "speed": 3.6, "r": 0.45, "dmg": 22.0, "struct": 0.0, "cd": 3.4, "reach": 1.6, "hit": 12.0 / 24.0, "alen": 24.0 / 30.0, "pace": 1.2, "move": "ground", "role": "mage", "range": 28.0, "shot": "blob", "cost": 6.0, "rear": 10.0, "gap": 4.0, "lone": 8.0},
+	"skeleton": {"h": 1.75, "name": "Скелет", "faction": "necropolis", "hp": 22.0, "speed": 4.6, "r": 0.36, "dmg": 5.0, "struct": 8.0, "cd": 0.75, "reach": 1.45, "hit": 0.45, "alen": 0.5, "pace": 2.2, "move": "ground", "role": "melee", "cost": 1.2, "raise": "never"},
+	"skel_archer": {"h": 1.75, "name": "Скелет-лучник", "faction": "necropolis", "hp": 18.0, "speed": 3.5, "r": 0.36, "dmg": 7.0, "struct": 4.0, "cd": 1.9, "reach": 1.4, "range": 18.0, "hit": 0.4, "alen": 0.9, "pace": 1.2, "move": "ground", "role": "shooter", "shot": "arrow", "cost": 1.8, "back": true, "raise": "never"},
+	"zombie": {"h": 1.85, "name": "Зомби", "faction": "necropolis", "hp": 220.0, "speed": 1.6, "r": 0.5, "dmg": 12.0, "struct": 48.0, "cd": 1.55, "reach": 1.7, "hit": 0.5, "alen": 1.1, "pace": 1.1, "move": "ground", "role": "melee", "cost": 5.0, "bar": true},
+	"ghoul": {"h": 1.9, "name": "Вурдалак", "faction": "necropolis", "hp": 96.0, "speed": 6.5, "r": 0.48, "dmg": 15.0, "struct": 12.0, "cd": 1.0, "reach": 2.7, "hit": 0.48, "alen": 0.55, "pace": 2.6, "move": "ground", "role": "melee", "cost": 5.2, "bar": true, "wolf": {"reach": 1.4}},
+	"vampire": {"h": 1.9, "name": "Вампир", "faction": "necropolis", "hp": 120.0, "speed": 5.2, "r": 0.42, "dmg": 18.0, "struct": 0.0, "cd": 1.15, "reach": 1.65, "hit": 0.42, "alen": 0.55, "pace": 2.0, "move": "ground", "role": "vamp", "cost": 7.5, "bar": true, "seek": 36.0, "alt": 6.2, "dive": 9.0, "sip": 0.55, "bat": 8.4, "land": 1.7},
+	"lich": {"h": 1.95, "name": "Лич", "faction": "necropolis", "hp": 78.0, "speed": 3.0, "r": 0.4, "dmg": 0.0, "struct": 0.0, "cd": 3.4, "reach": 1.5, "range": 32.0, "hit": 0.55, "alen": 1.05, "pace": 1.2, "move": "ground", "role": "lich", "cost": 10.0, "bar": true, "rear": 11.0, "gap": 4.5, "cloud": {"dps": 9.0, "hang": 4.0, "splash": 7.5}},
+	"necromancer": {"h": 1.9, "name": "Некромант", "faction": "necropolis", "hp": 64.0, "speed": 3.2, "r": 0.4, "dmg": 0.0, "struct": 0.0, "cd": 1.2, "reach": 1.4, "hit": 0.5, "alen": 0.8, "pace": 1.2, "move": "ground", "role": "raiser", "cost": 9.0, "bar": true, "rear": 11.0, "gap": 4.5, "raise": {"range": 14.0, "every": 4.5, "cap": 4, "big": 1, "p": 0.3, "mob": {"skeleton": 3, "skel_archer": 2, "zombie": 2}, "rare": {"lich": 1, "vampire": 1}}},
+	"ice_dragon": {"h": 3.6, "name": "Ледяной дракон", "faction": "necropolis", "hp": 1300.0, "speed": 6.8, "r": 1.85, "dmg": 28.0, "struct": 36.0, "cd": 2.4, "reach": 4.0, "hit": 20.0 / 42.0, "alen": 42.0 / 30.0, "pace": 6.8, "move": "fly", "role": "drake", "cost": 78.0, "alt": 12.0, "range": 16.0, "scorch": 8.0, "perch": 9, "sit": 6.0, "lap": 16.0, "dive": 7.0, "frost": {"slow": 0.45, "time": 4.0}, "bar": true, "crystals": 4, "raise": "never"},
 }
 
-const FACTION_NAME := {"horde": "Орда", "beasts": "Чудовища", "humans": "Осаждающие", "all": "Все силы врага"}
+const FACTION_NAME := {"horde": "Орда", "beasts": "Чудовища", "humans": "Осаждающие", "necropolis": "Некрополис", "all": "Все силы врага"}
 
 # Свои солдаты. Числа отдельно от врагов: циклы их не смешивают.
 # cost — со склада, когда казарма готовит. hit и alen — как у врагов: доля замаха и его длина.
@@ -373,33 +393,33 @@ const PITCH_EVERY := 1.0         # секунд между плесками
 const PITCH_REACH := 3.2         # м от середины внешней кромки сегмента
 
 # Ночи: фракция, бюджет, из кого набирается волна (тип: вес).
-# После девятой круг орда → чудовища → осаждающие продолжается по номеру ночи.
-# Каждая пятая (10, 15, 20) — все фракции, бюджет выше обеих соседних; обычная ночь дороже предыдущей обычной примерно на 15%.
-# Состав смещён к дорогим врагам, чтобы набор не упирался в потолок 110 голов.
-# Циклоп — небольшим весом в ночах орды 16 и 19.
-# Цеппелин и тёмный маг — небольшим весом в ночах осаждающих 12 и 18.
-# Дракон — небольшим весом в ночах чудовищ 14 и 17.
+# Круг: орда, чудовища, осаждающие, некрополис. Каждая пятая — все фракции, бюджет выше обеих соседних.
+# Состав поздних ночей смещён к дорогим, чтобы набор не упирался в потолок 110 голов.
+# Циклоп — вес 1 в ночах орды 11 и 16. Дракон — в ночах чудовищ 12 и 17.
+# Цеппелин и тёмный маг — вес 1 в ночах осаждающих 13 и 18.
+# Ледяной дракон — вес 1 в ночах некрополиса 14 и 19, на общих ночах 15 и 20 вес 0.35.
+# Ночь 4 — только скелеты, скелеты-лучники и зомби. Вампир и вурдалак с ночи 9. Лич и некромант с ночи 14.
 const NIGHT_PLAN := [
 	{"faction": "horde", "budget": 22.0, "mix": {"goblin": 5, "orc": 1}, "dirs": 1},
 	{"faction": "beasts", "budget": 30.0, "mix": {"wolf": 4, "spider": 1, "bat": 3}, "dirs": 2},
 	{"faction": "humans", "budget": 42.0, "mix": {"knight": 3, "crossbowman": 2, "torchbearer": 2}, "dirs": 2},
-	{"faction": "horde", "budget": 60.0, "mix": {"goblin": 5, "orc": 3, "troll": 1, "shaman": 1}, "dirs": 2},
-	{"faction": "beasts", "budget": 74.0, "mix": {"wolf": 4, "spider": 3, "wyvern": 1, "bat": 4}, "dirs": 3},
-	{"faction": "humans", "budget": 92.0, "mix": {"knight": 4, "crossbowman": 3, "sapper": 2, "ram": 1, "torchbearer": 2, "fire_archer": 2}, "dirs": 2},
-	{"faction": "horde", "budget": 116.0, "mix": {"goblin": 5, "orc": 4, "troll": 1, "ogre": 1, "shaman": 1}, "dirs": 3},
-	{"faction": "humans", "budget": 140.0, "mix": {"knight": 4, "crossbowman": 3, "sapper": 2, "ram": 1, "trebuchet": 1, "siege_tower": 1, "torchbearer": 2, "fire_archer": 2}, "dirs": 3},
-	{"faction": "all", "budget": 190.0, "mix": {"goblin": 4, "orc": 4, "troll": 1, "ogre": 1, "shaman": 1, "wolf": 3, "spider": 3, "wyvern": 1, "bat": 3, "knight": 4, "crossbowman": 3, "sapper": 2, "ram": 1, "trebuchet": 1, "siege_tower": 1, "torchbearer": 2, "fire_archer": 1}, "dirs": 4},
-	{"faction": "all", "budget": 230.0, "mix": {"goblin": 1, "orc": 3, "troll": 2, "ogre": 2, "shaman": 1, "wolf": 1, "spider": 2, "wyvern": 2, "knight": 3, "crossbowman": 1, "sapper": 1, "ram": 1, "trebuchet": 1, "siege_tower": 1, "torchbearer": 1, "fire_archer": 1}, "dirs": 4},
-	{"faction": "beasts", "budget": 200.0, "mix": {"wolf": 2, "spider": 4, "wyvern": 3}, "dirs": 3},
-	{"faction": "humans", "budget": 230.0, "mix": {"knight": 4, "crossbowman": 2, "fire_archer": 2, "sapper": 2, "ram": 4, "torchbearer": 1, "zeppelin": 1, "dark_mage": 1}, "dirs": 3},
-	{"faction": "horde", "budget": 264.0, "mix": {"orc": 2, "troll": 3, "ogre": 2, "shaman": 1}, "dirs": 3},
-	{"faction": "beasts", "budget": 304.0, "mix": {"wolf": 1, "spider": 3, "wyvern": 4, "dragon": 1}, "dirs": 4},
-	{"faction": "all", "budget": 470.0, "mix": {"orc": 1, "troll": 3, "ogre": 5, "shaman": 1, "spider": 2, "wyvern": 3, "knight": 2, "sapper": 1, "ram": 3, "torchbearer": 1, "fire_archer": 1}, "dirs": 4},
-	{"faction": "horde", "budget": 408.0, "mix": {"orc": 1, "troll": 3, "ogre": 4, "shaman": 1, "cyclops": 1}, "dirs": 4},
-	{"faction": "beasts", "budget": 469.0, "mix": {"spider": 2, "wyvern": 5, "dragon": 1}, "dirs": 4},
-	{"faction": "humans", "budget": 540.0, "mix": {"knight": 3, "sapper": 1, "ram": 14, "fire_archer": 1, "torchbearer": 1, "zeppelin": 1, "dark_mage": 1}, "dirs": 4},
-	{"faction": "horde", "budget": 621.0, "mix": {"orc": 1, "troll": 3, "ogre": 5, "shaman": 1, "cyclops": 1}, "dirs": 4},
-	{"faction": "all", "budget": 800.0, "mix": {"orc": 1, "troll": 3, "ogre": 22, "shaman": 1, "spider": 1, "wyvern": 3, "knight": 1, "sapper": 1, "ram": 3, "torchbearer": 1, "fire_archer": 1}, "dirs": 4},
+	{"faction": "necropolis", "budget": 72.0, "mix": {"skeleton": 8, "skel_archer": 3, "zombie": 2}, "dirs": 2},
+	{"faction": "all", "budget": 120.0, "mix": {"orc": 2, "wolf": 3, "spider": 1, "knight": 2, "crossbowman": 2, "torchbearer": 1, "skeleton": 5, "skel_archer": 2, "zombie": 2}, "dirs": 3},
+	{"faction": "horde", "budget": 88.0, "mix": {"goblin": 4, "orc": 3, "troll": 1, "shaman": 1}, "dirs": 2},
+	{"faction": "beasts", "budget": 104.0, "mix": {"wolf": 4, "spider": 3, "wyvern": 1}, "dirs": 3},
+	{"faction": "humans", "budget": 124.0, "mix": {"knight": 3, "crossbowman": 3, "sapper": 2, "ram": 1, "torchbearer": 2, "fire_archer": 2}, "dirs": 2},
+	{"faction": "necropolis", "budget": 148.0, "mix": {"skel_archer": 3, "zombie": 3, "vampire": 2, "ghoul": 3}, "dirs": 3},
+	{"faction": "all", "budget": 200.0, "mix": {"orc": 2, "troll": 2, "ogre": 8, "shaman": 1, "spider": 2, "wyvern": 2, "knight": 2, "sapper": 1, "torchbearer": 1, "fire_archer": 1, "skel_archer": 2, "zombie": 2, "vampire": 1, "ghoul": 2}, "dirs": 4},
+	{"faction": "horde", "budget": 180.0, "mix": {"orc": 1, "troll": 3, "ogre": 4, "shaman": 1, "cyclops": 1}, "dirs": 3},
+	{"faction": "beasts", "budget": 210.0, "mix": {"spider": 2, "wyvern": 5, "dragon": 1}, "dirs": 4},
+	{"faction": "humans", "budget": 250.0, "mix": {"knight": 2, "crossbowman": 1, "sapper": 1, "ram": 4, "trebuchet": 1, "siege_tower": 1, "torchbearer": 1, "fire_archer": 1, "zeppelin": 1, "dark_mage": 1}, "dirs": 3},
+	{"faction": "necropolis", "budget": 300.0, "mix": {"zombie": 4, "vampire": 2, "ghoul": 3, "lich": 2, "necromancer": 2, "ice_dragon": 1}, "dirs": 4},
+	{"faction": "all", "budget": 430.0, "mix": {"troll": 2, "ogre": 8, "shaman": 1, "wyvern": 3, "knight": 1, "ram": 3, "torchbearer": 1, "fire_archer": 1, "zombie": 2, "vampire": 2, "ghoul": 2, "lich": 1, "necromancer": 1, "ice_dragon": 0.35}, "dirs": 4},
+	{"faction": "horde", "budget": 360.0, "mix": {"troll": 2, "ogre": 6, "shaman": 1, "cyclops": 1}, "dirs": 4},
+	{"faction": "beasts", "budget": 430.0, "mix": {"spider": 1, "wyvern": 5, "dragon": 1}, "dirs": 4},
+	{"faction": "humans", "budget": 500.0, "mix": {"knight": 2, "ram": 10, "sapper": 1, "torchbearer": 1, "fire_archer": 1, "zeppelin": 1, "dark_mage": 1}, "dirs": 4},
+	{"faction": "necropolis", "budget": 540.0, "mix": {"zombie": 3, "vampire": 3, "ghoul": 4, "lich": 2, "necromancer": 2, "ice_dragon": 1}, "dirs": 4},
+	{"faction": "all", "budget": 760.0, "mix": {"ogre": 16, "troll": 2, "shaman": 1, "wyvern": 3, "ram": 4, "torchbearer": 1, "fire_archer": 1, "zombie": 2, "vampire": 2, "ghoul": 2, "lich": 1, "necromancer": 1, "ice_dragon": 0.35}, "dirs": 4},
 ]
 
 const SPAWNS := [Vector3(0, 0, 84), Vector3(-84, 0, 10), Vector3(84, 0, 24), Vector3(-28, 0, -84), Vector3(40, 0, -84)]

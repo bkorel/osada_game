@@ -77,6 +77,10 @@ var _wood_next := PackedInt32Array()  # клетка → шаг к ближай�
 var _wood_wait := 0.0                  # поле общее на всех лучников, чаще 0.5 с его не пересобираем
 var _drop := {}        # осадная башня и цеппелин: стыковка и очередь высадки
 var _drake := {}       # дракон: заход и посадка. Высота и так уходит снимком
+var _lich_at := {}     # лич: куда летит облако
+var _hold := {}        # лич и некромант: точка, вокруг которой ходят сзади строя
+var _rite := {}        # некромант: когда снова поднимать
+var _eat: Array = []   # трупы, забранные в этом тике; стираем после обхода врагов
 var _burn_rate := {}   # id строения → прочность в секунду. Чей огонь зажёг последним
 var _pitch_wait := {}  # id сегмента → секунд до следующего плеска смолы
 var _breath_at := Vector3.ZERO
@@ -186,6 +190,7 @@ func add_hero(id: int) -> GameState.Hero:
 		used[other.slot] = true
 	h.slot = 0 if not used.has(0) else 1
 	h.pos = _spawn_point(h.slot)
+	h.mark = h.pos
 	st.heroes[id] = h
 	players = maxi(st.heroes.size(), 1)
 	return h
@@ -490,6 +495,7 @@ func _use(h: GameState.Hero) -> void:
 			var inward := Vector3(-signf(s.pos.x), 0, -signf(s.pos.z)) if s.kind == "tower" else Vector3(0, 0, -1)
 			h.pos = s.pos + inward.normalized() * 5.2
 			h.pos.y = st.ground(h.pos.x, h.pos.z)
+			h.mark = h.pos
 			_struct_changed(s)
 			events.append(["warp", h.id, h.pos])
 		"build":
@@ -550,6 +556,7 @@ func _eject() -> void:
 			if found:
 				break
 		if found:
+			h.mark = h.pos
 			events.append(["warp", h.id, h.pos])
 
 
@@ -828,8 +835,26 @@ func tick(dt: float) -> void:
 	for item in _born:
 		var born: Array = item
 		var at: Vector3 = born[1]
-		spawn_enemy(String(born[0]), at)
+		var fresh := spawn_enemy(String(born[0]), at)
+		if born.size() >= 3 and bool(born[2]):
+			fresh.risen = true
+			fresh.bulk = born.size() >= 4 and bool(born[3])
+			fresh.cd = 0.2
+			# Вид по этому событию играет вылезание из земли. Сам кадр здесь не рисуем.
+			events.append(["rise", fresh.id, fresh.pos, fresh.kind])
 	_born.clear()
+	for item in _eat:
+		var rec: Dictionary = item
+		var gone_id := int(rec["id"])
+		if bool(rec["foe"]):
+			var dead: GameState.Enemy = st.enemies.get(gone_id)
+			if dead != null:
+				_forget_enemy(dead)
+		else:
+			_yard_paths.erase(gone_id)
+			_wpath.erase(gone_id)
+			st.soldiers.erase(gone_id)
+	_eat.clear()
 	_tick_soldiers(dt)
 	_tick_shots(dt)
 	_tick_burn(dt)
@@ -1137,12 +1162,16 @@ func _tick_heroes(dt: float) -> void:
 		h.dodge_cd = maxf(h.dodge_cd - dt, 0.0)
 		h.dodge_left = maxf(h.dodge_left - dt, 0.0)
 		h.working = false
+		if h.slow > 0.0:
+			h.slow = maxf(h.slow - dt, 0.0)
 		if not h.alive:
 			h.respawn -= dt
 			if h.respawn <= 0.0:
 				h.alive = true
 				h.hp = Defs.HERO_HP
 				h.pos = _spawn_point(h.slot)
+				h.mark = h.pos
+				h.slow = 0.0
 				events.append(["warp", h.id, h.pos])
 				_fx("respawn", h.pos)
 			continue
@@ -1150,7 +1179,12 @@ func _tick_heroes(dt: float) -> void:
 			var tower := st.structs[h.mount]
 			h.pos = Vector3(tower.pos.x, tower.top, tower.pos.z)
 			h.moving = false
+			h.mark = h.pos
 			continue
+		if h.slow > 0.0:
+			_rein_hero(h, dt)
+		else:
+			h.mark = h.pos
 		if h.swing >= 0.0:
 			h.swing -= dt
 			if h.swing < 0.0:
@@ -1270,6 +1304,7 @@ func _damage_soldier(u: GameState.Soldier, amount: float) -> void:
 	u.carry_n = 0
 	u.carry_res = ""
 	u.cd = 0.6
+	u.died = st.time
 	_release_crew(u)
 	_fx("soldier_down", u.pos, u.id)
 
@@ -1287,7 +1322,11 @@ func _damage_enemy(e: GameState.Enemy, amount: float, how: String) -> void:
 		e.alive = false
 		e.hp = 0.0
 		e.moving = false
-		e.cd = 0.6
+		e.air = false
+		e.form = false
+		e.lift = 0.0
+		e.died = st.time
+		e.pos.y = st.ground(e.pos.x, e.pos.z)
 		if how == "arrow":
 			fell_arrow += 1
 		elif how == "bolt":
@@ -1297,7 +1336,8 @@ func _damage_enemy(e: GameState.Enemy, amount: float, how: String) -> void:
 		elif how == "sword":
 			fell_sword += 1
 		_fx("die", e.pos, e.id, e.kind)
-		_drop_crystals(e)
+		if not e.risen:
+			_drop_crystals(e)
 
 
 ## Крупный враг оставляет россыпь. Высота полёта не считается: кристалл падает на землю под ним.
@@ -1350,13 +1390,14 @@ func _damage_struct(s: GameState.Struct, amount: float, at: Vector3) -> void:
 func _tick_enemy(e: GameState.Enemy, dt: float) -> void:
 	var d: Dictionary = Defs.ENEMIES[e.kind]
 	if not e.alive:
-		e.cd -= dt
-		if e.cd <= 0.0:
-			_mend_ready.erase(e.id)
-			_mend_dry.erase(e.id)
-			_drop.erase(e.id)
-			_drake.erase(e.id)
-			st.enemies.erase(e.id)
+		if e.died < 0.0:
+			e.died = st.time
+			e.air = false
+			e.form = false
+			e.lift = 0.0
+			e.pos.y = st.ground(e.pos.x, e.pos.z)
+		if st.time - e.died > Defs.CORPSE_TIME:
+			_forget_enemy(e)
 		return
 	if e.slow > 0.0:
 		e.slow = maxf(e.slow - dt, 0.0)
@@ -1415,7 +1456,20 @@ func _move_enemy(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
 	if d["role"] == "drake":
 		_drake_step(e, d, dt)
 		return
-	if d["role"] == "mage":
+	if d.has("wolf"):
+		_ghoul_step(e, d, dt)
+		return
+	var role_name: String = d["role"]
+	if role_name == "vamp":
+		_vamp_step(e, d, dt)
+		return
+	if role_name == "lich":
+		_lich_step(e, d, dt)
+		return
+	if role_name == "raiser":
+		_raiser_step(e, d, dt)
+		return
+	if role_name == "mage":
 		_mage(e, d, dt)
 		return
 	_pick_aim(e, d)
@@ -1452,6 +1506,9 @@ func _move_enemy(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
 	if d["role"] == "healer":
 		_shaman_follow(e, d, dt)
 		return
+	if bool(d.get("back", false)) and d["role"] == "shooter":
+		if _back_shot(e, d, dt):
+			return
 	_follow(e, d, dt)
 
 
@@ -2014,8 +2071,15 @@ func _strike(e: GameState.Enemy, d: Dictionary) -> void:
 		if bool(d.get("lob", false)) and _aim.mount >= 0:
 			_loose_lob(e, d, aim_pos, _aim.mount)
 			return
-		if _xz(e.pos, aim_pos) <= float(d["reach"]) + aim_r + 1.2:
+		var reach := float(d["reach"])
+		if e.form and d.has("wolf"):
+			var wolf: Dictionary = d["wolf"]
+			reach = float(wolf["reach"])
+		if _xz(e.pos, aim_pos) <= reach + aim_r + 1.2:
 			# Удар в упор запоминается: нож отвечает и тому, кто достал чуть дальше своего замаха.
+			if role == "vamp":
+				_sip(e, d)
+				return
 			if _aim.soldier != null and _aim.soldier.kind == "worker":
 				_aim.soldier.target = e.id
 			# В воздухе грифона достаёт летун рядом по высоте. Меч — только ниже потолка.
@@ -2027,8 +2091,15 @@ func _strike(e: GameState.Enemy, d: Dictionary) -> void:
 			_damage_aim(float(d["dmg"]))
 		return
 	if e.target_struct < 0:
+		if role == "lich":
+			_loose_cloud(e, d)
 		return
 	var s := st.structs[e.target_struct]
+	if role == "shooter":
+		_loose_wall_shot(e, d, s)
+		return
+	if role == "vamp" or role == "raiser":
+		return
 	if role == "siege":
 		if bool(d.get("lob", false)):
 			if _dist_to_cells(e.pos, s.cells) <= float(d["reach"]):
@@ -2053,7 +2124,10 @@ func _strike(e: GameState.Enemy, d: Dictionary) -> void:
 	if role == "bomber":
 		_blast(s.pos, float(d["splash"]), float(d["dmg"]), float(d["struct"]), s.id)
 		e.alive = false
+		e.hp = 0.0
+		e.moving = false
 		e.cd = 0.0
+		e.died = st.time
 		_fx("boom", e.pos, 1.3)
 		return
 	var amount := float(d["struct"])
@@ -2406,6 +2480,9 @@ func _drake_hit(e: GameState.Enemy, d: Dictionary) -> void:
 
 ## Пятно у точки прицела. Камень получает удар и гаснет сразу, дерево остаётся гореть.
 func _drake_breath(_e: GameState.Enemy, d: Dictionary, job: Dictionary) -> void:
+	if d.has("frost"):
+		_frost_breath(_e, d, job)
+		return
 	var at: Vector3 = job["at"]
 	var radius := float(d["scorch"])
 	var burn: Dictionary = d["burn"]
@@ -2659,7 +2736,7 @@ func _rebuild_wood() -> void:
 				queue.append(nb)
 
 
-func _follow(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
+func _follow(e: GameState.Enemy, d: Dictionary, dt: float, reach: float = -1.0) -> void:
 	var climb: bool = d["move"] == "climb"
 	var field := _field_climb if climb else _field
 	var cell := WorldMap.cell_of(e.pos.x, e.pos.z)
@@ -2673,7 +2750,8 @@ func _follow(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
 	if s != null and s.blocks and s.alive() and not (climb and WALLISH.has(s.kind)):
 		var c := WorldMap.cell_center(next)
 		var near := Vector3(clampf(e.pos.x, c.x - 1.0, c.x + 1.0), 0, clampf(e.pos.z, c.z - 1.0, c.z + 1.0))
-		if _xz(e.pos, near) <= float(d["reach"]):
+		var arm := float(d["reach"]) if reach < 0.0 else reach
+		if _xz(e.pos, near) <= arm:
 			_face(e, c, dt)
 			_begin(e, -1, s.id)
 			return
@@ -3559,9 +3637,517 @@ func _dist_struct(p: Vector3, s: GameState.Struct) -> float:
 	return best
 
 
+## Холод режет только короткий шаг. Перенос дальше 1.2 м (телепорт, возрождение, проверка) не трогаем.
+func _rein_hero(h: GameState.Hero, dt: float) -> void:
+	var allow := Defs.HERO_SPEED * h.slow_mul * dt
+	var delta := Vector3(h.pos.x - h.mark.x, 0.0, h.pos.z - h.mark.z)
+	var dist := delta.length()
+	if dist > allow and dist <= 1.2:
+		var pos := h.mark + delta * (allow / dist)
+		h.pos = Vector3(pos.x, st.ground(pos.x, pos.z), pos.z)
+	h.mark = h.pos
+
+
+func _forget_enemy(e: GameState.Enemy) -> void:
+	_mend_ready.erase(e.id)
+	_mend_dry.erase(e.id)
+	_drop.erase(e.id)
+	_drake.erase(e.id)
+	_lich_at.erase(e.id)
+	_hold.erase(e.id)
+	_rite.erase(e.id)
+	st.enemies.erase(e.id)
+
+
+func _chill_hero(h: GameState.Hero, frost: Dictionary) -> void:
+	if not h.alive:
+		return
+	h.slow = maxf(h.slow, float(frost["time"]))
+	h.slow_mul = float(frost["slow"])
+
+
+func _chill_soldier(u: GameState.Soldier, frost: Dictionary) -> void:
+	if not u.alive or u.hidden:
+		return
+	u.slow = maxf(u.slow, float(frost["time"]))
+	u.slow_mul = float(frost["slow"])
+
+
+## То же пятно, что у огня, но дерево не загорается: холод только ранит и тормозит людей.
+func _frost_breath(_e: GameState.Enemy, d: Dictionary, job: Dictionary) -> void:
+	var at: Vector3 = job["at"]
+	var radius := float(d["scorch"])
+	var frost: Dictionary = d["frost"]
+	var amount := float(d["struct"])
+	var body := float(d["dmg"])
+	for s: GameState.Struct in st.structs:
+		if not s.breakable() or not s.alive() or s.kind == "bridge":
+			continue
+		if _xz(s.pos, at) > radius:
+			continue
+		_damage_struct(s, amount, s.pos + Vector3(0, 1.5, 0))
+	for h: GameState.Hero in st.heroes.values():
+		if not h.alive or _xz(h.pos, at) > radius:
+			continue
+		_damage_hero(h, body)
+		_chill_hero(h, frost)
+	if st.soldiers.is_empty():
+		return
+	for u: GameState.Soldier in st.soldiers.values():
+		if not u.alive or u.hidden or _xz(u.pos, at) > radius:
+			continue
+		_damage_soldier(u, body)
+		_chill_soldier(u, frost)
+
+
+func _sip(e: GameState.Enemy, d: Dictionary) -> void:
+	if e.air or e.lift > 0.35:
+		return
+	var before := 0.0
+	var after := 0.0
+	if _aim.hero != null:
+		before = _aim.hero.hp
+		_damage_hero(_aim.hero, float(d["dmg"]))
+		after = _aim.hero.hp
+	elif _aim.soldier != null:
+		before = _aim.soldier.hp
+		_damage_soldier(_aim.soldier, float(d["dmg"]))
+		after = _aim.soldier.hp
+	var taken := maxf(before - after, 0.0)
+	if taken <= 0.0:
+		return
+	e.hp = minf(e.hp + taken * float(d["sip"]), e.max_hp)
+
+
+## Люди за стеной тоже цель: мышь летит к ним, не ищет обход.
+func _vamp_seek(e: GameState.Enemy, d: Dictionary) -> void:
+	_clear_aim()
+	var best := float(d["seek"])
+	var gap := 0.0
+	for h: GameState.Hero in st.heroes.values():
+		if not h.alive or h.mount >= 0:
+			continue
+		gap = _xz(e.pos, h.pos)
+		if gap >= best:
+			continue
+		best = gap
+		_set_hero_aim(h)
+	if st.soldiers.is_empty():
+		return
+	for u: GameState.Soldier in st.soldiers.values():
+		if not u.alive or u.hidden:
+			continue
+		if u.crew >= 0 and st.on_platform(u):
+			continue
+		gap = _xz(e.pos, u.pos)
+		if gap >= best:
+			continue
+		best = gap
+		_set_soldier_aim(u)
+
+
+func _glide(e: GameState.Enemy, dest: Vector3, pace: float, dt: float) -> void:
+	var to := Vector3(dest.x - e.pos.x, 0.0, dest.z - e.pos.z)
+	var dist := to.length()
+	if dist < 0.08:
+		e.moving = false
+		e.pos.y = st.ground(e.pos.x, e.pos.z) + e.lift
+		return
+	var dir := to / dist
+	var step := minf(pace * dt, dist)
+	var x := e.pos.x + dir.x * step
+	var z := e.pos.z + dir.z * step
+	e.pos = Vector3(x, st.ground(x, z) + e.lift, z)
+	e.yaw = lerp_angle(e.yaw, atan2(-dir.x, -dir.z), minf(10.0 * dt, 1.0))
+	e.moving = true
+
+
+## По земле, если путь открыт. Иначе мышью через стену и садится только вплотную.
+## Пока снижается, он ещё летун: меч выше SWORD_LIFT его не берёт.
+func _vamp_step(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
+	_vamp_seek(e, d)
+	var alt := float(d["alt"])
+	var dive := float(d["dive"])
+	var land := float(d["land"])
+	var goal := st.sanctuary.pos
+	var dist := _xz(e.pos, goal)
+	if _aim_ok and _aim.mount < 0:
+		goal = _aim.pos
+		dist = _xz(e.pos, goal)
+	var blocked := not _clear(e.pos, goal, false)
+	var flying := e.air and dist > land
+	if not e.air and blocked and dist > land:
+		flying = true
+	if flying:
+		e.air = true
+		e.lift = minf(alt, e.lift + dive * dt)
+		_glide(e, goal, float(d["bat"]), dt)
+		return
+	if e.lift > 0.05 or e.air:
+		e.lift = maxf(0.0, e.lift - dive * dt)
+		e.air = e.lift > 0.2
+		if e.lift <= 0.05:
+			e.air = false
+			e.lift = 0.0
+		e.pos.y = st.ground(e.pos.x, e.pos.z) + e.lift
+		e.moving = false
+		return
+	e.air = false
+	e.lift = 0.0
+	if _aim_ok and _aim.mount < 0:
+		var reach := float(d["reach"]) + _aim.radius
+		if dist <= reach:
+			_face(e, goal, dt)
+			_begin(e, _hid, -1, _sid)
+			return
+		_steer(e, d, goal, dt, 1.0)
+		return
+	_steer(e, d, goal, dt, 1.0)
+
+
+## Стоя — человек с длинным мечом. Пока бежит или бьёт с разбега — волк, достаёт короче.
+func _ghoul_step(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
+	_pick_aim(e, d)
+	var wolf: Dictionary = d["wolf"]
+	var bite := float(wolf["reach"])
+	var stand := float(d["reach"])
+	if _aim_ok and _aim.mount < 0:
+		bite += _aim.radius
+		stand += _aim.radius
+		var gap := _xz(e.pos, _aim.pos)
+		if e.cd > 0.0 and gap <= stand:
+			e.form = false
+			e.moving = false
+			_face(e, _aim.pos, dt)
+			return
+		if not e.form and gap <= stand:
+			e.form = false
+			_face(e, _aim.pos, dt)
+			_begin(e, _hid, -1, _sid)
+			return
+		if gap <= bite:
+			e.form = true
+			_face(e, _aim.pos, dt)
+			_begin(e, _hid, -1, _sid)
+			return
+		e.form = true
+		_steer(e, d, _aim.pos, dt, 1.0)
+		return
+	e.form = true
+	_follow(e, d, dt, float(wolf["reach"]))
+
+
+func _lich_mark(e: GameState.Enemy, d: Dictionary) -> Vector3:
+	var limit := float(d["range"])
+	var best := limit
+	var at := e.pos
+	var found := false
+	var gap := 0.0
+	for h: GameState.Hero in st.heroes.values():
+		if not h.alive:
+			continue
+		gap = _xz(e.pos, h.pos)
+		if gap > best:
+			continue
+		best = gap
+		at = h.pos
+		found = true
+	for u: GameState.Soldier in st.soldiers.values():
+		if not u.alive or u.hidden:
+			continue
+		gap = _xz(e.pos, u.pos)
+		if gap > best:
+			continue
+		best = gap
+		at = u.pos
+		found = true
+	if found:
+		return at
+	var sanct := st.sanctuary.pos
+	var to := Vector3(sanct.x - e.pos.x, 0.0, sanct.z - e.pos.z)
+	var span := to.length()
+	if span < 0.1 or span <= limit:
+		return sanct
+	return e.pos + to / span * limit
+
+
+func _lich_step(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
+	if e.cd <= 0.0 and e.attack_t < 0.0:
+		var mark := _lich_mark(e, d)
+		_lich_at[e.id] = mark
+		_face(e, mark, dt)
+		_begin(e, -1, -1)
+		return
+	_hold_walk(e, d, dt)
+
+
+func _loose_cloud(e: GameState.Enemy, d: Dictionary) -> void:
+	var spec: Dictionary = d["cloud"]
+	var aim := st.sanctuary.pos
+	if _lich_at.has(e.id):
+		var stored: Vector3 = _lich_at[e.id]
+		aim = stored
+	var origin := e.pos + Vector3(0, float(d["h"]) * 0.8, 0)
+	var land := Vector3(aim.x, st.ground(aim.x, aim.z) + 1.4, aim.z)
+	var shot := _shot("cloud", origin)
+	shot.from = origin
+	shot.to = land
+	var flat := land - origin
+	shot.dir = flat.normalized() if flat.length() > 0.001 else Vector3(0, 0, -1)
+	var span := _xz(origin, land)
+	shot.dur = 0.9 + span / 24.0
+	shot.arc = _lob_arc(origin, land, -1)
+	shot.dmg = float(spec["dps"])
+	shot.radius = float(spec["splash"])
+	shot.hang = float(spec["hang"])
+	shot.foe = true
+	shot.speed = 0.0
+
+
+func _tick_cloud(s: GameState.Shot, dt: float) -> void:
+	s.t += dt
+	if s.arc > 0.0:
+		var u := clampf(s.t / maxf(s.dur, 0.05), 0.0, 1.0)
+		var prev := s.pos
+		s.pos = s.from.lerp(s.to, u) + Vector3(0, s.arc * 4.0 * u * (1.0 - u), 0)
+		if (s.pos - prev).length() > 0.001:
+			s.dir = (s.pos - prev).normalized()
+		if u >= 1.0:
+			s.arc = 0.0
+			s.t = 0.0
+			s.dur = maxf(s.hang, 0.2)
+			s.pos = s.to
+			s.from = s.to
+			s.speed = 0.0
+		return
+	var hit := s.dmg * dt
+	if hit > 0.0:
+		for h: GameState.Hero in st.heroes.values():
+			if h.alive and _xz(h.pos, s.pos) <= s.radius:
+				_damage_hero(h, hit)
+		if not st.soldiers.is_empty():
+			for man: GameState.Soldier in st.soldiers.values():
+				if man.alive and not man.hidden and _xz(man.pos, s.pos) <= s.radius:
+					_damage_soldier(man, hit)
+	if s.t >= s.dur:
+		st.shots.erase(s.id)
+
+
+## Стрела в стену без урона: скелет-лучник стоит и делает вид, что стреляет.
+func _loose_wall_shot(e: GameState.Enemy, _d: Dictionary, s: GameState.Struct) -> void:
+	var origin := e.pos + Vector3(0, 1.4, 0)
+	var aim := s.pos + Vector3(0, 2.2, 0)
+	var shot := _shot("arrow", origin)
+	var to := aim - origin
+	if to.length() < 0.05:
+		to = Vector3(0, 0, -1)
+	shot.dir = to.normalized()
+	shot.speed = 30.0
+	shot.dur = to.length() / shot.speed + 0.25
+	shot.dmg = 0.0
+	shot.struct_dmg = 0.0
+	shot.foe = true
+
+
+func _back_shot(e: GameState.Enemy, d: Dictionary, dt: float) -> bool:
+	var id := _siege_target(e, d)
+	if id < 0:
+		return false
+	var s := st.structs[id]
+	_face(e, s.pos, dt)
+	_begin(e, -1, id)
+	return true
+
+
+func _front_line(o: GameState.Enemy) -> bool:
+	if not o.alive or o.camp >= 0:
+		return false
+	var info: Dictionary = Defs.ENEMIES[o.kind]
+	if String(info.get("move", "")) == "fly" or bool(info.get("machine", false)):
+		return false
+	var role := String(info["role"])
+	if role == "healer" or role == "lich" or role == "raiser" or role == "drake" or role == "deploy":
+		return false
+	return true
+
+
+## Сзади ближайшего к замку бойца и чуть в сторону, чтобы без трупов не стоять столбом.
+func _hold_walk(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
+	var gap := float(d.get("gap", 4.0))
+	var best: GameState.Enemy = null
+	var best_cost := INF
+	for o: GameState.Enemy in st.enemies.values():
+		if not _front_line(o):
+			continue
+		if st.inside_walls(o.pos) and not st.inside_walls(e.pos):
+			continue
+		var cell := WorldMap.cell_of(o.pos.x, o.pos.z)
+		if cell < 0 or cell >= _field.size():
+			continue
+		var cost := _field[cell]
+		if cost < best_cost:
+			best_cost = cost
+			best = o
+	var away := Vector3(0, 0, 1)
+	var home := e.pos
+	if best == null:
+		if _hold.has(e.id):
+			var saved: Vector3 = _hold[e.id]
+			home = saved
+		else:
+			_hold[e.id] = e.pos
+	else:
+		away = best.pos - st.sanctuary.pos
+		if away.length() < 0.2:
+			away = Vector3(0, 0, 1)
+		away = away.normalized()
+		home = best.pos + away * gap
+		_hold[e.id] = home
+	var side := Vector3(-away.z, 0.0, away.x)
+	var wob := sin(st.time * 0.9 + float(e.id) * 0.7) * 2.2
+	var dest := home + side * wob
+	if _xz(e.pos, dest) < 0.35:
+		e.moving = false
+		_face(e, dest, dt)
+		return
+	_steer(e, d, dest, dt, 1.0)
+
+
+func _raiser_step(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
+	var spec: Dictionary = d["raise"]
+	if st.time >= float(_rite.get(e.id, 0.0)):
+		_rite[e.id] = st.time + float(spec["every"])
+		e.act_seq += 1
+		_raise_near(e, spec)
+	_hold_walk(e, d, dt)
+
+
+func _corpse_offer(kind: String, ours: bool) -> String:
+	if ours:
+		if kind == "worker":
+			return ""
+		return "mob"
+	var info: Dictionary = Defs.ENEMIES[kind]
+	if bool(info.get("machine", false)):
+		return ""
+	var how: Variant = info.get("raise", "")
+	if how is String and String(how) == "never":
+		return ""
+	if int(info.get("crystals", 0)) > 0:
+		return "bulk"
+	return "mob"
+
+
+func _risen_living(only_big: bool) -> int:
+	var n := 0
+	for o: GameState.Enemy in st.enemies.values():
+		if not o.alive or not o.risen:
+			continue
+		if only_big and not o.bulk:
+			continue
+		n += 1
+	for item in _born:
+		var born: Array = item
+		if born.size() < 3 or not bool(born[2]):
+			continue
+		if only_big and (born.size() < 4 or not bool(born[3])):
+			continue
+		n += 1
+	return n
+
+
+func _raise_pick(spec: Dictionary, bulk: bool) -> String:
+	if bulk and rng.randf() > float(spec["p"]):
+		return ""
+	var table: Dictionary = spec["rare"] if bulk else spec["mob"]
+	var total := 0.0
+	for key in table:
+		total += float(table[key])
+	if total <= 0.0:
+		return ""
+	var roll := rng.randf() * total
+	var pick := ""
+	for key in table:
+		roll -= float(table[key])
+		if roll <= 0.0:
+			pick = String(key)
+			break
+	if pick == "":
+		for key in table:
+			pick = String(key)
+			break
+	return pick
+
+
+func _raise_near(e: GameState.Enemy, spec: Dictionary) -> void:
+	if _risen_living(false) >= int(spec["cap"]):
+		return
+	var radius := float(spec["range"])
+	var best_d := radius
+	var best_id := -1
+	var best_foe := false
+	var best_pos := Vector3.ZERO
+	var best_offer := ""
+	var big_full := _risen_living(true) >= int(spec["big"])
+	var offer := ""
+	var gap := 0.0
+	for o: GameState.Enemy in st.enemies.values():
+		if o == e or o.alive or o.spent or o.risen or o.died < 0.0:
+			continue
+		if st.time - o.died > Defs.CORPSE_TIME:
+			continue
+		offer = _corpse_offer(o.kind, false)
+		if offer == "" or (offer == "bulk" and big_full):
+			continue
+		gap = _xz(e.pos, o.pos)
+		if gap > best_d:
+			continue
+		best_d = gap
+		best_id = o.id
+		best_foe = true
+		best_pos = o.pos
+		best_offer = offer
+	for u: GameState.Soldier in st.soldiers.values():
+		if u.alive or u.spent or u.hidden or u.died < 0.0:
+			continue
+		if st.time - u.died > Defs.CORPSE_TIME:
+			continue
+		offer = _corpse_offer(u.kind, true)
+		if offer == "" or (offer == "bulk" and big_full):
+			continue
+		gap = _xz(e.pos, u.pos)
+		if gap > best_d:
+			continue
+		best_d = gap
+		best_id = u.id
+		best_foe = false
+		best_pos = u.pos
+		best_offer = offer
+	if best_id < 0:
+		return
+	var bulk := best_offer == "bulk"
+	var kind := _raise_pick(spec, bulk)
+	if best_foe:
+		var dead: GameState.Enemy = st.enemies.get(best_id)
+		if dead == null:
+			return
+		dead.spent = true
+	else:
+		var man: GameState.Soldier = st.soldiers.get(best_id)
+		if man == null:
+			return
+		man.spent = true
+	if kind == "":
+		return
+	_eat.append({"foe": best_foe, "id": best_id})
+	_born.append([kind, best_pos, true, bulk])
+
+
 # ---------- снаряды ----------
 
 func _flies(e: GameState.Enemy) -> bool:
+	if e.air:
+		return true
 	return String(Defs.ENEMIES[e.kind].get("move", "")) == "fly"
 
 
@@ -3636,6 +4222,9 @@ func _shot(kind: String, pos: Vector3) -> GameState.Shot:
 
 func _tick_shots(dt: float) -> void:
 	for s: GameState.Shot in st.shots.values():
+		if s.kind == "cloud":
+			_tick_cloud(s, dt)
+			continue
 		s.t += dt
 		if s.arc > 0.0:
 			var u := clampf(s.t / s.dur, 0.0, 1.0)
@@ -4058,10 +4647,13 @@ func _tick_soldiers(dt: float) -> void:
 	var rest: Array[GameState.Soldier] = []
 	for u: GameState.Soldier in st.soldiers.values():
 		if not u.alive:
-			u.cd -= dt
-			if u.cd <= 0.0:
+			if u.died < 0.0:
+				u.died = st.time
+			if st.time - u.died > Defs.CORPSE_TIME:
 				gone.append(u.id)
 			continue
+		if u.slow > 0.0:
+			u.slow = maxf(u.slow - dt, 0.0)
 		if mend and u.kind != "worker" and _on_yard(u):
 			u.hp = minf(u.hp + Defs.SORTIE_HEAL * dt, u.max_hp)
 		var band: Band = _bands.get(u.squad) as Band
@@ -5625,6 +6217,8 @@ func _soldier_foe(u: GameState.Soldier, anchor: Vector3, aggro: float = -1.0, le
 
 
 func _step_soldier(u: GameState.Soldier, target: Vector3, speed: float, dt: float, anchor: Vector3, leash: bool, leash_r: float = -1.0) -> void:
+	if u.slow > 0.0:
+		speed *= maxf(u.slow_mul, 0.05)
 	var to := Vector3(target.x - u.pos.x, 0.0, target.z - u.pos.z)
 	var dist := to.length()
 	if dist < 0.04:
@@ -6612,6 +7206,8 @@ func _inside_stand(x: float, z: float) -> bool:
 
 
 func _step_inside(u: GameState.Soldier, target: Vector3, speed: float, dt: float) -> void:
+	if u.slow > 0.0:
+		speed *= maxf(u.slow_mul, 0.05)
 	var to := Vector3(target.x - u.pos.x, 0.0, target.z - u.pos.z)
 	var dist := to.length()
 	if dist < 0.28:
