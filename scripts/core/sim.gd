@@ -374,10 +374,12 @@ func command(id: int, cmd: Array) -> void:
 				h.yaw = atan2(-dir.x, -dir.z)
 				h.act = "shoot"
 				h.act_seq += 1
-				var s := _shot("arrow", h.pos + Vector3(0, 1.3, 0) + dir * 0.6)
-				s.dir = dir
+				var origin := h.pos + Vector3(0, 1.3, 0) + dir * 0.6
+				var s := _shot("arrow", origin)
+				s.dir = _bolt_at_flyer(origin, dir, Defs.BOLT_RANGE)
 				s.speed = Defs.BOLT_SPEED
-				s.dur = Defs.BOLT_RANGE / Defs.BOLT_SPEED
+				var span := Vector2(s.dir.x, s.dir.z).length()
+				s.dur = Defs.BOLT_RANGE / (Defs.BOLT_SPEED * maxf(span, 0.05))
 				s.dmg = Defs.BOLT_DMG * _forge()
 				s.owner = id
 				_fx("shoot", s.pos)
@@ -581,6 +583,10 @@ func _loose_weapon(s: GameState.Struct, target: Vector3, owner: int, cd_mul: flo
 	if s.weapon == "ballista":
 		var shot := _shot("bolt", origin + dir * 1.6)
 		var aim := Vector3(target.x, st.ground(target.x, target.z) + 0.9, target.z)
+		if Defs.shot_air("bolt"):
+			var up := _flyer_under(target)
+			if up != null:
+				aim.y = st.ground(up.pos.x, up.pos.z) + 1.0 + up.lift
 		shot.dir = (aim - shot.pos).normalized()
 		shot.speed = float(w["speed"])
 		shot.dur = minf((aim - shot.pos).length() + 7.0, float(w["range"])) / shot.speed
@@ -2373,6 +2379,69 @@ func _dist_struct(p: Vector3, s: GameState.Struct) -> float:
 
 # ---------- снаряды ----------
 
+func _flies(e: GameState.Enemy) -> bool:
+	return String(Defs.ENEMIES[e.kind].get("move", "")) == "fly"
+
+
+## Летуна в воздухе достаёт только снаряд с air. Севший — до SWORD_LIFT, как меч.
+## Кто не летун, держит прежний потолок SHOT_LIFT.
+func _shot_hits(e: GameState.Enemy, kind: String) -> bool:
+	if _flies(e) and Defs.shot_air(kind):
+		return true
+	if _flies(e):
+		return e.lift <= Defs.SWORD_LIFT
+	return e.lift <= Defs.SHOT_LIFT
+
+
+## Ближайший живой летун под точкой прицела, в том же допуске, что и попадание болта.
+func _flyer_under(at: Vector3) -> GameState.Enemy:
+	var best: GameState.Enemy = null
+	var best_d := 1.0e9
+	for e in st.enemies.values():
+		var foe: GameState.Enemy = e
+		if not foe.alive or not _flies(foe):
+			continue
+		var dist := _xz(foe.pos, at)
+		var slack := float(Defs.ENEMIES[foe.kind]["r"]) + 0.75
+		if dist > slack or dist >= best_d:
+			continue
+		best_d = dist
+		best = foe
+	return best
+
+
+## Болт арбалета: на линии взгляда есть летун — летит к его груди, иначе прямо.
+func _bolt_at_flyer(origin: Vector3, dir: Vector3, reach: float) -> Vector3:
+	if not Defs.shot_air("arrow"):
+		return dir
+	var flat := Vector3(dir.x, 0.0, dir.z)
+	if flat.length() < 0.001:
+		return dir
+	flat = flat.normalized()
+	var best: GameState.Enemy = null
+	var best_t := reach
+	for e in st.enemies.values():
+		var foe: GameState.Enemy = e
+		if not foe.alive or not _flies(foe):
+			continue
+		var rel := Vector3(foe.pos.x - origin.x, 0.0, foe.pos.z - origin.z)
+		var along := rel.dot(flat)
+		if along < 0.4 or along >= best_t:
+			continue
+		var off := rel - flat * along
+		var slack := float(Defs.ENEMIES[foe.kind]["r"]) + 0.75
+		if off.length() > slack:
+			continue
+		best_t = along
+		best = foe
+	if best == null:
+		return dir
+	var to := best.pos + Vector3(0.0, 1.0 + best.lift, 0.0) - origin
+	if to.length() < 0.05:
+		return dir
+	return to.normalized()
+
+
 func _shot(kind: String, pos: Vector3) -> GameState.Shot:
 	var s := GameState.Shot.new()
 	s.id = _next_id
@@ -2427,13 +2496,18 @@ func _tick_shots(dt: float) -> void:
 			for e: GameState.Enemy in st.enemies.values():
 				if not e.alive or s.hit.has(e.id):
 					continue
+				if _flies(e) and e.lift > Defs.SWORD_LIFT and not Defs.shot_air(s.kind):
+					continue
 				var r := float(Defs.ENEMIES[e.kind]["r"])
 				var c: Vector3 = e.pos + Vector3(0, 1.0 + e.lift, 0)
 				if absf(c.x - s.pos.x) > 6.0 or absf(c.z - s.pos.z) > 6.0:
 					continue
 				if _seg_t(prev, s.pos, c) >= block_t:
 					continue
-				if _seg_dist(prev, s.pos, c) < r + 0.75:
+				var gap := _seg_dist(prev, s.pos, c)
+				if _flies(e) and Defs.shot_air(s.kind):
+					gap = _seg_flat(prev, s.pos, c)
+				if gap < r + 0.75:
 					s.hit[e.id] = true
 					_damage_enemy(e, s.dmg, s.kind)
 					s.pierce -= 1
@@ -2490,6 +2564,16 @@ func _seg_dist(a: Vector3, b: Vector3, p: Vector3) -> float:
 	var t := 0.0 if len2 < 0.0001 else clampf((p - a).dot(ab) / len2, 0.0, 1.0)
 	var q := a + ab * t
 	return Vector2(q.x - p.x, q.z - p.z).length() + maxf(absf(q.y - p.y) - 1.4, 0.0)
+
+
+## То же по карте: высота летуна прямому снаряду с air не мешает.
+func _seg_flat(a: Vector3, b: Vector3, p: Vector3) -> float:
+	var ab := Vector2(b.x - a.x, b.z - a.z)
+	var len2 := ab.length_squared()
+	var rel := Vector2(p.x - a.x, p.z - a.z)
+	var t := 0.0 if len2 < 0.0001 else clampf(rel.dot(ab) / len2, 0.0, 1.0)
+	var q := Vector2(a.x, a.z) + ab * t
+	return q.distance_to(Vector2(p.x, p.z))
 
 
 func _seg_t(a: Vector3, b: Vector3, p: Vector3) -> float:
@@ -2652,7 +2736,7 @@ func _land(s: GameState.Shot) -> void:
 			_emit(["crater", at.x, at.z, 1.7, 0.45])
 		return
 	for e: GameState.Enemy in st.enemies.values():
-		if not e.alive or e.lift > Defs.SHOT_LIFT:
+		if not e.alive or not _shot_hits(e, s.kind):
 			continue
 		var dist := _xz(e.pos, at)
 		var r := s.radius + float(Defs.ENEMIES[e.kind]["r"])
@@ -3913,7 +3997,7 @@ func _archer_retreat(u: GameState.Soldier, spec: Dictionary, dt: float) -> void:
 ## Стрела по дуге в того, кого взяли на замахе. Своих и стены не задевает — это решает падение.
 func _loose_archer(u: GameState.Soldier, spec: Dictionary) -> void:
 	var foe: GameState.Enemy = st.enemies.get(u.target)
-	if foe == null or not foe.alive or foe.lift > Defs.SHOT_LIFT:
+	if foe == null or not foe.alive or not _shot_hits(foe, "arrow"):
 		return
 	if _xz(u.pos, foe.pos) > float(spec["range"]) + 3.0:
 		return
@@ -3922,6 +4006,8 @@ func _loose_archer(u: GameState.Soldier, spec: Dictionary) -> void:
 		return
 	var origin := u.pos + Vector3(0.0, 1.45, 0.0)
 	var aim := foe.pos + Vector3(0.0, 1.0, 0.0)
+	if _flies(foe) and Defs.shot_air("arrow"):
+		aim.y += foe.lift
 	var shot := _shot("arrow", origin)
 	shot.from = origin
 	shot.to = aim
@@ -3934,12 +4020,13 @@ func _loose_archer(u: GameState.Soldier, spec: Dictionary) -> void:
 	shot.foe = false
 
 
-## Попадание только по врагу, который к падению ещё у точки прицела. Выше потолка — как валун.
+## Попадание только по врагу, который к падению ещё у точки прицела.
+## Высота летуна здесь не режет: это уже решило _shot_hits.
 func _land_archer(s: GameState.Shot) -> void:
 	var hit := false
 	for e in st.enemies.values():
 		var foe: GameState.Enemy = e
-		if not foe.alive or foe.lift > Defs.SHOT_LIFT:
+		if not foe.alive or not _shot_hits(foe, s.kind):
 			continue
 		if _xz(foe.pos, s.to) > Defs.ARCHER_HIT:
 			continue
@@ -4091,6 +4178,8 @@ func _crew_mark_bolt(tower: GameState.Struct) -> Array:
 		if not st.sight_at(e.pos.x, e.pos.z, night):
 			continue
 		var chest := Vector3(e.pos.x, st.ground(e.pos.x, e.pos.z) + 0.9, e.pos.z)
+		if _flies(e) and Defs.shot_air("bolt"):
+			chest.y = st.ground(e.pos.x, e.pos.z) + 1.0 + e.lift
 		if _shot_line(origin, chest, tower.id) <= 1.0:
 			continue
 		best_d = dist
@@ -4117,6 +4206,8 @@ func _crew_mark_stone(tower: GameState.Struct) -> Array:
 		if not e.alive or e.camp >= 0:
 			continue
 		if not st.sight_at(e.pos.x, e.pos.z, night):
+			continue
+		if _flies(e) and e.lift > Defs.SWORD_LIFT and not Defs.shot_air("boulder"):
 			continue
 		var dist := _xz(origin, e.pos)
 		if dist < lo or dist > hi:
@@ -4193,7 +4284,9 @@ func _archer_aim(u: GameState.Soldier, anchor: Vector3, from_pad: bool) -> GameS
 	var night := 1.0 if st.is_night() else 0.0
 	for e in st.enemies.values():
 		var foe: GameState.Enemy = e
-		if not foe.alive or foe.camp >= 0 or foe.lift > Defs.SHOT_LIFT:
+		if not foe.alive or foe.camp >= 0:
+			continue
+		if not _shot_hits(foe, "arrow"):
 			continue
 		if _xz(foe.pos, origin) > reach:
 			continue

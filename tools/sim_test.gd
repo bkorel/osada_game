@@ -248,6 +248,12 @@ func _initialize() -> void:
 	ok = _crew_death() and ok
 	ok = _crew_replace() and ok
 	ok = _crew_net() and ok
+	ok = _fly_hero_bolt() and ok
+	ok = _fly_crew_bolt() and ok
+	ok = _fly_archers() and ok
+	ok = _fly_crossbow() and ok
+	ok = _fly_catapult() and ok
+	ok = _fly_sword() and ok
 	ok = _sight_sources() and ok
 	ok = _sight_bolt() and ok
 	ok = _sight_stone() and ok
@@ -6251,3 +6257,204 @@ func _mine_hero() -> bool:
 			client_gain = int(info.get("gain", 0))
 	print("  шахта, герой: недостроенная +%d, построенная +%d (ждали 1), клиент %d" % [bare, got, client_gain])
 	return bare == 0 and got == 1 and client_gain == 1 and m.built
+
+
+# ---------- летуны: чем их достать ----------
+
+func _pin_flyer(st: GameState, e: GameState.Enemy, at: Vector3, lift: float) -> void:
+	_hold_enemy(st, e, at)
+	e.lift = lift
+
+
+## Высота прямой траектории в точке at: болт к летуну поднимается, по земле остаётся низким.
+func _shot_y_at(shot: GameState.Shot, at: Vector3) -> float:
+	var flat := Vector2(shot.dir.x, shot.dir.z)
+	var need := Vector2(at.x - shot.pos.x, at.z - shot.pos.z)
+	if flat.length() < 0.001:
+		return shot.pos.y
+	return shot.pos.y + shot.dir.y * need.length() / flat.length()
+
+
+## Баллиста героя: точка прицела на земле под виверной, сама она на 7 м.
+func _fly_hero_bolt() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	var tower := _struct_near(st, "gatetower", Vector3(-4, 0, Defs.WALL))
+	tower.user = h.id
+	h.mount = tower.id
+	var at := Vector3(tower.pos.x, 0.0, tower.pos.z + 18.0)
+	var wy := _plant(sim, "wyvern", at)
+	wy.lift = 7.0
+	var full := wy.hp
+	var chest := st.ground(at.x, at.z) + 1.0 + wy.lift
+	sim.command(1, ["fire", Vector3(at.x, st.ground(at.x, at.z), at.z)])
+	var aim_y := -1.0
+	for s in st.shots.values():
+		var shot: GameState.Shot = s
+		if shot.kind == "bolt":
+			aim_y = _shot_y_at(shot, at)
+	_fly_shots(sim, 2.0)
+	print("  летун, баллиста героя: −%.0f, болт на %.1f (грудь %.1f)" % [full - wy.hp, aim_y, chest])
+	return wy.hp < full and aim_y > chest - 1.5
+
+
+## Расчёт баллисты без героя: виверна на 7 м в пределах дальности.
+func _fly_crew_bolt() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var pack := _crew_man(sim, st, "ballista", true)
+	var tower: GameState.Struct = pack.get("tower")
+	var man: GameState.Soldier = pack.get("man")
+	if tower == null or man == null:
+		print("  летун, баллиста расчёта: −0, болт на -1.0 (грудь 0.0)")
+		return false
+	for u in st.soldiers.values():
+		var a: GameState.Soldier = u
+		if a != man:
+			a.alive = false
+	var at := Vector3(tower.pos.x, 0.0, tower.pos.z + 16.0)
+	var wy := _plant(sim, "wyvern", at)
+	wy.lift = 7.0
+	var full := wy.hp
+	var chest := st.ground(at.x, at.z) + 1.0 + wy.lift
+	var aim_y := -1.0
+	for _i in int(round(5.0 / Defs.TICK)):
+		_pin_flyer(st, wy, at, 7.0)
+		st.phase = "night"
+		st.night_time = 1.0
+		_tick_count_fire(sim, tower.id)
+		if aim_y < 0.0:
+			for s in st.shots.values():
+				var shot: GameState.Shot = s
+				if shot.kind == "bolt":
+					aim_y = _shot_y_at(shot, at)
+	print("  летун, баллиста расчёта: −%.0f, болт на %.1f (грудь %.1f)" % [full - wy.hp, aim_y, chest])
+	return wy.hp < full and aim_y > chest - 2.0
+
+
+## Лучники: нетопырь на 4 м и виверна на 7 м над местом, куда достаёт лук.
+func _fly_archers() -> bool:
+	if not _bow_ready():
+		print("  летун, лучники: нетопырь −0, виверна −0, стрела на -1.0")
+		return false
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	if not _bow_fill(sim, st):
+		print("  летун, лучники: нетопырь −0, виверна −0, стрела на -1.0")
+		return false
+	var yard := _of_kind(st, "barracks_bow")
+	var muster := st.muster_point(yard)
+	var at := Vector3(muster.x, 0.0, muster.z + 20.0)
+	var bat := _plant(sim, "bat", at)
+	var wy := _plant(sim, "wyvern", at + Vector3(0.4, 0.0, 0.0))
+	bat.lift = 4.0
+	wy.lift = 7.0
+	var bat0 := bat.hp
+	var wy0 := wy.hp
+	var aim_y := -1.0
+	var ground_y := st.ground(at.x, at.z)
+	for _i in int(round(8.0 / Defs.TICK)):
+		_pin_flyer(st, bat, at, 4.0)
+		_pin_flyer(st, wy, at + Vector3(0.4, 0.0, 0.0), 7.0)
+		_step_sim(sim)
+		if aim_y < 0.0:
+			for s in st.shots.values():
+				var shot: GameState.Shot = s
+				if shot.kind == "arrow" and shot.arc > 0.0 and not shot.foe:
+					aim_y = shot.to.y
+	print("  летун, лучники: нетопырь −%.0f, виверна −%.0f, стрела на %.1f (земля %.1f)" % [bat0 - bat.hp, wy0 - wy.hp, aim_y, ground_y])
+	return bat.hp < bat0 and wy.hp < wy0 and aim_y > ground_y + 3.0
+
+
+## Арбалет героя: болт по линии под виверной на 7 м.
+func _fly_crossbow() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	var at := Vector3(0.0, 0.0, Defs.WALL + 20.0)
+	h.pos = Vector3(at.x, st.ground(at.x, at.z - 12.0), at.z - 12.0)
+	var wy := _plant(sim, "wyvern", at)
+	wy.lift = 7.0
+	var full := wy.hp
+	var chest := st.ground(at.x, at.z) + 1.0 + wy.lift
+	sim.command(1, ["shoot", Vector3(0, 0, 1)])
+	var aim_y := -1.0
+	for s in st.shots.values():
+		var shot: GameState.Shot = s
+		if shot.kind == "arrow" and shot.arc <= 0.0:
+			aim_y = _shot_y_at(shot, at)
+	_fly_shots(sim, 1.0)
+	print("  летун, арбалет героя: −%.0f, болт на %.1f (грудь %.1f)" % [full - wy.hp, aim_y, chest])
+	return wy.hp < full and aim_y > chest - 1.5
+
+
+## Катапульта: валун в точку под виверной не бьёт, расчёт по одной виверне не стреляет.
+func _fly_catapult() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	var tower := _struct_near(st, "gatetower", Vector3(4, 0, Defs.WALL))
+	tower.user = h.id
+	h.mount = tower.id
+	var at := Vector3(tower.pos.x, 0.0, tower.pos.z + 28.0)
+	var wy := _plant(sim, "wyvern", at)
+	wy.lift = 7.0
+	var full := wy.hp
+	sim.command(1, ["fire", Vector3(at.x, st.ground(at.x, at.z), at.z)])
+	var on := false
+	for s in st.shots.values():
+		var shot: GameState.Shot = s
+		if shot.kind == "boulder" and _xy(shot.to, at) <= 0.6:
+			on = true
+	_fly_shots(sim, 4.0)
+	var hero_hurt := full - wy.hp
+	var st2 := GameState.new(WorldMap.new(7))
+	var sim2 := Sim.new(st2, 7)
+	var pack := _crew_man(sim2, st2, "catapult", true)
+	var ctower: GameState.Struct = pack.get("tower")
+	var man: GameState.Soldier = pack.get("man")
+	var fires := 0
+	if ctower != null and man != null:
+		for u in st2.soldiers.values():
+			var a: GameState.Soldier = u
+			if a != man:
+				a.alive = false
+		var cat := Vector3(ctower.pos.x, 0.0, ctower.pos.z + 28.0)
+		var foe := _plant(sim2, "wyvern", cat)
+		for _i in int(round(6.0 / Defs.TICK)):
+			_pin_flyer(st2, foe, cat, 7.0)
+			st2.phase = "night"
+			st2.night_time = 1.0
+			fires += _tick_count_fire(sim2, ctower.id)
+	print("  летун, катапульта: валун героя −%.0f (на точке %s), расчёт выстрелов %d" % [hero_hurt, on, fires])
+	return hero_hurt == 0.0 and on and fires == 0 and ctower != null
+
+
+func _fly_swing(sim: Sim, h: GameState.Hero, e: GameState.Enemy, lift: float) -> void:
+	var at := Vector3(h.pos.x, 0.0, h.pos.z)
+	h.attack_cd = 0.0
+	_pin_flyer(sim.st, e, at, lift)
+	sim.command(h.id, ["atk", Vector3(0, 0, -1)])
+	for _i in 8:
+		_pin_flyer(sim.st, e, at, lift)
+		sim.tick(Defs.TICK)
+		sim.events.clear()
+
+
+## Меч: на 7 м мимо, ниже SWORD_LIFT — попадает.
+func _fly_sword() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	h.pos = Vector3(0.0, st.ground(0.0, 8.0), 8.0)
+	var wy := _plant(sim, "wyvern", h.pos)
+	var full := wy.hp
+	_fly_swing(sim, h, wy, 7.0)
+	var high := full - wy.hp
+	wy.hp = full
+	wy.alive = true
+	_fly_swing(sim, h, wy, Defs.SWORD_LIFT - 0.2)
+	var low := full - wy.hp
+	print("  летун, меч: на 7 м −%.0f, снизился −%.0f" % [high, low])
+	return high == 0.0 and low > 0.0

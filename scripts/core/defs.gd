@@ -50,7 +50,16 @@ const BOLT_DMG := 20.0
 const BOLT_CD := 0.8
 const BOLT_SPEED := 38.0
 const BOLT_RANGE := 26.0
-const SHOT_LIFT := 4.0           # выше этой высоты над землёй попадание снаряда врага не задевает
+const SHOT_LIFT := 4.0           # выше этой высоты снаряд не задевает того, кто не летун
+# Снаряды. air — летуна в воздухе этот вид достаёт: высота не мешает, путь считается по карте.
+# false — как катапульта: выше SWORD_LIFT летун не задет. Чужие снаряды ключ не читают.
+# Новый вид оружия — одна строка здесь.
+const SHOTS := {
+	"bolt": {"air": true},
+	"arrow": {"air": true},
+	"boulder": {"air": false},
+	"fire_arrow": {"air": false},
+}
 const SPLASH_FALLOFF := 0.55     # доля урона взрыва, которая теряется к краю радиуса
 const DODGE_CD := 1.6
 const DODGE_TIME := 0.28
@@ -292,6 +301,11 @@ const CAMPS := [
 	{"at": Vector3(56, 0, -76), "kind": "wolf", "n": 4},
 	{"at": Vector3(-74, 0, -18), "kind": "wolf", "n": 3},
 ]
+
+
+static func shot_air(kind: String) -> bool:
+	var info: Dictionary = SHOTS.get(kind, {})
+	return bool(info.get("air", false))
 
 
 static func can_pay(stock: Dictionary, cost: Dictionary) -> bool:
