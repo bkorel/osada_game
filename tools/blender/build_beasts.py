@@ -14,6 +14,7 @@ MODELS = {
     "wolf": "beast_wolf",
     "spider": "beast_spider",
     "wyvern": "beast_wyvern",
+    "dragon": "beast_dragon",
     "bat": "beast_bat",
     "trebuchet": "siege_trebuchet",
     "ram": "siege_ram",

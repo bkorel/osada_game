@@ -11,6 +11,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from envkit import *  # noqa: E402,F401,F403
+import siege_zeppelin  # noqa: E402,F401  цеппелин регистрируется в REG; only=zeppelin не пересобирает остальные
 
 Z = Vector((0, 0, 1))
 DK = mix(P.wood, P.wood_dark, 0.5)
