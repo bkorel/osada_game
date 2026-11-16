@@ -134,6 +134,9 @@ func _initialize() -> void:
 	ok = _shaman_heals() and ok
 	ok = _shaman_behind() and ok
 	ok = _shaman_alone() and ok
+	ok = _mage_over_wall() and ok
+	ok = _mage_behind() and ok
+	ok = _mage_lane() and ok
 	ok = _resource_blocks() and ok
 	ok = _torch_columns() and ok
 	ok = _fire_burn() and ok
@@ -968,6 +971,178 @@ func _shaman_alone() -> bool:
 			break
 	print("  шаман один: действий %d, прочность %.0f из %.0f" % [shaman.act_seq - seq0, gate.hp, hp0])
 	return shaman.act_seq > seq0 and gate.hp < hp0
+
+
+## Солдат во дворе, маг снаружи. Прямая в стену упирается, сгусток — нет.
+## Маг за это время во двор не заходит и ни одно строение не теряет прочность.
+func _mage_over_wall() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var wall := _struct_near(st, "wall", Vector3(12, 0, Defs.WALL))
+	if wall == null:
+		print("  сгусток через стену: стена не найдена, урон 0, строения 0")
+		return false
+	var info: Dictionary = Defs.ENEMIES["dark_mage"]
+	var spot := wall.pos + Vector3(0, 0, -8.0)
+	spot.y = st.ground(spot.x, spot.z)
+	var mage := _plant(sim, "dark_mage", wall.pos + Vector3(0, 0, 10.0))
+	mage.cd = 0.0
+	var man := GameState.Soldier.new()
+	man.id = sim._next_id
+	sim._next_id += 1
+	man.kind = "swordsman"
+	man.pos = spot
+	man.hp = float(Defs.SOLDIERS["swordsman"]["hp"])
+	man.max_hp = man.hp
+	st.soldiers[man.id] = man
+	var dist := _xy(mage.pos, man.pos)
+	var reach := float(info["reach"]) + float(Defs.SOLDIERS["swordsman"]["r"])
+	var blocked := sim._shot_line(mage.pos + Vector3(0, 1.4, 0), man.pos + Vector3(0, 1.0, 0), -1) <= 1.0
+	var placed := st.inside_walls(man.pos) and not st.inside_walls(mage.pos) and dist > reach and dist <= float(info["range"]) and blocked
+	var hp0 := man.hp
+	var walls0 := 0.0
+	for s: GameState.Struct in st.structs:
+		walls0 += s.hp
+	var saw := false
+	var outside := true
+	for _i in int(round(4.0 / Defs.TICK)):
+		sim._tick_enemy(mage, Defs.TICK)
+		sim._tick_shots(Defs.TICK)
+		sim.events.clear()
+		if st.inside_walls(mage.pos):
+			outside = false
+		for shot: GameState.Shot in st.shots.values():
+			if shot.kind == "blob" and shot.arc > 0.0:
+				saw = true
+	var loss := hp0 - man.hp
+	var walls1 := 0.0
+	for s2: GameState.Struct in st.structs:
+		walls1 += s2.hp
+	print("  сгусток через стену: урон %.0f при %.0f, строения %.0f, снаружи %s, дуга %s, прямая закрыта %s" % [loss, float(info["dmg"]), walls0 - walls1, outside, saw, blocked])
+	return placed and outside and saw and is_equal_approx(loss, float(info["dmg"])) and is_equal_approx(walls0, walls1)
+
+
+## Маг быстрее рыцаря и выходит с ним с юга. После двух секунд он ни разу не ближе к замку,
+## чем передний рыцарь, и к концу хода стоит рядом со строем, а не на точке появления.
+## Герой затем встаёт вплотную. Рыцарей в эти секунды не крутим: иначе ударят они, не маг.
+func _mage_behind() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 11)
+	var spawn: Vector3 = Defs.SPAWNS[0]
+	var mage := sim.spawn_enemy("dark_mage", spawn)
+	var knights: Array[GameState.Enemy] = []
+	for _i in 3:
+		knights.append(sim.spawn_enemy("knight", spawn))
+	var ahead := 0
+	var checked := 0
+	var early_min := Sim.INF
+	var ticks := 0
+	while ticks < int(round(24.0 / Defs.TICK)):
+		sim.tick(Defs.TICK)
+		sim.events.clear()
+		ticks += 1
+		var best := Sim.INF
+		var living := 0
+		for o: GameState.Enemy in knights:
+			if not o.alive:
+				continue
+			living += 1
+			best = mini(best, sim._field[WorldMap.cell_of(o.pos.x, o.pos.z)])
+		if living == 0:
+			break
+		if float(ticks) * Defs.TICK < 2.0:
+			continue
+		checked += 1
+		var gap := sim._field[WorldMap.cell_of(mage.pos.x, mage.pos.z)] - best
+		if gap < 0:
+			ahead += 1
+		if gap < early_min:
+			early_min = gap
+	var front_pos := mage.pos
+	var front_cost := Sim.INF
+	var knights_left := 0
+	for o2: GameState.Enemy in knights:
+		if not o2.alive:
+			continue
+		knights_left += 1
+		var cost := sim._field[WorldMap.cell_of(o2.pos.x, o2.pos.z)]
+		if cost < front_cost:
+			front_cost = cost
+			front_pos = o2.pos
+	var tail := _xy(mage.pos, front_pos)
+	var h := sim.add_hero(1)
+	var beside := Vector3(mage.pos.x + 1.15, 0.0, mage.pos.z)
+	h.pos = Vector3(beside.x, st.ground(beside.x, beside.z), beside.z)
+	h.hp = Defs.HERO_HP
+	var hp0 := h.hp
+	mage.cd = 0.0
+	mage.attack_t = -1.0
+	mage.hit_done = false
+	mage.target_hero = -1
+	mage.target_soldier = -1
+	mage.target_struct = -1
+	var aimed := 0
+	if mage.alive:
+		for _j in int(round(3.0 / Defs.TICK)):
+			sim._tick_enemy(mage, Defs.TICK)
+			sim._tick_shots(Defs.TICK)
+			sim.events.clear()
+			if mage.target_hero == h.id:
+				aimed += 1
+	var back := true
+	if knights_left > 0 and mage.alive:
+		var now := sim._field[WorldMap.cell_of(mage.pos.x, mage.pos.z)]
+		back = now >= front_cost
+	if early_min == Sim.INF:
+		early_min = -1
+	print("  маг позади: обгонов %d из %d, отрыв %d, до рыцаря %.1f м, герой %.0f, целей %d" % [ahead, checked, early_min, tail, h.hp, aimed])
+	var held := ahead == 0 and checked > 0 and knights_left > 0 and tail <= 12.0
+	var calm := mage.alive and h.hp == hp0 and aimed == 0 and back
+	return held and calm
+
+
+## Ворота уже пали. С клетки сразу за южной стеной врата цитадели чуть дальше выстрела.
+## Маг стоит на линии лучника и стену не ломает: без схода в сторону лучник так и не стреляет.
+func _mage_lane() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var gate := _of_kind(st, "gate")
+	var door := _of_kind(st, "cdoor")
+	if gate == null or door == null:
+		print("  маг в проходе: ворот нет, отход 0, урон 0")
+		return false
+	gate.hp = 0.0
+	var info: Dictionary = Defs.ENEMIES["fire_archer"]
+	var limit := float(info["range"])
+	var start := Vector3(-18.4, 0.0, 27.15)
+	var mage := _plant(sim, "dark_mage", Vector3(-17.15, 0.0, 27.05))
+	var archer := _plant(sim, "fire_archer", start)
+	sim._mend_dry[mage.id] = 20.0
+	mage.cd = 0.0
+	archer.cd = 0.0
+	var dist0 := _xy(archer.pos, door.pos)
+	var door0 := door.hp
+	var walls0 := 0.0
+	for s: GameState.Struct in st.structs:
+		if s.kind == "wall":
+			walls0 += s.hp
+	for _i in int(round(6.0 / Defs.TICK)):
+		sim.tick(Defs.TICK)
+		sim.events.clear()
+		st.sanctuary.hp = st.sanctuary.max_hp
+	var along := Vector3(door.pos.x - start.x, 0.0, door.pos.z - start.z)
+	var rel := Vector3(mage.pos.x - start.x, 0.0, mage.pos.z - start.z)
+	var off := 0.0
+	var al := along.length()
+	if al > 0.001:
+		off = absf(rel.x * along.z - rel.z * along.x) / al
+	var walls1 := 0.0
+	for s2: GameState.Struct in st.structs:
+		if s2.kind == "wall":
+			walls1 += s2.hp
+	var loss := door0 - door.hp
+	print("  маг в проходе: отход %.2f м, до врат %.1f → %.1f, урон %.0f, стены %.0f" % [off, dist0, _xy(archer.pos, door.pos), loss, walls0 - walls1])
+	return dist0 > limit and off >= 1.0 and loss > 0.0 and is_equal_approx(walls0, walls1)
 
 
 func _xy(a: Vector3, b: Vector3) -> float:

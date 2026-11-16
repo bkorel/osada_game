@@ -70,6 +70,7 @@ var _say_wait := {}
 var _wall_bump: GameState.Struct = null  # стена, в которую лазающий упёрся на этом ходу
 var _mend_ready := {}  # шаман: момент, когда снова можно лечить
 var _mend_dry := {}    # шаман: сколько секунд рядом не было раненых
+var _lane_hold := {}   # маг уже ушёл с линии идущего сзади и не возвращается, пока тот рядом
 var _wood_next := PackedInt32Array()  # клетка → шаг к ближайшему дереву для incendiary; -1 — пути нет
 var _wood_wait := 0.0                  # поле общее на всех лучников, чаще 0.5 с его не пересобираем
 var _drop := {}        # осадная башня и цеппелин: стыковка и очередь высадки
@@ -1292,6 +1293,9 @@ func _move_enemy(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
 	if d["role"] == "drake":
 		_drake_step(e, d, dt)
 		return
+	if d["role"] == "mage":
+		_mage(e, d, dt)
+		return
 	_pick_aim(e, d)
 	if e.camp >= 0:
 		_guard(e, d, dt)
@@ -1505,14 +1509,15 @@ func _shaman_patient(e: GameState.Enemy, o: GameState.Enemy, radius: float) -> b
 	return _xz(e.pos, o.pos) <= radius
 
 
-## Боец штурма, за которым шаман может прятаться. Машины, лекари и стоянки — нет.
+## Боец штурма, за которым держатся шаман и тёмный маг. Машины, лекари, маги и стоянки — нет.
 func _shaman_fighter(o: GameState.Enemy) -> bool:
 	if not o.alive or o.camp >= 0:
 		return false
 	var od: Dictionary = Defs.ENEMIES[o.kind]
 	if od.get("machine", false):
 		return false
-	return od["role"] != "healer"
+	var role: String = od["role"]
+	return role != "healer" and role != "mage"
 
 
 func _shaman_front(e: GameState.Enemy) -> int:
@@ -1529,7 +1534,7 @@ func _shaman_front(e: GameState.Enemy) -> int:
 
 
 ## Стоит, пока впереди в радиусе rear нет бойца или пока он не ближе gap к переднему.
-## Нет бойцов вовсе или lone секунд некого лечить — идёт сам.
+## Нет бойцов вовсе или lone секунд без своего дела — идёт сам, переднего не обгоняя.
 func _shaman_waits(e: GameState.Enemy, d: Dictionary) -> bool:
 	if float(_mend_dry.get(e.id, 0.0)) >= float(d["lone"]):
 		return false
@@ -1541,7 +1546,7 @@ func _shaman_waits(e: GameState.Enemy, d: Dictionary) -> bool:
 	var front_pos := Vector3.ZERO
 	var front_cost := INF
 	for o: GameState.Enemy in st.enemies.values():
-		if not _shaman_fighter(o):
+		if o == e or not _shaman_fighter(o):
 			continue
 		any = true
 		var cost := _field[WorldMap.cell_of(o.pos.x, o.pos.z)]
@@ -1576,6 +1581,275 @@ func _shaman_follow(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
 		e.moving = false
 
 
+## Стреляет с места, если кто-то уже в range. К цели не идёт: место — позади бойцов.
+## Нет цели — lone копится, и маг догоняет строй. В линию идущего сзади он не встаёт:
+## стену он не ломает, а клетка у стены как раз та, с которой огненный лучник достаёт дерево.
+func _mage(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
+	var cross := _behind_cross(e)
+	var latched := bool(_lane_hold.get(e.id, false))
+	if cross < 1.0:
+		latched = true
+	elif cross > 4.0:
+		latched = false
+	_lane_hold[e.id] = latched
+	if _mage_mark(e, d):
+		_mend_dry[e.id] = 0.0
+		if latched and cross < 1.35 and _mage_yield(e, d, dt):
+			return
+		var pos := _aim.pos
+		var hid := _hid
+		var sid := _sid
+		_face(e, pos, dt)
+		_begin(e, hid, -1, sid)
+		return
+	_mend_dry[e.id] = float(_mend_dry.get(e.id, 0.0)) + dt
+	if latched:
+		if cross < 1.35 and _mage_yield(e, d, dt):
+			return
+		e.moving = false
+		_mage_swing(e, d, dt)
+		return
+	if _mage_waits(e, d) or _mage_wall(e, d) != null:
+		e.moving = false
+		_mage_swing(e, d, dt)
+		return
+	_shaman_follow(e, d, dt)
+
+
+## Стоит, пока впереди в радиусе rear есть боец ближе gap по цене пути.
+## До lone без такого бойца стоит на месте: не обгоняет колонну с точки появления.
+## После lone догоняет, но вплотную к местному бойцу не прижимается.
+func _mage_waits(e: GameState.Enemy, d: Dictionary) -> bool:
+	var rear: float = d["rear"]
+	var gap_cost := int(float(d["gap"]) / Defs.CELL * 10.0)
+	var my: int = _field[WorldMap.cell_of(e.pos.x, e.pos.z)]
+	var nearest := INF
+	var any_ahead := false
+	for o: GameState.Enemy in st.enemies.values():
+		if o == e or not _shaman_fighter(o):
+			continue
+		var cost: int = _field[WorldMap.cell_of(o.pos.x, o.pos.z)]
+		if cost < my and _xz(e.pos, o.pos) <= rear:
+			any_ahead = true
+			var diff := my - cost
+			if diff < nearest:
+				nearest = diff
+	if not any_ahead:
+		return float(_mend_dry.get(e.id, 0.0)) < float(d["lone"])
+	return nearest <= gap_cost
+
+
+## Следующая клетка пути — живая преграда, и посох уже её достаёт.
+func _mage_wall(e: GameState.Enemy, d: Dictionary) -> GameState.Struct:
+	var cell := WorldMap.cell_of(e.pos.x, e.pos.z)
+	var next := _best_neighbor(_field, cell)
+	if next < 0:
+		return null
+	var s := st.struct_at(next)
+	if s == null or not s.blocks or not s.alive():
+		return null
+	var c := WorldMap.cell_center(next)
+	var near := Vector3(clampf(e.pos.x, c.x - 1.0, c.x + 1.0), 0.0, clampf(e.pos.z, c.z - 1.0, c.z + 1.0))
+	if _xz(e.pos, near) > float(d["reach"]):
+		return null
+	return s
+
+
+## Крестовина до линии того, кто сзади идёт вперёд. Большое число — никого на линии нет.
+func _behind_cross(e: GameState.Enemy) -> float:
+	return _behind_cross_at(e, e.pos)
+
+
+func _behind_cross_at(e: GameState.Enemy, at: Vector3) -> float:
+	var best := 1.0e9
+	var my: int = _field[WorldMap.cell_of(e.pos.x, e.pos.z)]
+	for o: GameState.Enemy in st.enemies.values():
+		if o == e or not o.alive or o.camp >= 0:
+			continue
+		var od: Dictionary = Defs.ENEMIES[o.kind]
+		if String(od["move"]) == "fly":
+			continue
+		var rel := Vector3(at.x - o.pos.x, 0.0, at.z - o.pos.z)
+		var dd := rel.length()
+		if dd > 4.0 or dd < 0.05:
+			continue
+		var cost: int = _field[WorldMap.cell_of(o.pos.x, o.pos.z)]
+		if cost + 15 < my:
+			continue
+		var heading := _unit_heading(o)
+		var hl := heading.length()
+		if hl < 0.05:
+			continue
+		var along := heading / hl
+		if rel.dot(along) <= 0.2:
+			continue
+		var cross := absf(rel.x * along.z - rel.z * along.x)
+		if cross < best:
+			best = cross
+	return best
+
+
+## Куда союзник хочет шагнуть. Огненному лучнику — к дереву, остальным — по полю.
+func _unit_heading(o: GameState.Enemy) -> Vector3:
+	var od: Dictionary = Defs.ENEMIES[o.kind]
+	if String(od["role"]) == "incendiary":
+		var wood := _nearest_wood(o.pos, 1.0e9)
+		if wood != null:
+			return wood.pos - o.pos
+	var cell := WorldMap.cell_of(o.pos.x, o.pos.z)
+	var next := _best_neighbor(_field, cell)
+	if next < 0:
+		return st.sanctuary.pos - o.pos
+	return WorldMap.cell_center(next) - o.pos
+
+
+## Шаг с линии идущего сзади. Вперёд, к замку, этот шаг не ведёт.
+func _mage_yield(e: GameState.Enemy, d: Dictionary, dt: float) -> bool:
+	var heading := _mage_block_heading(e)
+	if heading.length_squared() < 0.0001:
+		return false
+	var side := Vector3(-heading.z, 0.0, heading.x)
+	var sl := side.length()
+	if sl < 0.001:
+		return false
+	side = side / sl
+	var dist := float(d["speed"]) * dt
+	var a := e.pos + side * dist
+	var b := e.pos - side * dist
+	var a_ok := _mage_step_ok(e, a)
+	var b_ok := _mage_step_ok(e, b)
+	var pick := e.pos
+	if a_ok and b_ok:
+		pick = a if _behind_cross_at(e, a) >= _behind_cross_at(e, b) else b
+	elif a_ok:
+		pick = a
+	elif b_ok:
+		pick = b
+	else:
+		return false
+	if _xz(pick, e.pos) < 0.001:
+		return false
+	e.pos = Vector3(pick.x, st.ground(pick.x, pick.z), pick.z)
+	e.moving = true
+	return true
+
+
+func _mage_block_heading(e: GameState.Enemy) -> Vector3:
+	var best := 1.0e9
+	var heading := Vector3.ZERO
+	var my: int = _field[WorldMap.cell_of(e.pos.x, e.pos.z)]
+	for o: GameState.Enemy in st.enemies.values():
+		if o == e or not o.alive or o.camp >= 0:
+			continue
+		var od: Dictionary = Defs.ENEMIES[o.kind]
+		if String(od["move"]) == "fly":
+			continue
+		var rel := Vector3(e.pos.x - o.pos.x, 0.0, e.pos.z - o.pos.z)
+		var dd := rel.length()
+		if dd > 4.0 or dd < 0.05:
+			continue
+		var cost: int = _field[WorldMap.cell_of(o.pos.x, o.pos.z)]
+		if cost + 15 < my:
+			continue
+		var want := _unit_heading(o)
+		var hl := want.length()
+		if hl < 0.05:
+			continue
+		var along := want / hl
+		if rel.dot(along) <= 0.2:
+			continue
+		var cross := absf(rel.x * along.z - rel.z * along.x)
+		if cross < best:
+			best = cross
+			heading = along
+	return heading
+
+
+func _mage_step_ok(e: GameState.Enemy, np: Vector3) -> bool:
+	var cell := WorldMap.cell_of(np.x, np.z)
+	if not _enemy_can_enter(cell, false):
+		return false
+	var now: int = _field[WorldMap.cell_of(e.pos.x, e.pos.z)]
+	var nxt: int = _field[cell]
+	if nxt >= INF or nxt < now:
+		return false
+	var front := _mage_front_cost(e)
+	if front < INF and nxt < front:
+		return false
+	return true
+
+
+## Цена ближайшего к замку бойца, который уже ближе мага. Нет такого — удерживать некого.
+func _mage_front_cost(e: GameState.Enemy) -> int:
+	var my: int = _field[WorldMap.cell_of(e.pos.x, e.pos.z)]
+	var best := INF
+	var found := false
+	for o: GameState.Enemy in st.enemies.values():
+		if o == e or not _shaman_fighter(o):
+			continue
+		var cost: int = _field[WorldMap.cell_of(o.pos.x, o.pos.z)]
+		if cost < my and cost < best:
+			best = cost
+			found = true
+	return best if found else INF
+
+
+## Взмах без сгустка: человека нет, постройка урона не получает.
+## Счётчик удара при этом идёт, и ночная проверка не считает мага залипшим.
+func _mage_swing(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
+	if e.attack_t >= 0.0:
+		return
+	var limit: float = d["rear"]
+	var best: GameState.Struct = null
+	var best_d := limit
+	for s: GameState.Struct in st.structs:
+		if s.kind == "sanctuary" or not s.blocks or not s.alive() or not s.breakable():
+			continue
+		var dist := _xz(e.pos, s.pos)
+		if dist > best_d:
+			continue
+		best_d = dist
+		best = s
+	if best == null:
+		return
+	_face(e, best.pos, dt)
+	_begin(e, -1, best.id)
+
+
+## Герой, солдат или человек на башне дальше посоха и не дальше range.
+## Вплотную — не цель. Прямую до него не проверяем: сгусток идёт навесом.
+func _mage_mark(e: GameState.Enemy, d: Dictionary) -> bool:
+	_clear_aim()
+	var reach := float(d["reach"])
+	var limit := float(d["range"])
+	var best := limit
+	for h: GameState.Hero in st.heroes.values():
+		if not h.alive:
+			continue
+		var dist := _xz(e.pos, h.pos)
+		if dist > best or dist <= reach + Defs.HERO_RADIUS:
+			continue
+		best = dist
+		_set_hero_aim(h)
+	if st.soldiers.is_empty():
+		return _aim_ok
+	for u: GameState.Soldier in st.soldiers.values():
+		if not u.alive or u.hidden:
+			continue
+		var rad := float(Defs.SOLDIERS[u.kind]["r"])
+		var dist := _xz(e.pos, u.pos)
+		if dist <= reach + rad:
+			continue
+		if _aim.hero != null:
+			if dist >= best:
+				continue
+		elif dist > best:
+			continue
+		best = dist
+		_set_soldier_aim(u)
+	return _aim_ok
+
+
 func _begin(e: GameState.Enemy, hero_id: int, struct_id: int, soldier_id: int = -1) -> void:
 	e.moving = false
 	if e.cd > 0.0:
@@ -1595,6 +1869,9 @@ func _strike(e: GameState.Enemy, d: Dictionary) -> void:
 		return
 	if role == "incendiary":
 		_loose_fire(e, d)
+		return
+	if role == "mage":
+		_loose_blob(e, d)
 		return
 	if e.target_hero >= 0 or e.target_soldier >= 0:
 		if not _load_target(e) or not _aim_alive():
@@ -2173,6 +2450,27 @@ func _loose_fire(e: GameState.Enemy, d: Dictionary) -> void:
 	shot.struct_dmg = struct_dmg
 	shot.foe = true
 	shot.target_struct = struct_id
+
+
+## Сгусток по дуге. Попадание в момент падения: клетку стены на пути не спрашивает.
+## Вершина дуги — само arc; у стены второго яруса верх 6.7 м, точки около 1.5 м.
+func _loose_blob(e: GameState.Enemy, d: Dictionary) -> void:
+	if e.target_hero < 0 and e.target_soldier < 0:
+		return
+	if not _load_target(e) or not _aim_alive():
+		return
+	var origin := e.pos + Vector3(0, 1.55, 0)
+	var aim := _aim.pos + Vector3(0, 1.0, 0)
+	var shot := _shot(String(d["shot"]), origin)
+	shot.from = origin
+	shot.to = aim
+	var flat := aim - origin
+	shot.dir = flat.normalized() if flat.length() > 0.001 else Vector3(0, 0, -1)
+	var dist := _xz(origin, aim)
+	shot.dur = 0.55 + dist / 22.0
+	shot.arc = 6.0 + dist * 0.12
+	shot.dmg = float(d["dmg"])
+	shot.foe = true
 
 
 ## Общее поле: шаг к клетке, чей центр уже в range от живого дерева.
@@ -3451,6 +3749,19 @@ func _land_fire(s: GameState.Shot) -> void:
 			_damage_soldier(u, s.dmg)
 
 
+## Падение сгустка. Герой у орудия и человек на башне тоже: высоту не спрашиваем.
+## Строение под точкой падения не задевает.
+func _land_blob(s: GameState.Shot) -> void:
+	for h: GameState.Hero in st.heroes.values():
+		if h.alive and _xz(h.pos, s.to) <= 1.15:
+			_damage_hero(h, s.dmg)
+	if st.soldiers.is_empty():
+		return
+	for u: GameState.Soldier in st.soldiers.values():
+		if u.alive and not u.hidden and _xz(u.pos, s.to) <= 1.15:
+			_damage_soldier(u, s.dmg)
+
+
 ## Множитель урона взрыва: в центре единица, к краю радиуса спадает на SPLASH_FALLOFF.
 func _splash_mul(dist: float, radius: float) -> float:
 	return 1.0 - Defs.SPLASH_FALLOFF * dist / radius
@@ -3505,6 +3816,9 @@ func _land_fireball(s: GameState.Shot) -> void:
 func _land(s: GameState.Shot) -> void:
 	if s.kind == "fire_arrow":
 		_land_fire(s)
+		return
+	if s.kind == "blob":
+		_land_blob(s)
 		return
 	if s.kind == "arrow":
 		_land_archer(s)
