@@ -622,6 +622,10 @@ func _on_fx(kind: String, pos: Vector3, a: Variant, b: Variant) -> void:
 			fx.burst(pos + Vector3(0, 1.2, 0), col, 8, 5.5, 0.17, 0.6, -16.0, 90.0, true)
 			if int(b) > 0:
 				fx.text(pos + Vector3(0, 2.4, 0), "+%d" % int(b), col.lightened(0.25))
+		"crystal":
+			var gem: Color = Defs.RES_COLOR["crystal"]
+			fx.text(pos + Vector3(0, 2.4, 0), "+%d" % int(a), gem.lightened(0.15))
+			fx.burst(pos + Vector3(0, 1.0, 0), gem, 8, 3.2, 0.1, 0.45, 0.6, 180.0, false, 1.4)
 		"deposit":
 			fx.burst(pos + Vector3(0, 1.2, 0), Color(1.0, 0.85, 0.4), 12, 4.0, 0.12, 0.6, -3.0, 180.0, false, 1.8)
 		"built":
@@ -945,8 +949,9 @@ func _sync_burn() -> void:
 func _sync_bags() -> void:
 	for id in st.bags:
 		if not _bags.has(id):
-			var node := Models.make("loot_bag") if Models.has("loot_bag") else _make_shot("boulder")
-			var p: Vector3 = st.bags[id].pos
+			var bag: GameState.Bag = st.bags[id]
+			var node := _crystal_pile() if bag.kind == "crystal" else (Models.make("loot_bag") if Models.has("loot_bag") else _make_shot("boulder"))
+			var p := bag.pos
 			node.position = Vector3(p.x, st.ground(p.x, p.z), p.z)
 			add_child(node)
 			_bags[id] = node
@@ -954,6 +959,33 @@ func _sync_bags() -> void:
 		if not st.bags.has(id):
 			_bags[id].queue_free()
 			_bags.erase(id)
+
+
+## Россыпь — та же модель, что залежь кристаллов, только мельче и горсткой, чтобы не спутать с мешком.
+func _crystal_pile() -> Node3D:
+	var root := Node3D.new()
+	var spots: Array[Vector3] = []
+	spots.append(Vector3(0.0, 0.0, 0.0))
+	spots.append(Vector3(0.34, 0.0, 0.16))
+	spots.append(Vector3(-0.22, 0.0, 0.28))
+	var yaws: Array[float] = []
+	yaws.append(0.2)
+	yaws.append(1.7)
+	yaws.append(2.8)
+	for i in spots.size():
+		var gem := Models.make("crystal_node") if Models.has("crystal_node") else _make_shot("boulder")
+		gem.scale = Vector3.ONE * 0.38
+		gem.position = spots[i]
+		gem.rotation.y = yaws[i]
+		root.add_child(gem)
+	var light := OmniLight3D.new()
+	light.light_color = Defs.RES_COLOR["crystal"]
+	light.light_energy = 0.55
+	light.omni_range = 3.4
+	light.shadow_enabled = false
+	light.position = Vector3(0.0, 0.45, 0.0)
+	root.add_child(light)
+	return root
 
 
 # ---------- камера, туман, свет ----------

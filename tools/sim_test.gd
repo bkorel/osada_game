@@ -208,6 +208,16 @@ func _initialize() -> void:
 	ok = _knife_seek() and ok
 	ok = _knife_hp() and ok
 	ok = _knife_night() and ok
+	ok = _crystal_drop() and ok
+	ok = _crystal_hero() and ok
+	ok = _crystal_stay() and ok
+	ok = _crystal_haul() and ok
+	ok = _crystal_far() and ok
+	ok = _crystal_night() and ok
+	ok = _crystal_pair() and ok
+	ok = _crystal_net() and ok
+	ok = _crystal_bag() and ok
+	ok = _crystal_waves() and ok
 	ok = _bow_produce() and ok
 	ok = _bow_wall() and ok
 	ok = _bow_arc() and ok
@@ -5294,6 +5304,419 @@ func _knife_night() -> bool:
 			still += 1
 	print("  ножи, ночь: спрятано %d из %d, урон %.1f" % [hidden, alive.size(), hurt])
 	return alive.size() > 0 and hidden == alive.size() and hurt <= 0.0 and still == hidden
+
+
+# ---------- кристаллы с крупных врагов ----------
+
+func _crystal_bags(st: GameState) -> Array:
+	var out: Array = []
+	for id in st.bags:
+		var b: GameState.Bag = st.bags[id]
+		if int(b.carry.get("crystal", 0)) > 0:
+			out.append(b)
+	return out
+
+
+func _crystal_near(st: GameState, at: Vector3, n: int) -> GameState.Bag:
+	var best: GameState.Bag = null
+	var best_d := 2.5
+	for id in st.bags:
+		var b: GameState.Bag = st.bags[id]
+		if int(b.carry.get("crystal", 0)) != n:
+			continue
+		var d := _xy(b.pos, at)
+		if d < best_d:
+			best_d = d
+			best = b
+	return best
+
+
+func _crystal_plant(st: GameState, at: Vector3, n: int) -> void:
+	var id := 7000 + st.bags.size()
+	var p := Vector3(at.x, st.ground(at.x, at.z), at.z)
+	st.apply(["bag", id, p, {"crystal": n}, "crystal"])
+
+
+func _crystal_fit(st: GameState, at: Vector3) -> Vector3:
+	if st.hero_fits(at.x, at.z):
+		return Vector3(at.x, st.ground(at.x, at.z), at.z)
+	for ring in range(1, 8):
+		var r := float(ring) * 1.5
+		for k in 8:
+			var a := TAU * float(k) / 8.0
+			var x := at.x + cos(a) * r
+			var z := at.z + sin(a) * r
+			if st.hero_fits(x, z):
+				return Vector3(x, st.ground(x, z), z)
+	return Vector3(at.x, st.ground(at.x, at.z), at.z)
+
+
+func _crystal_kill(sim: Sim, kind: String, at: Vector3) -> GameState.Enemy:
+	var e := sim.spawn_enemy(kind, at)
+	e.pos = Vector3(at.x, sim.st.ground(at.x, at.z), at.z)
+	e.lift = 0.0
+	sim._damage_enemy(e, 99999.0, "sword")
+	return e
+
+
+## Тролль роняет 1, гоблин ничего, виверна с высоты — на землю под собой.
+func _crystal_drop() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	sim.add_hero(1)
+	var land := _crystal_fit(st, Vector3(40.0, 0.0, 40.0))
+	_crystal_kill(sim, "troll", land)
+	var pile := _crystal_near(st, land, 1)
+	var got := 0
+	var gap := -1.0
+	if pile != null:
+		got = int(pile.carry.get("crystal", 0))
+		gap = _xy(pile.pos, land)
+	var before := _crystal_bags(st).size()
+	_crystal_kill(sim, "goblin", _crystal_fit(st, land + Vector3(6.0, 0.0, 0.0)))
+	var goblin_bags := _crystal_bags(st).size()
+	var air_at := _crystal_fit(st, land + Vector3(0.0, 0.0, 8.0))
+	var wyvern := sim.spawn_enemy("wyvern", air_at)
+	var ground_y := st.ground(air_at.x, air_at.z)
+	wyvern.pos = Vector3(air_at.x, ground_y + 7.0, air_at.z)
+	wyvern.lift = 7.0
+	sim._damage_enemy(wyvern, 99999.0, "sword")
+	var fallen := _crystal_near(st, air_at, 1)
+	var air_gap := -1.0
+	var air_y := -1.0
+	if fallen != null and fallen != pile:
+		air_gap = _xy(fallen.pos, air_at)
+		air_y = fallen.pos.y
+	elif fallen == pile:
+		fallen = null
+	var water := Vector3.ZERO
+	var water_ok := 0
+	var water_gap := -1.0
+	for wet_cell in st.map.cells.size():
+		if st.map.cells[wet_cell] != WorldMap.WATER:
+			continue
+		var center := WorldMap.cell_center(wet_cell)
+		if st.hero_fits(center.x, center.z):
+			continue
+		water = center
+		break
+	if water != Vector3.ZERO:
+		var wet := sim.spawn_enemy("troll", water)
+		wet.pos = Vector3(water.x, st.ground(water.x, water.z), water.z)
+		wet.lift = 0.0
+		sim._damage_enemy(wet, 99999.0, "sword")
+		var shore: GameState.Bag = null
+		var shore_d := 1.0e9
+		for id in st.bags:
+			var b: GameState.Bag = st.bags[id]
+			if b == pile or b == fallen or int(b.carry.get("crystal", 0)) <= 0:
+				continue
+			var d := _xy(b.pos, water)
+			if d < shore_d:
+				shore_d = d
+				shore = b
+		if shore != null and st.hero_fits(shore.pos.x, shore.pos.z):
+			water_gap = shore_d
+			water_ok = 1
+	print("  кристаллы, выпадение: тролль %d зазор %.2f, гоблин %d→%d, виверна зазор %.2f высота %.1f (земля %.1f), вода %d сдвиг %.1f" % [got, gap, before, goblin_bags, air_gap, air_y, ground_y, water_ok, water_gap])
+	return got == 1 and gap >= 0.0 and gap < 1.5 and goblin_bags == before and fallen != null and air_gap < 1.5 and absf(air_y - ground_y) < 0.05 and water_ok == 1 and water_gap > 0.5
+
+
+func _crystal_hero() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	var at := _crystal_fit(st, Vector3(42.0, 0.0, -30.0))
+	_crystal_plant(st, at, 1)
+	h.pos = at
+	h.carry["wood"] = 0
+	h.carry["stone"] = 0
+	h.carry["iron"] = 0
+	h.carry["crystal"] = 0
+	sim.tick(Defs.TICK)
+	var took := int(h.carry["crystal"])
+	var left := _crystal_bags(st).size()
+	h.carry["crystal"] = 0
+	h.carry["wood"] = Defs.HERO_CARRY
+	var full_at := _crystal_fit(st, at + Vector3(8.0, 0.0, 0.0))
+	_crystal_plant(st, full_at, 2)
+	h.pos = full_at
+	sim.tick(Defs.TICK)
+	var kept := 0
+	for id in st.bags:
+		var b: GameState.Bag = st.bags[id]
+		if _xy(b.pos, full_at) < 1.5:
+			kept = int(b.carry.get("crystal", 0))
+	var pocket := int(h.carry["crystal"])
+	print("  кристаллы, герой: подобрал %d, россыпей %d; полный карман кристалл %d, на земле %d" % [took, left, pocket, kept])
+	return took == 1 and left == 0 and pocket == 0 and kept == 2
+
+
+func _crystal_stay() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	h.pos = Vector3(0.0, st.ground(0.0, 0.0), 0.0)
+	var at := _crystal_fit(st, Vector3(48.0, 0.0, 48.0))
+	_crystal_plant(st, at, 1)
+	st.phase_left = 0.05
+	_army_ticks(sim, 0.3)
+	sim._queue.clear()
+	for e in st.enemies.keys():
+		var foe: GameState.Enemy = st.enemies[e]
+		if foe.camp < 0:
+			st.enemies.erase(e)
+	st.night_time = Defs.NIGHT_MIN
+	_army_ticks(sim, Defs.DAY_LEN * 0.05 + 1.0)
+	var pile := _crystal_near(st, at, 1)
+	var n := 0
+	var gap := -1.0
+	if pile != null:
+		n = int(pile.carry.get("crystal", 0))
+		gap = _xy(pile.pos, at)
+	print("  кристаллы, лежат: %d зазор %.2f, фаза %s" % [n, gap, st.phase])
+	return n == 1 and gap < 0.2 and st.phase == "day"
+
+
+func _crystal_yard(far: float) -> Dictionary:
+	var pack := _worker_world()
+	var st: GameState = pack["st"]
+	var sim: Sim = pack["sim"]
+	var hut: GameState.Struct = pack["hut"]
+	sim.fill_hut()
+	st.phase = "day"
+	st.phase_left = 100000.0
+	for n in st.nodes:
+		if _xy(n.pos, hut.pos) < far + 8.0 and _xy(n.pos, hut.pos) > far - 8.0:
+			n.left = 0
+	var at := _crystal_fit(st, hut.pos + Vector3(far, 0.0, 4.0))
+	_crystal_plant(st, at, 1)
+	var hero: GameState.Hero = pack["hero"]
+	hero.pos = Vector3(0.0, st.ground(0.0, 2.0), 2.0)
+	return {"st": st, "sim": sim, "hut": hut, "at": at}
+
+
+func _crystal_haul() -> bool:
+	var scene := _crystal_yard(30.0)
+	if scene.is_empty() or scene["hut"] == null:
+		print("  кристаллы, работяги: нет хижины")
+		return false
+	var st: GameState = scene["st"]
+	var sim: Sim = scene["sim"]
+	var at: Vector3 = scene["at"]
+	var crystal0 := int(st.stock.get("crystal", 0))
+	var saw_crystal := {}
+	var saw_work := {}
+	var steps := int(round(25.0 / Defs.TICK))
+	for _i in steps:
+		sim.tick(Defs.TICK)
+		sim.events.clear()
+		for u in _worker_list(st):
+			if String(u.job) == "crystal":
+				saw_crystal[u.id] = true
+			elif String(u.job) == "chop" or String(u.job) == "go" or String(u.job) == "haul" or String(u.job) == "fix":
+				if not saw_crystal.has(u.id):
+					saw_work[u.id] = true
+	var gained := int(st.stock.get("crystal", 0)) - crystal0
+	var gone := 1 if _crystal_near(st, at, 1) == null else 0
+	print("  кристаллы, работяги: склад +%d, унесли %d, за россыпью %d, остальные %d" % [gained, gone, saw_crystal.size(), saw_work.size()])
+	return gained == 1 and gone == 1 and saw_crystal.size() == 1 and saw_work.size() >= 1
+
+
+func _crystal_far() -> bool:
+	var scene := _crystal_yard(80.0)
+	if scene.is_empty() or scene["hut"] == null:
+		print("  кристаллы, далеко: нет хижины")
+		return false
+	var st: GameState = scene["st"]
+	var sim: Sim = scene["sim"]
+	var at: Vector3 = scene["at"]
+	var crystal0 := int(st.stock.get("crystal", 0))
+	var went := 0
+	var steps := int(round(8.0 / Defs.TICK))
+	for _i in steps:
+		sim.tick(Defs.TICK)
+		sim.events.clear()
+		for u in _worker_list(st):
+			if String(u.job) == "crystal":
+				went = 1
+	var gained := int(st.stock.get("crystal", 0)) - crystal0
+	var still := 0
+	var pile := _crystal_near(st, at, 1)
+	if pile != null:
+		still = int(pile.carry.get("crystal", 0))
+	print("  кристаллы, далеко: склад +%d, шли %d, на земле %d" % [gained, went, still])
+	return gained == 0 and went == 0 and still == 1
+
+
+func _crystal_night() -> bool:
+	var scene := _crystal_yard(30.0)
+	if scene.is_empty() or scene["hut"] == null:
+		print("  кристаллы, ночь: нет хижины")
+		return false
+	var st: GameState = scene["st"]
+	var sim: Sim = scene["sim"]
+	var at: Vector3 = scene["at"]
+	st.phase = "night"
+	st.phase_left = 0.0
+	st.night_time = 0.0
+	sim._queue.clear()
+	var went := 0
+	_army_ticks(sim, 4.0)
+	for u in _worker_list(st):
+		if String(u.job) == "crystal":
+			went = 1
+	var pile := _crystal_near(st, at, 1)
+	var still := 0 if pile == null else int(pile.carry.get("crystal", 0))
+	var hidden := 0
+	var alive := _worker_list(st)
+	for u in alive:
+		if bool(u.hidden):
+			hidden += 1
+	print("  кристаллы, ночь: шли %d, на земле %d, спрятано %d из %d" % [went, still, hidden, alive.size()])
+	return went == 0 and still == 1 and hidden == alive.size() and alive.size() > 0
+
+
+func _crystal_pair() -> bool:
+	var pack := _worker_world()
+	var hut: GameState.Struct = pack["hut"]
+	if hut == null:
+		print("  кристаллы, двое: нет хижины")
+		return false
+	var st: GameState = pack["st"]
+	var sim: Sim = pack["sim"]
+	sim.fill_hut()
+	st.phase = "day"
+	st.phase_left = 100000.0
+	var a := _crystal_fit(st, hut.pos + Vector3(8.0, 0.0, 5.0))
+	var b := _crystal_fit(st, hut.pos + Vector3(8.0, 0.0, -2.0))
+	_crystal_plant(st, a, 1)
+	_crystal_plant(st, b, 2)
+	var hero: GameState.Hero = pack["hero"]
+	hero.pos = Vector3(0.0, st.ground(0.0, 2.0), 2.0)
+	var owners := {}
+	var steps := int(round(6.0 / Defs.TICK))
+	for _i in steps:
+		sim.tick(Defs.TICK)
+		sim.events.clear()
+		for u in _worker_list(st):
+			if String(u.job) != "crystal" or int(u.bag_id) < 0:
+				continue
+			owners[int(u.bag_id)] = u.id
+	var people := {}
+	for id in owners:
+		people[owners[id]] = true
+	print("  кристаллы, двое: россыпей %d, работяг %d" % [owners.size(), people.size()])
+	return owners.size() >= 2 and people.size() >= 2
+
+
+func _crystal_net() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	var at := _crystal_fit(st, Vector3(36.0, 0.0, 28.0))
+	sim.events.clear()
+	_crystal_kill(sim, "troll", at)
+	var dropped: Array = []
+	for item in sim.events:
+		var row: Array = item
+		if String(row[0]) == "bag" and row.size() > 3 and row[2] != null:
+			dropped = row
+	var fresh := GameState.new(WorldMap.new(7))
+	var seen := 0
+	var kind := ""
+	if dropped.size() > 3:
+		fresh.apply(dropped)
+		var pile := _crystal_near(fresh, at, 1)
+		if pile != null:
+			seen = int(pile.carry.get("crystal", 0))
+		if dropped.size() > 4:
+			kind = String(dropped[4])
+	h.pos = at
+	h.carry["crystal"] = 0
+	sim.events.clear()
+	sim.tick(Defs.TICK)
+	var picked: Array = []
+	for item in sim.events:
+		var row: Array = item
+		if String(row[0]) == "bag":
+			picked = row
+	if picked.size() > 2:
+		fresh.apply(picked)
+	var after := _crystal_bags(fresh).size()
+	var pocket := int(h.carry.get("crystal", 0))
+	var other := GameState.new(WorldMap.new(7))
+	var st2 := GameState.new(WorldMap.new(7))
+	var sim2 := Sim.new(st2, 7)
+	sim2.add_hero(1)
+	var hold := _crystal_fit(st2, Vector3(33.0, 0.0, 22.0))
+	_crystal_kill(sim2, "ogre", hold)
+	other.unpack_full(st2.pack_full())
+	var full_n := 0
+	var full_kind := ""
+	for id in other.bags:
+		var b: GameState.Bag = other.bags[id]
+		full_n = int(b.carry.get("crystal", 0))
+		full_kind = String(b.get("kind")) if b.get("kind") != null else ""
+	print("  кристаллы, сеть: событие %d вид %s, после подбора россыпей %d в ноше %d, полный снимок %d вид %s" % [seen, kind, after, pocket, full_n, full_kind])
+	return seen == 1 and kind == "crystal" and after == 0 and pocket == 1 and full_n == 2 and full_kind == "crystal"
+
+
+func _crystal_bag() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	var at := _crystal_fit(st, Vector3(44.0, 0.0, 18.0))
+	h.pos = at
+	h.carry["wood"] = 5
+	sim.events.clear()
+	sim._damage_hero(h, 99999.0)
+	var bag: GameState.Bag = null
+	var ev_n := 0
+	for item in sim.events:
+		var row: Array = item
+		if String(row[0]) != "bag" or row[2] == null:
+			continue
+		ev_n = row.size()
+		bag = st.bags.get(row[1])
+	var wood := 0
+	if bag != null:
+		wood = int(bag.carry.get("wood", 0))
+	h.alive = true
+	h.hp = Defs.HERO_HP
+	h.respawn = 0.0
+	if bag != null:
+		h.pos = bag.pos
+	sim.tick(Defs.TICK)
+	var back := int(h.carry.get("wood", 0))
+	var gone := st.bags.size()
+	print("  кристаллы, мешок: дерево %d, полей события %d, вернул %d, мешков %d" % [wood, ev_n, back, gone])
+	return wood == 5 and ev_n == 4 and back == 5 and gone == 0
+
+
+## Состав волны на зерне 7: ночи подряд, без rng боя. Печатает, проверку не валит.
+func _crystal_waves() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	sim.add_hero(1)
+	for day in range(1, 10):
+		st.day = day
+		st.phase = "day"
+		sim._start_night()
+		if day != 4 and day != 7 and day != 9:
+			continue
+		var total := 0
+		var parts := {}
+		for item in sim._queue:
+			var rec: Dictionary = item
+			var who := String(rec["kind"])
+			var n := int(Defs.ENEMIES[who].get("crystals", 0))
+			if n <= 0:
+				continue
+			total += n
+			parts[who] = int(parts.get(who, 0)) + 1
+		print("  кристаллы, волна %d: %d (%s)" % [day, total, parts])
+	return true
 
 
 # ---------- второй отряд ----------

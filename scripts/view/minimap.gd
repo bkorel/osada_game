@@ -127,6 +127,11 @@ func _draw() -> void:
 			draw_circle(_to_map(soldier.pos), 1.35, Color(0.82, 0.91, 1.0))
 		else:
 			draw_circle(_to_map(soldier.pos), 2.2, Color(0.35, 0.6, 1.0))
+	for id in st.bags:
+		var bag: GameState.Bag = st.bags[id]
+		if bag.kind != "crystal":
+			continue
+		draw_circle(_to_map(bag.pos), 1.4, Defs.RES_COLOR["crystal"])
 	for h in st.heroes.values():
 		var hero: GameState.Hero = h
 		var col := Color(0.35, 0.6, 1.0) if hero.slot == 0 else Color(1.0, 0.4, 0.35)

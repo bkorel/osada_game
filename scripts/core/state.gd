@@ -126,8 +126,9 @@ class Soldier:
 	var ring_row := 0              # 0 — на дистанции удара, 1 — второй ряд за спинами
 	var hidden := false            # работяга в хижине: нет на карте и не цель
 	var working := false           # рубит залежь или чинит — анимация work
-	var job := ""                  # go, chop, haul, fix, wait, home
+	var job := ""                  # go, chop, haul, fix, wait, home, crystal
 	var node_id := -1              # залежь, выбранная на этот выход
+	var bag_id := -1               # россыпь, за которой идёт; хост, в снимок не входит
 	var fix_id := -1               # стена или ворота, которые чинит
 	var carry_n := 0
 	var carry_res := ""
@@ -163,6 +164,7 @@ class Bag:
 	var id := 0
 	var pos := Vector3.ZERO
 	var carry := {}
+	var kind := ""                 # "" — мешок героя, "crystal" — россыпь с крупного врага
 
 
 var map: WorldMap
@@ -1079,6 +1081,8 @@ func apply(ev: Array) -> void:
 				b.id = ev[1]
 				b.pos = ev[2]
 				b.carry = ev[3]
+				if ev.size() > 4 and ev[4] != null:
+					b.kind = String(ev[4])
 				bags[b.id] = b
 
 
@@ -1349,7 +1353,10 @@ func pack_full() -> Dictionary:
 		ns.append(n.left)
 	var bs := []
 	for id in bags:
-		bs.append(["bag", id, bags[id].pos, bags[id].carry])
+		var row := ["bag", id, bags[id].pos, bags[id].carry]
+		if String(bags[id].kind) != "":
+			row.append(bags[id].kind)
+		bs.append(row)
 	return {"seed": map.seed_value, "structs": ss, "nodes": ns, "craters": craters, "stock": stock, "phase": ["phase", phase, day, phase_left], "wave": ["wave", wave_faction, wave_dirs, wave_total], "over": over, "bags": bs}
 
 

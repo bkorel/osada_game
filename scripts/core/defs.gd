@@ -174,18 +174,20 @@ const NODES := {
 #  struct — урон строениям за удар, dmg — урон героям, hit — доля анимации атаки, когда наносится удар.
 #  swarm — радиус круга стаи вокруг цели, м. Нет ключа — летун идёт прямо в цель, как виверна.
 #  per_dir — вид есть в составе ночи: по одному в каждое направление волны, эти места забираются из бюджета раньше случайного набора.
+#  crystals — сколько кристаллов остаётся на земле, когда существо убито. Нет ключа — ничего.
+#        Позже тем же ключом: циклоп 3, дракон 5.
 # Цвет и мерцание факела общие: гоблин, факелоносец и осадные машины.
 const TORCH_COLOR := Color(1.0, 0.6, 0.26)
 const TORCH_FLICK := {"hz": 13.0, "base": 0.86, "a": 0.1, "b": 0.06, "k": 2.7}
 const ENEMIES := {
 	"goblin": {"h": 1.3, "name": "Гоблин", "faction": "horde", "hp": 34.0, "speed": 5.4, "r": 0.4, "dmg": 6.0, "struct": 5.0, "cd": 0.85, "reach": 1.5, "hit": 0.43, "alen": 0.45, "pace": 2.0, "move": "ground", "role": "melee", "cost": 1.0, "wood_bonus": 1.6, "light": {"bone": "hand_l", "off": Vector3(0, 0.45, 0), "color": TORCH_COLOR, "range": 9.0, "atten": 1.3, "day": 0.5, "night": 2.4, "flick": TORCH_FLICK, "fire": {"kind": "flame", "at": [Vector3(0, 0.45, 0)]}}},
 	"orc": {"h": 2.1, "name": "Орк", "faction": "horde", "hp": 100.0, "speed": 3.5, "r": 0.55, "dmg": 14.0, "struct": 16.0, "cd": 1.2, "reach": 1.9, "hit": 0.5, "alen": 0.67, "pace": 1.7, "move": "ground", "role": "melee", "cost": 2.5},
-	"troll": {"h": 3.0, "name": "Тролль", "faction": "horde", "hp": 280.0, "speed": 2.5, "r": 0.9, "dmg": 26.0, "struct": 60.0, "cd": 4.2, "reach": 2.6, "hit": 0.5, "alen": 1.27, "pace": 2.07, "move": "ground", "role": "siege", "range": 24.0, "shot": "boulder", "splash": 2.6, "cost": 8.0, "anim_attack": "throw", "bar": true},
-	"ogre": {"h": 3.9, "name": "Огр", "faction": "horde", "hp": 560.0, "speed": 2.0, "r": 1.2, "dmg": 40.0, "struct": 95.0, "cd": 2.3, "reach": 3.0, "hit": 0.5, "alen": 1.13, "pace": 1.48, "move": "ground", "role": "melee", "cost": 14.0, "bar": true},
+	"troll": {"h": 3.0, "name": "Тролль", "faction": "horde", "hp": 280.0, "speed": 2.5, "r": 0.9, "dmg": 26.0, "struct": 60.0, "cd": 4.2, "reach": 2.6, "hit": 0.5, "alen": 1.27, "pace": 2.07, "move": "ground", "role": "siege", "range": 24.0, "shot": "boulder", "splash": 2.6, "cost": 8.0, "anim_attack": "throw", "bar": true, "crystals": 1},
+	"ogre": {"h": 3.9, "name": "Огр", "faction": "horde", "hp": 560.0, "speed": 2.0, "r": 1.2, "dmg": 40.0, "struct": 95.0, "cd": 2.3, "reach": 3.0, "hit": 0.5, "alen": 1.13, "pace": 1.48, "move": "ground", "role": "melee", "cost": 14.0, "bar": true, "crystals": 2},
 	"shaman": {"h": 1.9, "name": "Шаман", "faction": "horde", "hp": 70.0, "speed": 3.4, "r": 0.45, "dmg": 8.0, "struct": 4.0, "cd": 1.2, "reach": 1.7, "hit": 0.5, "alen": 0.67, "pace": 1.7, "move": "ground", "role": "healer", "cost": 5.0, "heal": {"hp": 16.0, "range": 7.0, "every": 3.0}, "rear": 10.0, "gap": 4.0, "lone": 8.0, "light": {"bone": "hand_r", "shadow": false, "off": Vector3(0, 1.05, -0.2), "color": Color(0.28, 0.95, 0.38), "range": 7.0, "atten": 1.6, "day": 0.3, "night": 1.6, "flick": {"hz": 1.6, "base": 0.92, "a": 0.08, "b": 0.0, "k": 2.0}}},
 	"wolf": {"h": 1.3, "name": "Лютоволк", "faction": "beasts", "hp": 48.0, "speed": 7.6, "r": 0.55, "dmg": 9.0, "struct": 3.0, "cd": 0.85, "reach": 1.8, "hit": 0.6, "alen": 0.55, "pace": 3.5, "move": "ground", "role": "hunter", "cost": 1.5},
 	"spider": {"h": 1.5, "name": "Паук", "faction": "beasts", "hp": 75.0, "speed": 4.8, "r": 0.8, "dmg": 12.0, "struct": 10.0, "cd": 1.1, "reach": 2.1, "hit": 0.58, "alen": 0.7, "pace": 2.0, "move": "climb", "role": "melee", "cost": 3.0},
-	"wyvern": {"h": 2.0, "name": "Виверна", "faction": "beasts", "hp": 170.0, "speed": 6.5, "r": 1.3, "dmg": 16.0, "struct": 22.0, "cd": 2.2, "reach": 3.0, "hit": 0.5, "alen": 0.8, "pace": 6.5, "move": "fly", "role": "hunter", "cost": 9.0, "alt": 7.0, "bar": true},
+	"wyvern": {"h": 2.0, "name": "Виверна", "faction": "beasts", "hp": 170.0, "speed": 6.5, "r": 1.3, "dmg": 16.0, "struct": 22.0, "cd": 2.2, "reach": 3.0, "hit": 0.5, "alen": 0.8, "pace": 6.5, "move": "fly", "role": "hunter", "cost": 9.0, "alt": 7.0, "bar": true, "crystals": 1},
 	"bat": {"h": 0.9, "name": "Нетопырь", "faction": "beasts", "hp": 18.0, "speed": 8.5, "r": 0.4, "dmg": 4.0, "struct": 1.0, "cd": 0.9, "reach": 1.6, "hit": 0.45, "alen": 0.45, "pace": 3.5, "move": "fly", "role": "hunter", "cost": 0.8, "alt": 4.0, "swarm": 2.0},
 	"knight": {"h": 2.0, "name": "Рыцарь", "faction": "humans", "hp": 130.0, "speed": 3.1, "r": 0.5, "dmg": 16.0, "struct": 13.0, "cd": 1.15, "reach": 1.9, "hit": 0.45, "alen": 0.67, "pace": 1.16, "move": "ground", "role": "melee", "cost": 3.0, "armor": 0.5},
 	"crossbowman": {"h": 1.9, "name": "Арбалетчик", "faction": "humans", "hp": 58.0, "speed": 3.3, "r": 0.45, "dmg": 9.0, "struct": 5.0, "cd": 2.3, "reach": 1.6, "hit": 0.33, "alen": 1.0, "pace": 1.11, "move": "ground", "role": "shooter", "range": 19.0, "shot": "arrow", "cost": 2.5},
@@ -217,6 +219,9 @@ const WORKER_CARRY := 12
 const WORKER_REPAIR_MUL := 0.5
 const WORKER_CAMP_CLEAR := 20.0
 const WORKER_HIDE := 4.8
+# Россыпь с убитого врага. Днём свободный работяга берёт её раньше добычи, если по пути
+# от двери хижины не дальше этого. Шаг пути — клетка: прямой и диагональный считаются за CELL.
+const CRYSTAL_HAUL := 45.0
 # Ножи покупаются у кузницы один раз. Работяга сам врага не ищет: бьёт, только если тот подошёл
 # или ударил в упор. Выше SWORD_LIFT нож не достаёт — летун в воздухе остаётся безнаказанным.
 # alen и hit — выпад модели worker_knife: 0.5 с, удар на 8-м кадре из 15.

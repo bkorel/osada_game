@@ -82,6 +82,9 @@ var _yard_paths := {}            # id лучника -> путь по двору
 var _wpath := {}                 # id работяги -> WPath
 var _pass_gen := 0               # растёт вместе с полем врагов: пути своих после этого устарели
 var _heavy := false              # в этом тике уже был один тяжёлый пересчёт
+var _crystal_field := PackedInt32Array()
+var _crystal_field_at := -1.0
+var _crystal_field_home := -1
 var _meet_cache := {}
 var _meet_gen := -1
 var _open := PackedByteArray()   # 1 — герой проходит, 2 — нет; кэш на поколение преград
@@ -1011,15 +1014,29 @@ func _tick_heroes(dt: float) -> void:
 		if st.time < h.repair_until:
 			_repair(h, dt)
 		for bag: GameState.Bag in st.bags.values():
-			if Vector2(bag.pos.x - h.pos.x, bag.pos.z - h.pos.z).length() < 1.8:
-				var room := st.carry_cap() - h.carried()
-				for key in bag.carry:
-					var take := mini(int(bag.carry[key]), room)
-					h.carry[key] = int(h.carry[key]) + take
-					room -= take
-				_emit(["bag", bag.id, null, null])
-				_fx("deposit", h.pos)
+			if Vector2(bag.pos.x - h.pos.x, bag.pos.z - h.pos.z).length() >= 1.8:
+				continue
+			var room := st.carry_cap() - h.carried()
+			if bag.kind == "crystal":
+				var have := int(bag.carry.get("crystal", 0))
+				var take := mini(have, room)
+				# Полный карман россыпь не трогает: иначе кристалл пропал бы, как лишнее из мешка.
+				if take <= 0:
+					continue
+				h.carry["crystal"] = int(h.carry.get("crystal", 0)) + take
+				if have - take > 0:
+					_emit(["bag", bag.id, bag.pos, {"crystal": have - take}, "crystal"])
+				else:
+					_emit(["bag", bag.id, null, null])
+				_fx("crystal", h.pos, take)
 				break
+			for key in bag.carry:
+				var got := mini(int(bag.carry[key]), room)
+				h.carry[key] = int(h.carry[key]) + got
+				room -= got
+			_emit(["bag", bag.id, null, null])
+			_fx("deposit", h.pos)
+			break
 
 
 func _sword_hit(h: GameState.Hero) -> void:
@@ -1094,6 +1111,7 @@ func _damage_soldier(u: GameState.Soldier, amount: float) -> void:
 	u.hidden = false
 	u.job = ""
 	u.node_id = -1
+	u.bag_id = -1
 	u.fix_id = -1
 	u.carry_n = 0
 	u.carry_res = ""
@@ -1117,6 +1135,33 @@ func _damage_enemy(e: GameState.Enemy, amount: float, how: String) -> void:
 		e.moving = false
 		e.cd = 0.6
 		_fx("die", e.pos, e.id, e.kind)
+		_drop_crystals(e)
+
+
+## Крупный враг оставляет россыпь. Высота полёта не считается: кристалл падает на землю под ним.
+## Вода и скала — в ближайшую клетку, куда герой может встать.
+func _drop_crystals(e: GameState.Enemy) -> void:
+	var n := int(Defs.ENEMIES[e.kind].get("crystals", 0))
+	if n <= 0:
+		return
+	var at := _crystal_ground(e.pos)
+	_emit(["bag", _next_id, at, {"crystal": n}, "crystal"])
+	_next_id += 1
+
+
+func _crystal_ground(at: Vector3) -> Vector3:
+	if st.hero_fits(at.x, at.z):
+		return Vector3(at.x, st.ground(at.x, at.z), at.z)
+	for ring in range(1, 40):
+		var r := float(ring) * Defs.CELL
+		var steps := 8 + ring
+		for k in steps:
+			var a := TAU * float(k) / float(steps)
+			var x := at.x + cos(a) * r
+			var z := at.z + sin(a) * r
+			if st.hero_fits(x, z):
+				return Vector3(x, st.ground(x, z), z)
+	return Vector3(at.x, st.ground(at.x, at.z), at.z)
 
 
 func _damage_struct(s: GameState.Struct, amount: float, at: Vector3) -> void:
@@ -2978,6 +3023,9 @@ func _move_worker(u: GameState.Soldier, dt: float) -> void:
 		else:
 			_worker_do_fix(u, dt)
 			return
+	if u.job == "crystal":
+		_worker_do_crystal(u, dt)
+		return
 	if u.job == "go" or u.job == "chop":
 		_worker_do_node(u, dt)
 		if u.job == "go" or u.job == "chop" or u.job == "haul":
@@ -3055,6 +3103,7 @@ func _worker_knife_foe(u: GameState.Soldier) -> GameState.Enemy:
 func _worker_flee(u: GameState.Soldier, home: GameState.Struct, dt: float) -> void:
 	u.node_id = -1
 	u.fix_id = -1
+	u.bag_id = -1
 	u.working = false
 	u.job = "home"
 	if not home.alive():
@@ -3073,6 +3122,7 @@ func _worker_expose(u: GameState.Soldier, home: GameState.Struct) -> void:
 	u.job = ""
 	u.node_id = -1
 	u.fix_id = -1
+	u.bag_id = -1
 	u.working = false
 	var p := _open_near(home.pos)
 	u.pos = p
@@ -3097,7 +3147,105 @@ func _worker_assign(u: GameState.Soldier) -> void:
 		u.node_id = -1
 		u.aim_pos = _struct_stand(target)
 		return
+	if _worker_crystal(u):
+		return
 	_worker_claim(u)
+
+
+## Свободный работяга берёт ближайшую россыпь в пределах CRYSTAL_HAUL от двери.
+## Обход не занимает единственный тяжёлый пересчёт тика: иначе далёкая россыпь остановила бы добычу.
+func _worker_crystal(u: GameState.Soldier) -> bool:
+	if st.bags.is_empty():
+		return false
+	var home := st.structs[u.home]
+	var pending := false
+	for id in st.bags:
+		var bag: GameState.Bag = st.bags[id]
+		if bag.kind != "crystal" or int(bag.carry.get("crystal", 0)) <= 0:
+			continue
+		if _crystal_taken(int(bag.id), u) or _worker_camp_at(bag.pos):
+			continue
+		pending = true
+		break
+	if not pending:
+		return false
+	var reach := _crystal_reach(home)
+	var best: GameState.Bag = null
+	var best_d := INF
+	for id in st.bags:
+		var bag: GameState.Bag = st.bags[id]
+		if bag.kind != "crystal" or int(bag.carry.get("crystal", 0)) <= 0:
+			continue
+		if _crystal_taken(int(bag.id), u) or _worker_camp_at(bag.pos):
+			continue
+		var cell := WorldMap.cell_of(bag.pos.x, bag.pos.z)
+		if not _friend_open_cell(cell):
+			cell = _friend_goal_cell(bag.pos)
+		if cell < 0 or cell >= reach.size() or int(reach[cell]) >= INF:
+			continue
+		var steps := int(reach[cell])
+		if float(steps) * Defs.CELL > Defs.CRYSTAL_HAUL:
+			continue
+		if steps < best_d:
+			best_d = steps
+			best = bag
+	if best == null:
+		return false
+	u.job = "crystal"
+	u.bag_id = best.id
+	u.node_id = -1
+	u.fix_id = -1
+	u.aim_pos = best.pos
+	return true
+
+
+func _crystal_taken(bag_id: int, u: GameState.Soldier) -> bool:
+	for o in st.soldiers.values():
+		var other: GameState.Soldier = o
+		if other == u or not other.alive or other.kind != "worker":
+			continue
+		if other.job == "crystal" and other.bag_id == bag_id:
+			return true
+	return false
+
+
+func _crystal_reach(home: GameState.Struct) -> PackedInt32Array:
+	if _crystal_field_at == st.time and _crystal_field_home == home.id:
+		return _crystal_field
+	var door := _hut_door(home)
+	var origin := WorldMap.cell_of(door.x, door.z)
+	if not _friend_open_cell(origin):
+		origin = _friend_goal_cell(door)
+	_crystal_field = _dial_friend(origin, PackedInt32Array())
+	_crystal_field_at = st.time
+	_crystal_field_home = home.id
+	return _crystal_field
+
+
+## Подбор — тот же радиус, что у мешка героя. Остаток остаётся лежать, ноша идёт на склад.
+func _worker_do_crystal(u: GameState.Soldier, dt: float) -> void:
+	var bag: GameState.Bag = st.bags.get(u.bag_id)
+	if bag == null or bag.kind != "crystal" or int(bag.carry.get("crystal", 0)) <= 0:
+		u.job = ""
+		u.bag_id = -1
+		return
+	if _xz(u.pos, bag.pos) > 1.8:
+		_worker_travel(u, bag.pos, dt)
+		return
+	var have := int(bag.carry.get("crystal", 0))
+	var take := mini(have, Defs.WORKER_CARRY - u.carry_n)
+	if take <= 0:
+		u.job = ""
+		u.bag_id = -1
+		return
+	u.carry_n += take
+	u.carry_res = "crystal"
+	if have - take > 0:
+		_emit(["bag", bag.id, bag.pos, {"crystal": have - take}, "crystal"])
+	else:
+		_emit(["bag", bag.id, null, null])
+	u.bag_id = -1
+	u.job = "haul"
 
 
 func _worker_fix_cap() -> int:
