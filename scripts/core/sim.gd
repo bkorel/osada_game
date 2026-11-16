@@ -71,7 +71,7 @@ var _mend_ready := {}  # шаман: момент, когда снова мож�
 var _mend_dry := {}    # шаман: сколько секунд рядом не было раненых
 var _wood_next := PackedInt32Array()  # клетка → шаг к ближайшему дереву для incendiary; -1 — пути нет
 var _wood_wait := 0.0                  # поле общее на всех лучников, чаще 0.5 с его не пересобираем
-var _drop := {}        # осадная башня: стыковка и очередь высадки
+var _drop := {}        # осадная башня и цеппелин: стыковка и очередь высадки
 var wave_rest := 0.0   # остаток бюджета после набора волны; проверка смотрит, что он меньше самого дешёвого
 var _born: Array = []  # отряд башни, появляется после хода — словарь врагов в обходе не меняем
 var _aim := Aim.new()   # одна цель на ход врага, без нового объекта каждый тик
@@ -1255,9 +1255,12 @@ func _note_step(e: GameState.Enemy, x0: float, z0: float) -> void:
 func _move_enemy(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
 	e.cd = maxf(e.cd - dt, 0.0)
 	e.repath -= dt
-	# Башня не бьёт: сама стыкуется со стеной и выпускает отряд.
+	# Башня стыкуется со стеной. Цеппелин летит: бомбит стену и высаживается за ней.
 	if d["role"] == "deploy":
-		_tower(e, d, dt)
+		if d["move"] == "fly":
+			_zeppelin(e, d, dt)
+		else:
+			_tower(e, d, dt)
 		return
 	if d["role"] == "healer":
 		_shaman_tend(e, d, dt)
@@ -2304,6 +2307,147 @@ func _line_point(p: Vector3) -> Vector3:
 	if absf(out.z) > 0.5:
 		return Vector3(p.x, 0.0, out.z * (Defs.WALL + 1.0))
 	return Vector3(out.x * (Defs.WALL + 1.0), 0.0, p.z)
+
+
+## Летит к наружной стене своей стороны, по пути сбрасывает бомбы и за стеной
+## выпускает отряд. Невысаженные живут только пока жив корабль — как у башни.
+func _zeppelin(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
+	if not _drop.has(e.id):
+		_drop[e.id] = {"docked": false, "sent": 0, "next": 0.0, "wall": -1}
+		_zeppelin_aim(e, _drop[e.id])
+	var job: Dictionary = _drop[e.id]
+	e.lift = float(d["alt"])
+	_zeppelin_bomb(e, d, job, dt)
+	if bool(job["docked"]):
+		_zeppelin_land(e, d, job)
+		return
+	if not st.inside_walls(e.pos):
+		_zeppelin_fly(e, d, dt, job)
+	e.pos.y = st.ground(e.pos.x, e.pos.z)
+	if st.inside_walls(e.pos):
+		_zeppelin_dock(e, d, job)
+
+
+func _zeppelin_aim(e: GameState.Enemy, job: Dictionary) -> void:
+	var wall := _nearest_wall(e.pos, e.id)
+	job["wall"] = wall.id if wall != null else -1
+
+
+func _zeppelin_target(job: Dictionary) -> GameState.Struct:
+	var wall_id := int(job["wall"])
+	if wall_id < 0 or wall_id >= st.structs.size():
+		return null
+	var wall := st.structs[wall_id]
+	if wall.kind != "wall" or not wall.alive():
+		return null
+	return wall
+
+
+## Бомба срывается в долю hit: у модели на этом кадре бочка пропадает с борта,
+## дальше летит снаряд. Начатый сброс доигрывается и за стеной, новый уже нет.
+func _zeppelin_bomb(e: GameState.Enemy, d: Dictionary, job: Dictionary, dt: float) -> void:
+	if e.attack_t >= 0.0:
+		e.attack_t += dt
+		var alen := float(d["alen"])
+		if not e.hit_done and e.attack_t >= alen * float(d["hit"]):
+			e.hit_done = true
+			_zeppelin_loose(e, d)
+		if e.attack_t >= alen:
+			e.attack_t = -1.0
+			e.cd = float(d["cd"])
+		return
+	if bool(job["docked"]) or st.inside_walls(e.pos) or e.cd > 0.0:
+		return
+	var wall := _zeppelin_target(job)
+	if wall == null:
+		return
+	if _dist_to_cells(e.pos, wall.cells) > float(d["range"]):
+		return
+	e.attack_t = 0.0
+	e.hit_done = false
+	e.act_seq += 1
+	e.target_struct = wall.id
+
+
+func _zeppelin_loose(e: GameState.Enemy, d: Dictionary) -> void:
+	var wall_id := e.target_struct
+	if wall_id < 0 or wall_id >= st.structs.size():
+		return
+	var wall := st.structs[wall_id]
+	if wall.kind != "wall" or not wall.alive() or not wall.breakable():
+		return
+	var from := e.pos + Vector3(0.0, e.lift, 0.0)
+	var kind: String = d["shot"]
+	var shot := _shot(kind, from)
+	shot.from = from
+	shot.to = wall.pos + Vector3(0.0, 2.0, 0.0)
+	var dist := _xz(shot.from, shot.to)
+	shot.dur = 0.55 + dist / 22.0
+	shot.arc = 1.2
+	shot.dmg = float(d["dmg"])
+	shot.struct_dmg = float(d["struct"])
+	shot.radius = float(d["splash"])
+	shot.foe = true
+	shot.target_struct = wall.id
+
+
+func _zeppelin_fly(e: GameState.Enemy, d: Dictionary, dt: float, job: Dictionary) -> void:
+	var goal := _zeppelin_goal(e, job)
+	var to := Vector3(goal.x - e.pos.x, 0.0, goal.z - e.pos.z)
+	var dist := to.length()
+	var step := float(d["speed"]) * dt
+	if dist > 0.4:
+		step = minf(step, dist)
+		_face(e, goal, dt)
+		e.pos += to / dist * step
+	else:
+		# Точка высадки снаружи: иначе корабль встанет у стены и ночь сочтёт его залипшим.
+		var dir := -_outward(e.pos)
+		_face(e, e.pos + dir, dt)
+		e.pos += dir * step
+	e.moving = true
+
+
+func _zeppelin_goal(e: GameState.Enemy, job: Dictionary) -> Vector3:
+	var wall_id := int(job["wall"])
+	if wall_id >= 0 and wall_id < st.structs.size():
+		var wall := st.structs[wall_id]
+		if wall.kind == "wall":
+			return wall.pos - _outward(wall.pos) * 6.0
+	var out := _outward(e.pos)
+	if absf(out.z) > 0.5:
+		return Vector3(clampf(e.pos.x, -16.0, 16.0), 0.0, out.z * (Defs.WALL - 6.0))
+	return Vector3(out.x * (Defs.WALL - 6.0), 0.0, clampf(e.pos.z, -16.0, 16.0))
+
+
+## Позу башни не берём: она замирает на attack, и бочка срывается ещё раз уже без бомбы.
+func _zeppelin_dock(e: GameState.Enemy, d: Dictionary, job: Dictionary) -> void:
+	var spec: Dictionary = d["drop"]
+	job["docked"] = true
+	job["sent"] = 0
+	job["next"] = st.time + float(spec["wait"])
+	e.moving = false
+
+
+func _zeppelin_land(e: GameState.Enemy, d: Dictionary, job: Dictionary) -> void:
+	e.moving = false
+	var spec: Dictionary = d["drop"]
+	var crew: Array = spec["crew"]
+	var sent := int(job["sent"])
+	if sent >= crew.size():
+		if st.time >= float(job["next"]):
+			_damage_enemy(e, e.hp, "siege")
+			_drop.erase(e.id)
+		return
+	if st.time < float(job["next"]):
+		return
+	_born.append([String(crew[sent]), _tower_spot(e, int(job["wall"]), sent)])
+	sent += 1
+	job["sent"] = sent
+	if sent >= crew.size():
+		job["next"] = st.time + float(spec["leave"])
+	else:
+		job["next"] = st.time + float(spec["every"])
 
 
 func _dist_to_cells(p: Vector3, cells: PackedInt32Array) -> float:

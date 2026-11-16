@@ -147,6 +147,9 @@ func _initialize() -> void:
 	ok = _tower_deploys() and ok
 	ok = _tower_wrecked() and ok
 	ok = _tower_night() and ok
+	ok = _zeppelin_bomb() and ok
+	ok = _zeppelin_lands() and ok
+	ok = _zeppelin_down() and ok
 	ok = _own_boulder_wall() and ok
 	ok = _own_boulder_yard() and ok
 	ok = _own_boulder_people() and ok
@@ -1372,6 +1375,75 @@ func _tower_night() -> bool:
 			sim.events.clear()
 	print("  башня не держит ночь: сама через %.2f с, волна %d, фаза %s" % [delay, st.wave_left, st.phase])
 	return delay >= 2.7 and delay <= 3.4 and st.wave_left == 0 and st.phase == "day" and st.over == ""
+
+
+func _outer_wall_hp(st: GameState) -> float:
+	var sum := 0.0
+	for s: GameState.Struct in st.structs:
+		if s.kind == "wall":
+			sum += s.hp
+	return sum
+
+
+## Бомба снимает прочность наружной стены, пока корабль ещё снаружи.
+func _zeppelin_bomb() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var ship := sim.spawn_enemy("zeppelin", Vector3(12.0, 0.0, 44.0))
+	ship.cd = 0.0
+	var hp0 := _outer_wall_hp(st)
+	var lost := 0.0
+	for _i in int(8.0 / Defs.TICK):
+		sim.tick(Defs.TICK)
+		sim.events.clear()
+		lost = hp0 - _outer_wall_hp(st)
+		if lost > 1.0:
+			break
+	var bomb: float = Defs.ENEMIES["zeppelin"]["struct"]
+	var outside := not st.inside_walls(ship.pos)
+	print("  цеппелин, бомба: стены −%.0f (бомба %.0f), z %.1f, снаружи %s, жив %s" % [lost, bomb, ship.pos.z, outside, ship.alive])
+	return lost + 0.05 >= bomb and outside and ship.alive
+
+
+## Долетел — во дворе ровно отряд рыцарей из записи, и никто не остался снаружи.
+func _zeppelin_lands() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	sim.spawn_enemy("zeppelin", Vector3(12.0, 0.0, 50.0))
+	var spec: Dictionary = Defs.ENEMIES["zeppelin"]["drop"]
+	var want := (spec["crew"] as Array).size()
+	var counts: Dictionary = _crew_counts(st)
+	for _i in int(25.0 / Defs.TICK):
+		sim.tick(Defs.TICK)
+		sim.events.clear()
+		counts = _crew_counts(st)
+		if int(counts["knight"]) >= want and int(counts["in"]) >= want:
+			for _k in int(1.0 / Defs.TICK):
+				sim.tick(Defs.TICK)
+				sim.events.clear()
+			counts = _crew_counts(st)
+			break
+	print("  цеппелин высадил: рыцарей %d, внутри %d, снаружи %d" % [int(counts["knight"]), int(counts["in"]), int(counts["out"])])
+	return int(counts["knight"]) == want and int(counts["bow"]) == 0 and int(counts["in"]) == want and int(counts["out"]) == 0
+
+
+## Сбит до стены — десант не появляется, даже если подождать дольше высадки.
+func _zeppelin_down() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var ship := sim.spawn_enemy("zeppelin", Vector3(12.0, 0.0, 78.0))
+	for _i in int(1.0 / Defs.TICK):
+		sim.tick(Defs.TICK)
+		sim.events.clear()
+	var outside := not st.inside_walls(ship.pos)
+	sim._damage_enemy(ship, ship.hp, "bolt")
+	for _i in int(15.0 / Defs.TICK):
+		sim.tick(Defs.TICK)
+		sim.events.clear()
+	var counts: Dictionary = _crew_counts(st)
+	var crew := int(counts["knight"]) + int(counts["bow"])
+	print("  цеппелин сбит в пути: вышло %d, снаружи %s" % [crew, outside])
+	return crew == 0 and outside and not ship.alive
 
 
 ## Свой валун у края целой наружной стены снимает прочность по ослаблению.

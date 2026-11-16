@@ -158,6 +158,10 @@ const NODES := {
 #        deploy — осадная башня: сама не бьёт ни героев, ни строения. Едет к замку и стыкуется
 #        с первой живой наружной стеной на пути (ворота не цель). Если стена уже разрушена
 #        и во двор можно въехать, встаёт на линии стен.
+#        Цеппелин — тот же role, но летит (move fly, alt). Пока не пересёк наружную стену,
+#        сбрасывает бомбы: урон struct, перезарядка cd после сброса, не дальше range, взрыв splash.
+#        Снаряд выходит в долю hit анимации attack — кадр, где бочка срывается с борта.
+#        За стеной высадка drop. Сбит снаружи — отряд не появляется.
 #  drop — высадка башни. crew — кто выходит, по одному в этом порядке; wait — секунд после стыковки
 #        до первого; every — секунд между бойцами; leave — секунд после последнего, затем пустая
 #        башня разваливается и ночь больше не держит. Пока башня жива, невысаженные сидят внутри:
@@ -202,6 +206,7 @@ const ENEMIES := {
 	"trebuchet": {"h": 6.3, "name": "Требушет", "faction": "humans", "hp": 320.0, "speed": 1.4, "r": 1.8, "dmg": 30.0, "struct": 130.0, "cd": 7.0, "reach": 3.0, "hit": 0.3, "alen": 1.4, "pace": 1.0, "move": "ground", "role": "siege", "range": 48.0, "shot": "boulder", "splash": 3.6, "cost": 16.0, "machine": true, "bar": true, "light": {"bone": "frame", "off": Vector3(0, 0.90, -1.86), "color": TORCH_COLOR, "range": 11.0, "atten": 1.3, "day": 0.5, "night": 2.6, "flick": TORCH_FLICK, "fire": {"kind": "flame", "at": [Vector3(0.80, 0.90, -1.86), Vector3(-0.80, 0.90, -1.86)]}}},
 	"ram": {"h": 3.6, "name": "Таран", "faction": "humans", "hp": 400.0, "speed": 1.9, "r": 1.5, "dmg": 20.0, "struct": 80.0, "cd": 2.4, "reach": 3.2, "hit": 0.57, "alen": 1.0, "pace": 0.85, "move": "ground", "role": "melee", "cost": 10.0, "machine": true, "bar": true, "light": {"bone": "frame", "off": Vector3(0, 1.92, -2.42), "color": TORCH_COLOR, "range": 11.0, "atten": 1.3, "day": 0.5, "night": 2.6, "flick": TORCH_FLICK, "fire": {"kind": "flame", "at": [Vector3(0.78, 1.92, -2.42), Vector3(-0.78, 1.92, -2.42)]}}},
 	"siege_tower": {"h": 7.0, "name": "Осадная башня", "faction": "humans", "hp": 600.0, "speed": 1.3, "r": 1.8, "dmg": 0.0, "struct": 0.0, "cd": 1.2, "reach": 2.2, "hit": 0.55, "alen": 1.2, "pace": 0.9, "move": "ground", "role": "deploy", "cost": 16.0, "machine": true, "bar": true, "drop": {"crew": ["knight", "knight", "knight", "crossbowman", "crossbowman"], "wait": 2.0, "every": 1.2, "leave": 3.0}, "light": {"bone": "frame", "off": Vector3(0, 4.78, -1.36), "color": TORCH_COLOR, "range": 11.0, "atten": 1.3, "day": 0.5, "night": 2.6, "flick": TORCH_FLICK, "fire": {"kind": "flame", "at": [Vector3(1.02, 4.78, -1.36), Vector3(-1.02, 4.78, -1.36)]}}},
+	"zeppelin": {"h": 5.0, "name": "Цеппелин", "faction": "humans", "hp": 680.0, "speed": 4.8, "r": 3.2, "dmg": 0.0, "struct": 170.0, "cd": 1.6, "reach": 2.0, "hit": 16.0 / 30.0, "alen": 1.0, "pace": 4.8, "move": "fly", "role": "deploy", "range": 20.0, "shot": "boulder", "splash": 2.4, "cost": 22.0, "alt": 12.0, "machine": true, "bar": true, "drop": {"crew": ["knight", "knight", "knight", "knight"], "wait": 1.2, "every": 0.55, "leave": 2.0}},
 }
 
 const FACTION_NAME := {"horde": "Орда", "beasts": "Чудовища", "humans": "Осаждающие", "all": "Все силы врага"}
@@ -302,8 +307,9 @@ const ARCHER_ARC_M := 0.08
 # После девятой круг орда → чудовища → осаждающие продолжается по номеру ночи.
 # Каждая пятая (10, 15, 20) — все фракции, бюджет выше обеих соседних; обычная ночь дороже предыдущей обычной примерно на 15%.
 # Состав смещён к дорогим врагам, чтобы набор не упирался в потолок 110 голов.
-# Дракон, цеппелин и маги добавляются в mix поздних ночей, когда появятся.
+# Дракон и маги добавляются в mix поздних ночей, когда появятся.
 # Циклоп — небольшим весом в ночах орды 16 и 19.
+# Цеппелин — небольшим весом в ночах осаждающих 12 и 18.
 const NIGHT_PLAN := [
 	{"faction": "horde", "budget": 22.0, "mix": {"goblin": 5, "orc": 1}, "dirs": 1},
 	{"faction": "beasts", "budget": 30.0, "mix": {"wolf": 4, "spider": 1, "bat": 3}, "dirs": 2},
@@ -316,13 +322,13 @@ const NIGHT_PLAN := [
 	{"faction": "all", "budget": 190.0, "mix": {"goblin": 4, "orc": 4, "troll": 1, "ogre": 1, "shaman": 1, "wolf": 3, "spider": 3, "wyvern": 1, "bat": 3, "knight": 4, "crossbowman": 3, "sapper": 2, "ram": 1, "trebuchet": 1, "siege_tower": 1, "torchbearer": 2, "fire_archer": 1}, "dirs": 4},
 	{"faction": "all", "budget": 230.0, "mix": {"goblin": 1, "orc": 3, "troll": 2, "ogre": 2, "shaman": 1, "wolf": 1, "spider": 2, "wyvern": 2, "knight": 3, "crossbowman": 1, "sapper": 1, "ram": 1, "trebuchet": 1, "siege_tower": 1, "torchbearer": 1, "fire_archer": 1}, "dirs": 4},
 	{"faction": "beasts", "budget": 200.0, "mix": {"wolf": 2, "spider": 4, "wyvern": 3}, "dirs": 3},
-	{"faction": "humans", "budget": 230.0, "mix": {"knight": 4, "crossbowman": 2, "fire_archer": 2, "sapper": 2, "ram": 4, "torchbearer": 1}, "dirs": 3},
+	{"faction": "humans", "budget": 230.0, "mix": {"knight": 4, "crossbowman": 2, "fire_archer": 2, "sapper": 2, "ram": 4, "torchbearer": 1, "zeppelin": 1}, "dirs": 3},
 	{"faction": "horde", "budget": 264.0, "mix": {"orc": 2, "troll": 3, "ogre": 2, "shaman": 1}, "dirs": 3},
 	{"faction": "beasts", "budget": 304.0, "mix": {"wolf": 1, "spider": 3, "wyvern": 4}, "dirs": 4},
 	{"faction": "all", "budget": 470.0, "mix": {"orc": 1, "troll": 3, "ogre": 5, "shaman": 1, "spider": 2, "wyvern": 3, "knight": 2, "sapper": 1, "ram": 3, "torchbearer": 1, "fire_archer": 1}, "dirs": 4},
 	{"faction": "horde", "budget": 408.0, "mix": {"orc": 1, "troll": 3, "ogre": 4, "shaman": 1, "cyclops": 1}, "dirs": 4},
 	{"faction": "beasts", "budget": 469.0, "mix": {"spider": 2, "wyvern": 5}, "dirs": 4},
-	{"faction": "humans", "budget": 540.0, "mix": {"knight": 3, "sapper": 1, "ram": 14, "fire_archer": 1, "torchbearer": 1}, "dirs": 4},
+	{"faction": "humans", "budget": 540.0, "mix": {"knight": 3, "sapper": 1, "ram": 14, "fire_archer": 1, "torchbearer": 1, "zeppelin": 1}, "dirs": 4},
 	{"faction": "horde", "budget": 621.0, "mix": {"orc": 1, "troll": 3, "ogre": 5, "shaman": 1, "cyclops": 1}, "dirs": 4},
 	{"faction": "all", "budget": 800.0, "mix": {"orc": 1, "troll": 3, "ogre": 22, "shaman": 1, "spider": 1, "wyvern": 3, "knight": 1, "sapper": 1, "ram": 3, "torchbearer": 1, "fire_archer": 1}, "dirs": 4},
 ]
