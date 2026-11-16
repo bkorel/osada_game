@@ -1,10 +1,59 @@
 extends SceneTree
 # Проверка правил без графики: godot --headless --path . -s tools/sim_test.gd
+# Часть проверок: OSADA_CHECKS="hut_wide knife_buy" — имена функций без подчёркивания.
 
 var _tick_worst_us := 0
 var _worst_fields_us := 0
 
+# Выборочный прогон. Чужое имя — провал, а не пропуск: иначе кажется, что проверка прошла.
+func _run_picked(picked: String) -> void:
+	var methods := {}
+	for item in get_script().get_script_method_list():
+		var m: Dictionary = item
+		methods[String(m["name"])] = m
+	var ok := true
+	var asked := 0
+	for raw in picked.replace(",", " ").split(" ", false):
+		var name := String(raw).strip_edges()
+		if name == "":
+			continue
+		asked += 1
+		var fn := "_" + name
+		if not methods.has(fn):
+			print("неизвестная проверка: %s" % name)
+			ok = false
+			continue
+		var info: Dictionary = methods[fn]
+		var args: Array = info["args"]
+		if args.size() != 0:
+			print("проверка %s ждёт аргументы и по имени не запускается" % name)
+			ok = false
+			continue
+		var ret: Dictionary = info["return"]
+		if int(ret["type"]) != TYPE_BOOL:
+			print("проверка %s не возвращает да или нет" % name)
+			ok = false
+			continue
+		var result: Variant = call(fn)
+		if typeof(result) != TYPE_BOOL:
+			print("проверка %s не вернула да или нет" % name)
+			ok = false
+		else:
+			ok = bool(result) and ok
+	if asked == 0:
+		print("не названа ни одна проверка")
+		ok = false
+	print("SIM %s" % ("ok" if ok else "FAIL"))
+	quit(0 if ok else 1)
+
+
 func _initialize() -> void:
+	# Имя приходит из окружения, список вызовов ниже не переписывается на каждый запуск.
+	# Пустая переменная — весь прогон, в том же порядке.
+	var picked := OS.get_environment("OSADA_CHECKS").strip_edges()
+	if picked != "":
+		_run_picked(picked)
+		return
 	var t0 := Time.get_ticks_msec()
 	var map := WorldMap.new(7)
 	var st := GameState.new(map)
