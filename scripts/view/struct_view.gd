@@ -6,8 +6,12 @@ extends Node3D
 # Круг подготовки лежит перед входом: модель кончается около 2 м, строй солдат — с 6 м.
 # Кольцо подготовки лежит вокруг самого здания: участок 6×6 м, до его угла 4.25 м.
 # До соседней стены от центра 5 м, поэтому наружный край не шире 4.75.
+# У хижины до северной стены 3 м: круг сдвинут к фасаду, см. HUT_RING_SHIFT.
 const TRAIN_RADIUS := 4.5
 const TRAIN_WIDTH := 0.2
+# Цоколь выступает во двор до линии около 3 м от центра хижины, наружный край круга — 4.7 м.
+# Два метра к фасаду оставляют дугу на брусчатке и не доводят её до стены цитадели.
+const HUT_RING_SHIFT := 2.0
 const TRAIN_LIFT := 0.08
 const TRAIN_COLOR := Color(0.35, 0.65, 1.0)
 const TRAIN_TRACK := Color(0.13, 0.2, 0.34)
@@ -506,9 +510,17 @@ func _sync_ring() -> void:
 	_ring_label.modulate = arc.lerp(Color.WHITE, 0.42)
 
 
+## Хижина вплотную к северной стене, остальные постройки — нет.
+func _train_ring_shift() -> float:
+	if s.kind == "hut":
+		return HUT_RING_SHIFT
+	return 0.0
+
+
 func _make_ring() -> void:
 	_ring = Node3D.new()
-	_ring.position = Vector3(0.0, TRAIN_LIFT, 0.0)
+	# Локальный −Z — фасад. У хижины это юг, прочь от северной стены.
+	_ring.position = Vector3(0.0, TRAIN_LIFT, -_train_ring_shift())
 	add_child(_ring)
 	_ring_track_mat = _ring_mat(TRAIN_TRACK)
 	_ring_arc_mat = _ring_mat(TRAIN_COLOR)
