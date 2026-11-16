@@ -83,8 +83,6 @@ func setup(p_struct: GameState.Struct, p_state: GameState, p_fx: Fx) -> void:
 	match s.kind:
 		"tower", "turret", "keep":
 			_static = _add_model(s.kind)
-		"griffin_nest":
-			_static = _add_model("griffin_nest")
 		"gatetower":
 			if s.model != "":
 				_static = _add_model(s.model)
@@ -118,6 +116,8 @@ func refresh() -> void:
 	if _is_yard():
 		_refresh_yard()
 	match s.kind:
+		"griffin_nest":
+			_sync_nest()
 		"wall", "cwall":
 			var model := "cwall" if s.kind == "cwall" else ("wall_t2" if s.tier == 2 else "wall_t1")
 			if model != _kind_model:
@@ -144,9 +144,29 @@ func refresh() -> void:
 
 
 ## Площадка, которую ставят сами: у неё есть цена. Стены, ворота и мост сюда не входят.
+## Гнездо тоже покупают, но чаша на крыше: колья двора там не к месту.
 func _is_yard() -> bool:
+	if s.kind == "griffin_nest":
+		return false
 	var info: Dictionary = Defs.STRUCT.get(s.kind, {})
 	return info.has("cost")
+
+
+## Чаша видна только у купленного гнезда. Пустая крыша — не руины и не площадка с кольями.
+func _sync_nest() -> void:
+	if s.built and _static != null:
+		return
+	if not s.built and _static == null:
+		return
+	if _static != null:
+		_static.queue_free()
+		_static = null
+	if not s.built:
+		return
+	_static = _add_model("griffin_nest")
+	if not quiet:
+		_static.scale = Vector3(1, 0.05, 1)
+		create_tween().tween_property(_static, "scale", Vector3.ONE, 0.5).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 
 
 ## Недостроенное место — колья. Ноль прочности при built — руины, не пустая земля.

@@ -1074,6 +1074,18 @@ func worker_max_hp() -> float:
 	return float(Defs.SOLDIERS["worker"]["hp"])
 
 
+## Покупка гнезда. Пустой словарь — это не гнездо или чаша уже стоит.
+## Цена и текст одни для подсказки и для сервера.
+func nest_offer(s: Struct) -> Dictionary:
+	if s.kind != "griffin_nest" or s.built:
+		return {}
+	var info: Dictionary = Defs.STRUCT["griffin_nest"]
+	if not info.has("cost"):
+		return {}
+	var cost: Dictionary = info["cost"]
+	return {"what": "build", "s": s, "cost": cost, "text": "Построить: %s (%s) — %s" % [info["name"], Defs.cost_text(cost), info["hint"]]}
+
+
 ## Что герой может сделать прямо сейчас с тем, что рядом. Одна логика для сервера и подсказок.
 ## Возвращает {"use": {...}, "repair": Struct, "upgrade": {...}, "weapons": Struct}
 func options_for(h: Hero) -> Dictionary:
@@ -1111,10 +1123,14 @@ func options_for(h: Hero) -> Dictionary:
 			elif s.weapon == "":
 				out["weapons"] = s
 		elif not s.built:
-			var cost: Dictionary = Defs.STRUCT[s.kind]["cost"]
+			var site := nest_offer(s)
+			if site.is_empty():
+				var info: Dictionary = Defs.STRUCT[s.kind]
+				var cost: Dictionary = info["cost"]
+				site = {"what": "build", "s": s, "cost": cost, "text": "Построить: %s (%s) — %s" % [info["name"], Defs.cost_text(cost), info["hint"]]}
 			if d < best_use:
 				best_use = d
-				out["use"] = {"what": "build", "s": s, "cost": cost, "text": "Построить: %s (%s) — %s" % [Defs.STRUCT[s.kind]["name"], Defs.cost_text(cost), Defs.STRUCT[s.kind]["hint"]]}
+				out["use"] = site
 		elif s.kind == "bridge" and not s.alive():
 			if d < best_use:
 				best_use = d

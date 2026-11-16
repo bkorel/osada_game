@@ -354,6 +354,7 @@ func _initialize() -> void:
 	ok = _cyclops_club() and ok
 	ok = _cyclops_goblin() and ok
 	ok = _griffin_rules() and ok
+	ok = _griffin_nest() and ok
 	ok = _wall2_posts() and ok
 	ok = _wall2_pitch() and ok
 	ok = _necro_nights() and ok
@@ -9378,6 +9379,8 @@ func _griffin_one() -> bool:
 	if nest == null or not Defs.SOLDIERS.has("griffin"):
 		print("  грифон, один: живых 0, после гибели 0, двое разом 0, кристаллы −0, железо −0")
 		return false
+	# Проверка про одного грифона, не про покупку: чашу здесь уже купили.
+	nest.built = true
 	var cost: Dictionary = Defs.SOLDIERS["griffin"]["cost"]
 	var each_c := int(cost["crystal"])
 	var each_i := int(cost["iron"])
@@ -9398,6 +9401,57 @@ func _griffin_one() -> bool:
 	var spent_i := iron0 - int(st.stock["iron"])
 	print("  грифон, один: живых %d, после гибели %d, двое разом %d, кристаллы −%d, железо −%d" % [n, after, most, spent_c, spent_i])
 	return n == 1 and after == 1 and most <= 1 and spent_c == each_c * 2 and spent_i == each_i * 2
+
+
+## В начале чаши нет и грифон не готовится. После кристаллов — стоит и готовит.
+## Без кристаллов покупка не проходит. Клеток нет, преградой гнездо не становится.
+func _griffin_nest() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var nest := _of_kind(st, "griffin_nest")
+	if nest == null or not Defs.SOLDIERS.has("griffin"):
+		print("  гнездо: нет")
+		return false
+	var info: Dictionary = Defs.STRUCT["griffin_nest"]
+	var cost: Dictionary = info["cost"]
+	var price := int(cost.get("crystal", 0))
+	var gcost: Dictionary = Defs.SOLDIERS["griffin"]["cost"]
+	var g_c := int(gcost["crystal"])
+	var g_i := int(gcost["iron"])
+	var every := float(info["every"])
+	var crystal_only := cost.size() == 1 and cost.has("crystal") and price >= 5
+	# Таймер почти вышел и на грифона хватает: у готовой чаши он появился бы за секунду.
+	st.stock = {"wood": 40, "stone": 40, "iron": g_i, "crystal": price - 1}
+	nest.train = every - 0.05
+	_run_sim(sim, 1.0)
+	var bare := _living_kind(st, "griffin").size()
+	var bare_built: bool = nest.built
+	var bare_c := int(st.stock["crystal"])
+	var h := sim.add_hero(1)
+	h.pos = Vector3(nest.pos.x, st.ground(nest.pos.x, nest.pos.z), nest.pos.z + 3.6)
+	var offer: Dictionary = st.nest_offer(nest)
+	var use: Dictionary = st.options_for(h).get("use", {})
+	var use_cost: Dictionary = use.get("cost", {})
+	var hint_ok := not offer.is_empty() and String(use.get("what", "")) == "build" and int(use_cost.get("crystal", -1)) == price and String(use.get("text", "")) == String(offer.get("text", ""))
+	sim.command(1, ["use"])
+	var poor: bool = nest.built
+	var poor_c := int(st.stock["crystal"])
+	st.stock["crystal"] = price
+	var iron0 := int(st.stock["iron"])
+	var wood0 := int(st.stock["wood"])
+	sim.command(1, ["use"])
+	var built: bool = nest.built
+	var spent := price - int(st.stock["crystal"])
+	var iron_spent := iron0 - int(st.stock["iron"])
+	var wood_spent := wood0 - int(st.stock["wood"])
+	var closed := st.nest_offer(nest).is_empty()
+	st.stock["crystal"] = g_c
+	nest.train = every - 0.05
+	_run_sim(sim, 1.0)
+	var n := _living_kind(st, "griffin").size()
+	var cells := nest.cells.size()
+	print("  гнездо: в начале %d грифонов %d, подсказка %d, без кристаллов %d (осталось %d), после %d кристаллы −%d дерево −%d железо −%d, грифон %d, клетки %d" % [1 if bare_built else 0, bare, 1 if hint_ok else 0, 1 if poor else 0, poor_c, 1 if built else 0, spent, wood_spent, iron_spent, n, cells])
+	return crystal_only and not bare_built and bare == 0 and bare_c == price - 1 and hint_ok and not poor and poor_c == price - 1 and built and spent == price and wood_spent == 0 and iron_spent == 0 and closed and n == 1 and cells == 0 and not nest.blocks
 
 
 # ---------- лесник ----------

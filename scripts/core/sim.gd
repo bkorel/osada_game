@@ -512,7 +512,14 @@ func _use(h: GameState.Hero) -> void:
 			_struct_changed(s)
 			events.append(["warp", h.id, h.pos])
 		"build":
-			if _pay(h.id, opt["cost"]):
+			var cost: Dictionary = opt["cost"]
+			if s.kind == "griffin_nest":
+				var offer := st.nest_offer(s)
+				if offer.is_empty():
+					return
+				var pay: Dictionary = offer["cost"]
+				cost = pay
+			if _pay(h.id, cost):
 				s.built = true
 				# Нулевая прочность не становится стеной: иначе _dial закрывает клетку насовсем.
 				s.blocks = s.breakable()

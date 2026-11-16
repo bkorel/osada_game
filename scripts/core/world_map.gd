@@ -654,7 +654,7 @@ func _place_bases() -> void:
 
 
 ## Чаша на крыше донжона. Клеток нет: цитадель уже занята донжоном, путь к камню души не меняется.
-## Зерно карты не трогаем — функция без своего генератора и стоит после всей расстановки.
+## В начале партии не построена — игрок покупает её. Зерно не трогаем: своего генератора нет.
 func _build_nest() -> void:
 	var keep := Vector3(0.0, 0.0, -6.6)
 	for item in structs:
@@ -663,4 +663,4 @@ func _build_nest() -> void:
 			keep = s["pos"]
 			break
 	var top := float(Defs.STRUCT["keep"]["top"])
-	_add("griffin_nest", Vector3(keep.x, top, keep.z), 0.0, PackedInt32Array(), {"built": true, "blocks": false, "model": "griffin_nest"})
+	_add("griffin_nest", Vector3(keep.x, top, keep.z), 0.0, PackedInt32Array(), {"built": false, "blocks": false, "model": "griffin_nest"})
