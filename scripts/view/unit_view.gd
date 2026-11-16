@@ -47,6 +47,15 @@ var _flick_k := 1.0
 var _fires: Array[CPUParticles3D] = []
 var _fire_off: Array[Vector3] = []
 var _fire_lit := false
+var _breath_live := false
+var _breath_on := false
+var _breath_kind := ""
+var _breath_light: OmniLight3D
+var _breath_parts: Array[CPUParticles3D] = []
+var _breath_phase := 0.0
+var _breath_hz := 0.0
+var _breath_day := 0.0
+var _breath_night := 0.0
 var _xray := Color(1.0, 0.25, 0.2, 0.26)
 
 # Общие на всех факелы: меш, материал, цвет по жизни. Создаются один раз.
@@ -59,6 +68,16 @@ static var _spark_ramp: Gradient
 static var _fuse_ramp: Gradient
 static var _flame_curve: Curve
 static var _spark_curve: Curve
+static var _breath_flame_mat: StandardMaterial3D
+static var _breath_flame_ramp: Gradient
+static var _breath_flame_mesh: QuadMesh
+static var _snow_mesh: QuadMesh
+static var _mist_mesh: QuadMesh
+static var _snow_mat: StandardMaterial3D
+static var _mist_mat: StandardMaterial3D
+static var _snow_ramp: Gradient
+static var _mist_ramp: Gradient
+static var _snow_curve: Curve
 
 
 func setup(model_name: String, _tint: Color, bar_color: Color, fallback_height: float = 1.8, xray: Color = Color(1.0, 0.25, 0.2, 0.26), forced_height: bool = false) -> void:
@@ -345,6 +364,270 @@ func _douse_fire() -> void:
 		p.emitting = false
 
 
+## Кадры attack, где пасть открыта. У красного и ледяного клип один и тот же: 16..34 из 42.
+const _BREATH_FROM := 16.0 / 42.0
+const _BREATH_TO := 34.0 / 42.0
+
+
+## Удар дыханием. Укус сюда не приходит: его отсекает высота в Game.
+func breathe(kind: String) -> void:
+	if _dead:
+		return
+	_ensure_breath(kind)
+	_breath_live = true
+
+
+func _tick_breath(dt: float) -> void:
+	if not _breath_live:
+		return
+	if player == null or player.current_animation != "attack" or not player.is_playing():
+		_breath_stop()
+		return
+	var k := _breath_mouth()
+	var seen := is_visible_in_tree()
+	_breath_set_emit(seen and k > 0.04)
+	_breath_set_glow(k if seen else 0.0, dt)
+
+
+## 0 — пасть закрыта, 1 — середина выдоха. Доля клипа, не секунды: скорость удара её не сдвигает.
+func _breath_mouth() -> float:
+	var length := player.current_animation_length
+	if length <= 0.001:
+		return 0.0
+	var frac := player.current_animation_position / length
+	if frac <= _BREATH_FROM or frac >= _BREATH_TO:
+		return 0.0
+	var u := (frac - _BREATH_FROM) / (_BREATH_TO - _BREATH_FROM)
+	return sin(u * PI)
+
+
+func _breath_set_emit(on: bool) -> void:
+	if on == _breath_on:
+		return
+	_breath_on = on
+	for p: CPUParticles3D in _breath_parts:
+		p.emitting = on
+		if on:
+			p.restart()
+
+
+func _breath_set_glow(k: float, dt: float) -> void:
+	if _breath_light == null:
+		return
+	if k <= 0.0:
+		_breath_light.light_energy = 0.0
+		return
+	_breath_phase += dt * _breath_hz
+	var flick := 0.94 + 0.06 * sin(_breath_phase)
+	if _breath_kind == "fire":
+		flick = 0.86 + 0.1 * sin(_breath_phase) + 0.06 * sin(_breath_phase * 2.7)
+	_breath_light.light_energy = lerpf(_breath_day, _breath_night, night) * k * maxf(flick, 0.0)
+
+
+func _breath_stop() -> void:
+	_breath_live = false
+	_breath_set_emit(false)
+	if _breath_light != null:
+		_breath_light.light_energy = 0.0
+
+
+func _ensure_breath(kind: String) -> void:
+	if not _breath_parts.is_empty():
+		return
+	_breath_kind = "frost" if kind == "frost" else "fire"
+	# Смещение в осях кости головы: +Y вдоль морды, −Z вниз, в щель пасти.
+	var at_lips := Vector3(0, 0.82, -0.16) if _breath_kind == "fire" else Vector3(0, 0.70, -0.10)
+	var muzzle := _breath_muzzle(at_lips)
+	if _breath_kind == "fire":
+		_build_fire_breath(muzzle)
+		_breath_lamp(muzzle, Defs.TORCH_COLOR, 32.0, 0.9, 2.2, 14.0, 13.0)
+	else:
+		_build_frost_breath(muzzle)
+		_breath_lamp(muzzle, Color(0.64, 0.88, 1.0), 30.0, 0.95, 1.6, 11.0, 2.4)
+
+
+## Дуло на кости головы, чтобы струя ехала за мордой. Без кости — вперёд модели.
+func _breath_muzzle(at_lips: Vector3) -> Node3D:
+	var muzzle := Node3D.new()
+	muzzle.position = at_lips
+	var skel: Skeleton3D = null
+	if model != null:
+		skel = model.find_child("Skeleton3D", true, false) as Skeleton3D
+	if skel != null and skel.find_bone("head") >= 0:
+		var hold := BoneAttachment3D.new()
+		skel.add_child(hold)
+		hold.bone_name = "head"
+		hold.add_child(muzzle)
+		return muzzle
+	muzzle.position = Vector3(0, 1.55, -3.0)
+	muzzle.basis = Basis(Vector3(1, 0, 0), Vector3(0, 0, -1), Vector3(0, 1, 0))
+	add_child(muzzle)
+	return muzzle
+
+
+## Свет в струе, не в глотке: изнутри туши пятно на земле почти не видно.
+## Тени нет — выдох короткий, а тень от своей туши съела бы середину пятна.
+func _breath_lamp(muzzle: Node3D, color: Color, reach: float, atten: float, day: float, night_e: float, hz: float) -> void:
+	var light := OmniLight3D.new()
+	light.position = Vector3(0, 3.4, 0)
+	light.light_color = color
+	light.omni_range = reach
+	light.omni_attenuation = atten
+	light.shadow_enabled = false
+	light.light_energy = 0.0
+	muzzle.add_child(light)
+	_breath_light = light
+	_breath_day = day
+	_breath_night = night_e
+	_breath_hz = hz
+
+
+## Языки факела, но летят из пасти, а не вверх. Узкий слой — сердцевина, широкий — объём конуса.
+func _build_fire_breath(muzzle: Node3D) -> void:
+	_fire_assets()
+	if _breath_flame_mat == null:
+		# Свой материал, не копия факела: у того карточка вертикальная, сверху от неё остаётся торец.
+		_breath_flame_mat = _fire_mat(_flame_mat.albedo_texture, BaseMaterial3D.BILLBOARD_ENABLED, Color(1.05, 0.96, 0.62))
+		# Сложение на уже оранжевой земле не даёт языка, только ещё света. Форму рисуем плотно, лампа отдельно.
+		_breath_flame_mat.blend_mode = BaseMaterial3D.BLEND_MODE_MIX
+		# Долго жёлтые: оранжевый хвост факела сливается и с землёй, и с огнями ворот.
+		_breath_flame_ramp = _ramp(0.42, Color(1.0, 0.98, 0.78, 1.0), Color(1.0, 0.94, 0.4, 1.0), 0.8, Color(1.0, 0.62, 0.1, 0.75), Color(0.95, 0.28, 0.02, 0.0))
+		# Факельный квад 16 см даже с большим множителем остаётся искрой. Здесь язык соразмерен туше.
+		_breath_flame_mesh = QuadMesh.new()
+		_breath_flame_mesh.size = Vector2(1.35, 2.5)
+	_add_fire_jet(muzzle, true)
+	_add_fire_jet(muzzle, false)
+
+
+func _add_fire_jet(muzzle: Node3D, fast: bool) -> void:
+	# Сзади струя смотрит в камеру и схлопывается в точку у ворот. Широкий конус занимает воздух перед пастью.
+	var tongue := _emitter(_breath_flame_mesh, _breath_flame_mat, _breath_flame_ramp, _flame_curve)
+	tongue.local_coords = false
+	tongue.visibility_aabb = AABB(Vector3(-8, -6, -8), Vector3(16, 20, 16))
+	tongue.damping_min = 0.35
+	tongue.damping_max = 1.2
+	tongue.emission_shape = CPUParticles3D.EMISSION_SHAPE_SPHERE
+	if fast:
+		tongue.amount = 12
+		tongue.lifetime = 0.62
+		tongue.spread = 16.0
+		tongue.initial_velocity_min = 5.0
+		tongue.initial_velocity_max = 7.5
+		tongue.gravity = Vector3(0, -0.8, 0)
+		tongue.scale_amount_min = 0.95
+		tongue.scale_amount_max = 1.35
+		tongue.angle_min = -20.0
+		tongue.angle_max = 20.0
+		tongue.emission_sphere_radius = 0.16
+	else:
+		tongue.amount = 16
+		tongue.lifetime = 0.84
+		tongue.spread = 42.0
+		tongue.initial_velocity_min = 2.8
+		tongue.initial_velocity_max = 4.8
+		tongue.gravity = Vector3(0, -0.45, 0)
+		tongue.scale_amount_min = 1.15
+		tongue.scale_amount_max = 1.6
+		tongue.angle_min = -34.0
+		tongue.angle_max = 34.0
+		tongue.emission_sphere_radius = 0.24
+	tongue.preprocess = 0.2
+	muzzle.add_child(tongue)
+	_breath_parts.append(tongue)
+	var spark := _emitter_sparks(false)
+	spark.local_coords = false
+	spark.visibility_aabb = AABB(Vector3(-8, -6, -8), Vector3(16, 20, 16))
+	spark.amount = 18 if fast else 12
+	spark.lifetime = 0.7
+	spark.spread = 36.0 if fast else 58.0
+	spark.initial_velocity_min = 4.0 if fast else 2.4
+	spark.initial_velocity_max = 7.0 if fast else 4.5
+	spark.gravity = Vector3(0, -1.2, 0)
+	spark.scale_amount_min = 2.4
+	spark.scale_amount_max = 4.2
+	spark.preprocess = 0.16
+	muzzle.add_child(spark)
+	_breath_parts.append(spark)
+
+
+## Снег и муть. Огня нет: языки факела сюда не подмешиваются.
+func _build_frost_breath(muzzle: Node3D) -> void:
+	_snow_assets()
+	_add_snow(muzzle, true)
+	_add_snow(muzzle, false)
+	var mist := _emitter(_mist_mesh, _mist_mat, _mist_ramp, _snow_curve)
+	mist.local_coords = false
+	mist.amount = 28
+	mist.lifetime = 0.8
+	mist.lifetime_randomness = 0.2
+	mist.spread = 26.0
+	mist.initial_velocity_min = 4.0
+	mist.initial_velocity_max = 7.5
+	mist.gravity = Vector3(0, -1.0, 0)
+	mist.damping_min = 0.4
+	mist.damping_max = 1.2
+	mist.scale_amount_min = 3.2
+	mist.scale_amount_max = 5.6
+	mist.emission_shape = CPUParticles3D.EMISSION_SHAPE_SPHERE
+	mist.emission_sphere_radius = 0.18
+	mist.preprocess = 0.16
+	mist.visibility_aabb = AABB(Vector3(-5, -4, -5), Vector3(10, 18, 10))
+	muzzle.add_child(mist)
+	_breath_parts.append(mist)
+
+
+func _add_snow(muzzle: Node3D, fast: bool) -> void:
+	var p := _emitter(_snow_mesh, _snow_mat, _snow_ramp, _snow_curve)
+	p.local_coords = false
+	p.visibility_aabb = AABB(Vector3(-5, -4, -5), Vector3(10, 18, 10))
+	p.angular_velocity_min = -220.0
+	p.angular_velocity_max = 220.0
+	p.damping_min = 0.5
+	p.damping_max = 1.6
+	p.emission_shape = CPUParticles3D.EMISSION_SHAPE_SPHERE
+	if fast:
+		p.amount = 84
+		p.lifetime = 0.9
+		p.lifetime_randomness = 0.22
+		p.spread = 22.0
+		p.initial_velocity_min = 7.0
+		p.initial_velocity_max = 12.0
+		p.gravity = Vector3(0, -3.5, 0)
+		p.scale_amount_min = 0.9
+		p.scale_amount_max = 2.0
+		p.emission_sphere_radius = 0.16
+		p.preprocess = 0.2
+	else:
+		p.amount = 46
+		p.lifetime = 1.1
+		p.lifetime_randomness = 0.25
+		p.spread = 38.0
+		p.initial_velocity_min = 3.2
+		p.initial_velocity_max = 6.2
+		p.gravity = Vector3(0, -1.8, 0)
+		p.scale_amount_min = 1.4
+		p.scale_amount_max = 2.8
+		p.emission_sphere_radius = 0.22
+		p.preprocess = 0.22
+	muzzle.add_child(p)
+	_breath_parts.append(p)
+
+
+static func _snow_assets() -> void:
+	if _snow_mat != null:
+		return
+	_snow_mesh = QuadMesh.new()
+	_snow_mesh.size = Vector2(0.42, 0.42)
+	_mist_mesh = QuadMesh.new()
+	_mist_mesh.size = Vector2(0.9, 0.9)
+	_snow_mat = _fire_mat(_soft_tex(32, 32, true), BaseMaterial3D.BILLBOARD_ENABLED, Color(0.95, 0.98, 1.05))
+	_snow_mat.blend_mode = BaseMaterial3D.BLEND_MODE_MIX
+	_mist_mat = _fire_mat(_soft_tex(40, 40, true), BaseMaterial3D.BILLBOARD_ENABLED, Color(0.55, 0.78, 1.05))
+	_snow_ramp = _ramp(0.18, Color(1.0, 1.0, 1.0, 0.95), Color(0.86, 0.94, 1.0, 0.9), 0.62, Color(0.7, 0.84, 1.0, 0.4), Color(0.62, 0.78, 1.0, 0.0))
+	_mist_ramp = _ramp(0.2, Color(0.8, 0.92, 1.0, 0.28), Color(0.7, 0.86, 1.0, 0.22), 0.6, Color(0.6, 0.78, 1.0, 0.1), Color(0.55, 0.72, 1.0, 0.0))
+	_snow_curve = _life_curve(0.45, 1.0, 0.0)
+
+
 static func _fire_assets() -> void:
 	if _flame_mat != null:
 		return
@@ -461,6 +744,7 @@ func follow(pos: Vector3, yaw: float, moving: bool, dt: float) -> void:
 		var flicker := _flick_base + _flick_a * sin(_light_phase) + _flick_b * sin(_light_phase * _flick_k)
 		_light.light_energy = lerpf(_light_day, _light_night, night) * maxf(flicker, 0.0)
 	_place_fires()
+	_tick_breath(dt)
 	if _flash > 0.0:
 		_flash -= dt
 		if _flash <= 0.0:
@@ -567,6 +851,7 @@ func die(bury: bool = true, ground_y: float = NAN, settled: bool = false) -> voi
 	_busy = ""
 	_bar.visible = false
 	_douse_fire()
+	_breath_stop()
 	if _light != null:
 		_light.shadow_enabled = false
 		if settled:

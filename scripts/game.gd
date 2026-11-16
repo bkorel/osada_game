@@ -875,6 +875,9 @@ func _sync_enemies(dt: float) -> void:
 			view.set_meta("seq", e.act_seq)
 			var d: Dictionary = Defs.ENEMIES[e.kind]
 			view.act(d.get("anim_attack", "attack"), float(d.get("alen", 0.7)))
+			# Сел — укус, та же анимация удара. Дыхание только в полёте, выше меча.
+			if (e.kind == "dragon" or e.kind == "ice_dragon") and e.lift > Defs.SWORD_LIFT:
+				view.breathe("frost" if e.kind == "ice_dragon" else "fire")
 		view.set_pose(e.pose)
 		if want_rise:
 			view.play_rise()
