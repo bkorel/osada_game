@@ -363,6 +363,7 @@ func _initialize() -> void:
 	ok = _lich_cloud() and ok
 	ok = _ice_breath() and ok
 	ok = _map_wide() and ok
+	ok = _cliff_far() and ok
 	print("SIM %s" % ("ok" if ok else "FAIL"))
 	quit(0 if ok else 1)
 
@@ -9961,4 +9962,31 @@ func _map_wide() -> bool:
 	var grove_ok := hit7 and hit11
 	print("  широкое поле: сетка %s стена %s мост %s вход %s открыто %s/%s высота %.2f скала %s деревья %d те же %s другие %s внутри %s (край %.1f) роща %s" % [grid_ok, wall_ok, bridge_ok, spawn_ok, open_mid, open_side, h120, rock_ok, trees7.size(), same, differ, inside, far_box, grove_ok])
 	return grid_ok and wall_ok and bridge_ok and spawn_ok and open_mid and open_side and high_ok and rock_ok and same and differ and inside and grove_ok
+
+
+## Декоративные скалы кольца стоят у горного края и не ближе 170 м к центру.
+## Южная четверть в зачёт не идёт: там кольца нет, скалы закрывали бы героя от камеры.
+func _cliff_far() -> bool:
+	var map := WorldMap.new(7)
+	var placed := 0
+	var near := 0
+	var south := 0
+	var nearest := 1.0e9
+	for raw in map.decor:
+		var d: Dictionary = raw
+		if String(d["model"]) != "cliff_a":
+			continue
+		var p: Vector3 = d["pos"]
+		var dist := Vector2(p.x, p.z).length()
+		# Юг — четверть, где z положительный и не меньше |x|.
+		if p.z > 0.0 and absf(p.z) >= absf(p.x):
+			south += 1
+			continue
+		placed += 1
+		if dist < nearest:
+			nearest = dist
+		if dist < 170.0:
+			near += 1
+	print("  кольцо скал: %d штук, ближе 170 м %d, ближайшая %.1f м, юг %d" % [placed, near, nearest, south])
+	return placed > 0 and near == 0 and south == 0
 

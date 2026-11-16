@@ -432,26 +432,33 @@ func _build_decor() -> void:
 			continue
 		_deco("bush_a" if _rng.randf() < 0.6 else "bush_b", x, z, _rng.randf() * TAU, _rng.randf_range(0.8, 1.5), 0.0)
 		count += 1
-	# скалы по краю карты; с юга их нет — они заслоняли бы героя от камеры
+	# Скалы на гребне у края. При половине 96 м кольцо стояло на 93 м и шло от -91 до 91:
+	# в 3 м от края, не доходя 5 м до угла. С юга их нет — заслоняли бы героя от камеры.
 	var step := 7.0
-	var t := -91.0
-	while t <= 91.0:
+	var edge := Defs.HALF - 3.0
+	var limit := floorf((Defs.HALF - 5.0) / step) * step
+	var t := -limit
+	while t <= limit:
 		for side in range(1, 4):
 			var jitter := _rng.randf_range(-1.5, 1.5)
-			var x := t if side < 2 else (93.0 + jitter if side == 2 else -93.0 - jitter)
-			var z := (93.0 + jitter if side == 0 else -93.0 - jitter) if side < 2 else t
+			var x := t if side < 2 else (edge + jitter if side == 2 else -edge - jitter)
+			var z := (edge + jitter if side == 0 else -edge - jitter) if side < 2 else t
 			var yaw := [PI, 0.0, -PI / 2, PI / 2][side] as float
 			decor.append({"model": "cliff_a", "pos": Vector3(x, height(x, z) - 3.0, z), "yaw": yaw + _rng.randf_range(-0.2, 0.2), "scale": _rng.randf_range(1.0, 1.5)})
 		t += step
-	# лес за краем поля — только для вида
+	# Лес за краем проходимого поля, на горах севера, запада и востока.
+	# Раньше пояс был 100…150 м при половине 96 м: от 4 м за краем и на 50 м вглубь задника.
 	var outer := ["tree_pine_a", "tree_pine_b", "tree_pine_a", "tree_oak_a"]
+	var outer_reach := Defs.HALF + 54.0
+	var outer_from := Defs.HALF + 4.0
 	count = 0
 	guard = 0
 	while count < 700 and guard < 12000:
 		guard += 1
-		var x := _rng.randf_range(-150, 150)
-		var z := _rng.randf_range(-150, 150)
-		if maxf(absf(x), absf(z)) < 100.0 or absf(z - river_z(x)) < 10.0 or road_mask(x, z) > 0.05:
+		var x := _rng.randf_range(-outer_reach, outer_reach)
+		var z := _rng.randf_range(-outer_reach, outer_reach)
+		# Тот же край, что у гор в рельефе. Южная долина начинается за 9 м до края — туда лес не ставим.
+		if maxf(absf(x), -z) < outer_from or z > Defs.HALF - 9.0 or absf(z - river_z(x)) < 10.0 or road_mask(x, z) > 0.05:
 			continue
 		var h := _raw_height(x, z)
 		if absf(_raw_height(x + 2.0, z) - h) + absf(_raw_height(x, z + 2.0) - h) > 1.6:
