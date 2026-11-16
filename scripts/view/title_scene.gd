@@ -2,27 +2,39 @@ class_name TitleScene
 extends Node3D
 ## Живая заставка меню: защитники у стены и осаждающие через пустую полосу поля.
 ## Партию не ведёт — ни GameState, ни Sim. Фигуры и огонь те же, что в игре (UnitView, Models).
+## Земля, постановка фигуры, огонь и небо общие со сценой победы: та подменяет числа и _compose.
 
 # Камера ниже и ближе прежней: герой на ~11 м занимает около пятой части высоты
 # при вертикальном fov 46. Шеренги держатся в полосе 16°…33° от оси, чтобы не
 # залезать под столбец меню и не прилипать к краю на 16:10.
-const _CAM_AT := Vector3(0.2, 2.7, -12.6)
-const _CAM_LOOK := Vector3(-0.2, 1.45, 6.5)
-const _CAM_FOV := 46.0
+# Это var, а не const: сцена победы пишет сюда свои числа до сборки.
+# Пока значения те, меню не меняется.
+var _CAM_AT := Vector3(0.2, 2.7, -12.6)
+var _CAM_LOOK := Vector3(-0.2, 1.45, 6.5)
+var _CAM_FOV := 46.0
 # Камера смотрит в +Z, поэтому левый край кадра — это +X.
 # Модель смотрит в −Z: защитники (слева) глядят в −X, осаждающие (справа) — в +X.
 const _FACE_DEF := PI * 0.5
 const _FACE_FOE := -PI * 0.5
 # Замок повёрнут фасадом к полю, а не торцом стены вдоль взгляда.
 # Локальные оси pivot: X вдоль стены, +Z во двор, −Z наружу к дороге.
-const _CASTLE_YAW := 0.70
-const _CASTLE_AT := Vector3(16.9, 0.0, 30.1)
+var _CASTLE_YAW := 0.70
+var _CASTLE_AT := Vector3(16.9, 0.0, 30.1)
 # Небо — ранний вечер (как _update_light при dusk 0.8 и ночи 0.18).
 # Яркость факелов выше: иначе на заставке огонь не читается. Партия при старте
 # перезаписывает UnitView.night своим значением.
-const _DUSK := 0.8
-const _NIGHT := 0.18
+var _DUSK := 0.8
+var _NIGHT := 0.18
 const _TORCH_NIGHT := 0.75
+# Солнце и дымка меню. Победа подменяет их перед _build_atmosphere.
+var _SUN_ROT := Vector3(-24.0, 62.0, 0.0)
+var _SUN_MUL := 1.0
+var _AMBIENT := -1.0
+var _FOG_DENSITY := 0.0008
+var _FOG_AERIAL := 0.14
+var _FOG_SKY := 0.16
+var _FOG_HEIGHT := 0.9
+var _FOG_HEIGHT_DENSITY := 0.045
 # Столько же точечных теней, сколько партия включает у врагов (Game.ENEMY_SHADOW_LIGHTS).
 const _SHADOW_CAP := 4
 
@@ -47,11 +59,32 @@ var _clear: Array[Vector2] = []
 
 
 func _ready() -> void:
-	_rng.seed = 16016
+	_prepare()
+	_compose()
+	_build_camera()
+	_warm()
+
+
+func _prepare() -> void:
+	_rng.seed = _scene_seed()
 	_tone.seed = 11
 	_tone.frequency = 0.02
-	UnitView.night = _TORCH_NIGHT
+	UnitView.night = _torch_night()
+
+
+func _scene_seed() -> int:
+	return 16016
+
+
+func _torch_night() -> float:
+	return _TORCH_NIGHT
+
+
+## Меню. Сцена победы подменяет этот набор, общие куски те же.
+func _compose() -> void:
 	_build_atmosphere()
+	_lamp(Vector3(4.2, 2.5, -3.2), Color(0.45, 0.62, 1.0), 1.45, 9.5, false)
+	_lamp(_castle_point(Vector3(2.0, 7.2, 1.4)), Color(0.34, 0.5, 0.95), 0.7, 16.0, false)
 	_build_ground()
 	_build_castle()
 	_build_defenders()
@@ -59,8 +92,6 @@ func _ready() -> void:
 	_build_besiegers()
 	_build_horizon()
 	_build_lawn()
-	_build_camera()
-	_warm()
 
 
 func _process(dt: float) -> void:
@@ -70,9 +101,17 @@ func _process(dt: float) -> void:
 	for v in _figures:
 		if bool(v.get_meta("air", false)):
 			continue
+		# Убегающие на победе идут сами: общий follow с moving=false затирал бы шаг.
+		if bool(v.get_meta("march", false)):
+			continue
 		v.follow(v.position, v.rotation.y, false, dt)
 	_tick_air(dt)
 	_tick_lamps(dt)
+	_tick_extra(dt)
+
+
+func _tick_extra(_dt: float) -> void:
+	pass
 
 
 func _exit_tree() -> void:
@@ -106,7 +145,10 @@ func _build_atmosphere() -> void:
 	var dusk := _DUSK
 	var n := _NIGHT
 	var day_col := Color(1.0, 0.96, 0.88).lerp(Color(1.0, 0.62, 0.36), dusk)
-	env.ambient_light_energy = lerpf(0.48, 0.55, n)
+	var amb := lerpf(0.48, 0.55, n)
+	if _AMBIENT >= 0.0:
+		amb = _AMBIENT
+	env.ambient_light_energy = amb
 	env.background_energy_multiplier = lerpf(1.0, 0.55, n)
 	sky_mat.sky_top_color = Color(0.22, 0.42, 0.74).lerp(Color(0.1, 0.14, 0.3), n)
 	sky_mat.sky_horizon_color = Color(0.66, 0.76, 0.84).lerp(Color(1.0, 0.66, 0.42), dusk).lerp(Color(0.12, 0.16, 0.3), n)
@@ -116,19 +158,19 @@ func _build_atmosphere() -> void:
 	env.fog_enabled = true
 	env.fog_light_color = Color(0.5, 0.48, 0.55).lerp(Color(0.78, 0.52, 0.36), dusk * 0.55)
 	env.fog_light_energy = 0.38
-	env.fog_density = 0.0008
-	env.fog_sky_affect = 0.16
-	env.fog_aerial_perspective = 0.14
-	env.fog_height = 0.9
-	env.fog_height_density = 0.045
+	env.fog_density = _FOG_DENSITY
+	env.fog_sky_affect = _FOG_SKY
+	env.fog_aerial_perspective = _FOG_AERIAL
+	env.fog_height = _FOG_HEIGHT
+	env.fog_height_density = _FOG_HEIGHT_DENSITY
 	var world := WorldEnvironment.new()
 	world.environment = env
 	add_child(world)
 	var sun := DirectionalLight3D.new()
 	sun.light_color = day_col.lerp(Color(0.5, 0.63, 1.0), n)
-	sun.light_energy = lerpf(lerpf(1.08, 0.82, dusk), 0.5, n)
+	sun.light_energy = lerpf(lerpf(1.08, 0.82, dusk), 0.5, n) * _SUN_MUL
 	# Низко со стороны лагеря: тёплый бок у орды, холодная тень на стене.
-	sun.rotation_degrees = Vector3(-24.0, 62.0, 0.0)
+	sun.rotation_degrees = _SUN_ROT
 	sun.shadow_enabled = true
 	sun.directional_shadow_max_distance = 90.0
 	sun.directional_shadow_split_1 = 0.12
@@ -136,11 +178,9 @@ func _build_atmosphere() -> void:
 	sun.directional_shadow_split_3 = 0.6
 	sun.shadow_blur = 1.4
 	add_child(sun)
-	_lamp(Vector3(4.2, 2.5, -3.2), Color(0.45, 0.62, 1.0), 1.45, 9.5, false)
-	_lamp(_castle_point(Vector3(2.0, 7.2, 1.4)), Color(0.34, 0.5, 0.95), 0.7, 16.0, false)
 
 
-func _build_ground() -> void:
+func _build_ground(menu_road: bool = true) -> void:
 	var noise := FastNoiseLite.new()
 	noise.seed = 4
 	noise.frequency = 0.012
@@ -150,17 +190,18 @@ func _build_ground() -> void:
 	_noise_tex.height = 256
 	_noise_tex.seamless = true
 	_noise_tex.noise = noise
-	var mouth := _castle_point(Vector3(0.0, 0.0, -1.6))
-	# Та же ширина и цвет, что у WorldMap.road_mask: пыль сходит между 1.8 и 4.6 м.
-	# От ворот через середину кадра к лагерю и ближе к камере: пыль видна под меню, не только у шатров.
-	_road = PackedVector2Array([
-		Vector2(mouth.x, mouth.z),
-		Vector2(6.0, 16.0),
-		Vector2(1.0, 8.0),
-		Vector2(-2.5, 3.5),
-		Vector2(-9.5, 1.2),
-		Vector2(-12.6, 0.2),
-	])
+	if menu_road:
+		var mouth := _castle_point(Vector3(0.0, 0.0, -1.6))
+		# Та же ширина и цвет, что у WorldMap.road_mask: пыль сходит между 1.8 и 4.6 м.
+		# От ворот через середину кадра к лагерю и ближе к камере: пыль видна под меню, не только у шатров.
+		_road = PackedVector2Array([
+			Vector2(mouth.x, mouth.z),
+			Vector2(6.0, 16.0),
+			Vector2(1.0, 8.0),
+			Vector2(-2.5, 3.5),
+			Vector2(-9.5, 1.2),
+			Vector2(-12.6, 0.2),
+		])
 	var mat := ShaderMaterial.new()
 	mat.shader = load("res://shaders/terrain.gdshader")
 	mat.set_shader_parameter("noise_tex", _noise_tex)
@@ -438,8 +479,12 @@ func _blade_mesh() -> Mesh:
 
 
 ## Дорога и пятачки под ногами без пучков: иначе трава торчит из сапог и из пыли.
+func _castle_clear(x: float, z: float) -> bool:
+	return x > 13.0 and x < 30.0 and z > 22.0 and z < 40.0
+
+
 func _open(x: float, z: float, gap: float) -> bool:
-	if x > 13.0 and x < 30.0 and z > 22.0 and z < 40.0:
+	if _castle_clear(x, z):
 		return false
 	if _road_w(x, z) > 0.32:
 		return false
@@ -483,7 +528,7 @@ func _keep(at: Vector2) -> void:
 
 func _ally(kind: String, at: Vector3, yaw: float = _FACE_DEF, jitter: bool = true) -> void:
 	var h := 1.9
-	if kind != "hero_blue":
+	if kind != "hero_blue" and kind != "hero_red":
 		var spec: Dictionary = Defs.SOLDIERS[kind]
 		h = float(spec["h"])
 	_keep(Vector2(at.x, at.z))
@@ -562,17 +607,17 @@ func _no_shadow(node: Node) -> void:
 		geom.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 
-func _brazier(at: Vector3, parent: Node = null) -> void:
+func _brazier(at: Vector3, parent: Node = null, energy: float = 1.9) -> void:
 	_prop("brazier", at, _rng.randf_range(-0.4, 0.4), parent)
 	_flames(at + Vector3(0, 1.18, 0), 0.85, parent)
-	_lamp(at + Vector3(0, 1.55, 0), Defs.TORCH_COLOR, 1.9, 9.0, true, parent)
+	_lamp(at + Vector3(0, 1.55, 0), Defs.TORCH_COLOR, energy, 9.0, true, parent)
 
 
-func _campfire(at: Vector3) -> void:
+func _campfire(at: Vector3, energy: float = 2.1, flame: float = 1.15) -> void:
 	_prop("campfire", at, _rng.randf() * TAU)
 	_keep(Vector2(at.x, at.z))
-	_flames(at + Vector3(0, 0.42, 0), 1.15)
-	_lamp(at + Vector3(0, 0.9, 0), Defs.TORCH_COLOR, 2.1, 11.0, true)
+	_flames(at + Vector3(0, 0.42, 0), flame)
+	_lamp(at + Vector3(0, 0.9, 0), Defs.TORCH_COLOR, energy, 11.0, true)
 	_smoke(at + Vector3(0, 0.5, 0))
 
 

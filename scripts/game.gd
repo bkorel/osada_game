@@ -48,6 +48,9 @@ var _free_cam := false
 var _kb_aim := false            # прицел с клавиатуры: включается клавишами P и O, выключается движением мыши
 var _aim_mark: MeshInstance3D
 var _shadow_tick := 0.0
+var _victory_wait := -1.0
+var _victory_cut := false
+var _victory_veil: ColorRect
 
 # Сколько огоньков врагов одновременно бросают тень. Ближе к герою — важнее.
 const ENEMY_SHADOW_LIGHTS := 4
@@ -249,6 +252,7 @@ func _process(dt: float) -> void:
 	_sync_burn()
 	_update_light(dt)
 	_update_enemy_shadows(dt)
+	_watch_victory(dt)
 	if args.has("nettest") and not _shot_done and _clock >= 9.0:
 		_shot_done = true
 		var me: GameState.Hero = st.heroes.get(my_id)
@@ -1068,3 +1072,49 @@ func _update_enemy_shadows(dt: float) -> void:
 	for id in _enemies:
 		var view: UnitView = _enemies[id]
 		view.set_light_shadow(picked.has(view))
+
+
+## Победа: пара секунд на поле, затемнение и живая сцена. У клиента тот же st.over.
+func _watch_victory(dt: float) -> void:
+	if _victory_cut or st.over != "victory":
+		return
+	if _victory_wait < 0.0:
+		_victory_wait = 0.0
+	_victory_wait += dt
+	if _victory_veil != null or _victory_wait < 2.0:
+		return
+	var layer := CanvasLayer.new()
+	layer.layer = 90
+	_victory_veil = ColorRect.new()
+	_victory_veil.name = "Veil"
+	_victory_veil.color = Color(0.012, 0.01, 0.016, 0.0)
+	_victory_veil.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_victory_veil.mouse_filter = Control.MOUSE_FILTER_STOP
+	layer.add_child(_victory_veil)
+	add_child(layer)
+	var tw := create_tween()
+	tw.tween_property(_victory_veil, "color:a", 1.0, 0.85)
+	tw.tween_callback(_cut_to_victory)
+
+
+func _cut_to_victory() -> void:
+	_victory_cut = true
+	var layer := _victory_veil.get_parent()
+	var root := get_parent()
+	remove_child(layer)
+	root.add_child(layer)
+	if cam != null:
+		cam.current = false
+	for child in get_children():
+		if child is WorldEnvironment:
+			(child as WorldEnvironment).environment = null
+	if sun != null:
+		sun.light_energy = 0.0
+	visible = false
+	if hud != null:
+		hud.visible = false
+	set_process(false)
+	set_process_input(false)
+	set_process_unhandled_input(false)
+	if root.has_method("_open_victory"):
+		root.call("_open_victory", st.heroes.size() >= 2, layer)

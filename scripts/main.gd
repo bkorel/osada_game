@@ -15,8 +15,10 @@ extends Node
 ## northgate (средний сегмент северной стены уже прорублен воротами),
 ## nettest (клиент печатает полученное состояние и выходит).
 ## menu (показать меню даже вместе с shot= и at=, снять кадр и выйти).
+## victory (сразу сцена победы без партии; вместе с shot= и at= снимает кадр и выходит).
 
 const _TitleScene := preload("res://scripts/view/title_scene.gd")
+const _VictoryScene := preload("res://scripts/view/victory_scene.gd")
 
 var _game: Game
 var _net: NetSession
@@ -26,13 +28,18 @@ var _address: LineEdit
 var _args := {}
 var _menu_time := 0.0
 var _menu_shot := false
+var _victory: Node
+var _victory_time := 0.0
+var _victory_shot := false
 
 
 func _ready() -> void:
 	for a in OS.get_cmdline_user_args():
 		var kv := a.trim_prefix("--").split("=", true, 1)
 		_args[kv[0]] = kv[1] if kv.size() > 1 else "1"
-	if _args.has("menu"):
+	if _args.has("victory"):
+		_open_victory(false)
+	elif _args.has("menu"):
 		_build_menu()
 	elif _args.has("server"):
 		_start("server")
@@ -126,13 +133,18 @@ func _restart() -> void:
 
 
 func _process(dt: float) -> void:
-	if _menu == null or _menu_shot or not _args.has("menu") or not _args.has("shot"):
-		return
-	_menu_time += dt
-	if _menu_time < float(_args.get("at", "3")):
-		return
-	_menu_shot = true
-	await Game.save_shot(self, String(_args["shot"]))
+	if _menu != null and not _menu_shot and _args.has("menu") and _args.has("shot"):
+		_menu_time += dt
+		if _menu_time >= float(_args.get("at", "3")):
+			_menu_shot = true
+			await Game.save_shot(self, String(_args["shot"]))
+			return
+	if _victory != null and not _victory_shot and _args.has("victory") and _args.has("shot"):
+		_victory_time += dt
+		if _victory_time < float(_args.get("at", "3")):
+			return
+		_victory_shot = true
+		await Game.save_shot(self, String(_args["shot"]))
 
 
 func _build_menu() -> void:
@@ -234,3 +246,24 @@ func _button(text: String, action: Callable) -> Button:
 	b.add_theme_font_size_override("font_size", 22)
 	b.pressed.connect(action)
 	return b
+
+
+## duo — на переднем плане оба героя. veil гаснет, когда сцена уже собрана.
+func _open_victory(duo: bool, veil: Node = null) -> void:
+	if _victory != null:
+		return
+	var scene := _VictoryScene.new()
+	scene.duo = duo
+	scene.name = "VictoryScene"
+	scene.menu_pressed.connect(_restart)
+	add_child(scene)
+	_victory = scene
+	if veil == null:
+		return
+	var rect := veil.get_node_or_null("Veil") as ColorRect
+	if rect == null:
+		veil.queue_free()
+		return
+	var tw := create_tween()
+	tw.tween_property(rect, "color:a", 0.0, 0.9)
+	tw.tween_callback(veil.queue_free)

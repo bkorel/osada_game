@@ -269,13 +269,12 @@ func hurt() -> void:
 
 
 func show_end(result: String) -> void:
-	_end.visible = true
+	# Победа уходит в живую сцену, панель здесь только мешала бы ей.
 	if result == "victory":
-		_end_title.text = "Замок устоял"
-		_end_text.text = "Все %d ночей позади. Камень души цел." % Defs.NIGHTS
-	else:
-		_end_title.text = "Камень души разрушен"
-		_end_text.text = "Замок пал в ночь %d из %d." % [st.day, Defs.NIGHTS]
+		return
+	_end.visible = true
+	_end_title.text = "Камень души разрушен"
+	_end_text.text = "Замок пал в ночь %d из %d." % [st.day, Defs.NIGHTS]
 
 
 func _process(dt: float) -> void:
