@@ -175,8 +175,11 @@ const NODES := {
 #  struct — урон строениям за удар, dmg — урон героям, hit — доля анимации атаки, когда наносится удар.
 #  swarm — радиус круга стаи вокруг цели, м. Нет ключа — летун идёт прямо в цель, как виверна.
 #  per_dir — вид есть в составе ночи: по одному в каждое направление волны, эти места забираются из бюджета раньше случайного набора.
+#  lob — глыба летит навесом через стену, не прямой наводкой. В range сначала человек
+#        на стене или башне, иначе первая преграда на пути, как у тролля без этого ключа.
+#        Ближе reach — обычный удар, броска нет. Рост полоски и фигуры — поле h, не отдельное число.
 #  crystals — сколько кристаллов остаётся на земле, когда существо убито. Нет ключа — ничего.
-#        Позже тем же ключом: циклоп 3, дракон 5.
+#        Циклоп — 3. Позже тем же ключом: дракон 5.
 # Цвет и мерцание факела общие: гоблин, факелоносец и осадные машины.
 const TORCH_COLOR := Color(1.0, 0.6, 0.26)
 const TORCH_FLICK := {"hz": 13.0, "base": 0.86, "a": 0.1, "b": 0.06, "k": 2.7}
@@ -185,6 +188,7 @@ const ENEMIES := {
 	"orc": {"h": 2.1, "name": "Орк", "faction": "horde", "hp": 100.0, "speed": 3.5, "r": 0.55, "dmg": 14.0, "struct": 16.0, "cd": 1.2, "reach": 1.9, "hit": 0.5, "alen": 0.67, "pace": 1.7, "move": "ground", "role": "melee", "cost": 2.5},
 	"troll": {"h": 3.0, "name": "Тролль", "faction": "horde", "hp": 280.0, "speed": 2.5, "r": 0.9, "dmg": 26.0, "struct": 60.0, "cd": 4.2, "reach": 2.6, "hit": 0.5, "alen": 1.27, "pace": 2.07, "move": "ground", "role": "siege", "range": 24.0, "shot": "boulder", "splash": 2.6, "cost": 8.0, "anim_attack": "throw", "bar": true, "crystals": 1},
 	"ogre": {"h": 3.9, "name": "Огр", "faction": "horde", "hp": 560.0, "speed": 2.0, "r": 1.2, "dmg": 40.0, "struct": 95.0, "cd": 2.3, "reach": 3.0, "hit": 0.5, "alen": 1.13, "pace": 1.48, "move": "ground", "role": "melee", "cost": 14.0, "bar": true, "crystals": 2},
+	"cyclops": {"h": 5.5, "name": "Циклоп", "faction": "horde", "hp": 900.0, "speed": 1.6, "r": 1.35, "dmg": 34.0, "struct": 100.0, "cd": 5.0, "reach": 3.5, "hit": 32.0 / 48.0, "alen": 1.6, "pace": 1.2, "move": "ground", "role": "siege", "range": 36.0, "shot": "boulder", "splash": 3.2, "lob": true, "cost": 26.0, "anim_attack": "throw", "bar": true, "crystals": 3},
 	"shaman": {"h": 1.9, "name": "Шаман", "faction": "horde", "hp": 70.0, "speed": 3.4, "r": 0.45, "dmg": 8.0, "struct": 4.0, "cd": 1.2, "reach": 1.7, "hit": 0.5, "alen": 0.67, "pace": 1.7, "move": "ground", "role": "healer", "cost": 5.0, "heal": {"hp": 16.0, "range": 7.0, "every": 3.0}, "rear": 10.0, "gap": 4.0, "lone": 8.0, "light": {"bone": "hand_r", "shadow": false, "off": Vector3(0, 1.05, -0.2), "color": Color(0.28, 0.95, 0.38), "range": 7.0, "atten": 1.6, "day": 0.3, "night": 1.6, "flick": {"hz": 1.6, "base": 0.92, "a": 0.08, "b": 0.0, "k": 2.0}}},
 	"wolf": {"h": 1.3, "name": "Лютоволк", "faction": "beasts", "hp": 48.0, "speed": 7.6, "r": 0.55, "dmg": 9.0, "struct": 3.0, "cd": 0.85, "reach": 1.8, "hit": 0.6, "alen": 0.55, "pace": 3.5, "move": "ground", "role": "hunter", "cost": 1.5},
 	"spider": {"h": 1.5, "name": "Паук", "faction": "beasts", "hp": 75.0, "speed": 4.8, "r": 0.8, "dmg": 12.0, "struct": 10.0, "cd": 1.1, "reach": 2.1, "hit": 0.58, "alen": 0.7, "pace": 2.0, "move": "climb", "role": "melee", "cost": 3.0},
@@ -298,7 +302,8 @@ const ARCHER_ARC_M := 0.08
 # После девятой круг орда → чудовища → осаждающие продолжается по номеру ночи.
 # Каждая пятая (10, 15, 20) — все фракции, бюджет выше обеих соседних; обычная ночь дороже предыдущей обычной примерно на 15%.
 # Состав смещён к дорогим врагам, чтобы набор не упирался в потолок 110 голов.
-# Циклоп, дракон, цеппелин и маги добавляются в mix поздних ночей, когда появятся.
+# Дракон, цеппелин и маги добавляются в mix поздних ночей, когда появятся.
+# Циклоп — небольшим весом в ночах орды 16 и 19.
 const NIGHT_PLAN := [
 	{"faction": "horde", "budget": 22.0, "mix": {"goblin": 5, "orc": 1}, "dirs": 1},
 	{"faction": "beasts", "budget": 30.0, "mix": {"wolf": 4, "spider": 1, "bat": 3}, "dirs": 2},
@@ -315,10 +320,10 @@ const NIGHT_PLAN := [
 	{"faction": "horde", "budget": 264.0, "mix": {"orc": 2, "troll": 3, "ogre": 2, "shaman": 1}, "dirs": 3},
 	{"faction": "beasts", "budget": 304.0, "mix": {"wolf": 1, "spider": 3, "wyvern": 4}, "dirs": 4},
 	{"faction": "all", "budget": 470.0, "mix": {"orc": 1, "troll": 3, "ogre": 5, "shaman": 1, "spider": 2, "wyvern": 3, "knight": 2, "sapper": 1, "ram": 3, "torchbearer": 1, "fire_archer": 1}, "dirs": 4},
-	{"faction": "horde", "budget": 408.0, "mix": {"orc": 1, "troll": 3, "ogre": 4, "shaman": 1}, "dirs": 4},
+	{"faction": "horde", "budget": 408.0, "mix": {"orc": 1, "troll": 3, "ogre": 4, "shaman": 1, "cyclops": 1}, "dirs": 4},
 	{"faction": "beasts", "budget": 469.0, "mix": {"spider": 2, "wyvern": 5}, "dirs": 4},
 	{"faction": "humans", "budget": 540.0, "mix": {"knight": 3, "sapper": 1, "ram": 14, "fire_archer": 1, "torchbearer": 1}, "dirs": 4},
-	{"faction": "horde", "budget": 621.0, "mix": {"orc": 1, "troll": 3, "ogre": 5, "shaman": 1}, "dirs": 4},
+	{"faction": "horde", "budget": 621.0, "mix": {"orc": 1, "troll": 3, "ogre": 5, "shaman": 1, "cyclops": 1}, "dirs": 4},
 	{"faction": "all", "budget": 800.0, "mix": {"orc": 1, "troll": 3, "ogre": 22, "shaman": 1, "spider": 1, "wyvern": 3, "knight": 1, "sapper": 1, "ram": 3, "torchbearer": 1, "fire_archer": 1}, "dirs": 4},
 ]
 

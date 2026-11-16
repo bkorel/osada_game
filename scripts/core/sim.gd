@@ -1298,13 +1298,17 @@ func _move_enemy(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
 			_steer(e, d, aim_pos, dt, 1.0)
 			return
 	if d["role"] == "siege":
-		if e.repath <= 0.0:
-			e.repath = 1.0
-			e.target_struct = _siege_target(e, d)
-		if e.target_struct >= 0 and st.structs[e.target_struct].alive():
-			_face(e, st.structs[e.target_struct].pos, dt)
-			_begin(e, -1, e.target_struct)
-			return
+		if bool(d.get("lob", false)):
+			if _lob_act(e, d, dt):
+				return
+		else:
+			if e.repath <= 0.0:
+				e.repath = 1.0
+				e.target_struct = _siege_target(e, d)
+			if e.target_struct >= 0 and st.structs[e.target_struct].alive():
+				_face(e, st.structs[e.target_struct].pos, dt)
+				_begin(e, -1, e.target_struct)
+				return
 	if d["role"] == "healer":
 		_shaman_follow(e, d, dt)
 		return
@@ -1589,6 +1593,10 @@ func _strike(e: GameState.Enemy, d: Dictionary) -> void:
 			s.dmg = float(d["dmg"])
 			s.foe = true
 			return
+		# На стене и башне дубина не достаёт: туда глыба летит навесом.
+		if bool(d.get("lob", false)) and _aim.mount >= 0:
+			_loose_lob(e, d, aim_pos, _aim.mount)
+			return
 		if _xz(e.pos, aim_pos) <= float(d["reach"]) + aim_r + 1.2:
 			# Удар в упор запоминается: нож отвечает и тому, кто достал чуть дальше своего замаха.
 			if _aim.soldier != null and _aim.soldier.kind == "worker":
@@ -1599,6 +1607,13 @@ func _strike(e: GameState.Enemy, d: Dictionary) -> void:
 		return
 	var s := st.structs[e.target_struct]
 	if role == "siege":
+		if bool(d.get("lob", false)):
+			if _dist_to_cells(e.pos, s.cells) <= float(d["reach"]):
+				var hit_at := (e.pos + s.pos) * 0.5 + Vector3(0, 1.2, 0)
+				_damage_struct(s, float(d["struct"]), hit_at)
+				return
+			_loose_lob(e, d, s.pos, s.id)
+			return
 		var shot := _shot("boulder", e.pos + Vector3(0, 3.2 if e.kind == "troll" else 6.0, 0))
 		shot.from = shot.pos
 		shot.to = s.pos + Vector3(rng.randf_range(-1.4, 1.4), 1.5, rng.randf_range(-1.4, 1.4))
@@ -1625,7 +1640,7 @@ func _strike(e: GameState.Enemy, d: Dictionary) -> void:
 
 
 ## Взрыв вражеского снаряда или бочки: бьёт строения и героев.
-func _blast(at: Vector3, radius: float, hero_dmg: float, struct_dmg: float, main_id: int) -> void:
+func _blast(at: Vector3, radius: float, hero_dmg: float, struct_dmg: float, main_id: int, aloft: bool = false) -> void:
 	for s in st.structs:
 		if not s.breakable() or not s.alive() or s.kind == "sanctuary" and s.id != main_id:
 			continue
@@ -1634,7 +1649,7 @@ func _blast(at: Vector3, radius: float, hero_dmg: float, struct_dmg: float, main
 		elif _xz(s.pos, at) <= radius + 1.0:
 			_damage_struct(s, struct_dmg * 0.4, s.pos + Vector3(0, 1.5, 0))
 	for h: GameState.Hero in st.heroes.values():
-		if h.alive and h.mount < 0 and _xz(h.pos, at) <= radius:
+		if h.alive and (aloft or h.mount < 0) and _xz(h.pos, at) <= radius:
 			_damage_hero(h, hero_dmg)
 	if st.soldiers.is_empty():
 		return
@@ -2369,6 +2384,146 @@ func _solid(cell: int) -> bool:
 	return s != null and s.blocks and s.alive() and s.kind != "sanctuary"
 
 
+## Навес. Вплотную — дубина по преграде. Иначе глыба в человека на стене или башне,
+## а если такого нет — в первую преграду на пути, как тролль. false: идти к замку.
+func _lob_act(e: GameState.Enemy, d: Dictionary, dt: float) -> bool:
+	var near := _lob_melee(e, d)
+	if near != null:
+		_face(e, near.pos, dt)
+		_begin(e, -1, near.id)
+		return true
+	var who := _lob_person(e, d)
+	if not who.is_empty():
+		var at: Vector3 = who["pos"]
+		_face(e, at, dt)
+		_begin(e, int(who["hero"]), int(who["struct"]), int(who["soldier"]))
+		return true
+	if e.repath <= 0.0:
+		e.repath = 1.0
+		e.target_struct = _siege_target(e, d)
+	if e.target_struct >= 0 and st.structs[e.target_struct].alive():
+		_face(e, st.structs[e.target_struct].pos, dt)
+		_begin(e, -1, e.target_struct)
+		return true
+	return false
+
+
+## Ближайшая живая преграда, до которой добивает дубина. Дальше — уже бросок.
+func _lob_melee(e: GameState.Enemy, d: Dictionary) -> GameState.Struct:
+	var reach := float(d["reach"])
+	var best: GameState.Struct = null
+	var best_d := reach
+	for s: GameState.Struct in st.structs:
+		if not s.blocks or not s.alive() or not s.breakable():
+			continue
+		var dist := _dist_to_cells(e.pos, s.cells)
+		if dist > best_d:
+			continue
+		best_d = dist
+		best = s
+	return best
+
+
+## Человек на стене или башне в радиусе броска. Герой у орудия или лучник на площадке.
+## На земле его берёт обычное агро, не навес.
+func _lob_person(e: GameState.Enemy, d: Dictionary) -> Dictionary:
+	var limit := float(d["range"])
+	var best := limit
+	var found := false
+	var hero_id := -1
+	var soldier_id := -1
+	var struct_id := -1
+	var pos := Vector3.ZERO
+	for h: GameState.Hero in st.heroes.values():
+		if not h.alive or h.mount < 0:
+			continue
+		var dist := _xz(e.pos, h.pos)
+		if dist > best:
+			continue
+		best = dist
+		found = true
+		hero_id = h.id
+		soldier_id = -1
+		struct_id = h.mount
+		pos = h.pos
+	if st.soldiers.is_empty():
+		if not found:
+			return {}
+		return {"hero": hero_id, "soldier": soldier_id, "struct": struct_id, "pos": pos}
+	for u: GameState.Soldier in st.soldiers.values():
+		if not st.on_platform(u):
+			continue
+		var dist := _xz(e.pos, u.pos)
+		if dist > best:
+			continue
+		best = dist
+		found = true
+		hero_id = -1
+		soldier_id = u.id
+		struct_id = u.crew
+		pos = u.pos
+	if not found:
+		return {}
+	return {"hero": hero_id, "soldier": soldier_id, "struct": struct_id, "pos": pos}
+
+
+## Глыба с рук. Высота вылета — доля роста h, отдельного числа для фигуры нет.
+## Дуга поднимается, чтобы между броском и целью пройти над стеной.
+func _loose_lob(e: GameState.Enemy, d: Dictionary, aim: Vector3, struct_id: int) -> void:
+	var origin := e.pos + Vector3(0, float(d["h"]) * 0.75, 0)
+	var land := Vector3(aim.x, st.ground(aim.x, aim.z) + 1.2, aim.z)
+	if struct_id >= 0 and struct_id < st.structs.size():
+		var top := _shot_top(st.structs[struct_id])
+		if top > 1.0:
+			land.y = top
+	var shot := _shot(String(d["shot"]), origin)
+	shot.from = origin
+	shot.to = land
+	var flat := land - origin
+	shot.dir = flat.normalized() if flat.length() > 0.001 else Vector3(0, 0, -1)
+	var dist := _xz(origin, land)
+	shot.dur = 1.15 + dist / 28.0
+	shot.arc = _lob_arc(origin, land, struct_id)
+	shot.dmg = float(d["dmg"])
+	shot.struct_dmg = float(d["struct"])
+	shot.radius = float(d["splash"])
+	shot.foe = true
+	# Метка навеса лежит в hit: отдельного поля у снаряда нет, снимок его не возит.
+	# Взрыв с этой меткой достаёт и тех, кто стоит на стене или башне.
+	shot.hit["up"] = true
+	shot.target_struct = struct_id
+
+
+## Высота дуги. Над чужой стеной между броском и падением глыба идёт выше верха.
+func _lob_arc(from: Vector3, to: Vector3, ignore: int) -> float:
+	var dist := _xz(from, to)
+	var arc := 5.0 + dist * 0.18
+	if dist < 1.0:
+		return arc
+	var steps := int(dist / 1.0) + 1
+	for i in range(1, steps):
+		var u := float(i) / float(steps)
+		if u > 0.92:
+			continue
+		var p := from.lerp(to, u)
+		if _xz(p, to) < 2.5:
+			continue
+		var s := st.struct_at(WorldMap.cell_of(p.x, p.z))
+		if s == null or s.id == ignore or not s.blocks or not s.alive():
+			continue
+		var top := _shot_top(s)
+		if top <= 0.5:
+			continue
+		var hump := 4.0 * u * (1.0 - u)
+		if hump < 0.12:
+			continue
+		var base_y := lerpf(from.y, to.y, u)
+		var want := (top + 1.2 - base_y) / hump
+		if want > arc:
+			arc = want
+	return arc
+
+
 func _siege_target(e: GameState.Enemy, d: Dictionary) -> int:
 	var cell := WorldMap.cell_of(e.pos.x, e.pos.z)
 	var reach := float(d["range"])
@@ -2856,7 +3011,7 @@ func _land(s: GameState.Shot) -> void:
 	var at := s.to
 	var on_struct := st.struct_at(WorldMap.cell_of(at.x, at.z)) != null
 	if s.foe:
-		_blast(at, s.radius, s.dmg, s.struct_dmg, s.target_struct)
+		_blast(at, s.radius, s.dmg, s.struct_dmg, s.target_struct, bool(s.hit.get("up", false)))
 		_fx("boom", at, 0.8)
 		if not on_struct and not st.inside_walls(at):
 			_emit(["crater", at.x, at.z, 1.7, 0.45])

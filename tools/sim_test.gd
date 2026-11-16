@@ -285,6 +285,9 @@ func _initialize() -> void:
 	ok = _lead_wall() and ok
 	ok = _sword_flyer() and ok
 	ok = _lead_night3() and ok
+	ok = _cyclops_lob() and ok
+	ok = _cyclops_club() and ok
+	ok = _cyclops_goblin() and ok
 	print("SIM %s" % ("ok" if ok else "FAIL"))
 	quit(0 if ok else 1)
 
@@ -8139,4 +8142,146 @@ func _field_pace() -> bool:
 	print("  независимость: тик %d/%d, врагов %d/%d, мимо %d, точек %d/%d, место %d,%d/%d,%d, след %d,%d/%d,%d" % [ta, tb, aa, ab, miss, int(calm["npos"]), int(slow["npos"]), int(calm["sx"]), int(calm["sz"]), int(slow["sx"]), int(slow["sz"]), int(calm["hx"]), int(calm["hz"]), int(slow["hx"]), int(slow["hz"])])
 	var same_place := int(calm["hx"]) == int(slow["hx"]) and int(calm["hz"]) == int(slow["hz"])
 	return ta == tb and aa == ab and int(calm["n"]) == int(slow["n"]) and miss == 0 and same_place and String(calm["over"]) == "defeat" and String(slow["over"]) == "defeat"
+
+
+## Герой на башенке цитадели, циклоп снаружи за южной стеной.
+func _cyclops_yard() -> Dictionary:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var turret := _struct_near(st, "turret", Vector3(Defs.KEEP, 0.0, Defs.KEEP))
+	var h := sim.add_hero(1)
+	turret.top = float(Defs.STRUCT["turret"]["top"])
+	h.mount = turret.id
+	h.pos = Vector3(turret.pos.x, turret.top, turret.pos.z)
+	var spot := Vector3(turret.pos.x, 0.0, Defs.WALL + 15.0)
+	return {"st": st, "sim": sim, "turret": turret, "hero": h, "spot": spot}
+
+
+## Доля пути, на которой отрезок впервые входит в эту стену. −1 — стена не между концами.
+func _wall_cross(st: GameState, wall: GameState.Struct, from: Vector3, to: Vector3) -> float:
+	var dist := Vector2(to.x - from.x, to.z - from.z).length()
+	var steps := int(dist / 0.5) + 1
+	for i in range(1, steps):
+		var u := float(i) / float(steps)
+		var p := from.lerp(to, u)
+		var s := st.struct_at(WorldMap.cell_of(p.x, p.z))
+		if s != null and s.id == wall.id:
+			return u
+	return -1.0
+
+
+func _arc_y(from: Vector3, to: Vector3, arc: float, u: float) -> float:
+	return lerpf(from.y, to.y, u) + arc * 4.0 * u * (1.0 - u)
+
+
+## Навес долетает через стену до башенки и человека на ней. Прямой удар по стене её не задевает.
+func _cyclops_lob() -> bool:
+	var stage := _cyclops_yard()
+	var st: GameState = stage["st"]
+	var sim: Sim = stage["sim"]
+	var hero: GameState.Hero = stage["hero"]
+	var turret: GameState.Struct = stage["turret"]
+	var spot: Vector3 = stage["spot"]
+	var wall := _struct_near(st, "wall", Vector3(spot.x, 0.0, Defs.WALL))
+	var e := _plant(sim, "cyclops", spot)
+	e.cd = 0.0
+	var info: Dictionary = Defs.ENEMIES["cyclops"]
+	var height := float(info["h"])
+	var dmg := float(info["dmg"])
+	var wall0 := wall.hp
+	var shot: GameState.Shot = null
+	var drop := 0.0
+	for _i in int(round(6.0 / Defs.TICK)):
+		var before := hero.hp
+		sim.tick(Defs.TICK)
+		if hero.hp < before:
+			drop += before - hero.hp
+		if shot != null:
+			continue
+		for item in st.shots.values():
+			var fly: GameState.Shot = item
+			if fly.kind == "boulder" and fly.foe:
+				shot = fly
+	var cross := -1.0
+	var high := -1.0
+	var on_tower := false
+	var hand := false
+	if shot != null:
+		cross = _wall_cross(st, wall, shot.from, shot.to)
+		if cross > 0.0:
+			high = _arc_y(shot.from, shot.to, shot.arc, cross)
+		on_tower = Vector2(shot.to.x - turret.pos.x, shot.to.z - turret.pos.z).length() <= 1.5 and shot.target_struct == turret.id
+		hand = absf(shot.from.y - e.pos.y - height * 0.75) < 0.05
+	var top := sim._wall_top(wall)
+	var wall_lost := wall0 - wall.hp
+	print("  циклоп, навес: рост %.1f, стена u=%.2f глыба %.1f верх %.1f, человек −%.0f, стена −%.0f, на башню %s" % [height, cross, high, top, drop, wall_lost, on_tower])
+	return shot != null and shot.arc > 0.0 and cross > 0.15 and cross < 0.8 and high > top and _near(drop, dmg) and wall_lost == 0.0 and on_tower and hand and height == 5.5
+
+
+## Вплотную дубина бьёт стену, глыбы нет.
+func _cyclops_club() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var wall := _struct_near(st, "wall", Vector3(12.0, 0.0, Defs.WALL))
+	var e := _plant(sim, "cyclops", Vector3(wall.pos.x, 0.0, wall.pos.z + 3.2))
+	e.cd = 0.0
+	var gap := sim._dist_to_cells(e.pos, wall.cells)
+	var info: Dictionary = Defs.ENEMIES["cyclops"]
+	var want := float(info["struct"])
+	var reach := float(info["reach"])
+	var before := {}
+	for s: GameState.Struct in st.structs:
+		if s.breakable():
+			before[s.id] = s.hp
+	var rocks := 0
+	for _i in int(round(2.4 / Defs.TICK)):
+		sim.tick(Defs.TICK)
+		for item in st.shots.values():
+			var fly: GameState.Shot = item
+			if fly.kind == "boulder":
+				rocks += 1
+	var hits := 0
+	var lost := 0.0
+	for s: GameState.Struct in st.structs:
+		if not s.breakable() or not before.has(s.id):
+			continue
+		var got := float(before[s.id]) - s.hp
+		if got > 0.01:
+			hits += 1
+			lost = got
+	print("  циклоп, дубина: зазор %.2f, удар −%.0f (ждали %.0f), целей %d, глыб %d" % [gap, lost, want, hits, rocks])
+	return gap <= reach and hits == 1 and _near(lost, want) and rocks == 0
+
+
+## Ту же глыбу гоблин не бросает: в той же точке циклоп кидает, гоблин нет.
+func _cyclops_goblin() -> bool:
+	var giant := _cyclops_rocks("cyclops")
+	var gob := _cyclops_rocks("goblin")
+	print("  циклоп и гоблин: глыб циклопа %d, гоблина %d, человек −%.0f/−%.0f" % [int(giant["rocks"]), int(gob["rocks"]), float(giant["drop"]), float(gob["drop"])])
+	return int(giant["rocks"]) > 0 and int(gob["rocks"]) == 0 and float(giant["drop"]) > 0.0 and float(gob["drop"]) == 0.0
+
+
+func _cyclops_rocks(kind: String) -> Dictionary:
+	var stage := _cyclops_yard()
+	var st: GameState = stage["st"]
+	var sim: Sim = stage["sim"]
+	var hero: GameState.Hero = stage["hero"]
+	var spot: Vector3 = stage["spot"]
+	var e := _plant(sim, kind, spot)
+	e.cd = 0.0
+	var seen := {}
+	var rocks := 0
+	var drop := 0.0
+	for _i in int(round(6.0 / Defs.TICK)):
+		var before := hero.hp
+		sim.tick(Defs.TICK)
+		if hero.hp < before:
+			drop += before - hero.hp
+		for item in st.shots.values():
+			var fly: GameState.Shot = item
+			if fly.kind != "boulder" or seen.has(fly.id):
+				continue
+			seen[fly.id] = true
+			rocks += 1
+	return {"rocks": rocks, "drop": drop}
 
