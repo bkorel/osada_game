@@ -76,6 +76,7 @@ var _wood_wait := 0.0                  # поле общее на всех лу�
 var _drop := {}        # осадная башня и цеппелин: стыковка и очередь высадки
 var _drake := {}       # дракон: заход и посадка. Высота и так уходит снимком
 var _burn_rate := {}   # id строения → прочность в секунду. Чей огонь зажёг последним
+var _pitch_wait := {}  # id сегмента → секунд до следующего плеска смолы
 var _breath_at := Vector3.ZERO
 var _breath_s: GameState.Struct = null
 var wave_rest := 0.0   # остаток бюджета после набора волны; проверка смотрит, что он меньше самого дешёвого
@@ -810,6 +811,7 @@ func tick(dt: float) -> void:
 			if not _hash.has(cell):
 				_hash[cell] = []
 			_hash[cell].append(e)
+	_tick_pitch(dt)
 	for e: GameState.Enemy in st.enemies.values():
 		_tick_enemy(e, dt)
 	for item in _born:
@@ -3628,6 +3630,38 @@ func _tick_burn(dt: float) -> void:
 			_struct_changed(s)
 
 
+## Смола с жаровни. Не пожар: burn не трогаем, стену не жжём, своих не задеваем.
+func _tick_pitch(dt: float) -> void:
+	if not st.bow_upgraded():
+		return
+	for s: GameState.Struct in st.structs:
+		if not st.pitch_ready(s):
+			continue
+		var left: float = float(_pitch_wait.get(s.id, 0.0)) - dt
+		if left > 0.0:
+			_pitch_wait[s.id] = left
+			continue
+		_pitch_wait[s.id] = Defs.PITCH_EVERY
+		_pitch_splash(s)
+
+
+func _pitch_splash(s: GameState.Struct) -> void:
+	var mouth := _pitch_mouth(s)
+	for e: GameState.Enemy in st.enemies.values():
+		if not e.alive or e.camp >= 0 or e.lift > 2.5:
+			continue
+		if _xz(e.pos, mouth) > Defs.PITCH_REACH:
+			continue
+		_damage_enemy(e, Defs.PITCH_DMG, "pitch")
+
+
+## Середина внешней кромки: стена толщиной 2 м, центр сегмента на линии стены.
+func _pitch_mouth(s: GameState.Struct) -> Vector3:
+	var p := s.pos + _outward(s.pos) * 1.0
+	p.y = st.ground(p.x, p.z)
+	return p
+
+
 func _seg_dist(a: Vector3, b: Vector3, p: Vector3) -> float:
 	var ab := b - a
 	var len2 := ab.length_squared()
@@ -4911,7 +4945,8 @@ func _move_soldier(u: GameState.Soldier, dt: float) -> void:
 	if _line_shot(u):
 		_move_musket(u, spec, dt)
 		return
-	if _shoots(u) and _archer_threat(u) != null:
+	# Враг у подножия не сгоняет с площадки: отход прижал бы ноги к земле прямо в кладке.
+	if _shoots(u) and not _feet_up(u) and _archer_threat(u) != null:
 		u.attack_t = -1.0
 		u.hit_done = false
 		u.target = -1
@@ -5976,7 +6011,7 @@ func _crew_mark_stone(tower: GameState.Struct) -> Array:
 	return [aim]
 
 
-## Живой командир уже вывел мечников: лучники идут к той же стене, но остаются во дворе.
+## Живой командир вывел отряд: стрелки идут к той же стене. Куда встать — решает _archer_spot.
 func _band_out(band: Band) -> bool:
 	if band == null or band.mode != "out":
 		return false
@@ -5997,6 +6032,17 @@ func _move_archer(u: GameState.Soldier, spec: Dictionary, dt: float) -> void:
 		post = _archer_spot(u, band)
 		anchor = band.post
 		from_pad = false
+	# На площадке высота берётся из позиции. Со стены во двор — сразу: по кладке никто не ходит.
+	if _post_high(post):
+		if not _at_raised(u, post):
+			_approach_raised(u, post, float(spec["speed"]), dt)
+			return
+		u.pos = post
+		u.moving = false
+	elif _feet_up(u):
+		u.pos = post
+		u.moving = false
+		return
 	if u.kind == "mage":
 		_move_mage(u, spec, dt, post)
 		return
@@ -6007,8 +6053,56 @@ func _move_archer(u: GameState.Soldier, spec: Dictionary, dt: float) -> void:
 		u.target = foe.id
 		_begin_soldier(u)
 		return
+	if _post_high(post):
+		var out := _outward(post)
+		_face_soldier(u, post + out * 4.0, dt)
+		u.moving = false
+		return
 	var via := _yard_via(u, post)
 	_step_inside(u, via, float(spec["speed"]), dt)
+
+
+## Ноги выше двора. Пока так, шаг по земле посадил бы фигуру в толщу стены.
+func _feet_up(u: GameState.Soldier) -> bool:
+	return u.pos.y > st.ground(u.pos.x, u.pos.z) + 1.5
+
+
+func _post_high(post: Vector3) -> bool:
+	return post.y > st.ground(post.x, post.z) + 2.0
+
+
+func _at_raised(u: GameState.Soldier, post: Vector3) -> bool:
+	return _feet_up(u) and _xz(u.pos, post) <= Defs.ARCHER_AT
+
+
+## До внутренней кромки по двору, затем сразу на сегмент. С чужой площадки спрыгиваем во двор.
+func _approach_raised(u: GameState.Soldier, post: Vector3, speed: float, dt: float) -> void:
+	var foot := _wall_foot(post)
+	if _feet_up(u) and _xz(u.pos, post) > Defs.ARCHER_AT:
+		u.pos = foot
+		u.moving = true
+		return
+	if _xz(u.pos, foot) <= 1.0:
+		u.pos = post
+		u.moving = false
+		return
+	var via := _yard_via(u, foot)
+	_step_inside(u, via, speed, dt)
+
+
+## Точка во дворе у этого сегмента, откуда стрелок поднимается. Наружу двора не выбирается.
+func _wall_foot(post: Vector3) -> Vector3:
+	var inward := -_outward(post)
+	if inward.length() < 0.5:
+		inward = Vector3(0.0, 0.0, -1.0)
+	var dist := 2.4
+	while dist <= 6.0:
+		var p := post + inward * dist
+		if _inside_stand(p.x, p.z):
+			return Vector3(p.x, st.ground(p.x, p.z), p.z)
+		dist += 1.2
+	var fall := post + inward * 4.0
+	return Vector3(fall.x, st.ground(fall.x, fall.z), fall.z)
 
 
 ## Маг идёт на то же место у стены, что лучник, и оттуда кидает заклинания.
@@ -6179,7 +6273,27 @@ func _archer_aim(u: GameState.Soldier, anchor: Vector3, from_pad: bool) -> GameS
 	return best
 
 
-## Место у внутренней стороны той стены, куда вышел отряд. Шеренга, не куча.
+## Живые сегменты второго яруса этой стороны, ближние к месту встречи — первыми.
+func _side_platforms(side: int, near: Vector3) -> Array[GameState.Struct]:
+	var list: Array[GameState.Struct] = []
+	for s: GameState.Struct in st.structs:
+		if s.kind != "wall" or s.tier < 2 or not s.alive():
+			continue
+		if _side_of(s.pos) != side:
+			continue
+		list.append(s)
+	list.sort_custom(func(a: GameState.Struct, b: GameState.Struct) -> bool:
+		var da := Vector2(a.pos.x - near.x, a.pos.z - near.z).length()
+		var db := Vector2(b.pos.x - near.x, b.pos.z - near.z).length()
+		if absf(da - db) > 0.05:
+			return da < db
+		return a.id < b.id
+	)
+	return list
+
+
+## Место стрелка у стены отряда. Живой второй ярус — площадка сегмента, по одному, ближние к месту встречи.
+## Сегментов меньше, чем стрелков — остальные остаются в прежней шеренге во дворе.
 func _archer_spot(u: GameState.Soldier, band: Band) -> Vector3:
 	var mates: Array[GameState.Soldier] = []
 	for other in st.soldiers.values():
@@ -6193,6 +6307,10 @@ func _archer_spot(u: GameState.Soldier, band: Band) -> Vector3:
 			index = i
 			break
 	var side := _side_of(band.post)
+	var plats := _side_platforms(side, band.post)
+	if index < plats.size():
+		var seg: GameState.Struct = plats[index]
+		return Vector3(seg.pos.x, st.ground(seg.pos.x, seg.pos.z) + Defs.WALL2_TOP, seg.pos.z)
 	var along := band.post.x if side <= 1 else band.post.z
 	var half := Defs.ARCHER_GAP * float(maxi(mates.size() - 1, 0)) * 0.5
 	along = clampf(along, -16.0 + half, 16.0 - half)

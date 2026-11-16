@@ -59,6 +59,9 @@ var _rng := RandomNumberGenerator.new()
 var _burn_root: Node3D
 var _burn_light: OmniLight3D
 var _burn_phase := 0.0
+var _pitch_root: Node3D
+var _pitch_light: OmniLight3D
+var _pitch_phase := 0.0
 var _gate_ready := false
 var _ring: Node3D
 var _ring_track: MeshInstance3D
@@ -134,6 +137,7 @@ func refresh() -> void:
 	if s.slot and s.weapon != _weapon_kind:
 		_make_weapon()
 	_sync_burn()
+	_sync_pitch(0.0)
 	set_process(_wants_process())
 
 
@@ -583,7 +587,8 @@ func _paint_ring(mesh: ImmediateMesh, frac: float, lift: float) -> void:
 
 func _wants_process() -> bool:
 	var info: Dictionary = Defs.STRUCT.get(s.kind, {})
-	return s.kind in ["gate", "cdoor", "sanctuary"] or s.slot or _burn_root != null or info.has("train")
+	var pitch := s.kind == "wall" and s.tier >= 2
+	return s.kind in ["gate", "cdoor", "sanctuary"] or s.slot or _burn_root != null or info.has("train") or pitch
 
 
 func _sync_burn() -> void:
@@ -631,6 +636,66 @@ func _douse_burn() -> void:
 	_burn_light = null
 
 
+## Огонь жаровни у внешней кромки. Это не пожар строения: burn его не включает и не гасит.
+func _sync_pitch(dt: float) -> void:
+	var on := st.pitch_ready(s)
+	if on != (_pitch_root != null):
+		if on:
+			_light_pitch()
+		else:
+			_douse_pitch()
+	if _pitch_light == null:
+		return
+	var flick: Dictionary = Defs.TORCH_FLICK
+	_pitch_phase += dt * float(flick["hz"])
+	var wave := float(flick["base"]) + float(flick["a"]) * sin(_pitch_phase) + float(flick["b"]) * sin(_pitch_phase * float(flick["k"]))
+	_pitch_light.light_energy = lerpf(0.35, 1.8, UnitView.night) * maxf(wave, 0.0)
+
+
+func _light_pitch() -> void:
+	_pitch_root = Node3D.new()
+	add_child(_pitch_root)
+	var at := _pitch_local()
+	var bowl := Models.make("brazier")
+	bowl.position = at
+	_pitch_root.add_child(bowl)
+	for p in UnitView.make_flames():
+		var flame: CPUParticles3D = p
+		flame.position = at + Vector3(0.0, 1.18, 0.0)
+		flame.scale = Vector3.ONE * 0.85
+		_pitch_root.add_child(flame)
+	_pitch_light = OmniLight3D.new()
+	_pitch_light.position = at + Vector3(0.0, 1.55, 0.0)
+	_pitch_light.light_color = Defs.TORCH_COLOR
+	_pitch_light.omni_range = 8.0
+	_pitch_light.omni_attenuation = 1.4
+	_pitch_light.shadow_enabled = false
+	_pitch_light.light_energy = 0.0
+	_pitch_root.add_child(_pitch_light)
+	_pitch_phase = _rng.randf() * TAU
+
+
+func _douse_pitch() -> void:
+	if _pitch_root != null:
+		_pitch_root.queue_free()
+	_pitch_root = null
+	_pitch_light = null
+
+
+## Внешняя кромка в осях сегмента. Модель смотрит в −Z, но у боковых стен это не всегда наружу.
+func _pitch_local() -> Vector3:
+	var wx := 0.0
+	var wz := 0.0
+	if absf(s.pos.x) > absf(s.pos.z):
+		wx = signf(s.pos.x) * 0.9
+	else:
+		wz = (1.0 if s.pos.z >= 0.0 else -1.0) * 0.9
+	var yaw := s.yaw
+	var c := cos(yaw)
+	var sn := sin(yaw)
+	return Vector3(wx * c + wz * sn, Defs.WALL2_TOP, -wx * sn + wz * c)
+
+
 ## Три языка на воротах, чтобы огонь читался с камеры над полем. Остальное — пара языков на крыше.
 func _burn_spots() -> Array:
 	match s.kind:
@@ -647,6 +712,7 @@ func _burn_spots() -> Array:
 
 
 func _process(dt: float) -> void:
+	_sync_pitch(dt)
 	_sync_ring()
 	if _burn_light != null and _burn_root != null and _burn_root.visible:
 		var flick: Dictionary = Defs.TORCH_FLICK

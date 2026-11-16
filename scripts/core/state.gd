@@ -495,6 +495,21 @@ func train_cap(s: Struct) -> int:
 	return int(info.get("cap", 0))
 
 
+## Казарма лучников улучшена: ярус 2, предел лучников становится 10. Руины ярус не снимают.
+func bow_upgraded() -> bool:
+	for s: Struct in structs:
+		if s.kind == "barracks_bow" and s.built and s.alive() and s.tier >= 2:
+			return true
+	return false
+
+
+## Жаровня со смолой на этом сегменте. Площадка для стрелков от этого не зависит.
+func pitch_ready(s: Struct) -> bool:
+	if s.kind != "wall" or s.tier < 2 or not s.alive():
+		return false
+	return bow_upgraded()
+
+
 ## Сколько отрядов мечников ведёт казарма. Лучники и работяги всегда один список.
 func squad_count(s: Struct) -> int:
 	if s.kind == "barracks_sword" and s.tier >= 2:

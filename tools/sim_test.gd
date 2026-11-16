@@ -303,6 +303,8 @@ func _initialize() -> void:
 	ok = _cyclops_lob() and ok
 	ok = _cyclops_club() and ok
 	ok = _cyclops_goblin() and ok
+	ok = _wall2_posts() and ok
+	ok = _wall2_pitch() and ok
 	print("SIM %s" % ("ok" if ok else "FAIL"))
 	quit(0 if ok else 1)
 
@@ -9053,4 +9055,153 @@ func _mage_spells() -> bool:
 	var slow_ok := ready and gob_slow == 0 and free > 0.8 and bound < free * 0.72 and bound > free * 0.25
 	var safe := own == 0 and wall_lost <= 0.05 and ogre_hurt <= 0.05
 	return ball_ok and slow_ok and safe
+
+
+# ---------- второй ярус: площадки и жаровни ----------
+
+func _wall2_yard(st: GameState, u: GameState.Soldier) -> bool:
+	if u == null or not u.alive or not st.inside_walls(u.pos):
+		return false
+	var dz := Defs.WALL - u.pos.z
+	var gy := st.ground(u.pos.x, u.pos.z)
+	return dz > 0.5 and dz <= 8.0 and absf(u.pos.y - gy) < 0.75
+
+
+func _wall2_on(st: GameState, u: GameState.Soldier) -> bool:
+	if u == null or not u.alive or st.inside_walls(u.pos):
+		return false
+	var gy := st.ground(u.pos.x, u.pos.z)
+	if absf(u.pos.y - gy - Defs.WALL2_TOP) > 0.45:
+		return false
+	for s: GameState.Struct in st.structs:
+		if s.kind != "wall" or s.tier < 2 or not s.alive():
+			continue
+		if _xy(u.pos, s.pos) <= 1.25:
+			return true
+	return false
+
+
+func _wall2_foot(st: GameState, wall: GameState.Struct) -> Vector3:
+	var out := Vector3.ZERO
+	if absf(wall.pos.x) > absf(wall.pos.z):
+		out = Vector3(signf(wall.pos.x), 0.0, 0.0)
+	else:
+		out = Vector3(0.0, 0.0, 1.0 if wall.pos.z >= 0.0 else -1.0)
+	var p := wall.pos + out * 2.2
+	p.y = st.ground(p.x, p.z)
+	return p
+
+
+## Пока сегмент первого яруса, лучник во дворе. Два сегмента второго яруса — по стрелку:
+## лучник и маг на них, не во дворе. Сегменты разрушены — оба живы и снова во дворе.
+func _wall2_posts() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var yard := _army_arm(st)
+	var bow := _bow_arm(st)
+	var tower := _of_kind(st, "mage_tower")
+	var east := _struct_near(st, "wall", Vector3(8.0, 0.0, Defs.WALL))
+	var west := _struct_near(st, "wall", Vector3(-8.0, 0.0, Defs.WALL))
+	if yard == null or bow == null or tower == null or east == null or west == null or east.id == west.id:
+		print("  площадки: двор 0, на стене 0/0, мечник 0, пролом 0/0")
+		return false
+	tower.built = true
+	tower.blocks = true
+	tower.hp = tower.max_hp
+	sim._spawn_soldier(yard, "commander")
+	var sword := sim._spawn_soldier(yard, "swordsman")
+	var archer := sim._spawn_soldier(bow, "archer")
+	var mage := sim._spawn_soldier(tower, "mage")
+	st.stock = {"wood": 0, "stone": 0, "iron": 0, "crystal": 0}
+	st.phase = "night"
+	st.night_time = 1.0
+	st.wave_dirs = [0]
+	_queue_lane(sim, "goblin", 0, 1)
+	var z := Defs.WALL - 1.0 - Defs.ARCHER_INSET
+	archer.pos = Vector3(1.0, st.ground(1.0, z), z)
+	mage.pos = Vector3(-1.0, st.ground(-1.0, z), z)
+	var left := false
+	var warm := int(round(4.0 / Defs.TICK))
+	for _i in warm:
+		_step_sim(sim)
+		if not st.inside_walls(archer.pos) or archer.pos.y > st.ground(archer.pos.x, archer.pos.z) + 1.2:
+			left = true
+	var yard1 := (not left) and _wall2_yard(st, archer)
+	east.tier = 2
+	west.tier = 2
+	var on_a := false
+	var on_m := false
+	var sword_up := 0
+	var climb := int(round(12.0 / Defs.TICK))
+	for _i in climb:
+		_step_sim(sim)
+		if sword.alive and sword.pos.y > st.ground(sword.pos.x, sword.pos.z) + 2.0:
+			sword_up = 1
+		on_a = _wall2_on(st, archer)
+		on_m = _wall2_on(st, mage)
+		if on_a and on_m:
+			break
+	east.hp = 0.0
+	west.hp = 0.0
+	var back := false
+	var both := 0
+	var down := int(round(6.0 / Defs.TICK))
+	for _i in down:
+		_step_sim(sim)
+		both = 1 if archer.alive and mage.alive else 0
+		back = both == 1 and _wall2_yard(st, archer) and _wall2_yard(st, mage)
+		if back:
+			break
+	print("  площадки: двор %d, на стене %d/%d, мечник %d, пролом живы %d во дворе %d" % [1 if yard1 else 0, 1 if on_a else 0, 1 if on_m else 0, sword_up, both, 1 if back else 0])
+	return yard1 and on_a and on_m and sword_up == 0 and both == 1 and back
+
+
+## Без улучшения казармы смола молчит. После — враг у сегмента получает урон, свой мечник нет.
+## Стена при этом не загорается.
+func _wall2_pitch() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var bow := _bow_arm(st)
+	var yard := _army_arm(st)
+	var wall := _struct_near(st, "wall", Vector3(8.0, 0.0, Defs.WALL))
+	if bow == null or yard == null or wall == null:
+		print("  смола: без 0, со смолой 0, свой 0, стена 0")
+		return false
+	bow.tier = 1
+	wall.tier = 2
+	var spot := _wall2_foot(st, wall)
+	var foe := _plant(sim, "goblin", spot)
+	var man := sim._spawn_soldier(yard, "swordsman")
+	var hp0 := wall.hp
+	var man0 := man.hp
+	var foe0 := foe.hp
+	var cold_n := int(round(2.2 / Defs.TICK))
+	for _i in cold_n:
+		foe.pos = spot
+		man.pos = spot
+		man.cd = 1000.0
+		_hold_enemy(st, foe, spot)
+		_step_sim(sim)
+	var cold := foe0 - foe.hp
+	var cold_man := man0 - man.hp
+	var cold_wall := hp0 - wall.hp
+	bow.tier = 2
+	foe.hp = foe0
+	foe.alive = true
+	man.hp = man0
+	man.alive = true
+	var hot_n := int(round(1.35 / Defs.TICK))
+	for _i in hot_n:
+		foe.pos = spot
+		man.pos = spot
+		man.cd = 1000.0
+		_hold_enemy(st, foe, spot)
+		_step_sim(sim)
+	var hot := foe0 - foe.hp
+	var hot_man := man0 - man.hp
+	var hot_wall := hp0 - wall.hp
+	var splashes := int(round(hot / Defs.PITCH_DMG)) if Defs.PITCH_DMG > 0.0 else 0
+	var pitch_only := splashes >= 1 and splashes <= 2 and absf(hot - float(splashes) * Defs.PITCH_DMG) < 0.05
+	print("  смола: без %.1f (свой %.1f, стена %.1f), со смолой %.1f, свой %.1f, горит %.1f" % [cold, cold_man, cold_wall, hot, hot_man, wall.burn])
+	return cold <= 0.05 and cold_man <= 0.05 and cold_wall <= 0.05 and wall.burn <= 0.0 and pitch_only and hot_man <= 0.05 and hot_wall <= 0.05 and man.alive
 
