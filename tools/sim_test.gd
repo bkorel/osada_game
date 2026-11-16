@@ -222,6 +222,7 @@ func _initialize() -> void:
 	ok = _army_snap() and ok
 	ok = _north_gate() and ok
 	ok = _army_sortie() and ok
+	ok = _army_at_wall() and ok
 	ok = _army_around() and ok
 	ok = _army_pick() and ok
 	ok = _army_ranks() and ok
@@ -2697,6 +2698,36 @@ func _army_sortie() -> bool:
 	print("  вылазка: командир (%.1f, %.1f), мечников %d, дальше всех %.1f м, урон %.0f" % [where.x, where.z, swords, gap, hurt])
 	return reached
 
+
+## Враг уже у восточной стены, не на пути от входа. Живые мечники выходят к нему, а не стоят во дворе.
+func _army_at_wall() -> bool:
+	var pack := _sortie_world([2])
+	var sim: Sim = pack["sim"]
+	var st: GameState = pack["st"]
+	var at := Vector3(Defs.WALL + 3.0, 0.0, 8.0)
+	var orc := _plant(sim, "orc", at)
+	orc.lane = 2
+	orc.max_hp = 100000.0
+	orc.hp = orc.max_hp
+	var steps := int(round(30.0 / Defs.TICK))
+	for _i in steps:
+		_hold_enemy(st, orc, at)
+		_step_sim(sim)
+	var swords := 0
+	var outside := 0
+	var near := 0
+	for u in _living_kind(st, "swordsman"):
+		var man: GameState.Soldier = u
+		swords += 1
+		if st.inside_walls(man.pos):
+			continue
+		outside += 1
+		if _xy(man.pos, at) <= 10.0:
+			near += 1
+	var leader := _army_leader(st)
+	var lp := leader.pos if leader != null else Vector3.ZERO
+	print("  у стены: лидер (%.1f, %.1f), мечников %d, снаружи %d, у врага %d" % [lp.x, lp.z, swords, outside, near])
+	return swords >= 4 and outside >= 4 and near >= 4
 
 ## Враг только с севера: выход через южные ворота, место встречи на севере, в живой стене никого.
 func _army_around() -> bool:

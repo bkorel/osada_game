@@ -7949,9 +7949,11 @@ func _drive_band(band: Band, units: Array[GameState.Soldier], pending: bool, squ
 				band.goal = meet
 				band.post = meet
 				var hold := _xz(leader.pos, meet)
-				if hold <= Defs.SORTIE_POST:
+				# Во дворе «уже на месте» не ставим: поводок 4 м иначе не выпускает за ворота.
+				var indoors := st.inside_walls(leader.pos)
+				if hold <= Defs.SORTIE_POST and not indoors:
 					band.arrived = true
-				elif hold > Defs.SORTIE_POST + 1.5:
+				elif hold > Defs.SORTIE_POST + 1.5 or indoors:
 					band.arrived = false
 	else:
 		band.intruder = -1
@@ -8412,6 +8414,10 @@ func _dial_friend(goal: int, need: PackedInt32Array) -> PackedInt32Array:
 
 
 func _meet_point(dir_i: int) -> Vector3:
+	# У стены каждый тик заново: кэш пути от входа держал бы отряд на старом углу.
+	var live := _meet_at_foes(dir_i)
+	if live.x < 1.0e8:
+		return live
 	if _meet_gen != _pass_gen:
 		_meet_cache = {}
 		_meet_gen = _pass_gen
@@ -8421,6 +8427,68 @@ func _meet_point(dir_i: int) -> Vector3:
 	var p := _trace_meet(dir_i)
 	_meet_cache[dir_i] = p
 	return p
+
+
+## Враги этой стороны уже у стены — напротив них, а не на сухом пути от входа.
+## Путь с востока заворачивает к южным воротам, и «уже на месте» оставляло отряд в стороне,
+## пока орк бил восточную стену.
+func _meet_at_foes(dir_i: int) -> Vector3:
+	var cnt := PackedInt32Array()
+	cnt.resize(4)
+	var acc: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO]
+	for e in st.enemies.values():
+		var foe: GameState.Enemy = e
+		if not foe.alive or foe.camp >= 0 or foe.lane != dir_i or _sword_high(foe):
+			continue
+		if st.inside_walls(foe.pos):
+			continue
+		var ring := _ring_at(foe.pos)
+		if ring < -0.5 or ring > Defs.SORTIE_MEET + 4.0:
+			continue
+		var side := _side_of(foe.pos)
+		cnt[side] += 1
+		acc[side] += foe.pos
+	var best := -1
+	var best_n := 0
+	for i in 4:
+		if cnt[i] > best_n:
+			best_n = cnt[i]
+			best = i
+	if best < 0:
+		return Vector3(1.0e9, 0.0, 0.0)
+	return _meet_on_side(best, acc[best] / float(best_n))
+
+
+## SORTIE_MEET метров снаружи выбранной стороны, поперёк стены — где стоит толпа.
+func _meet_on_side(side: int, center: Vector3) -> Vector3:
+	var out := Vector3(0.0, 0.0, 1.0)
+	match side:
+		1:
+			out = Vector3(0.0, 0.0, -1.0)
+		2:
+			out = Vector3(1.0, 0.0, 0.0)
+		3:
+			out = Vector3(-1.0, 0.0, 0.0)
+	var along := Vector3(-out.z, 0.0, out.x)
+	var base := out * (Defs.WALL + Defs.SORTIE_MEET)
+	if absf(out.x) > 0.5:
+		base.z = clampf(center.z, -(Defs.WALL - 4.0), Defs.WALL - 4.0)
+	else:
+		base.x = clampf(center.x, -(Defs.WALL - 4.0), Defs.WALL - 4.0)
+	var shift := 0.0
+	while shift <= 10.0:
+		for raw in [0.0, 1.0, -1.0]:
+			var sign := float(raw)
+			if shift == 0.0 and sign != 0.0:
+				continue
+			var p := base + along * sign * shift
+			p.y = st.ground(p.x, p.z)
+			if st.inside_walls(p) or not st.hero_fits(p.x, p.z):
+				continue
+			return p
+		shift += 2.0
+	base.y = st.ground(base.x, base.z)
+	return base
 
 
 ## Точка на пути врага от входа, в SORTIE_MEET метрах снаружи стены или ворот.
