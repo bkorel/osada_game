@@ -1,6 +1,6 @@
 """Постройки замкового двора: кузница, осадная мастерская, лазарет, склад, стройплощадка,
 казарма мечников, казарма лучников, казарма мушкетёров, хижина работяг и её выросший вид,
-каменоломня.
+каменоломня, башня магов.
 Каждая вписана в участок 6 x 6 м, вход со стороны +Y.
 Руины любого такого дома — ruins_yard на тот же участок; упавшая дозорная вышка — ruins_small.
 Blender -b --factory-startup -P tools/blender/build_buildings.py [-- preview only=a,b]"""
@@ -1293,6 +1293,171 @@ def hut_big():
 	return fit_plot(join(parts, "hut_big"))
 
 
+# ---------- башня магов ----------
+
+def mage_slit():
+	"""Узкая бойница лицом к +Y. Светится холодно: не очаг и не зелёный огонь шамана."""
+	g = glow("mage_win", P.crystal, 2.2)
+	return [
+		slab((0.18, 0.05, 0.64), at=(0, -0.01, 0), col=mix(P.roof_blue, P.black, 0.45)),
+		slab((0.09, 0.025, 0.46), at=(0, 0.02, 0), col=P.crystal, mat=g),
+		slab((0.07, 0.09, 0.74), at=(-0.13, 0.02, 0), col=DK),
+		slab((0.07, 0.09, 0.74), at=(0.13, 0.02, 0), col=DK),
+		slab((0.34, 0.07, 0.045), at=(0, 0.04, 0.34), col=P.gold, mat=METAL()),
+		slab((0.38, 0.1, 0.06), at=(0, 0.04, -0.35), col=P.stone_dark),
+	]
+
+
+def mage_pane():
+	"""Стекло фонаря лицом к +Y. Лист уже проёма: каркас остаётся деревянным."""
+	# Слабее кристалла на шпиле: иначе стекло фонаря забивает его и в кадре выгорает в белый.
+	g = glow("mage_pane", P.crystal, 1.15)
+	return [
+		slab((0.48, 0.025, 0.56), at=(0, 0, 0), col=P.crystal, mat=g),
+		slab((0.03, 0.04, 0.56), at=(0, 0.012, 0), col=DK),
+	]
+
+
+def mage_sconce():
+	"""Кронштейн с маленьким кристаллом, лицом к +Y."""
+	g = glow("mage", P.crystal, 1.45)
+	return [
+		slab((0.07, 0.14, 0.035), at=(0, 0.05, 0), col=P.iron, mat=METAL()),
+		lathe([(0.0, 0.0), (0.05, 0.03), (0.038, 0.09), (0.0, 0.15)], at=(0, 0.13, 0.03), col=P.crystal, seg=5, mat=g, smooth=0),
+	]
+
+
+def mage_lectern():
+	"""Аналой: синяя книга и один кристалл. Сверху не щит и не поленница."""
+	g = glow("mage", P.crystal, 1.45)
+	top = slab((0.46, 0.3, 0.035), col=mix(P.wood, P.wood_light, 0.25))
+	move(top, rot=(-18, 0, 0), at=(0, 0.02, 0.76))
+	book = slab((0.28, 0.18, 0.016), col=P.cloth_blue)
+	move(book, rot=(-18, 0, 0), at=(0, 0.03, 0.785))
+	spine = slab((0.018, 0.16, 0.01), col=P.gold, mat=METAL())
+	move(spine, rot=(-18, 0, 0), at=(0, 0.034, 0.798))
+	gem = lathe([(0.0, 0.0), (0.04, 0.025), (0.032, 0.08), (0.0, 0.12)], col=P.crystal, seg=5, mat=g, smooth=0)
+	move(gem, at=(0.12, -0.04, 0.74))
+	return [
+		slab((0.09, 0.09, 0.72), at=(0, 0, 0), col=DK, base=True),
+		slab((0.32, 0.07, 0.05), at=(0, 0, 0.46), col=DK),
+		top, book, spine, gem,
+	]
+
+
+@model("mage_tower", 6000)
+def mage_tower():
+	"""Каменный дом с деревянным каркасом, выше хижины. В плане квадрат: синий шатёр без конька,
+	на нём узкий фонарь и холодный кристалл. Сверху это не длинная крыша казармы."""
+	R = random.Random(61)
+	hx = hy = 1.2
+	w = d = hx * 2
+	foot, wall_h = 0.5, 3.05
+	z0, z1 = foot, foot + wall_h
+	stone = mix(P.stone, P.stone_dark, 0.12)
+	frame = mix(P.wood_dark, P.stone_shadow, 0.28)
+	# Наша синь, не грифель казармы мечников и не дёрн хижины.
+	blue = mix(P.cloth_blue, P.roof_blue, 0.32)
+	# Шатёр садится на обрез стены. Иначе крыша висит над коробкой.
+	s, t, rise = 1.56, 0.8, 0.98
+	f = (s - hx) / (s - t)
+	ze = (z1 - 0.04) - f * rise
+	zt = ze + rise
+	parts = stone_ring(-hx - 0.18, hx + 0.18, -hy - 0.18, hy + 0.18, foot, mix(P.stone_dark, P.stone_shadow, 0.22), seed=61, depth=0.32)
+	body = slab((w, d, wall_h), at=(0, 0, z0), col=stone, base=True)
+	paint_grad(body, mix(stone, P.dirt, 0.28), mix(stone, P.stone_light, 0.18))
+	parts.append(body)
+	for sx in (-1, 1):
+		for sy in (-1, 1):
+			parts.append(shade(slab((0.16, 0.16, wall_h), at=(sx * (hx - 0.08), sy * (hy - 0.08), z0), col=frame, base=True), 0.06, R))
+	for sy in (-1, 1):
+		y = sy * (hy + 0.025)
+		parts.append(slab((w - 0.36, 0.055, 0.11), at=(0, y, z0 + 0.18), col=frame))
+		parts.append(slab((w - 0.36, 0.055, 0.11), at=(0, y, z1 - 0.16), col=frame))
+	for sx in (-1, 1):
+		x = sx * (hx + 0.025)
+		parts.append(slab((0.055, d - 0.36, 0.11), at=(x, 0, z0 + 0.18), col=frame))
+		parts.append(slab((0.055, d - 0.36, 0.11), at=(x, 0, z1 - 0.16), col=frame))
+	# Пояс между стойками, не сквозь них: золото наших на камне.
+	bz = z0 + 1.92
+	for sy in (-1, 1):
+		parts.append(slab((w - 0.42, 0.05, 0.05), at=(0, sy * (hy + 0.03), bz), col=P.gold, mat=METAL()))
+	for sx in (-1, 1):
+		parts.append(slab((0.05, d - 0.42, 0.05), at=(sx * (hx + 0.03), 0, bz), col=P.gold, mat=METAL()))
+	for sx in (-1, 1):
+		parts.append(beam((sx * (hx - 0.14), hy + 0.04, z1 - 0.22), (sx * 0.62, hy + 0.04, z0 + 1.2), 0.08, 0.04, col=frame, up=(0, 1, 0)))
+	parts.append(slab((0.22, 0.02, 0.22), at=(0, hy + 0.055, bz), col=P.cloth_blue))
+	parts.append(slab((0.1, 0.028, 0.1), at=(0, hy + 0.075, bz), rot=(0, 0, 45), col=P.gold, mat=METAL()))
+	# Усечённый шатёр: сверху квадрат со световым фонарём, а не конёк вдоль стены.
+	for e0, e1, r0, r1, k in (
+		((-s, s, ze), (s, s, ze), (-t, t, zt), (t, t, zt), 1),
+		((s, -s, ze), (-s, -s, ze), (t, -t, zt), (-t, -t, zt), 2),
+		((s, s, ze), (s, -s, ze), (t, t, zt), (t, -t, zt), 3),
+		((-s, -s, ze), (-s, s, ze), (-t, -t, zt), (-t, t, zt), 4),
+	):
+		parts.append(shingles(e0, e1, r0, r1, rows=3, cols=4, col=blue, thick=0.05, seed=70 + k, vary=0.06, ragged=0.04))
+	for sx in (-1, 1):
+		for sy in (-1, 1):
+			parts.append(beam((sx * s, sy * s, ze + 0.02), (sx * t, sy * t, zt + 0.03), 0.07, 0.08, col=DK))
+	for y in (s, -s):
+		parts.append(beam((-s, y, ze), (s, y, ze), 0.065, 0.08, col=DK))
+	for x in (s, -s):
+		parts.append(beam((x, -s, ze), (x, s, ze), 0.065, 0.08, col=DK))
+	pz = zt + 0.02
+	parts.append(slab((t * 2 + 0.14, t * 2 + 0.14, 0.08), at=(0, 0, pz - 0.04), col=mix(P.wood, P.wood_dark, 0.4)))
+	# Фонарь уже ствола. Кристалл торчит над стойками — иначе шатёр спрячет его сверху.
+	half, ph = 0.46, 1.12
+	gem = glow("mage", P.crystal, 1.45)
+	for sx in (-1, 1):
+		for sy in (-1, 1):
+			parts.append(slab((0.09, 0.09, ph), at=(sx * half, sy * half, pz - 0.02), col=DK, base=True))
+			parts.append(slab((0.14, 0.14, 0.03), at=(sx * half, sy * half, pz + ph - 0.02), col=P.gold, mat=METAL()))
+	for zf in (0.28, 0.92):
+		z = pz + ph * zf
+		parts.append(beam((-half, -half, z), (half, -half, z), 0.05, 0.045, col=frame))
+		parts.append(beam((half, -half, z), (half, half, z), 0.05, 0.045, col=frame))
+		parts.append(beam((half, half, z), (-half, half, z), 0.05, 0.045, col=frame))
+		parts.append(beam((-half, half, z), (-half, -half, z), 0.05, 0.045, col=frame))
+	pane_z = pz + ph * 0.55
+	parts += place(mage_pane(), (0, half, pane_z), "+y")
+	parts += place(mage_pane(), (0, -half, pane_z), "-y")
+	parts += place(mage_pane(), (half, 0, pane_z), "+x")
+	parts += place(mage_pane(), (-half, 0, pane_z), "-x")
+	parts.append(lathe([(0.24, 0.0), (0.28, 0.05), (0.18, 0.1), (0.14, 0.14)], at=(0, 0, pz), col=P.gold, seg=6, mat=METAL(), smooth=16))
+	parts.append(lathe([(0.0, 0.0), (0.12, 0.14), (0.26, 0.4), (0.2, 0.88), (0.07, 1.28), (0.0, 1.58)], at=(0, 0, pz + 0.06), col=P.crystal, seg=6, mat=gem, smooth=0))
+	parts.append(ring(0.34, 0.028, at=(0, 0, pz + 0.78), h=0.045, col=P.gold, seg=8, mat=METAL()))
+	parts += place(door(0.86, 1.66, col=mix(P.wood, P.wood_light, 0.12), seed=8), (0, hy + 0.02, z0 - 0.05), "+y")
+	for i, (dy, h) in enumerate(((0.2, 0.16), (0.42, 0.32), (0.62, 0.46))):
+		parts.append(block((1.0, 0.24, h), at=(0, hy + dy, 0), col=mix(P.stone, P.stone_light, 0.12), seed=90 + i, bevel=0.03, jit=0.008, vary=0.04))
+	py = hy + 0.78
+	for sx in (-1, 1):
+		parts.append(slab((0.09, 0.09, 1.88), at=(sx * 0.58, py, 0), col=DK, base=True))
+		parts.append(block((0.18, 0.16, 0.08), at=(sx * 0.58, py, 0), col=P.stone_dark, seed=84 + sx, bevel=0.025, jit=0.006))
+		parts.append(beam((sx * 0.5, hy - 0.02, 2.2), (sx * 0.58, py, 1.9), 0.065, 0.06, col=frame))
+	parts.append(beam((-0.58, py, 1.86), (0.58, py, 1.86), 0.07, 0.07, col=DK))
+	for i in range(4):
+		u = i / 3.0
+		parts.append(slab((1.12, 0.13, 0.028), at=(0, lerp(hy + 0.04, py, u), lerp(2.18, 1.9, u)), col=mix(P.wood, P.wood_dark, 0.2 if i % 2 == 0 else 0.45)))
+	# Полотнище впереди перекладины и между столбами: иначе ткань проходит сквозь козырёк.
+	banner = slab((0.7, 0.4, 0.016), col=P.cloth_blue)
+	move(banner, rot=(-56, 0, 0), at=(0, py + 0.36, 1.36))
+	parts.append(banner)
+	stripe = slab((0.7, 0.055, 0.01), col=P.gold, mat=METAL())
+	move(stripe, rot=(-56, 0, 0), at=(0, py + 0.36, 1.38))
+	parts.append(stripe)
+	parts += place(mage_slit(), (0, hy + 0.03, z1 - 0.58), "+y")
+	parts += place(mage_slit(), (hx + 0.03, 0.15, z0 + 1.05), "+x")
+	parts += place(mage_slit(), (-hx - 0.03, -0.1, z0 + 1.05), "-x")
+	parts += place(mage_slit(), (-0.15, -hy - 0.03, z0 + 1.05), "-y")
+	for sx in (-1, 1):
+		parts += place(mage_sconce(), (sx * 0.72, hy + 0.04, z0 + 0.95), "+y")
+	parts.append(move(join(mage_lectern(), "lectern"), at=(1.42, hy + 0.42, 0), rot=(0, 0, 14)))
+	off = (0.0, -0.75, 0.0)
+	for o in parts:
+		move(o, at=off)
+	return fit_plot(join(parts, "mage_tower"))
+
+
 # ---------- руины ----------
 
 CHAR = mix(P.wood_dark, C.soot, 0.58)
@@ -1500,6 +1665,7 @@ SHEETS = [
     ("bld_hut", ["hut"], dict(yaw=28, pitches=(26, 64))),
     ("bld_quarry", ["quarry"], dict(yaw=28, pitches=(26, 55))),
     ("bld_hut_big", ["hut_big"], dict(yaw=28, pitches=(26, 64))),
+    ("bld_mage", ["mage_tower"], dict(yaw=28, pitches=(26, 64))),
     ("bld_ruins", ["ruins_yard", "ruins_small"], dict(yaw=28, pitches=(26, 56), gap=1.6)),
 ]
 
