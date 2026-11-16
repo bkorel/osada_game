@@ -647,6 +647,8 @@ func barracks_upgrade(s: Struct) -> Dictionary:
 		text = "Улучшить казарму: второй отряд (%s)" % Defs.cost_text(cost)
 	elif s.kind == "barracks_bow":
 		text = "Улучшить казарму: до %d лучников (%s)" % [int(info["cap2"]), Defs.cost_text(cost)]
+	elif s.kind == "barracks_musket":
+		text = "Улучшить казарму: до %d мушкетёров (%s)" % [int(info["cap2"]), Defs.cost_text(cost)]
 	else:
 		return {}
 	return {"cost": cost, "text": text}

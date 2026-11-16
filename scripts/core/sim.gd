@@ -23,6 +23,7 @@ class Aim:
 class Band:
 	var leader: GameState.Soldier
 	var followers: Array[GameState.Soldier] = []
+	var guns: Array[GameState.Soldier] = []  # мушкетёры: за шеренгой, в рукопашную не встают
 	var mode := "yard"             # yard — площадка, out — вылазка, back — домой без погони
 	var dir := -1                  # выбранная точка входа
 	var goal := Vector3.ZERO
@@ -4588,6 +4589,9 @@ func _move_soldier(u: GameState.Soldier, dt: float) -> void:
 	if st.on_post(u):
 		_move_crew(u, spec, dt)
 		return
+	if _line_shot(u):
+		_move_musket(u, spec, dt)
+		return
 	if _shoots(u) and _archer_threat(u) != null:
 		u.attack_t = -1.0
 		u.hit_done = false
@@ -5055,6 +5059,11 @@ func _shoots(u: GameState.Soldier) -> bool:
 	return float(Defs.SOLDIERS[u.kind].get("range", 0.0)) > 0.0
 
 
+## Прямая пуля, не лук: мушкетёр выходит с мечниками и не стреляет навесом.
+func _line_shot(u: GameState.Soldier) -> bool:
+	return bool(Defs.SOLDIERS[u.kind].get("line", false))
+
+
 ## Враг вплотную. Летуна над головой не считаем: «подошёл» — это по земле.
 func _archer_threat(u: GameState.Soldier) -> GameState.Enemy:
 	var best: GameState.Enemy = null
@@ -5130,6 +5139,8 @@ func _flight_guess(origin: Vector3, at: Vector3, kind: String) -> float:
 		var gap := Vector3(at.x - origin.x, chest_y - origin.y, at.z - origin.z)
 		return gap.length() / float(Defs.WEAPONS["ballista"]["speed"])
 	var dist := _xz(origin, at)
+	if kind == "musket":
+		return maxf(dist, 0.5) / Defs.MUSKET_SPEED
 	if kind == "boulder":
 		return 1.0 + dist / 45.0
 	return Defs.ARCHER_FLIGHT + dist * Defs.ARCHER_FLIGHT_M
@@ -5169,6 +5180,258 @@ func _loose_archer(u: GameState.Soldier, spec: Dictionary) -> void:
 	shot.arc = Defs.ARCHER_ARC + dist * Defs.ARCHER_ARC_M
 	shot.dmg = float(spec["shot"])
 	shot.foe = false
+
+
+## Залп отряда. Враг вплотную — шаг за мечников, прикладом не бьёт и пулю не выпускает.
+func _move_musket(u: GameState.Soldier, spec: Dictionary, dt: float) -> void:
+	var near := _musket_near(u)
+	if near != null and not _musket_covered(u, near):
+		u.attack_t = -1.0
+		u.hit_done = false
+		u.target = -1
+		_musket_retreat(u, spec, dt, near)
+		return
+	if u.attack_t >= 0.0:
+		u.attack_t += dt
+		u.moving = false
+		var aimed: GameState.Enemy = st.enemies.get(u.target)
+		if aimed != null and aimed.alive:
+			_face_soldier(u, aimed.pos, dt)
+		var alen := float(spec["alen"])
+		if not u.hit_done and u.attack_t >= alen * float(spec["hit"]):
+			u.hit_done = true
+			_loose_musket(u, spec)
+		if u.attack_t >= alen:
+			u.attack_t = -1.0
+			u.hit_done = false
+			u.cd = float(spec["cd"])
+		return
+	if _musket_aim(u) != null and _musket_volley_ready(u.squad):
+		_musket_begin_volley(u.squad)
+		return
+	var band: Band = _bands.get(u.squad) as Band
+	_musket_travel(u, band, spec, dt)
+
+
+func _musket_retreat(u: GameState.Soldier, spec: Dictionary, dt: float, foe: GameState.Enemy) -> void:
+	var dest := _musket_cover(u, foe)
+	_step_soldier(u, dest, float(spec["speed"]), dt, Vector3.ZERO, false)
+	_face_soldier(u, foe.pos, dt)
+
+
+## Точка за ближайшим мечником своего отряда, дальше от врага. Нет мечника — просто назад.
+func _musket_cover(u: GameState.Soldier, foe: GameState.Enemy) -> Vector3:
+	var shield: GameState.Soldier = null
+	var best := 1.0e9
+	for other in st.soldiers.values():
+		var mate: GameState.Soldier = other
+		if mate == u or not mate.alive or mate.squad != u.squad:
+			continue
+		if mate.kind != "swordsman" and mate.kind != "commander":
+			continue
+		var dist := _xz(mate.pos, u.pos)
+		if dist >= best:
+			continue
+		best = dist
+		shield = mate
+	var back := u.pos - foe.pos
+	var from := u.pos
+	if shield != null:
+		from = shield.pos
+		back = shield.pos - foe.pos
+	if back.length() < 0.2:
+		back = Vector3(0.0, 0.0, -1.0)
+	back = back.normalized()
+	var gap := Defs.MUSKET_BACK if shield != null else 3.0
+	var p := from + back * gap
+	p.y = st.ground(p.x, p.z)
+	if not st.hero_fits(p.x, p.z):
+		p = from + back * 1.1
+		p.y = st.ground(p.x, p.z)
+	return p
+
+
+## Мечник стоит между мушкетёром и этим врагом — стрелять можно из-за его спины.
+func _musket_covered(u: GameState.Soldier, foe: GameState.Enemy) -> bool:
+	var mine := _xz(u.pos, foe.pos)
+	for other in st.soldiers.values():
+		var mate: GameState.Soldier = other
+		if mate == u or not mate.alive or mate.squad != u.squad:
+			continue
+		if mate.kind != "swordsman" and mate.kind != "commander":
+			continue
+		if _xz(mate.pos, foe.pos) + 0.8 > mine:
+			continue
+		if _seg_dist(u.pos, foe.pos, mate.pos) > 1.6:
+			continue
+		return true
+	return false
+
+
+func _musket_near(u: GameState.Soldier) -> GameState.Enemy:
+	var best: GameState.Enemy = null
+	var best_d := Defs.MUSKET_NEAR
+	var g := Defs.GRID
+	var cell := WorldMap.cell_of(u.pos.x, u.pos.z)
+	var cx := cell % g
+	var cz := int(cell / g)
+	var reach := int(ceil(Defs.MUSKET_NEAR / Defs.CELL)) + 1
+	for dz in range(-reach, reach + 1):
+		var nz: int = cz + dz
+		if nz < 0 or nz >= g:
+			continue
+		for dx in range(-reach, reach + 1):
+			var nx: int = cx + dx
+			if nx < 0 or nx >= g:
+				continue
+			var list: Array = _hash.get(nz * g + nx, [])
+			for e: GameState.Enemy in list:
+				if not e.alive or e.camp >= 0 or e.lift > 1.5:
+					continue
+				var dist := _xz(e.pos, u.pos)
+				if dist >= best_d:
+					continue
+				best_d = dist
+				best = e
+	return best
+
+
+## Ближайший видимый враг, до которого прямая пуля доходит, не упираясь в стену.
+func _musket_aim(u: GameState.Soldier) -> GameState.Enemy:
+	var reach := float(Defs.SOLDIERS[u.kind]["range"])
+	var origin := u.pos + Vector3(0.0, 1.45, 0.0)
+	var best: GameState.Enemy = null
+	var best_d := reach
+	var night := 1.0 if st.is_night() else 0.0
+	for e in st.enemies.values():
+		var foe: GameState.Enemy = e
+		if not foe.alive or foe.camp >= 0 or not _shot_hits(foe, "musket"):
+			continue
+		var dist := _xz(u.pos, foe.pos)
+		if dist > best_d or dist < 0.4:
+			continue
+		if not st.sight_at(foe.pos.x, foe.pos.z, night):
+			continue
+		var chest := Vector3(foe.pos.x, st.ground(foe.pos.x, foe.pos.z) + 1.0, foe.pos.z)
+		if _flies(foe):
+			chest.y += foe.lift
+		if _shot_line(origin, chest, -1) <= 1.0:
+			continue
+		best_d = dist
+		best = foe
+	return best
+
+
+## Все, кто может выстрелить, готовы в этот тик. Кто отходит или без цели — залп не держит.
+func _musket_volley_ready(squad: int) -> bool:
+	var any := false
+	for other in st.soldiers.values():
+		var man: GameState.Soldier = other
+		if not man.alive or man.squad != squad or not _line_shot(man):
+			continue
+		var near := _musket_near(man)
+		if near != null and not _musket_covered(man, near):
+			continue
+		if _musket_aim(man) == null:
+			continue
+		any = true
+		if man.cd > 0.0 or man.attack_t >= 0.0:
+			return false
+	return any
+
+
+func _musket_begin_volley(squad: int) -> void:
+	for other in st.soldiers.values():
+		var man: GameState.Soldier = other
+		if not man.alive or man.squad != squad or not _line_shot(man):
+			continue
+		if man.cd > 0.0 or man.attack_t >= 0.0:
+			continue
+		var near := _musket_near(man)
+		if near != null and not _musket_covered(man, near):
+			continue
+		var foe := _musket_aim(man)
+		if foe == null:
+			continue
+		man.target = foe.id
+		man.attack_t = 0.0
+		man.hit_done = false
+		man.act_seq += 1
+		man.moving = false
+		_face_soldier(man, foe.pos, 1.0)
+
+
+## Пуля летит по прямой дальше первой цели и гаснет о стену. Своих этот выстрел не метит.
+func _loose_musket(u: GameState.Soldier, spec: Dictionary) -> void:
+	var foe: GameState.Enemy = st.enemies.get(u.target)
+	if foe == null or not foe.alive or not _shot_hits(foe, "musket"):
+		foe = _musket_aim(u)
+	if foe == null:
+		return
+	var near := _musket_near(u)
+	if near != null and not _musket_covered(u, near):
+		return
+	if _xz(u.pos, foe.pos) > float(spec["range"]) + 1.5:
+		return
+	var origin := u.pos + Vector3(0.0, 1.45, 0.0)
+	var ahead := _aim_ahead(origin, foe, "musket")
+	var dir := Vector3(ahead.x - origin.x, 0.0, ahead.z - origin.z)
+	if _flies(foe) and Defs.shot_air("musket"):
+		var aim := Vector3(ahead.x, st.ground(ahead.x, ahead.z) + 1.0 + foe.lift, ahead.z)
+		dir = aim - origin
+	if dir.length() < 0.2:
+		return
+	dir = dir.normalized()
+	var reach := float(spec["range"])
+	var chest := origin + dir * minf(_xz(origin, ahead), reach)
+	if _shot_line(origin, chest, -1) <= 1.0:
+		return
+	var shot := _shot("musket", origin)
+	shot.dir = dir
+	shot.speed = Defs.MUSKET_SPEED
+	shot.dur = reach / Defs.MUSKET_SPEED
+	shot.dmg = float(spec["shot"])
+	shot.pierce = int(spec["pierce"])
+	shot.foe = false
+	shot.from = origin
+	shot.to = origin + dir * reach
+
+
+## С отрядом — за шеренгой мечников. Без вылазки — на своё место у казармы.
+func _musket_travel(u: GameState.Soldier, band: Band, spec: Dictionary, dt: float) -> void:
+	var dest := u.slot
+	if band != null and band.mode == "out" and band.leader != null:
+		dest = _musket_rank(u, band)
+	if _xz(u.pos, dest) <= 0.45:
+		u.moving = false
+		return
+	var via := dest
+	var home_last := band != null and band.mode == "back" and _xz(u.pos, dest) <= 10.0
+	var far := _xz(u.pos, dest) >= 16.0 or not _clear_line(u.pos, dest)
+	if far and not home_last and band != null and band.mode != "yard":
+		via = _field_aim(band, u.pos)
+	var was := u.pos
+	_step_soldier(u, via, float(spec["speed"]), dt, Vector3.ZERO, false)
+	if _xz(u.pos, was) < 0.001 and _xz(via, dest) > 0.2 and _clear_line(u.pos, dest):
+		_step_soldier(u, dest, float(spec["speed"]), dt, Vector3.ZERO, false)
+
+
+func _musket_rank(u: GameState.Soldier, band: Band) -> Vector3:
+	var leader: GameState.Soldier = band.leader
+	if leader == null:
+		return u.slot
+	var index := 0
+	for i in band.guns.size():
+		if band.guns[i] == u:
+			index = i
+			break
+	var mid := (float(band.guns.size()) - 1.0) * 0.5
+	var lateral := (float(index) - mid) * Defs.SORTIE_FORM_SIDE
+	var fwd := Vector3(-sin(leader.yaw), 0.0, -cos(leader.yaw))
+	var right := Vector3(fwd.z, 0.0, -fwd.x)
+	var p := leader.pos - fwd * (Defs.SORTIE_FORM_BACK + Defs.MUSKET_BACK) + right * lateral
+	p.y = st.ground(p.x, p.z)
+	return p
 
 
 ## Попадание только по врагу, который к падению ещё у точки прицела.
@@ -6046,10 +6309,16 @@ func _commanded_squads() -> Array[int]:
 ## Разница больше одного — переводим лишних, и только их. Уже поровну — никого не трогаем,
 ## иначе лучник каждый тик бегал бы от стены к стене.
 func _assign_archers() -> void:
+	_assign_split("archer")
+	_assign_split("musketeer")
+
+
+## Лучники и мушкетёры делятся между отрядами порознь: у каждого свой счёт.
+func _assign_split(kind: String) -> void:
 	var led := _commanded_squads()
 	var archers: Array[GameState.Soldier] = []
 	for u: GameState.Soldier in st.soldiers.values():
-		if _archer_splits(u):
+		if u.alive and u.kind == kind and not st.on_post(u):
 			archers.append(u)
 	if archers.is_empty() or led.is_empty():
 		return
@@ -6148,21 +6417,27 @@ func _drive_band(band: Band, units: Array[GameState.Soldier], pending: bool, squ
 	var followers: Array[GameState.Soldier] = []
 	var leader: GameState.Soldier = null
 	var home := -1
+	band.guns.clear()
 	for u in units:
 		if home < 0:
 			home = u.home
 		if leader == null and _is_leader(u):
 			leader = u
 			home = u.home
+		elif _line_shot(u):
+			band.guns.append(u)
 		elif _marches(u) and u.kind != "doctor":
 			followers.append(u)
 	followers.sort_custom(func(a: GameState.Soldier, b: GameState.Soldier) -> bool: return a.slot_i < b.slot_i)
+	band.guns.sort_custom(func(a: GameState.Soldier, b: GameState.Soldier) -> bool: return a.slot_i < b.slot_i)
 	band.leader = leader
 	band.followers = followers
 	var muster := st.muster_point(st.structs[home], squad) if home >= 0 else Vector3.ZERO
 	var away := false
 	for u in units:
-		# Отставший доктор не уводит отряд в «возврат»: он догоняет сам.
+		# Отставший доктор и мушкетёр у своей казармы отряд из двора не выводят.
+		if _line_shot(u):
+			continue
 		if u.kind != "doctor" and _marches(u) and _xz(u.pos, muster) > 6.5:
 			away = true
 			break
@@ -6347,6 +6622,9 @@ func _waiting(band: Band) -> bool:
 	if leader == null:
 		return false
 	for u in band.followers:
+		if _xz(u.pos, leader.pos) > Defs.SORTIE_WAIT:
+			return true
+	for u in band.guns:
 		if _xz(u.pos, leader.pos) > Defs.SORTIE_WAIT:
 			return true
 	return false

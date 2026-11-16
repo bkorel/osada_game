@@ -234,6 +234,9 @@ func _initialize() -> void:
 	ok = _bow_kite() and ok
 	ok = _bow_north() and ok
 	ok = _bow_snap() and ok
+	ok = _musket_iron() and ok
+	ok = _musket_line() and ok
+	ok = _musket_back() and ok
 	ok = _quarry_place() and ok
 	ok = _quarry_build() and ok
 	ok = _quarry_foes() and ok
@@ -7425,12 +7428,129 @@ func _fly_sword() -> bool:
 	print("  летун, меч: на 7 м −%.0f, снизился −%.0f" % [high, low])
 	return high == 0.0 and low > 0.0
 
+# ---------- мушкетёры ----------
+
+func _musket_ready() -> bool:
+	return Defs.STRUCT.has("barracks_musket") and Defs.SOLDIERS.has("musketeer")
+
+
+func _musket_arm(st: GameState) -> GameState.Struct:
+	var s := _of_kind(st, "barracks_musket")
+	if s == null:
+		return null
+	s.built = true
+	s.blocks = true
+	s.hp = s.max_hp
+	st.phase_left = 100000.0
+	return s
+
+
+## Казарма готовит шестерых и списывает железо. Седьмой не появляется, цена постройки тоже с железом.
+func _musket_iron() -> bool:
+	if not _musket_ready():
+		print("  мушкетёры: 0, железо постройки 0, на набор −0 (ждали 0)")
+		return false
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var yard := _musket_arm(st)
+	var info: Dictionary = Defs.STRUCT.get("barracks_musket", {})
+	var cost: Dictionary = Defs.SOLDIERS.get("musketeer", {}).get("cost", {})
+	var build: Dictionary = info.get("cost", {})
+	var every := float(info.get("every", 0.0))
+	var cap := int(info.get("cap", 0))
+	var price := int(build.get("iron", 0))
+	if yard == null or price <= 0 or not cost.has("iron"):
+		print("  мушкетёры: 0, железо постройки %d, на набор −0 (ждали 0)" % price)
+		return false
+	_army_stock(st, 200, 200)
+	st.stock["iron"] = 80
+	var iron0 := int(st.stock["iron"])
+	_army_ticks(sim, every * float(cap) + 0.4)
+	var born := _living_kind(st, "musketeer").size()
+	_army_ticks(sim, every + 0.3)
+	var later := _living_kind(st, "musketeer").size()
+	var spent := iron0 - int(st.stock["iron"])
+	var want := int(cost["iron"]) * cap
+	print("  мушкетёры: %d, железо постройки %d, на набор −%d (ждали %d)" % [later, price, spent, want])
+	return born == cap and later == cap and spent == want
+
+
+## Двое орков на одной прямой и герой между ними. Пуля бьёт обоих, своего не трогает.
+func _musket_line() -> bool:
+	if not _musket_ready():
+		print("  пуля: первый −0, второй −0, свой −0")
+		return false
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var yard := _musket_arm(st)
+	if yard == null:
+		print("  пуля: первый −0, второй −0, свой −0")
+		return false
+	var man := sim._spawn_soldier(yard, "musketeer")
+	# Южный двор, внутри круга ровной земли: пуля идёт по прямой и не упирается в стену.
+	man.pos = Vector3(0.0, st.ground(0.0, 14.0), 14.0)
+	var hero := sim.add_hero(1)
+	hero.pos = Vector3(0.0, st.ground(0.0, 16.5), 16.5)
+	var hero0 := hero.hp
+	var a := _plant(sim, "orc", Vector3(0.0, 0.0, 19.0))
+	var b := _plant(sim, "orc", Vector3(0.0, 0.0, 22.0))
+	a.max_hp = 400.0
+	a.hp = a.max_hp
+	b.max_hp = 400.0
+	b.hp = b.max_hp
+	var a0 := a.hp
+	var b0 := b.hp
+	var steps := int(round(1.4 / Defs.TICK))
+	for _i in steps:
+		_hold_enemy(st, a, Vector3(0.0, 0.0, 19.0))
+		_hold_enemy(st, b, Vector3(0.0, 0.0, 22.0))
+		man.pos = Vector3(0.0, st.ground(0.0, 14.0), 14.0)
+		hero.pos = Vector3(0.0, st.ground(0.0, 16.5), 16.5)
+		_step_sim(sim)
+	var da := a0 - a.hp
+	var db := b0 - b.hp
+	var own := hero0 - hero.hp
+	print("  пуля: первый −%.0f, второй −%.0f, свой −%.0f" % [da, db, own])
+	return da > 0.0 and db > 0.0 and own <= 0.05 and a.alive and b.alive
+
+
+## Враг вплотную. Мушкетёр отходит за мечника и сам урона не наносит.
+func _musket_back() -> bool:
+	if not _musket_ready():
+		print("  вплотную: отошёл 0.0 м, урон 0")
+		return false
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var yard := _musket_arm(st)
+	var sword := _of_kind(st, "barracks_sword")
+	if yard == null or sword == null:
+		print("  вплотную: отошёл 0.0 м, урон 0")
+		return false
+	st.phase_left = 100000.0
+	var man := sim._spawn_soldier(yard, "musketeer")
+	var mate := sim._spawn_soldier(sword, "swordsman")
+	man.pos = Vector3(0.0, st.ground(0.0, 16.0), 16.0)
+	mate.pos = Vector3(0.0, st.ground(0.0, 12.0), 12.0)
+	mate.squad = man.squad
+	var orc := _plant(sim, "orc", Vector3(0.0, 0.0, 17.5))
+	var hp0 := orc.hp
+	var dist0 := _xy(man.pos, orc.pos)
+	var steps := int(round(0.35 / Defs.TICK))
+	for _i in steps:
+		_hold_enemy(st, orc, Vector3(0.0, 0.0, 17.5))
+		_step_sim(sim)
+	var dist1 := _xy(man.pos, orc.pos)
+	var hurt := hp0 - orc.hp
+	print("  вплотную: отошёл %.1f м, урон %.0f" % [dist1 - dist0, hurt])
+	return dist1 >= dist0 + 0.8 and hurt <= 0.05
+
+
 # ---------- проходы двора ----------
 
 ## Семь построек двора. По линии центра, от края участка до следующей закрытой клетки,
 ## свободно либо 0 м (вплотную к преграде), либо не меньше 4 м — двух клеток.
 func _yard_kinds() -> Array[String]:
-	var kinds: Array[String] = ["workshop", "forge", "infirmary", "storehouse", "barracks_sword", "barracks_bow", "hut", "mage_tower"]
+	var kinds: Array[String] = ["workshop", "forge", "infirmary", "storehouse", "barracks_sword", "barracks_bow", "hut", "mage_tower", "barracks_musket"]
 	return kinds
 
 

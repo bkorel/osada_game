@@ -272,6 +272,11 @@ func _build_castle() -> void:
 	# идёт по оси x≈0 и не пересекает участок.
 	var mage_tower := Vector3(8.0, 0.0, -21.0)
 	_add("mage_tower", mage_tower, PI, _cells_rect(6.0, 10.0, -24.0, -18.0), {"built": false, "blocks": false})
+	# Южный двор, вплотную к южной стене цитадели, восточнее дороги к камню души.
+	# Северный угол 6..10, −24..−18 занят башней магов. До воротной оси 4 м, до кузницы 4 м,
+	# к цитадели вплотную, до наружной стены 6 м. Створ северных ворот эта площадка не задевает.
+	var musket := Vector3(8.0, 0.0, 15.4)
+	_add("barracks_musket", musket, PI, _cells_rect(6.0, 10.0, 12.0, 18.0), {"built": false, "blocks": false})
 	# мосты и места под дозорные вышки
 	for bx in BRIDGE_X:
 		var bz := river_z(bx)
