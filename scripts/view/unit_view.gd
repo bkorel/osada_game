@@ -61,16 +61,18 @@ static var _flame_curve: Curve
 static var _spark_curve: Curve
 
 
-func setup(model_name: String, tint: Color, bar_color: Color, fallback_height: float = 1.8, xray: Color = Color(1.0, 0.25, 0.2, 0.26), forced_height: bool = false) -> void:
+func setup(model_name: String, _tint: Color, bar_color: Color, fallback_height: float = 1.8, xray: Color = Color(1.0, 0.25, 0.2, 0.26), forced_height: bool = false) -> void:
 	_lean = Node3D.new()
 	_xray = xray
 	add_child(_lean)
-	if Models.has(model_name):
-		model = Models.make(model_name)
-		_lean.add_child(model)
-		player = Models.animation_player(model)
-		for item in model.find_children("*", "MeshInstance3D", true, false):
-			_meshes.append(item)
+	# Файла нет — make отдаёт розовую коробку. Отдельную заглушку не заводим.
+	var known := Models.has(model_name)
+	model = Models.make(model_name)
+	_lean.add_child(model)
+	player = Models.animation_player(model)
+	for item in model.find_children("*", "MeshInstance3D", true, false):
+		_meshes.append(item)
+	if known and not _meshes.is_empty():
 		var box := AABB()
 		var first := true
 		for mi: MeshInstance3D in _meshes:
@@ -86,18 +88,6 @@ func setup(model_name: String, tint: Color, bar_color: Color, fallback_height: f
 				if player.has_animation(name):
 					player.get_animation(name).loop_mode = Animation.LOOP_LINEAR
 	else:
-		model = Node3D.new()
-		_lean.add_child(model)
-		var mi := MeshInstance3D.new()
-		var cap := CapsuleMesh.new()
-		cap.radius = fallback_height * 0.2
-		cap.height = fallback_height
-		mi.mesh = cap
-		mi.position.y = fallback_height * 0.5
-		var mat := StandardMaterial3D.new()
-		mat.albedo_color = tint
-		mi.material_override = mat
-		model.add_child(mi)
 		height = fallback_height
 	if _bar_mesh == null:
 		_bar_mesh = QuadMesh.new()
@@ -547,6 +537,17 @@ func _freeze_attack() -> void:
 	_freeze_lock = false
 
 
+## Подъём из земли. Клипа нет — ничего не трогаем: простой уже играет, смерть остаётся обычной.
+func play_rise() -> void:
+	if _dead or player == null or not player.has_animation("rise"):
+		return
+	_frozen = false
+	_pose = false
+	_busy = "rise"
+	player.stop()
+	player.play("rise", 0.0, 1.0)
+
+
 ## Ускорение падения трупа, м/с². С 4 м (нетопырь) до земли ровно 0.5 с: sqrt(2h/g).
 const _FALL_G := 32.0
 ## Ниже этого зазора тело уже на земле. Идущая фигура отстаёт от склона
@@ -554,9 +555,10 @@ const _FALL_G := 32.0
 const _FALL_GAP := 0.8
 
 
-## bury — утопить фигуру и удалить. Так уходят враги; герой остаётся лежать до revive().
+## bury — утопить фигуру и удалить. Трупу это не нужно: он лежит, пока жива запись.
+## settled — фигуру увидели уже мёртвой: сразу последний кадр, без второго падения.
 ## ground_y — высота земли в точке фигуры. Выше неё тело падает сюда же, закапывание считается от земли.
-func die(bury: bool = true, ground_y: float = NAN) -> void:
+func die(bury: bool = true, ground_y: float = NAN, settled: bool = false) -> void:
 	if _dead:
 		return
 	_dead = true
@@ -567,9 +569,15 @@ func die(bury: bool = true, ground_y: float = NAN) -> void:
 	_douse_fire()
 	if _light != null:
 		_light.shadow_enabled = false
-		create_tween().tween_property(_light, "light_energy", 0.0, 0.5)
+		if settled:
+			_light.light_energy = 0.0
+		else:
+			create_tween().tween_property(_light, "light_energy", 0.0, 0.5)
 	for mi: MeshInstance3D in _meshes:
 		mi.material_overlay = null
+	if settled:
+		_lie_still(ground_y)
+		return
 	if player != null and player.has_animation("death"):
 		player.play("death", 0.08, 1.15)
 	else:
@@ -596,6 +604,21 @@ func die(bury: bool = true, ground_y: float = NAN) -> void:
 	tw.tween_interval(wait)
 	tw.tween_property(self, "position:y", floor_y - height * 0.5 - 0.6, 1.4)
 	tw.tween_callback(queue_free)
+
+
+func _lie_still(ground_y: float) -> void:
+	if player != null and player.has_animation("death"):
+		var anim := player.get_animation("death")
+		player.play("death", 0.0, 1.0)
+		var end := anim.length
+		if end > 0.001:
+			end -= 0.001
+		player.seek(end, true)
+		player.pause()
+	else:
+		_lean.rotation.x = -PI / 2.0
+	if not is_nan(ground_y) and position.y > ground_y:
+		position.y = ground_y
 
 
 func _fall_y(k: float, from_y: float, ground_y: float) -> void:

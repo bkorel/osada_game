@@ -28,6 +28,7 @@ var _structs: Array[StructView] = []
 var _heroes := {}
 var _enemies := {}
 var _soldiers := {}
+var _rising := {}             # id врага, для которого rise пришёл раньше фигуры
 var _shots := {}
 var _bags := {}
 var _acc := 0.0
@@ -579,6 +580,8 @@ func _on_event(ev: Array) -> void:
 			hud.banner("Ночь %d: %s" % [st.day, Defs.FACTION_NAME.get(ev[1], "")], "Враг идёт %s. Числом: %d" % [" и ".join(names), int(ev[3])], 6.0)
 		"over":
 			hud.show_end(ev[1])
+		"rise":
+			_queue_rise(int(ev[1]))
 		"fx":
 			_on_fx(ev[1], ev[2], ev[3], ev[4])
 
@@ -675,12 +678,50 @@ func _on_fx(kind: String, pos: Vector3, a: Variant, b: Variant) -> void:
 
 ## Гибель врага. Высоту земли берём в точке, где он есть: вид сам карту не спрашивает.
 ## Свои так не падают: они выше земли только на башне, и тело должно остаться наверху.
-func _figure_die(view: UnitView, bury: bool = true) -> void:
-	if view == null:
+## bury выключен у трупа: лежит, пока запись жива. settled — увидели уже мёртвым.
+func _figure_die(view: UnitView, bury: bool = true, settled: bool = false) -> void:
+	if view == null or view.is_dead():
 		return
-	if not view.landed.is_connected(_land_dust):
+	if not settled and not view.landed.is_connected(_land_dust):
 		view.landed.connect(_land_dust)
-	view.die(bury, st.ground(view.position.x, view.position.z))
+	view.die(bury, st.ground(view.position.x, view.position.z), settled)
+
+
+## Подъём из земли. В том же тике фигуры ещё нет — клип дождётся синхрона.
+## Нет клипа (дракон, волк) — play_rise ничего не делает: простой и обычная смерть.
+func _queue_rise(id: int) -> void:
+	var got: Variant = _enemies.get(id)
+	if is_instance_valid(got):
+		(got as UnitView).play_rise()
+		return
+	_rising[id] = true
+
+
+## Вид в файле не равен виду в правилах. Мышь и волк — та же запись, другая модель.
+func _enemy_model(e: GameState.Enemy) -> String:
+	if e.kind == "skel_archer":
+		return "skeleton_archer"
+	if e.kind == "ghoul":
+		return "vurdalak_wolf" if e.form else "vurdalak"
+	if e.kind == "vampire" and e.air:
+		return "vampire_bat"
+	return e.kind
+
+
+func _make_enemy(e: GameState.Enemy, model_name: String) -> UnitView:
+	var d: Dictionary = Defs.ENEMIES[e.kind]
+	var view := UnitView.new()
+	add_child(view)
+	var big: bool = float(d.get("h", 1.8)) > 2.4 or float(d["r"]) > 0.7
+	view.setup(model_name, Color(0.7, 0.2, 0.2), Color(0.86, 0.2, 0.15), float(d.get("h", 1.8)), Color(1.0, 0.25, 0.2, 0.0 if big else 0.26), true)
+	view.walk_speed = clampf(float(d["speed"]) / float(d.get("pace", 1.3 * pow(view.height, 0.7))), 0.45, 2.3)
+	view.set_meta("seq", e.act_seq)
+	view.set_meta("model", model_name)
+	if d.has("light"):
+		var light: Dictionary = d["light"]
+		view.add_light(light)
+	view.place(e.pos + Vector3(0, e.lift, 0), e.yaw)
+	return view
 
 
 func _land_dust(at: Vector3) -> void:
@@ -745,27 +786,54 @@ func _sync_heroes(dt: float) -> void:
 func _sync_enemies(dt: float) -> void:
 	for id in st.enemies:
 		var e: GameState.Enemy = st.enemies[id]
-		var view: UnitView = _enemies.get(id)
-		if view == null:
-			if not e.alive:
-				continue
-			var d: Dictionary = Defs.ENEMIES[e.kind]
-			view = UnitView.new()
-			add_child(view)
-			var big: bool = float(d.get("h", 1.8)) > 2.4 or float(d["r"]) > 0.7
-			view.setup(e.kind, Color(0.7, 0.2, 0.2), Color(0.86, 0.2, 0.15), float(d.get("h", 1.8)), Color(1.0, 0.25, 0.2, 0.0 if big else 0.26), true)
-			view.walk_speed = clampf(float(d["speed"]) / float(d.get("pace", 1.3 * pow(view.height, 0.7))), 0.45, 2.3)
-			view.set_meta("seq", e.act_seq)
-			if d.has("light"):
-				var light: Dictionary = d["light"]
-				view.add_light(light)
-			view.place(e.pos + Vector3(0, e.lift, 0), e.yaw)
+		var model_name := _enemy_model(e)
+		var got: Variant = _enemies.get(id)
+		var view: UnitView = null
+		if is_instance_valid(got):
+			view = got as UnitView
+		elif _enemies.has(id):
+			_enemies.erase(id)
+		# Мышь и волк меняют модель на той же фигуре, как нож у работяги. Мёртвую не пересобираем.
+		var held := false
+		var held_pos := Vector3.ZERO
+		var held_yaw := 0.0
+		var held_seq := 0
+		if view != null and String(view.get_meta("model", "")) != model_name and not view.is_dead():
+			held = true
+			held_pos = view.position
+			held_yaw = view.rotation.y
+			held_seq = int(view.get_meta("seq"))
+			view.visible = false
+			view.queue_free()
+			_enemies.erase(id)
+			view = null
+		var fresh := view == null
+		if fresh:
+			view = _make_enemy(e, model_name)
+			if held:
+				# Удар в этот же кадр не глотаем: счётчик на новой модели ещё прежний.
+				view.place(held_pos, held_yaw)
+				view.set_meta("seq", held_seq)
 			_enemies[id] = view
-		var known := fog.known(e.pos.x, e.pos.z)
-		view.visible = known
+		var eid := int(id)
+		var want_rise := _rising.has(eid)
+		if want_rise:
+			_rising.erase(eid)
+		view.visible = fog.known(e.pos.x, e.pos.z)
+		var pos := e.pos + Vector3(0, e.lift, 0)
+		if not e.alive:
+			if not view.is_dead():
+				# Запись уже была трупом, когда фигура появилась: сразу лежит. Иначе одно падение.
+				if fresh and not held:
+					_figure_die(view, false, true)
+				else:
+					if not fresh:
+						view.follow(pos, e.yaw, false, dt)
+					_figure_die(view, false)
+			continue
 		# В серой зоне фигура есть, но полоска и силуэт поверх тумана не рисуются. Факел остаётся.
 		view.set_marks(fog.seen(e.pos.x, e.pos.z))
-		view.follow(e.pos + Vector3(0, e.lift, 0), e.yaw, e.moving, dt)
+		view.follow(pos, e.yaw, e.moving, dt)
 		var show_bar: bool = Defs.ENEMIES[e.kind].get("bar", false)
 		view.set_hp(e.hp / e.max_hp, show_bar)
 		if e.act_seq != int(view.get_meta("seq")):
@@ -773,21 +841,29 @@ func _sync_enemies(dt: float) -> void:
 			var d: Dictionary = Defs.ENEMIES[e.kind]
 			view.act(d.get("anim_attack", "attack"), float(d.get("alen", 0.7)))
 		view.set_pose(e.pose)
-		if not e.alive:
-			_figure_die(view)
-			_enemies.erase(id)
+		if want_rise:
+			view.play_rise()
 	for id in _enemies.keys():
-		if not st.enemies.has(id):
-			var got: Variant = _enemies[id]
-			if is_instance_valid(got):
-				_figure_die(got as UnitView)
-			_enemies.erase(id)
+		if st.enemies.has(id):
+			continue
+		var gone: Variant = _enemies[id]
+		if is_instance_valid(gone):
+			var node := gone as Node3D
+			node.visible = false
+			node.queue_free()
+		_enemies.erase(id)
+		_rising.erase(int(id))
 
 
 func _sync_soldiers(dt: float) -> void:
 	for id in st.soldiers:
 		var u: GameState.Soldier = st.soldiers[id]
-		var view: UnitView = _soldiers.get(id)
+		var got: Variant = _soldiers.get(id)
+		var view: UnitView = null
+		if is_instance_valid(got):
+			view = got as UnitView
+		elif _soldiers.has(id):
+			_soldiers.erase(id)
 		if u.hidden:
 			if view != null:
 				view.queue_free()
@@ -796,23 +872,36 @@ func _sync_soldiers(dt: float) -> void:
 		var model_name := u.kind
 		if u.kind == "worker" and st.knives():
 			model_name = "worker_knife"
-		if view != null and String(view.get_meta("model", "")) != model_name:
+		var replaced := false
+		var held_seq := 0
+		if view != null and String(view.get_meta("model", "")) != model_name and not view.is_dead():
+			replaced = true
+			held_seq = int(view.get_meta("seq"))
+			view.visible = false
 			view.queue_free()
 			_soldiers.erase(id)
 			view = null
-		if view == null:
-			if not u.alive:
-				continue
+		var fresh := view == null
+		if fresh:
 			var spec: Dictionary = Defs.SOLDIERS[u.kind]
 			view = UnitView.new()
 			add_child(view)
 			# Синий силуэт как у героя, но слабее: за стеной свой строй читается, героя не перекрывает.
 			view.setup(model_name, Color(0.3, 0.5, 0.9), Color(0.35, 0.75, 1.0), float(spec["h"]), Color(0.35, 0.65, 1.0, 0.32), true)
 			view.walk_speed = clampf(float(spec["speed"]) / 2.4, 0.6, 2.2)
-			view.set_meta("seq", u.act_seq)
+			view.set_meta("seq", u.act_seq if not replaced else held_seq)
 			view.set_meta("model", model_name)
 			view.place(u.pos, u.yaw)
 			_soldiers[id] = view
+		if not u.alive:
+			if not view.is_dead():
+				if fresh and not replaced:
+					view.die(false, NAN, true)
+				else:
+					if not fresh:
+						view.follow(u.pos, u.yaw, false, dt)
+					view.die(false)
+			continue
 		view.follow(u.pos, u.yaw, u.moving, dt)
 		view.set_hp(u.hp / u.max_hp)
 		if u.kind == "worker":
@@ -826,14 +915,15 @@ func _sync_soldiers(dt: float) -> void:
 			view.set_meta("seq", u.act_seq)
 			var spec: Dictionary = Defs.SOLDIERS[u.kind]
 			view.act("attack", float(spec["alen"]))
-		if not u.alive:
-			view.die()
-			_soldiers.erase(id)
 	for id in _soldiers.keys():
-		if not st.soldiers.has(id):
-			if is_instance_valid(_soldiers[id]):
-				_soldiers[id].die()
-			_soldiers.erase(id)
+		if st.soldiers.has(id):
+			continue
+		var gone: Variant = _soldiers[id]
+		if is_instance_valid(gone):
+			var node := gone as Node3D
+			node.visible = false
+			node.queue_free()
+		_soldiers.erase(id)
 
 
 func _sync_shots(dt: float) -> void:
