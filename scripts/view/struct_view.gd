@@ -83,6 +83,8 @@ func setup(p_struct: GameState.Struct, p_state: GameState, p_fx: Fx) -> void:
 	match s.kind:
 		"tower", "turret", "keep":
 			_static = _add_model(s.kind)
+		"griffin_nest":
+			_static = _add_model("griffin_nest")
 		"gatetower":
 			if s.model != "":
 				_static = _add_model(s.model)
@@ -516,6 +518,13 @@ func _sync_ring() -> void:
 	_ring_label.modulate = arc.lerp(Color.WHITE, 0.42)
 
 
+## Чаша на крыше уже сама по себе мала: полный дворцовый круг с неё свисает.
+func _ring_radius() -> float:
+	if s.kind == "griffin_nest":
+		return 2.3
+	return TRAIN_RADIUS
+
+
 ## Хижина вплотную к северной стене, остальные постройки — нет.
 func _train_ring_shift() -> float:
 	if s.kind == "hut":
@@ -541,7 +550,7 @@ func _make_ring() -> void:
 	_ring_label.outline_size = 14
 	_ring_label.outline_modulate = Color(0.05, 0.04, 0.03)
 	# Подпись над кольцом перед входом, а не над крышей: так она не закрывает здание.
-	_ring_label.position = Vector3(0.0, TRAIN_LABEL_Y, -TRAIN_RADIUS)
+	_ring_label.position = Vector3(0.0, TRAIN_LABEL_Y, -_ring_radius())
 	_ring_label.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_ring_label.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
 	_ring.add_child(_ring_label)
@@ -572,8 +581,9 @@ func _paint_ring(mesh: ImmediateMesh, frac: float, lift: float) -> void:
 	if frac <= 0.001:
 		return
 	var steps := maxi(int(ceil(frac * 96.0)), 1)
-	var inner := TRAIN_RADIUS - TRAIN_WIDTH
-	var outer := TRAIN_RADIUS + TRAIN_WIDTH
+	var radius := _ring_radius()
+	var inner := radius - TRAIN_WIDTH
+	var outer := radius + TRAIN_WIDTH
 	mesh.surface_begin(Mesh.PRIMITIVE_TRIANGLE_STRIP)
 	for i in steps + 1:
 		var t := frac * float(i) / float(steps)

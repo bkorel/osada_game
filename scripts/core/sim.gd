@@ -1442,8 +1442,9 @@ func _pick_aim(e: GameState.Enemy, d: Dictionary) -> void:
 	for u: GameState.Soldier in st.soldiers.values():
 		if not u.alive or u.hidden:
 			continue
-		var aloft := st.on_platform(u)
+		var aloft := st.on_platform(u) or _griffin_high(u)
 		# На площадке — как герой у орудия: рукопашные снизу не достают.
+		# Грифон выше меча — тот же потолок: снизу его берут только стрелки и летуны.
 		if aloft and not ranged:
 			continue
 		var dist := _xz(e.pos, u.pos)
@@ -1902,6 +1903,12 @@ func _strike(e: GameState.Enemy, d: Dictionary) -> void:
 			# Удар в упор запоминается: нож отвечает и тому, кто достал чуть дальше своего замаха.
 			if _aim.soldier != null and _aim.soldier.kind == "worker":
 				_aim.soldier.target = e.id
+			# В воздухе грифона достаёт летун рядом по высоте. Меч — только ниже потолка.
+			if _aim.soldier != null and _griffin_high(_aim.soldier):
+				if String(d.get("move", "")) != "fly":
+					return
+				if absf(e.lift - _griffin_lift(_aim.soldier)) > float(d["reach"]) + 2.0:
+					return
 			_damage_aim(float(d["dmg"]))
 		return
 	if e.target_struct < 0:
@@ -1955,7 +1962,7 @@ func _blast(at: Vector3, radius: float, hero_dmg: float, struct_dmg: float, main
 	if st.soldiers.is_empty():
 		return
 	for u: GameState.Soldier in st.soldiers.values():
-		if u.alive and not u.hidden and _xz(u.pos, at) <= radius:
+		if u.alive and not u.hidden and not _griffin_high(u) and _xz(u.pos, at) <= radius:
 			_damage_soldier(u, hero_dmg)
 
 
@@ -2303,7 +2310,7 @@ func _drake_breath(_e: GameState.Enemy, d: Dictionary, job: Dictionary) -> void:
 	if st.soldiers.is_empty():
 		return
 	for u: GameState.Soldier in st.soldiers.values():
-		if u.alive and not u.hidden and _xz(u.pos, at) <= radius:
+		if u.alive and not u.hidden and not _griffin_high(u) and _xz(u.pos, at) <= radius:
 			_damage_soldier(u, body)
 
 
@@ -2322,7 +2329,7 @@ func _drake_bite(e: GameState.Enemy, d: Dictionary, job: Dictionary) -> void:
 	if st.soldiers.is_empty():
 		return
 	for u: GameState.Soldier in st.soldiers.values():
-		if not u.alive or u.hidden:
+		if not u.alive or u.hidden or _griffin_high(u):
 			continue
 		var gap := reach + float(Defs.SOLDIERS[u.kind]["r"])
 		if _xz(e.pos, u.pos) <= gap:
@@ -2369,7 +2376,7 @@ func _aim_in(e: GameState.Enemy, limit: float, strict: bool) -> bool:
 	if st.soldiers.is_empty():
 		return _aim_ok
 	for u: GameState.Soldier in st.soldiers.values():
-		if not u.alive or u.hidden:
+		if not u.alive or u.hidden or _griffin_high(u):
 			continue
 		var dist := _xz(e.pos, u.pos)
 		if _aim.hero != null:
@@ -3545,6 +3552,9 @@ func _tick_shots(dt: float) -> void:
 				for u: GameState.Soldier in st.soldiers.values():
 					if not u.alive or u.hidden:
 						continue
+					# Стрела с air достаёт грифона в небе. Камень и навес — только когда он снизился.
+					if _griffin_high(u) and not Defs.shot_air(s.kind):
+						continue
 					var chest := u.pos + Vector3(0, 1.0, 0)
 					if _seg_t(prev, s.pos, chest) >= block_t:
 						continue
@@ -3784,7 +3794,7 @@ func _land_fire(s: GameState.Shot) -> void:
 	if st.soldiers.is_empty():
 		return
 	for u: GameState.Soldier in st.soldiers.values():
-		if u.alive and not u.hidden and _xz(u.pos, s.to) <= 1.15:
+		if u.alive and not u.hidden and not _griffin_high(u) and _xz(u.pos, s.to) <= 1.15:
 			_damage_soldier(u, s.dmg)
 
 
@@ -3825,7 +3835,7 @@ func _splash_own_people(at: Vector3, radius: float, dmg: float) -> bool:
 	if st.soldiers.is_empty():
 		return hit
 	for u: GameState.Soldier in st.soldiers.values():
-		if not u.alive or u.hidden or st.on_platform(u):
+		if not u.alive or u.hidden or st.on_platform(u) or _griffin_high(u):
 			continue
 		var gap := _xz(u.pos, at)
 		if gap > radius:
@@ -3948,6 +3958,8 @@ func _tick_soldiers(dt: float) -> void:
 	for u in lead:
 		if u.kind == "worker":
 			_move_worker(u, dt)
+		elif u.kind == "griffin":
+			_move_griffin(u, dt)
 		else:
 			_move_soldier(u, dt)
 	for id in gone:
@@ -3995,6 +4007,9 @@ func _spawn_soldier(s: GameState.Struct, kind: String) -> GameState.Soldier:
 	if kind == "doctor":
 		u.slot = _doctor_pad(u)
 	u.pos = u.slot
+	if kind == "griffin":
+		u.pos = Vector3(s.pos.x, s.pos.y, s.pos.z)
+		u.slot = u.pos
 	u.max_hp = st.worker_max_hp() if kind == "worker" else float(spec["hp"])
 	u.hp = u.max_hp
 	var forward := GameState.struct_forward(s)
@@ -4916,6 +4931,135 @@ func _wpath_aim(u: GameState.Soldier, goal: Vector3) -> Vector3:
 	if nxt < 0:
 		return goal
 	return WorldMap.cell_center(nxt)
+
+
+## Высота ног над землёй. У грифона это полёт: в снимок она уходит разницей y и земли.
+func _griffin_lift(u: GameState.Soldier) -> float:
+	return u.pos.y - st.ground(u.pos.x, u.pos.z)
+
+
+## Выше меча его не достать ударом с земли. Стрела с air и летун рядом по высоте — достают.
+func _griffin_high(u: GameState.Soldier) -> bool:
+	return u.kind == "griffin" and _griffin_lift(u) > Defs.SWORD_LIFT
+
+
+## Машина на земле или стрелок. Цеппелин летит — его берёт охота в небе, не пике.
+func _griffin_ground_prey(e: GameState.Enemy) -> bool:
+	var d: Dictionary = Defs.ENEMIES[e.kind]
+	if bool(d.get("machine", false)) and String(d.get("move", "")) != "fly":
+		return true
+	var role := String(d.get("role", ""))
+	return role == "shooter" or role == "incendiary"
+
+
+func _griffin_nearest(u: GameState.Soldier, flyers: bool) -> GameState.Enemy:
+	var best: GameState.Enemy = null
+	var best_d := 1.0e9
+	for e: GameState.Enemy in st.enemies.values():
+		if not e.alive:
+			continue
+		var flyer := _flies(e)
+		if flyers != flyer:
+			continue
+		if not flyers and not _griffin_ground_prey(e):
+			continue
+		var dist := _xz(u.pos, e.pos)
+		if dist >= best_d:
+			continue
+		best_d = dist
+		best = e
+	return best
+
+
+## Сначала любой летун. Небо чистое — ближайшая машина или стрелок. Свои в выбор не входят.
+func _griffin_prey(u: GameState.Soldier) -> GameState.Enemy:
+	var cur: GameState.Enemy = st.enemies.get(u.target) if u.target >= 0 else null
+	var fly := _griffin_nearest(u, true)
+	if fly != null:
+		if cur != null and cur.alive and _flies(cur):
+			return cur
+		u.target = fly.id
+		return fly
+	var ground := _griffin_nearest(u, false)
+	if ground != null:
+		if cur != null and cur.alive and not _flies(cur) and _griffin_ground_prey(cur):
+			return cur
+		u.target = ground.id
+		return ground
+	u.target = -1
+	return null
+
+
+func _griffin_reach(spec: Dictionary, foe: GameState.Enemy) -> float:
+	return float(spec["reach"]) + float(Defs.ENEMIES[foe.kind]["r"])
+
+
+## В небе бьёт, только сравнявшись по высоте. По земле — когда пике уже ниже меча.
+func _griffin_can_hit(u: GameState.Soldier, foe: GameState.Enemy, spec: Dictionary) -> bool:
+	if _xz(u.pos, foe.pos) > _griffin_reach(spec, foe):
+		return false
+	if _flies(foe):
+		return absf(_griffin_lift(u) - foe.lift) <= 2.4
+	return _griffin_lift(u) <= Defs.SWORD_LIFT
+
+
+## Удар только по врагу из цели. Солдат рядом тем же взмахом не задет.
+func _griffin_hit(u: GameState.Soldier, spec: Dictionary) -> void:
+	var foe: GameState.Enemy = st.enemies.get(u.target)
+	if foe == null or not foe.alive or not _griffin_can_hit(u, foe, spec):
+		return
+	_damage_enemy(foe, float(spec["dmg"]), "claw")
+
+
+func _move_griffin(u: GameState.Soldier, dt: float) -> void:
+	var spec: Dictionary = Defs.SOLDIERS["griffin"]
+	u.cd = maxf(u.cd - dt, 0.0)
+	if u.attack_t >= 0.0:
+		u.attack_t += dt
+		u.moving = false
+		var alen := float(spec["alen"])
+		if not u.hit_done and u.attack_t >= alen * float(spec["hit"]):
+			u.hit_done = true
+			_griffin_hit(u, spec)
+		if u.attack_t >= alen:
+			u.attack_t = -1.0
+			u.cd = float(spec["cd"])
+		return
+	var foe := _griffin_prey(u)
+	var home := st.structs[u.home]
+	var dest := home.pos
+	var want := home.pos.y - st.ground(u.pos.x, u.pos.z)
+	if foe != null:
+		dest = foe.pos
+		if _flies(foe):
+			want = foe.lift
+		elif _xz(u.pos, foe.pos) <= _griffin_reach(spec, foe) + 6.0:
+			want = float(spec["talon"])
+		else:
+			want = float(spec["alt"])
+	_griffin_fly(u, dest, clampf(want, 0.0, 24.0), float(spec["speed"]), float(spec["dive"]), dt)
+	if foe != null and u.cd <= 0.0 and _griffin_can_hit(u, foe, spec):
+		_face_soldier(u, foe.pos, dt)
+		_begin_soldier(u)
+
+
+func _griffin_fly(u: GameState.Soldier, dest: Vector3, want: float, speed: float, dive: float, dt: float) -> void:
+	var lift := clampf(_griffin_lift(u), 0.0, 24.0)
+	lift = move_toward(lift, want, dive * dt)
+	var to := Vector3(dest.x - u.pos.x, 0.0, dest.z - u.pos.z)
+	var dist := to.length()
+	var nx := u.pos.x
+	var nz := u.pos.z
+	if dist > 0.08:
+		var step := minf(speed * dt, dist)
+		var dir := to / dist
+		nx += dir.x * step
+		nz += dir.z * step
+		u.yaw = lerp_angle(u.yaw, atan2(-dir.x, -dir.z), minf(8.0 * dt, 1.0))
+		u.moving = step > 0.01
+	else:
+		u.moving = false
+	u.pos = Vector3(nx, st.ground(nx, nz) + lift, nz)
 
 
 ## Площадка или вылазка. Замах общий: пока меч в воздухе, шаг не делаем.
@@ -6810,7 +6954,7 @@ func _prepare_bands() -> void:
 	_assign_archers()
 	var groups := {}
 	for u: GameState.Soldier in st.soldiers.values():
-		if not u.alive or u.kind == "worker":
+		if not u.alive or u.kind == "worker" or u.kind == "griffin":
 			continue
 		if not groups.has(u.squad):
 			var fresh: Array[GameState.Soldier] = []

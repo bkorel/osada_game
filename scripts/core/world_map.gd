@@ -69,6 +69,7 @@ func _init(p_seed: int = 1) -> void:
 	_build_sites()
 	_build_forests()
 	_build_decor()
+	_build_nest()
 
 
 # ---------- рельеф ----------
@@ -618,3 +619,16 @@ func _mine_pad_ok(x: float, z: float, busy: Dictionary) -> bool:
 		if at.z >= river_z(at.x):
 			return false
 	return true
+
+
+## Чаша на крыше донжона. Клеток нет: цитадель уже занята донжоном, путь к камню души не меняется.
+## Зерно карты не трогаем — функция без своего генератора и стоит после всей расстановки.
+func _build_nest() -> void:
+	var keep := Vector3(0.0, 0.0, -6.6)
+	for item in structs:
+		var s: Dictionary = item
+		if String(s["kind"]) == "keep":
+			keep = s["pos"]
+			break
+	var top := float(Defs.STRUCT["keep"]["top"])
+	_add("griffin_nest", Vector3(keep.x, top, keep.z), 0.0, PackedInt32Array(), {"built": true, "blocks": false, "model": "griffin_nest"})

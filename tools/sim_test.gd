@@ -303,6 +303,7 @@ func _initialize() -> void:
 	ok = _cyclops_lob() and ok
 	ok = _cyclops_club() and ok
 	ok = _cyclops_goblin() and ok
+	ok = _griffin_rules() and ok
 	ok = _wall2_posts() and ok
 	ok = _wall2_pitch() and ok
 	print("SIM %s" % ("ok" if ok else "FAIL"))
@@ -9204,4 +9205,120 @@ func _wall2_pitch() -> bool:
 	var pitch_only := splashes >= 1 and splashes <= 2 and absf(hot - float(splashes) * Defs.PITCH_DMG) < 0.05
 	print("  смола: без %.1f (свой %.1f, стена %.1f), со смолой %.1f, свой %.1f, горит %.1f" % [cold, cold_man, cold_wall, hot, hot_man, wall.burn])
 	return cold <= 0.05 and cold_man <= 0.05 and cold_wall <= 0.05 and wall.burn <= 0.0 and pitch_only and hot_man <= 0.05 and hot_wall <= 0.05 and man.alive
+
+
+# ---------- грифон ----------
+
+func _griffin_rules() -> bool:
+	var sky := _griffin_sky()
+	var dive := _griffin_dive()
+	var one := _griffin_one()
+	return sky and dive and one
+
+
+## В небе бьёт летуна и не задевает своего солдата в той же точке.
+func _griffin_sky() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var nest := _of_kind(st, "griffin_nest")
+	if nest == null or not Defs.SOLDIERS.has("griffin"):
+		print("  грифон, небо: виверна −0, солдат −0")
+		return false
+	var g := sim._spawn_soldier(nest, "griffin")
+	var at := Vector3(40.0, 0.0, 40.0)
+	var wy := _plant(sim, "wyvern", at)
+	wy.lift = 7.0
+	var gx := at.x - 8.0
+	g.pos = Vector3(gx, st.ground(gx, at.z) + 8.0, at.z)
+	var yard := _of_kind(st, "barracks_sword")
+	var man := GameState.Soldier.new()
+	man.id = sim._next_id
+	sim._next_id += 1
+	man.kind = "swordsman"
+	man.home = yard.id if yard != null else -1
+	man.max_hp = float(Defs.SOLDIERS["swordsman"]["hp"])
+	man.hp = man.max_hp
+	man.alive = true
+	man.pos = Vector3(at.x, st.ground(at.x, at.z), at.z)
+	st.soldiers[man.id] = man
+	var wy0 := wy.hp
+	var man0 := man.hp
+	var steps := int(round(4.0 / Defs.TICK))
+	for _i in steps:
+		man.attack_t = 0.0
+		man.hit_done = true
+		man.pos = Vector3(at.x, st.ground(at.x, at.z), at.z)
+		_pin_flyer(st, wy, at, 7.0)
+		sim.tick(Defs.TICK)
+		sim.events.clear()
+	var hurt := wy0 - wy.hp
+	var own := man0 - man.hp
+	print("  грифон, небо: виверна −%.0f, солдат −%.0f" % [hurt, own])
+	return hurt > 0.0 and own <= 0.05
+
+
+## Без летунов снижается ниже меча и бьёт осадную машину.
+func _griffin_dive() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var nest := _of_kind(st, "griffin_nest")
+	if nest == null:
+		print("  грифон, пике: таран −0, высота -1.0")
+		return false
+	var g := sim._spawn_soldier(nest, "griffin")
+	var at := Vector3(0.0, 0.0, 50.0)
+	var ram := _plant(sim, "ram", at)
+	var hp0 := ram.hp
+	var hit_lift := -1.0
+	var steps := int(round(12.0 / Defs.TICK))
+	for _i in steps:
+		_hold_enemy(st, ram, at)
+		var before := ram.hp
+		sim.tick(Defs.TICK)
+		sim.events.clear()
+		if hit_lift < 0.0 and ram.hp < before - 0.1:
+			hit_lift = g.pos.y - st.ground(g.pos.x, g.pos.z)
+	var hurt := hp0 - ram.hp
+	print("  грифон, пике: таран −%.0f, высота %.1f" % [hurt, hit_lift])
+	return hurt > 0.0 and hit_lift >= 0.0 and hit_lift <= Defs.SWORD_LIFT
+
+
+func _griffin_most(sim: Sim, seconds: float) -> int:
+	var most := 0
+	var n := int(round(seconds / Defs.TICK))
+	for _i in n:
+		sim.tick(Defs.TICK)
+		sim.events.clear()
+		most = maxi(most, _living_kind(sim.st, "griffin").size())
+	return most
+
+
+## Гнездо готовит одного. Пока жив — второго нет. После гибели новый за ту же цену, не пачкой.
+func _griffin_one() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var nest := _of_kind(st, "griffin_nest")
+	if nest == null or not Defs.SOLDIERS.has("griffin"):
+		print("  грифон, один: живых 0, после гибели 0, двое разом 0, кристаллы −0, железо −0")
+		return false
+	var cost: Dictionary = Defs.SOLDIERS["griffin"]["cost"]
+	var each_c := int(cost["crystal"])
+	var each_i := int(cost["iron"])
+	var every := float(Defs.STRUCT["griffin_nest"]["every"])
+	st.stock = {"wood": 0, "stone": 0, "iron": each_i * 4, "crystal": each_c * 4}
+	var crystal0 := int(st.stock["crystal"])
+	var iron0 := int(st.stock["iron"])
+	var most := _griffin_most(sim, every * 2.0 + 0.4)
+	var living := _living_kind(st, "griffin")
+	var n := living.size()
+	if n == 1:
+		var g: GameState.Soldier = living[0]
+		sim._damage_soldier(g, g.hp + 10.0)
+	var most2 := _griffin_most(sim, every + 0.6)
+	most = maxi(most, most2)
+	var after := _living_kind(st, "griffin").size()
+	var spent_c := crystal0 - int(st.stock["crystal"])
+	var spent_i := iron0 - int(st.stock["iron"])
+	print("  грифон, один: живых %d, после гибели %d, двое разом %d, кристаллы −%d, железо −%d" % [n, after, most, spent_c, spent_i])
+	return n == 1 and after == 1 and most <= 1 and spent_c == each_c * 2 and spent_i == each_i * 2
 
