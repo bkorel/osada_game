@@ -1,13 +1,14 @@
-"""Свои люди замка: мечник, командир, лучник, работяга, лекарь, работяга с ножом.
+"""Свои люди замка: мечник, командир, лучник, работяга, лекарь, работяга с ножом, мушкетёр.
 
 Та же сборка, что у героя (Biped): синий и золото, светлая сталь.
 Чего в Biped нет — лук, колчан, знамя, высокий плюмаж, шапка, топор в плоскости удара,
-маска чумного доктора и нож — собрано здесь. Оружие висит на fore_l/fore_r, как меч героя.
+маска чумного доктора, нож и мушкет — собрано здесь. Оружие висит на fore_l/fore_r, как меч героя.
 
 Без имён собираются все; с именами — только названные, как у build_foes.py:
 
 tools/blender.sh build_allies.py preview
 tools/blender.sh build_allies.py preview doctor worker_knife
+tools/blender.sh build_allies.py preview musketeer
 """
 
 import math
@@ -32,12 +33,13 @@ LINEN = "#c4b18a"
 PANTS = "#6a4b32"
 FPS = 30.0
 # Кадры удара: замах меча (biped slash), выпуск стрелы, нижняя точка топора (biped work),
-# верх жеста лечения, выпад ножом.
+# верх жеста лечения, выпад ножом, выстрел мушкета (из 30 кадров, ровно секунда).
 SLASH_HIT = 8
 SHOT_HIT = 14
 WORK_HIT = 13
 HEAL_HIT = 12
 KNIFE_HIT = 8
+MUSKET_HIT = 14
 
 # Доктор тёмный сам по себе: вощёный плащ почти чёрный, чтобы синий знак замка читался сверху.
 WAX = "#141210"
@@ -1141,6 +1143,892 @@ def worker_knife():
 	]))
 
 
+# Мушкет около 1.4 м, прямая ось. Хват правой — у замка, левая на цевье.
+# Ствол привязан к правому предплечью, поэтому в любой позе остаётся в правой руке;
+# левая только догоняет цевьё. Залп — кадр MUSKET_HIT из 30.
+GUN_LEN = 1.40
+GRIP_ALONG = 0.22
+OFF_ALONG = 0.54
+OFF_LIFT = -0.034
+BUFF = "#e6d3b0"
+NAVY = "#24324e"
+HAT_COL = "#1a3e86"
+BOOT_COL = "#241810"
+CUFF_COL = "#d2b48a"
+STOCK_COL = mix(P.wood, P.wood_dark, 0.55)
+BARREL_COL = mix(P.iron, P.steel, 0.28)
+MUZZLE_COL = mix(P.brass, P.gold, 0.45)
+
+
+def _mk_axes(forward, up_hint):
+	"""Правая тройка: вправо, вверх, вдоль ствола. Вверх — подсказка, не обязана быть перпендикулярна."""
+	z = Vector(forward).normalized()
+	x = z.cross(Vector(up_hint))
+	if x.length < 1e-6:
+		x = z.cross(Vector((1.0, 0.0, 0.0)))
+		if x.length < 1e-6:
+			x = z.cross(Vector((0.0, 1.0, 0.0)))
+	x.normalize()
+	y = x.cross(z).normalized()
+	return x, y, z
+
+
+def _mk_up_hint(fwd):
+	# У вертикального ствола «верх» приклада — назад, иначе тройка вырождается.
+	if abs(fwd.z) > 0.82:
+		return Vector((0.15, -1.0, 0.0))
+	return Vector((0.0, 0.0, 1.0))
+
+
+def _mk_rolled(fwd, roll):
+	right, up, z = _mk_axes(fwd, _mk_up_hint(fwd))
+	if abs(roll) > 1e-6:
+		up = Matrix.Rotation(roll, 3, z) @ up
+		right, up, z = _mk_axes(z, up)
+	return right, up, z
+
+
+def _mk_dir(yaw, pitch):
+	cp = math.cos(pitch)
+	return Vector((math.sin(yaw) * cp, math.cos(yaw) * cp, math.sin(pitch)))
+
+
+def _mk_rolls(shoulder, grip, fwd, vg, l1):
+	"""Крен, при котором локоть оказывается ровно на длине плеча. Сетка его почти не ловит."""
+	r0, u0, f = _mk_rolled(fwd, 0.0)
+	vx, vy, vz = vg.x, vg.y, vg.z
+	d = Vector(grip) - Vector(shoulder) - f * vz
+	perp2 = vx * vx + vy * vy
+	target = (d.length_squared + perp2 - l1 * l1) * 0.5
+	p = d.dot(r0) * vx + d.dot(u0) * vy
+	q = d.dot(r0) * vy - d.dot(u0) * vx
+	s = math.hypot(p, q)
+	if s < 1e-8:
+		return [0.0] if abs(target) < 1e-4 else []
+	if abs(target) > s + 1e-4:
+		return []
+	alpha = math.atan2(q, p)
+	delta = math.acos(max(-1.0, min(1.0, target / s)))
+	if delta < 1e-3:
+		return [alpha]
+	return [alpha - delta, alpha + delta]
+
+
+def _mk_quat(pb, euler):
+	rest = pb.bone.matrix_local.to_3x3()
+	world = Euler((math.radians(euler[0]), math.radians(euler[1]), math.radians(euler[2])), "XYZ").to_matrix()
+	return (rest.inverted() @ world @ rest).to_quaternion()
+
+
+def _mk_loc(pb, loc):
+	rest = pb.bone.matrix_local.to_3x3()
+	return rest.inverted() @ Vector(loc)
+
+
+def _mk_iso(rig):
+	ad = rig.ob.animation_data
+	prev = ad.action
+	muted = [tr.mute for tr in ad.nla_tracks]
+	ad.action = None
+	for tr in ad.nla_tracks:
+		tr.mute = True
+	return ad, prev, muted
+
+
+def _mk_release(rig, ad, prev, muted):
+	ad.action = prev
+	for tr, was in zip(ad.nla_tracks, muted):
+		tr.mute = was
+	for pb in rig.ob.pose.bones:
+		pb.rotation_quaternion = (1, 0, 0, 0)
+		pb.location = (0, 0, 0)
+		pb.scale = (1, 1, 1)
+	bpy.context.view_layer.update()
+
+
+def _mk_body(b, spec):
+	"""Поставить корпус без действия, чтобы плечи встали туда, куда их поставит та же ключ-кривая."""
+	pose = b.rig.ob.pose.bones
+	for pb in pose:
+		pb.rotation_quaternion = (1, 0, 0, 0)
+		pb.location = (0, 0, 0)
+	for name in ("hips", "spine", "chest", "head"):
+		if spec.get(name):
+			pose[name].rotation_quaternion = _mk_quat(pose[name], spec[name])
+	if spec.get("hips_loc"):
+		pose["hips"].location = _mk_loc(pose["hips"], spec["hips_loc"])
+	bpy.context.view_layer.update()
+	hp = pose["head"]
+	cp = pose["chest"]
+	wp = pose["hips"]
+	hd = hp.matrix @ hp.bone.matrix_local.inverted()
+	cd = cp.matrix @ cp.bone.matrix_local.inverted()
+	wd = wp.matrix @ wp.bone.matrix_local.inverted()
+	return {
+		"sr": pose["arm_r"].head.copy(),
+		"sl": pose["arm_l"].head.copy(),
+		"head": hd @ b.J["head"],
+		"head_rot": hd.to_3x3().copy(),
+		"chest": cd @ b.J["chest"],
+		"waist": wd @ Vector((0.0, 0.0, b.s["waist"])),
+	}
+
+
+def _mk_peek(b, spec, cache):
+	key = tuple(sorted((k, tuple(v)) for k, v in spec.items()))
+	if key in cache:
+		return cache[key]
+	ad, prev, muted = _mk_iso(b.rig)
+	bpy.context.scene.frame_set(0)
+	got = _mk_body(b, spec)
+	_mk_release(b.rig, ad, prev, muted)
+	cache[key] = got
+	return got
+
+
+def _mk_reach(s, t, l1, l2):
+	d = (Vector(t) - Vector(s)).length
+	return abs(l1 - l2) + 0.05 <= d <= l1 + l2 - 0.012
+
+
+def _mk_elbow(shoulder, target, l1, l2, pole):
+	d = Vector(target) - Vector(shoulder)
+	dist = d.length
+	hi = l1 + l2 - 1e-4
+	lo = abs(l1 - l2) + 1e-4
+	if dist < 1e-6:
+		d = Vector((0.0, -lo, 0.0))
+		dist = lo
+	if dist > hi:
+		d *= hi / dist
+		dist = hi
+	elif dist < lo:
+		d *= lo / dist
+		dist = lo
+	a = (l1 * l1 - l2 * l2 + dist * dist) / (2.0 * dist)
+	h = math.sqrt(max(l1 * l1 - a * a, 0.0))
+	n = d.normalized()
+	side = Vector(pole) - n * n.dot(Vector(pole))
+	if side.length < 1e-6:
+		side = n.cross(Vector((0.0, 0.0, 1.0)))
+		if side.length < 1e-6:
+			side = n.cross(Vector((1.0, 0.0, 0.0)))
+	side.normalize()
+	return Vector(shoulder) + n * a + side * h
+
+
+def _mk_bone_world(head, direction, roll_up):
+	y = Vector(direction).normalized()
+	z = Vector(roll_up) - y * y.dot(Vector(roll_up))
+	if z.length < 1e-6:
+		z = y.cross(Vector((1.0, 0.0, 0.0)))
+		if z.length < 1e-6:
+			z = y.cross(Vector((0.0, 1.0, 0.0)))
+	z.normalize()
+	x = y.cross(z).normalized()
+	z = x.cross(y).normalized()
+	m = Matrix((x, y, z)).transposed().to_4x4()
+	m.translation = Vector(head)
+	return m
+
+
+def _mk_assign(pb, world):
+	if pb.parent is None:
+		basis = pb.bone.matrix_local.inverted() @ world
+	else:
+		rel = pb.parent.bone.matrix_local.inverted() @ pb.bone.matrix_local
+		basis = rel.inverted() @ pb.parent.matrix.inverted() @ world
+	pb.rotation_quaternion = basis.to_quaternion()
+	pb.location = (0, 0, 0)
+	return basis.to_translation().length
+
+
+def _mk_hat_pen(local, hr):
+	"""Штраф, если точка в голове или в полях. Справа поле загнуто — там ствол может пройти."""
+	z0 = hr * 0.22
+	radial = math.hypot(local.x, local.y)
+	pen = 0.0
+	if -0.02 < local.z < z0 + hr * 1.05 and radial < hr * 0.78:
+		pen += hr
+	if local.z > z0 - 0.01:
+		crown = hr * 1.02 * max(0.0, 1.0 - max(local.z - z0, 0.0) / (hr * 1.25))
+		if radial < crown:
+			pen += crown - radial
+	brim = hr * 1.2 if local.x > 0.03 else hr * 1.7
+	if abs(local.z - z0) < (0.07 if local.x > 0.03 else 0.035) and radial < brim:
+		pen += (brim - radial) * 0.35
+	return pen
+
+
+def _mk_clears_hat(butt, muzzle, body, hr, margin=2.05):
+	"""Поля шире плеча. Вертикальный ствол у головы их протыкает, даже если ось чуть в стороне."""
+	inv = body["head_rot"].inverted()
+	head = body["head"]
+	limit = hr * margin
+	for i in range(13):
+		local = inv @ (butt.lerp(muzzle, i / 12.0) - head)
+		if -0.04 < local.z < hr * 1.25 and math.hypot(local.x, local.y) < limit:
+			return False
+	return True
+
+
+def _mk_gun_pen(samples, body, hr):
+	pen = 0.0
+	rot = body["head_rot"]
+	head = body["head"]
+	inv = rot.inverted()
+	for p in samples:
+		if p.z < 0.02:
+			pen += 2.0
+		pen += _mk_hat_pen(inv @ (p - head), hr)
+		for c, r, w in ((body["chest"], 0.16, 1.0), (body["waist"], 0.15, 0.6)):
+			gap = (p - c).length
+			if gap < r:
+				pen += (r - gap) * w
+	return pen
+
+
+def _mk_pose_arm(b, side, shoulder, target, pole, roll_up):
+	"""Локоть через IK, кисть в target. Возвращает, насколько базис просит сдвиг кости."""
+	pose = b.rig.ob.pose.bones
+	l1 = (b.J["elbow_" + side] - b.J["shoulder_" + side]).length
+	l2 = (b.J["hand_" + side] - b.J["elbow_" + side]).length
+	elbow = _mk_elbow(shoulder, target, l1, l2, pole)
+	arm = pose["arm_" + side]
+	slip = _mk_assign(arm, _mk_bone_world(arm.head, elbow - arm.head, pole))
+	bpy.context.view_layer.update()
+	fore = pose["fore_" + side]
+	slip += _mk_assign(fore, _mk_bone_world(fore.head, Vector(target) - fore.head, roll_up))
+	bpy.context.view_layer.update()
+	return slip
+
+
+def _mk_live(b, bone):
+	pb = b.rig.ob.pose.bones[bone]
+	return pb.matrix @ pb.bone.matrix_local.inverted()
+
+
+def make_musket():
+	"""Прямой мушкет вдоль +Z: приклад в нуле, дуло на GUN_LEN, замок на +X (справа стрелка)."""
+	wood = STOCK_COL
+	grip = mix(wood, "#2a1a10", 0.35)
+	parts = [
+		box((0.062, 0.13, 0.20), at=(0, -0.012, 0.10), col=wood, bevel=0.005),
+		box((0.058, 0.02, 0.012), at=(0, -0.012, 0.006), col=BARREL_COL, bevel=0.001, mat=METAL()),
+		box((0.036, 0.05, 0.14), at=(0, 0.006, 0.25), col=grip, bevel=0.003),
+		box((0.05, 0.046, 0.40), at=(0, 0.004, 0.52), col=wood, bevel=0.003),
+		cyl(0.023, 0.90, at=(0, 0.012, 0.93), col=BARREL_COL, seg=10, mat=METAL()),
+		cyl(0.031, 0.05, at=(0, 0.012, 1.375), col=MUZZLE_COL, seg=10, mat=METAL()),
+		box((0.03, 0.058, 0.09), at=(0.04, 0.012, 0.33), col=BARREL_COL, bevel=0.002, mat=METAL()),
+		box((0.012, 0.042, 0.016), at=(0.052, 0.034, 0.36), col=P.iron, bevel=0, mat=METAL()),
+		box((0.018, 0.014, 0.07), at=(0, -0.04, 0.30), col=MUZZLE_COL, bevel=0.001, mat=METAL()),
+		box((0.016, 0.036, 0.012), at=(0, -0.026, 0.268), col=MUZZLE_COL, bevel=0, mat=METAL()),
+		box((0.016, 0.036, 0.012), at=(0, -0.026, 0.332), col=MUZZLE_COL, bevel=0, mat=METAL()),
+	]
+	for z in (0.58, 0.86, 1.12):
+		parts.append(cyl(0.031, 0.02, at=(0, 0.01, z), col=MUZZLE_COL, seg=8, mat=METAL()))
+	return join(parts, "musket")
+
+
+def _mk_place_gun(hand, right, up, fwd):
+	gun = make_musket()
+	rot = Matrix((right, up, fwd)).transposed().to_4x4()
+	rot.translation = Vector(hand) - rot.to_3x3() @ Vector((0.0, 0.0, GRIP_ALONG))
+	gun.data.transform(rot)
+	return gun
+
+
+def make_hanger():
+	"""Короткая шпага в ножнах: эфес в нуле, остриё к +Z. На поясе это только силуэт."""
+	return join([
+		box((0.026, 0.015, 0.40), at=(0, 0, 0.24), col="#3a2a22", bevel=0.002),
+		box((0.032, 0.018, 0.03), at=(0, 0, 0.44), col=P.gold, bevel=0.002, mat=METAL()),
+		box((0.09, 0.014, 0.014), at=(0, 0, 0.0), col=P.gold, bevel=0.002, mat=METAL()),
+		cyl(0.012, 0.07, at=(0, 0, -0.04), col=P.leather_dark, seg=6),
+		sphere(0.02, at=(0, 0, -0.078), col=P.gold, seg=6, mat=METAL()),
+	], "hanger")
+
+
+def _mk_hat(b):
+	"""Широкополая шляпа. Правое поле загнуто вверх — туда ложится мушкет, лицо открыто."""
+	hr, h = b.s["head_r"], b.J["head"]
+	z0 = hr * 0.22
+	b.add(lathe(
+		[
+			(hr * 0.9, z0),
+			(hr * 1.02, z0 + hr * 0.12),
+			(hr * 0.96, z0 + hr * 0.5),
+			(hr * 0.5, z0 + hr * 0.66),
+			(0.0, z0 + hr * 0.72),
+		],
+		at=h, col=HAT_COL, seg=16, smooth=180), "head")
+	b.add(lathe(
+		[
+			(hr * 1.02, z0 + 0.01),
+			(hr * 1.14, z0 + 0.02),
+			(hr * 1.14, z0 + hr * 0.16),
+			(hr * 1.0, z0 + hr * 0.2),
+		],
+		at=h, col=P.gold, seg=14, mat=METAL(), cap=False), "head")
+	brim = lathe(
+		[
+			(hr * 0.92, z0 - 0.004),
+			(hr * 1.7, z0 - 0.01),
+			(hr * 1.78, z0 + 0.006),
+			(hr * 0.96, z0 + 0.014),
+		],
+		at=h, col=HAT_COL, seg=22, cap=False)
+	for v in brim.data.vertices:
+		p = v.co - h
+		flat = math.hypot(p.x, p.y)
+		edge = flat - hr * 0.75
+		if edge <= 0.0 or flat < 1e-6:
+			continue
+		side = p.x / flat
+		front = p.y / flat
+		v.co.z += edge * (max(side, 0.0) ** 1.25) * 0.95
+		v.co.z -= edge * max(front, 0.0) * 0.18
+	brim.data.update()
+	b.add(brim, "head")
+	base = h + Vector((-hr * 0.2, -hr * 0.25, hr * 0.62))
+	mid = base + Vector((-0.01, -0.11, 0.13))
+	tip = base + Vector((0.05, -0.2, 0.26))
+	b.add(sphere(0.018, at=base, col=P.gold, seg=6, mat=METAL()), "head")
+	b.add(limb(base, mid, 0.012, 0.04, col=P.white, seg=6), "head")
+	b.add(limb(mid, tip, 0.04, 0.006, col=P.cloth_white, seg=6), "head")
+	b.add(limb(base, mid + Vector((0.045, 0.01, 0.01)), 0.008, 0.028, col=P.white, seg=5), "head")
+	b.add(limb(mid + Vector((0.02, 0.0, 0.0)), tip, 0.026, 0.004, col=P.cloth_white, seg=5), "head")
+
+
+def _mk_boots(b):
+	"""Сапоги до колена. Отворот светлее и шире — его видно и сбоку, и сверху."""
+	s, J = b.s, b.J
+	for side, sx in (("l", -1.0), ("r", 1.0)):
+		knee, ank = J["knee_" + side], J["ankle_" + side]
+		top = ank.lerp(knee, 0.88)
+		calf = s["leg_r"][1]
+		b.add(limb(ank + Vector((0, 0, 0.012)), top, s["leg_r"][2] * 1.25, calf * 1.05, col=BOOT_COL, seg=12), "shin_" + side)
+		# Отворот свисает с верхнего края наружу, а не раздувает голень до рваного конуса.
+		lip = top + Vector((sx * 0.01, 0.008, -0.04))
+		b.add(limb(top + Vector((0, 0, 0.006)), lip, calf * 1.02, calf * 1.28, col=CUFF_COL, seg=16), "shin_" + side)
+
+
+def _mk_bandolier(b):
+	"""Перевязь с зарядами с левого плеча на правый бок. Колпачки латунные, как оковка мушкета у казармы."""
+	s, J = b.s, b.J
+	a = J["shoulder_l"] + Vector((0.03, 0.1, -0.01))
+	c = Vector((s["torso_r"][0] * 0.9, s["torso_r"][1] * s["torso_flat"] * 0.9, s["waist"] + 0.05))
+	b.add(limb(a, c, 0.028, 0.02, col=P.leather_dark, seg=8), "chest")
+	cap = mix(P.brass, P.gold, 0.35)
+	for i in range(8):
+		p = a.lerp(c, 0.14 + 0.72 * i / 7.0) + Vector((0.0, 0.015, 0.0))
+		b.add(cyl(0.02, 0.052, at=p + Vector((0, 0.02, 0)), col=mix(P.wood, P.wood_dark, 0.3), seg=6, rot=(-90, 0, 0)), "chest")
+		b.add(sphere(0.022, at=p + Vector((0, 0.048, 0)), col=cap, seg=6, mat=METAL()), "chest")
+
+
+def _mk_clothes(b):
+	"""Светлый колет, синяя пелерина с разрезом спереди, плащ с крестом. Сверху это шляпа и синие плечи, не капюшон."""
+	s, J = b.s, b.J
+	_mk_hat(b)
+	hair = "#4a3020"
+	h, hr = J["head"], s["head_r"]
+	b.add(box((0.072, 0.02, 0.014), at=h + Vector((0, hr * 0.98, -0.055)), col=hair, bevel=0.003, rot=(18, 0, 0)), "head")
+	b.add(box((0.016, 0.016, 0.045), at=h + Vector((0, hr * 0.9, -0.092)), col=hair, bevel=0.003), "head")
+	neck = J["neck"]
+	b.add(lathe(
+		[(0.055, -0.01), (0.078, 0.03), (0.062, 0.07), (0.05, 0.09)],
+		at=neck, col=TEAM, seg=14, smooth=180), "head")
+	b.add(lathe(
+		[(0.064, 0.055), (0.074, 0.072)],
+		at=neck, col=P.cloth_white, seg=12, cap=False), "head")
+	sr = s["torso_r"][2]
+	capelet = lathe(
+		[
+			(sr * 1.4, -0.015),
+			(sr * 1.65, 0.03),
+			(sr * 1.1, 0.085),
+			(0.07, 0.11),
+		],
+		col=TEAM, seg=16, scale=(1.06, 0.84, 1.0), smooth=180, cap=False)
+	move(capelet, at=J["shoulders"] + Vector((0, 0.01, 0.02)))
+	_drop_faces(capelet, lambda c: c.y > 0.03 and abs(math.degrees(math.atan2(c.x, max(c.y, 1e-4)))) < 50.0)
+	b.add(capelet, "chest")
+	b.skirt(BUFF, length=0.2, flare=1.22, trim=P.gold)
+	cape_len = 0.8
+	b.cape(TEAM, length=cape_len, width=0.42, trim=P.gold)
+	# Крест на внешней стороне полотна: у самой спины его закрывает плащ.
+	cape_back = -s["torso_r"][1] * s["torso_flat"] - 0.035
+	cape_top = J["shoulders"] + Vector((0, cape_back, 0.03))
+	# Наклон полотна уносит низ назад, поэтому крест ставим заметно позади центра.
+	outer = cape_top.y - cape_len * 0.22
+	cz = cape_top.z - cape_len * 0.36
+	b.add(box((0.045, 0.012, 0.22), at=(0, outer, cz), col=P.gold, bevel=0.002, mat=METAL()), "chest")
+	b.add(box((0.16, 0.012, 0.042), at=(0, outer, cz + 0.02), col=P.gold, bevel=0.002, mat=METAL()), "chest")
+	y = s["torso_r"][1] * s["torso_flat"] + 0.012
+	for i in range(5):
+		b.add(sphere(0.012, at=(0, y, s["waist"] + 0.08 + i * 0.07), col=P.gold, seg=6, mat=METAL()), "chest")
+	_mk_boots(b)
+	_mk_bandolier(b)
+	hanger = make_hanger()
+	place_along(hanger, Vector((-s["torso_r"][0] - 0.06, -0.03, s["waist"] - 0.02)), Vector((-0.3, -0.16, -1.0)))
+	b.add(hanger, "hips")
+
+
+def _mk_samples(butt, muzzle, n=7):
+	return [butt.lerp(muzzle, i / float(n - 1)) for i in range(n)]
+
+
+def _mk_ends(hand, fwd):
+	f = Vector(fwd).normalized()
+	return hand - f * GRIP_ALONG, hand + f * (GUN_LEN - GRIP_ALONG)
+
+
+def _mk_linear(act):
+	"""Без этого Безье на компонентах кватерниона проносит длинный ствол сквозь тело между ключами."""
+	groups = []
+	legacy = getattr(act, "fcurves", None)
+	if legacy:
+		groups.append(legacy)
+	for layer in getattr(act, "layers", []) or []:
+		for strip in getattr(layer, "strips", []) or []:
+			bags = getattr(strip, "channelbags", None)
+			if bags:
+				for bag in bags:
+					groups.append(bag.fcurves)
+			elif hasattr(strip, "channelbag"):
+				for slot in getattr(act, "slots", []) or []:
+					bag = strip.channelbag(slot)
+					if bag:
+						groups.append(bag.fcurves)
+	n = 0
+	for fcs in groups:
+		for fc in fcs:
+			if "rotation_quaternion" not in fc.data_path:
+				continue
+			if not any(x in fc.data_path for x in ("arm_l", "arm_r", "fore_l", "fore_r")):
+				continue
+			for kp in fc.keyframe_points:
+				kp.interpolation = "LINEAR"
+				n += 1
+	return n
+
+
+def _mk_fit(b):
+	"""Подобрать позы так, чтобы ствол был в обеих руках и не входил в шляпу. Прикладка задаёт приварку."""
+	l1 = (b.J["elbow_r"] - b.J["shoulder_r"]).length
+	lh = (b.J["hand_r"] - b.J["elbow_r"]).length
+	hr = b.s["head_r"]
+	h_rest = b.J["hand_r"].copy()
+	e_rest = b.J["elbow_r"].copy()
+	v_hand = h_rest - e_rest
+	cache = {}
+	poles_r = (
+		Vector((1.15, 0.05, -0.2)),
+		Vector((0.85, 0.4, -0.5)),
+		Vector((1.25, -0.2, -0.1)),
+	)
+	poles_l = (
+		Vector((-0.85, 0.2, -0.6)),
+		Vector((-0.15, 0.35, -1.0)),
+	)
+
+	def aim_score(body, grip, fwd, pole):
+		if not _mk_reach(body["sr"], grip, l1, lh):
+			return None
+		right, up, f = _mk_rolled(fwd, 0.0)
+		butt, muzzle = _mk_ends(grip, f)
+		left = grip + f * (OFF_ALONG - GRIP_ALONG) + up * OFF_LIFT
+		if not _mk_reach(body["sl"], left, l1, lh):
+			return None
+		# Прямой ствол у правого плеча левой руке не достать: цевьё уходит к центру.
+		if muzzle.y < 0.7 or f.y < 0.72:
+			return None
+		samples = _mk_samples(butt, muzzle)
+		pen = _mk_gun_pen(samples, body, hr)
+		if pen > 1.2:
+			return None
+		elbow = _mk_elbow(body["sr"], grip, l1, lh, pole)
+		gap = _segment_gap(elbow, butt, muzzle)
+		if gap < 0.09:
+			return None
+		if (elbow - body["chest"]).length < 0.12:
+			return None
+		# Вперёд и чуть вверх, приклад у правого плеча, локоть наружу.
+		shoulder = body["sr"] + Vector((0.02, 0.06, 0.02))
+		return (
+			f.y * 5.0
+			+ min(muzzle.y, 1.35)
+			- abs(f.x) * 1.4
+			- max(0.0, 0.05 - f.z) * 0.8
+			- max(0.0, f.z - 0.28) * 1.5
+			- (butt - shoulder).length * 2.2
+			- pen * 2.5
+			+ min(gap, 0.28)
+			+ max(0.0, elbow.x - body["sr"].x)
+		)
+
+	best = None
+	n_aim = 0
+	for sz in (-40, -28, -16, -4, 8):
+		for sx in (-4, 4):
+			spec = {
+				"spine": (sx, 0, sz),
+				"chest": (0, 0, 0),
+				"head": (-5, 0, -sz * 0.62),
+				"hips": (0, 0, 0),
+				"hips_loc": (0, 0.04, -0.02),
+			}
+			body = _mk_peek(b, spec, cache)
+			for dx in (-0.22, -0.12, -0.02, 0.1):
+				for dy in (0.1, 0.2, 0.3):
+					for dz in (-0.08, 0.02, 0.1):
+						grip = body["sr"] + Vector((dx, dy, dz))
+						for yaw in (-0.55, -0.32, -0.12, 0.05):
+							for pitch in (0.0, 0.14, 0.26):
+								fwd = _mk_dir(yaw, pitch)
+								for pole in poles_r:
+									sc = aim_score(body, grip, fwd, pole)
+									if sc is None:
+										continue
+									n_aim += 1
+									if best is None or sc > best[0]:
+										best = (sc, spec, grip, fwd, pole)
+	if best is None:
+		raise RuntimeError("нет позы приклада")
+	_, aim_spec, aim_grip, aim_fwd, aim_pole = best
+	ad, prev, muted = _mk_iso(b.rig)
+	bpy.context.scene.frame_set(0)
+	body = _mk_body(b, aim_spec)
+	right, up, fwd = _mk_rolled(aim_fwd, 0.0)
+	slip = _mk_pose_arm(b, "r", body["sr"], aim_grip, aim_pole, up)
+	m_fore = _mk_live(b, "fore_r")
+	hand = m_fore @ h_rest
+	print("MUSKET aim slip %.3f hand_err %.3f" % (slip, (hand - aim_grip).length))
+	# Ствол ставим по фактической кисти: если IK чуть промахнулся, ружьё всё равно в руке.
+	gun = _mk_place_gun(hand, right, up, fwd)
+	gun.data.transform(m_fore.inverted())
+	attach(b, gun, "fore_r")
+	g_aim = m_fore.to_3x3()
+	r_rest = g_aim.inverted() @ right
+	u_rest = g_aim.inverted() @ up
+	f_rest = g_aim.inverted() @ fwd
+	r_rest_m = Matrix((r_rest, u_rest, f_rest)).transposed()
+	butt_w, muzzle_w = _mk_ends(hand, fwd)
+	butt_rest = m_fore.inverted() @ butt_w
+	muzzle_rest = m_fore.inverted() @ muzzle_w
+	left_w = hand + fwd * (OFF_ALONG - GRIP_ALONG) + up * OFF_LIFT
+	left_rest = m_fore.inverted() @ left_w
+	_mk_pose_arm(b, "l", body["sl"], left_w, poles_l[0], Vector((-0.2, 0.2, 1.0)))
+	quats = {n: b.rig.ob.pose.bones[n].rotation_quaternion.copy() for n in ("arm_r", "fore_r", "arm_l", "fore_l")}
+	_mk_release(b.rig, ad, prev, muted)
+	print("MUSKET weld det %.3f len %.3f candidates %d aim (%.2f %.2f %.2f)" % (
+		r_rest_m.determinant(), (muzzle_w - butt_w).length, n_aim,
+		aim_fwd.x, aim_fwd.y, aim_fwd.z))
+	vg = r_rest_m.inverted() @ v_hand
+
+	def weld_ok(body, grip, fwd0, roll):
+		right_a, up_a, f = _mk_rolled(fwd0, roll)
+		r_new = Matrix((right_a, up_a, f)).transposed()
+		g = r_new @ r_rest_m.inverted()
+		elbow = grip - g @ v_hand
+		err = abs((elbow - body["sr"]).length - l1)
+		if err > 0.03 or not _mk_reach(body["sr"], grip, l1, lh):
+			return None
+		left = grip + f * (OFF_ALONG - GRIP_ALONG) + up_a * OFF_LIFT
+		if not _mk_reach(body["sl"], left, l1, lh):
+			return None
+		butt, muzzle = _mk_ends(grip, f)
+		pen = _mk_gun_pen(_mk_samples(butt, muzzle), body, hr)
+		gap = _segment_gap(elbow, butt, muzzle)
+		if gap < 0.08 or pen > 1.6:
+			return None
+		return {
+			"f": f, "butt": butt, "muzzle": muzzle, "pen": pen, "gap": gap,
+			"elbow": elbow, "left": left, "err": err,
+		}
+
+	idle_spec = {
+		"spine": (-2, 0, 0), "chest": (0, 0, 0), "head": (0, 0, 4),
+		"hips": (0, 0, 0), "hips_loc": (0, 0, -0.012),
+	}
+	idle_body = _mk_peek(b, idle_spec, cache)
+	best_idle = None
+	n_idle = 0
+	for dx in (-0.16, -0.04, 0.08, 0.18):
+		for dy in (0.0, 0.14, 0.28):
+			for dz in (-0.5, -0.34, -0.18):
+				grip = idle_body["sr"] + Vector((dx, dy, dz))
+				for yaw in (-1.25, -0.9, -0.55, -0.25):
+					for pitch in (0.02, 0.22, 0.42):
+						fwd = _mk_dir(yaw, pitch)
+						for roll in _mk_rolls(idle_body["sr"], grip, fwd, vg, l1):
+							got = weld_ok(idle_body, grip, fwd, roll)
+							if got is None or got["f"].y < 0.55:
+								continue
+							horiz = math.hypot((got["muzzle"] - got["butt"]).x, (got["muzzle"] - got["butt"]).y)
+							if horiz < 0.95 or got["muzzle"].y < got["butt"].y + 0.55:
+								continue
+							n_idle += 1
+							score = (
+								horiz * 2.2
+								+ min(got["muzzle"].y, 1.25)
+								- abs(got["butt"].z - 1.02) * 2.0
+								+ max(0.0, got["butt"].x - 0.12)
+								- got["pen"] * 2.0
+								- max(0.0, got["muzzle"].z - 1.55) * 1.5
+							)
+							if best_idle is None or score > best_idle[0]:
+								best_idle = (score, grip, fwd, roll)
+	if best_idle is None:
+		raise RuntimeError("нет позы покоя")
+
+	walk_spec = {
+		"spine": (-8, 0, 9), "chest": (0, 0, 0), "head": (5, 0, -4),
+		"hips": (0, 0, -6), "hips_loc": (0, 0, -0.04),
+	}
+	walk_body = _mk_peek(b, walk_spec, cache)
+	# Ствол вверх у правого плеча, где поле задрано. Слишком вперёд — и он закрывает лицо.
+	best_walk = None
+	n_walk = 0
+	for dx in (-0.22, -0.08, 0.06, 0.16):
+		for dy in (0.06, 0.18, 0.32):
+			for dz in (-0.32, -0.16, 0.0):
+				grip = walk_body["sr"] + Vector((dx, dy, dz))
+				for yaw in (-0.15, 0.2, 0.5, 0.8):
+					for pitch in (0.7, 0.95, 1.2):
+						fwd = _mk_dir(yaw, pitch)
+						for roll in _mk_rolls(walk_body["sr"], grip, fwd, vg, l1):
+							got = weld_ok(walk_body, grip, fwd, roll)
+							if got is None or got["f"].z < 0.75 or got["muzzle"].x < 0.22:
+								continue
+							if not _mk_clears_hat(got["butt"], got["muzzle"], walk_body, hr, 2.05):
+								continue
+							rest = _segment_gap(
+								walk_body["sr"] + Vector((0.08, 0.04, 0.06)), got["butt"], got["muzzle"])
+							n_walk += 1
+							score = got["f"].z * 2.4 + min(got["muzzle"].x, 0.55) - rest * 2.2 - got["pen"] * 2.0
+							if best_walk is None or score > best_walk[0]:
+								best_walk = (score, grip, fwd, roll)
+	if best_walk is None:
+		raise RuntimeError("нет позы шага")
+
+	port_spec = {
+		"spine": (aim_spec["spine"][0] * 0.4, 0, aim_spec["spine"][2] * 0.4),
+		"chest": (0, 0, 0),
+		"head": (-2, 0, -aim_spec["spine"][2] * 0.25),
+		"hips": (0, 0, 0),
+		"hips_loc": (0, 0.02, -0.016),
+	}
+	port_body = _mk_peek(b, port_spec, cache)
+	best_port = None
+	for dx in (0.0, 0.1, 0.18):
+		for dy in (0.12, 0.24):
+			for dz in (-0.2, -0.05, 0.08):
+				grip = port_body["sr"] + Vector((dx, dy, dz))
+				for yaw in (-0.7, -0.35, 0.0):
+					for pitch in (0.45, 0.7, 0.95):
+						fwd = _mk_dir(yaw, pitch)
+						for roll in _mk_rolls(port_body["sr"], grip, fwd, vg, l1):
+							got = weld_ok(port_body, grip, fwd, roll)
+							if got is None or got["f"].z < 0.35 or got["f"].y < 0.35:
+								continue
+							score = got["f"].y + got["f"].z - got["pen"] * 2.0 - abs(got["butt"].x) * 0.2
+							if best_port is None or score > best_port[0]:
+								best_port = (score, grip, fwd, roll)
+	if best_port is None:
+		best_port = best_idle
+
+	recoil_spec = {
+		"spine": (12, 0, aim_spec["spine"][2] * 0.45),
+		"chest": (0, 0, 0),
+		"head": (8, 0, -aim_spec["spine"][2] * 0.25),
+		"hips": (0, 0, 0),
+		"hips_loc": (0, -0.04, -0.02),
+	}
+	recoil_body = _mk_peek(b, recoil_spec, cache)
+	aim_anchor = _mk_peek(b, aim_spec, cache)
+	aim_off = Vector(aim_grip) - aim_anchor["sr"]
+	best_recoil = None
+	for dx in (-0.08, 0.0, 0.08):
+		for dy in (-0.08, 0.0, 0.08):
+			for dz in (-0.06, 0.04):
+				grip = recoil_body["sr"] + aim_off + Vector((dx, dy, dz))
+				for deg in (14, 24, 34):
+					fwd = Matrix.Rotation(math.radians(deg), 3, Vector((1.0, 0.0, 0.0))) @ Vector(aim_fwd).normalized()
+					for roll in _mk_rolls(recoil_body["sr"], grip, fwd, vg, l1):
+						got = weld_ok(recoil_body, grip, fwd, roll)
+						if got is None or got["f"].z < 0.2 or got["f"].y < 0.55:
+							continue
+						if not _mk_clears_hat(got["butt"], got["muzzle"], recoil_body, hr):
+							continue
+						score = got["f"].z * 3.0 + got["f"].y - got["pen"] * 2.0 - got["err"]
+						if best_recoil is None or score > best_recoil[0]:
+							best_recoil = (score, grip, fwd, roll)
+	if best_recoil is None:
+		raise RuntimeError("нет позы отдачи")
+
+	def capture(spec, grip, fwd0, roll, pole_l):
+		ad, prev, muted = _mk_iso(b.rig)
+		bpy.context.scene.frame_set(0)
+		body = _mk_body(b, spec)
+		right_a, up_a, f = _mk_rolled(fwd0, roll)
+		r_new = Matrix((right_a, up_a, f)).transposed()
+		g = r_new @ r_rest_m.inverted()
+		elbow = grip - g @ v_hand
+		pose = b.rig.ob.pose.bones
+		arm = pose["arm_r"]
+		slip = _mk_assign(arm, _mk_bone_world(arm.head, elbow - arm.head, Vector((1.0, 0.2, -0.4))))
+		bpy.context.view_layer.update()
+		fore = pose["fore_r"]
+		rot = (g @ fore.bone.matrix_local.to_3x3()).to_4x4()
+		rot.translation = fore.head.copy()
+		slip += _mk_assign(fore, rot)
+		bpy.context.view_layer.update()
+		live = _mk_live(b, "fore_r")
+		got_hand = live @ h_rest
+		got_dir = (live.to_3x3() @ f_rest).normalized()
+		# Точка на уже приваренном ружье, а не заново собранная: так левая рука садится на цевьё.
+		left = live @ left_rest
+		if _mk_reach(body["sl"], left, l1, lh):
+			_mk_pose_arm(b, "l", body["sl"], left, pole_l, Vector((-0.2, 0.3, 1.0)))
+		else:
+			_mk_pose_arm(b, "l", body["sl"], grip + f * 0.2 + up_a * OFF_LIFT, pole_l, Vector((0, 0.2, 1)))
+		qs = {n: pose[n].rotation_quaternion.copy() for n in ("arm_r", "fore_r", "arm_l", "fore_l")}
+		err = (got_hand - Vector(grip)).length
+		ang = math.degrees(math.acos(max(-1.0, min(1.0, got_dir.dot(f)))))
+		_mk_release(b.rig, ad, prev, muted)
+		return qs, err, ang, got_dir
+
+	idle_q, idle_err, idle_ang, idle_dir = capture(idle_spec, best_idle[1], best_idle[2], best_idle[3], poles_l[0])
+	walk_q, walk_err, walk_ang, walk_dir = capture(walk_spec, best_walk[1], best_walk[2], best_walk[3], poles_l[1])
+	port_q, port_err, port_ang, _pd = capture(port_spec, best_port[1], best_port[2], best_port[3], poles_l[0])
+	recoil_q, rec_err, rec_ang, rec_dir = capture(recoil_spec, best_recoil[1], best_recoil[2], best_recoil[3], poles_l[0])
+	print("MUSKET idle err %.3f ang %.1f dir (%.2f %.2f %.2f) n %d" % (
+		idle_err, idle_ang, idle_dir.x, idle_dir.y, idle_dir.z, n_idle))
+	print("MUSKET walk err %.3f ang %.1f dir (%.2f %.2f %.2f) n %d" % (
+		walk_err, walk_ang, walk_dir.x, walk_dir.y, walk_dir.z, n_walk))
+	print("MUSKET port err %.3f ang %.1f | recoil err %.3f ang %.1f dir (%.2f %.2f %.2f)" % (
+		port_err, port_ang, rec_err, rec_ang, rec_dir.x, rec_dir.y, rec_dir.z))
+
+	pack = {
+		"idle": (idle_spec, idle_q, {
+			"thigh_r": (-4, 0, -6), "thigh_l": (6, 0, 6), "shin_l": (-10, 0, 0), "shin_r": (0, 0, 0),
+		}),
+		"aim": (aim_spec, quats, {
+			"thigh_l": (22, 0, 8), "shin_l": (-30, 0, 0), "thigh_r": (-14, 0, -8), "shin_r": (-8, 0, 0),
+		}),
+		"port": (port_spec, port_q, {
+			"thigh_l": (12, 0, 6), "shin_l": (-16, 0, 0), "thigh_r": (-8, 0, -6), "shin_r": (0, 0, 0),
+		}),
+		"recoil": (recoil_spec, recoil_q, {
+			"thigh_l": (14, 0, 6), "shin_l": (-18, 0, 0), "thigh_r": (-6, 0, -6), "shin_r": (-4, 0, 0),
+		}),
+		"walk": (walk_spec, walk_q, None),
+		"rest": (butt_rest, muzzle_rest, left_rest, f_rest, u_rest),
+	}
+	return pack
+
+
+def _mk_key_quat(rig, action, bone, keys):
+	ad, muted = _with_action(rig, action)
+	pb = rig.ob.pose.bones[bone]
+	prev = None
+	for frame, quat in keys:
+		q = quat.copy()
+		if prev is not None and q.dot(prev) < 0.0:
+			q.negate()
+		prev = q.copy()
+		pb.rotation_quaternion = q
+		pb.keyframe_insert("rotation_quaternion", frame=frame)
+	_restore(rig, ad, muted)
+
+
+def _mk_anim(b, pack):
+	idle_q = pack["idle"][1]
+	walk_q = pack["walk"][1]
+	for bone in ("arm_r", "fore_r", "arm_l", "fore_l"):
+		_mk_key_quat(b.rig, "idle", bone, [(0, idle_q[bone]), (30, idle_q[bone]), (60, idle_q[bone])])
+		_mk_key_quat(b.rig, "walk", bone, [(0, walk_q[bone]), (12, walk_q[bone]), (24, walk_q[bone])])
+		_mk_key_quat(b.rig, "death", bone, [(0, idle_q[bone]), (8, idle_q[bone]), (18, idle_q[bone]), (30, idle_q[bone])])
+	order = ((0, "idle"), (6, "port"), (11, "aim"), (14, "aim"), (17, "recoil"), (23, "port"), (30, "idle"))
+	body_keys = {name: [] for name in ("spine", "head", "hips.loc", "thigh_l", "thigh_r", "shin_l", "shin_r")}
+	arm_keys = {name: [] for name in ("arm_r", "fore_r", "arm_l", "fore_l")}
+	for frame, kind in order:
+		spec, qs, legs = pack[kind]
+		body_keys["spine"].append((frame, spec["spine"]))
+		body_keys["head"].append((frame, spec["head"]))
+		body_keys["hips.loc"].append((frame, spec["hips_loc"]))
+		for bone, euler in legs.items():
+			body_keys[bone].append((frame, euler))
+		for bone in arm_keys:
+			arm_keys[bone].append((frame, qs[bone]))
+	b.rig.action("attack", 30, body_keys)
+	for bone, keys in arm_keys.items():
+		_mk_key_quat(b.rig, "attack", bone, keys)
+	# Смерть начинается с той же головы, что покой, иначе при переключении действия дёргается шляпа.
+	key_euler(b.rig, "death", "head", [(0, (0, 0, 4))])
+	n = 0
+	for name in ("idle", "walk", "attack", "death"):
+		n += _mk_linear(bpy.data.actions[name])
+	print("MUSKET interp %d" % n)
+	return order
+
+
+def _mk_audit(b, pack):
+	butt_rest, muzzle_rest, left_rest, _f, _u = pack["rest"]
+	h_rest = b.J["hand_l"]
+
+	def line(action, frame):
+		bpy.context.scene.frame_set(frame)
+		bpy.context.view_layer.update()
+		mr = _mk_live(b, "fore_r")
+		ml = _mk_live(b, "fore_l")
+		butt = mr @ butt_rest
+		muzzle = mr @ muzzle_rest
+		left_on_gun = mr @ left_rest
+		left_hand = ml @ h_rest
+		hp = b.rig.ob.pose.bones["head"]
+		head = (hp.matrix @ hp.bone.matrix_local.inverted()) @ b.J["head"]
+		samples = _mk_samples(butt, muzzle, 8)
+		head_d = min((p - head).length for p in samples)
+		chest_p = b.rig.ob.pose.bones["chest"]
+		chest = (chest_p.matrix @ chest_p.bone.matrix_local.inverted()) @ b.J["chest"]
+		chest_d = min((p - chest).length for p in samples)
+		z0 = min(p.z for p in samples)
+		horiz = math.hypot((muzzle - butt).x, (muzzle - butt).y)
+		hand_d = (left_hand - left_on_gun).length
+		print("MUSKET %s f%d horiz %.2f zmin %.2f head %.2f chest %.2f offhand %.2f" % (
+			action, frame, horiz, z0, head_d, chest_d, hand_d))
+
+	for action, frames in (("idle", (0, 30)), ("walk", (0, 6, 12, 18)), ("attack", (0, 3, 6, 11, 14, 17, 23, 30)), ("death", (0, 16, 26))):
+		ad, muted = _with_action(b.rig, action)
+		for frame in frames:
+			line(action, frame)
+		_restore(b.rig, ad, muted)
+
+
+def musketeer():
+	reset()
+	b = Biped("musketeer", torso=BUFF, legs=NAVY, boots=BOOT_COL, hands=P.leather, **proportions(1.9, 1.02, 0.98))
+	b.body().face(brow="#5a3a22")
+	add_hands(b)
+	b.belt(buckle=P.gold).gloves(P.leather)
+	_mk_clothes(b)
+	b.build().anims("none")
+	pack = _mk_fit(b)
+	_mk_anim(b, pack)
+	_mk_audit(b, pack)
+	publish(b, "attack f%d" % MUSKET_HIT, common_shots([
+		("front", dict(action="idle", frame=0, yaw=0, pitch=10, zoom=0.9)),
+		("side", dict(action="idle", frame=0, yaw=92, pitch=8, zoom=0.86)),
+		("aim", dict(action="attack", frame=MUSKET_HIT, yaw=72, pitch=12, zoom=0.82)),
+		("aim_side", dict(action="attack", frame=MUSKET_HIT, yaw=110, pitch=8, zoom=0.8)),
+		("aim_front", dict(action="attack", frame=MUSKET_HIT, yaw=16, pitch=8, zoom=0.84)),
+		("recoil", dict(action="attack", frame=17, yaw=72, pitch=12, zoom=0.82)),
+		("down", dict(action="death", frame=26, yaw=40, pitch=18, zoom=0.85)),
+	]))
+
+
 for _name, _fn in (
 	("swordsman", swordsman),
 	("commander", commander),
@@ -1148,6 +2036,7 @@ for _name, _fn in (
 	("worker", worker),
 	("doctor", doctor),
 	("worker_knife", worker_knife),
+	("musketeer", musketeer),
 ):
 	if ONLY and _name not in ONLY:
 		continue
