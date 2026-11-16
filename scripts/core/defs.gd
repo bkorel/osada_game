@@ -161,10 +161,16 @@ const NODES := {
 #        по дуге. Мосты не цель: по ним идут свои. Нет деревянной цели в range — идёт
 #        к замку по полю путей. Деревянных не осталось или путь к ним закрыт — стреляет
 #        по героям, как shooter. Герой ближе close и деревянной цели в range нет — тоже по нему.
-#  burn — горение стрелы incendiary: dps (прочности в секунду), time (секунд).
+#  burn — горение: dps (прочности в секунду), time (секунд).
 #        Новое попадание ставит срок заново на time, урон в секунду не складывается.
+#        Пока горит, dps берётся у того, кто зажёг последним: стрела поджигателя или дыхание дракона.
 #  close — дистанция, с которой incendiary стреляет по герою, если деревянной цели в range нет.
-#        deploy — осадная башня: сама не бьёт ни героев, ни строения. Едет к замку и стыкуется
+#  drake — летун над замком. range — с какой дистанции дышит; scorch — пятно огня вокруг
+#        точки прицела: люди и постройки в нём получают удар, деревянное (не мост) ещё горит.
+#        perch — садится каждый такой заход, не на каждый; sit — секунд грызёт, потом взлетает.
+#        lap — насколько дальше range уходит между заходами; dive — набор и сброс высоты, м/с.
+#        Во дворе садится на землю, на стену — брюхом ниже меча. Выше SWORD_LIFT меч его не берёт.
+#  deploy — осадная башня: сама не бьёт ни героев, ни строения. Едет к замку и стыкуется
 #        с первой живой наружной стеной на пути (ворота не цель). Если стена уже разрушена
 #        и во двор можно въехать, встаёт на линии стен.
 #        Цеппелин — тот же role, но летит (move fly, alt). Пока не пересёк наружную стену,
@@ -192,7 +198,7 @@ const NODES := {
 #        на стене или башне, иначе первая преграда на пути, как у тролля без этого ключа.
 #        Ближе reach — обычный удар, броска нет. Рост полоски и фигуры — поле h, не отдельное число.
 #  crystals — сколько кристаллов остаётся на земле, когда существо убито. Нет ключа — ничего.
-#        Циклоп — 3. Позже тем же ключом: дракон 5.
+#        Циклоп — 3, дракон — 5.
 # Цвет и мерцание факела общие: гоблин, факелоносец и осадные машины.
 const TORCH_COLOR := Color(1.0, 0.6, 0.26)
 const TORCH_FLICK := {"hz": 13.0, "base": 0.86, "a": 0.1, "b": 0.06, "k": 2.7}
@@ -207,6 +213,7 @@ const ENEMIES := {
 	"spider": {"h": 1.5, "name": "Паук", "faction": "beasts", "hp": 75.0, "speed": 4.8, "r": 0.8, "dmg": 12.0, "struct": 10.0, "cd": 1.1, "reach": 2.1, "hit": 0.58, "alen": 0.7, "pace": 2.0, "move": "climb", "role": "melee", "cost": 3.0},
 	"wyvern": {"h": 2.0, "name": "Виверна", "faction": "beasts", "hp": 170.0, "speed": 6.5, "r": 1.3, "dmg": 16.0, "struct": 22.0, "cd": 2.2, "reach": 3.0, "hit": 0.5, "alen": 0.8, "pace": 6.5, "move": "fly", "role": "hunter", "cost": 9.0, "alt": 7.0, "bar": true, "crystals": 1},
 	"bat": {"h": 0.9, "name": "Нетопырь", "faction": "beasts", "hp": 18.0, "speed": 8.5, "r": 0.4, "dmg": 4.0, "struct": 1.0, "cd": 0.9, "reach": 1.6, "hit": 0.45, "alen": 0.45, "pace": 3.5, "move": "fly", "role": "hunter", "cost": 0.8, "alt": 4.0, "swarm": 2.0},
+	"dragon": {"h": 3.6, "name": "Дракон", "faction": "beasts", "hp": 1400.0, "speed": 7.2, "r": 1.9, "dmg": 30.0, "struct": 40.0, "cd": 2.2, "reach": 4.2, "hit": 20.0 / 42.0, "alen": 42.0 / 30.0, "pace": 7.2, "move": "fly", "role": "drake", "cost": 80.0, "alt": 11.0, "range": 16.0, "scorch": 8.0, "perch": 3, "sit": 9.0, "lap": 14.0, "dive": 8.0, "burn": {"dps": 6.0, "time": 6.0}, "bar": true, "crystals": 5},
 	"knight": {"h": 2.0, "name": "Рыцарь", "faction": "humans", "hp": 130.0, "speed": 3.1, "r": 0.5, "dmg": 16.0, "struct": 13.0, "cd": 1.15, "reach": 1.9, "hit": 0.45, "alen": 0.67, "pace": 1.16, "move": "ground", "role": "melee", "cost": 3.0, "armor": 0.5},
 	"crossbowman": {"h": 1.9, "name": "Арбалетчик", "faction": "humans", "hp": 58.0, "speed": 3.3, "r": 0.45, "dmg": 9.0, "struct": 5.0, "cd": 2.3, "reach": 1.6, "hit": 0.33, "alen": 1.0, "pace": 1.11, "move": "ground", "role": "shooter", "range": 19.0, "shot": "arrow", "cost": 2.5},
 	"fire_archer": {"h": 1.9, "name": "Огненный лучник", "faction": "humans", "hp": 55.0, "speed": 3.3, "r": 0.45, "dmg": 8.0, "struct": 10.0, "cd": 2.8, "reach": 1.6, "hit": 16.0 / 30.0, "alen": 1.15, "pace": 1.11, "move": "ground", "role": "incendiary", "range": 24.0, "shot": "fire_arrow", "close": 8.0, "burn": {"dps": 4.0, "time": 5.0}, "cost": 3.5, "light": {"bone": "hand_r", "off": Vector3(0.01, -0.05, -0.64), "color": TORCH_COLOR, "range": 5.0, "atten": 1.45, "day": 0.28, "night": 1.4, "flick": TORCH_FLICK, "fire": {"kind": "flame", "at": [Vector3(0.01, -0.05, -0.64)]}}},
@@ -324,9 +331,10 @@ const ARCHER_ARC_M := 0.08
 # После девятой круг орда → чудовища → осаждающие продолжается по номеру ночи.
 # Каждая пятая (10, 15, 20) — все фракции, бюджет выше обеих соседних; обычная ночь дороже предыдущей обычной примерно на 15%.
 # Состав смещён к дорогим врагам, чтобы набор не упирался в потолок 110 голов.
-# Дракон и маги добавляются в mix поздних ночей, когда появятся.
+# Тёмные маги добавляются в mix поздних ночей, когда появятся.
 # Циклоп — небольшим весом в ночах орды 16 и 19.
 # Цеппелин — небольшим весом в ночах осаждающих 12 и 18.
+# Дракон — небольшим весом в ночах чудовищ 14 и 17.
 const NIGHT_PLAN := [
 	{"faction": "horde", "budget": 22.0, "mix": {"goblin": 5, "orc": 1}, "dirs": 1},
 	{"faction": "beasts", "budget": 30.0, "mix": {"wolf": 4, "spider": 1, "bat": 3}, "dirs": 2},
@@ -341,10 +349,10 @@ const NIGHT_PLAN := [
 	{"faction": "beasts", "budget": 200.0, "mix": {"wolf": 2, "spider": 4, "wyvern": 3}, "dirs": 3},
 	{"faction": "humans", "budget": 230.0, "mix": {"knight": 4, "crossbowman": 2, "fire_archer": 2, "sapper": 2, "ram": 4, "torchbearer": 1, "zeppelin": 1}, "dirs": 3},
 	{"faction": "horde", "budget": 264.0, "mix": {"orc": 2, "troll": 3, "ogre": 2, "shaman": 1}, "dirs": 3},
-	{"faction": "beasts", "budget": 304.0, "mix": {"wolf": 1, "spider": 3, "wyvern": 4}, "dirs": 4},
+	{"faction": "beasts", "budget": 304.0, "mix": {"wolf": 1, "spider": 3, "wyvern": 4, "dragon": 1}, "dirs": 4},
 	{"faction": "all", "budget": 470.0, "mix": {"orc": 1, "troll": 3, "ogre": 5, "shaman": 1, "spider": 2, "wyvern": 3, "knight": 2, "sapper": 1, "ram": 3, "torchbearer": 1, "fire_archer": 1}, "dirs": 4},
 	{"faction": "horde", "budget": 408.0, "mix": {"orc": 1, "troll": 3, "ogre": 4, "shaman": 1, "cyclops": 1}, "dirs": 4},
-	{"faction": "beasts", "budget": 469.0, "mix": {"spider": 2, "wyvern": 5}, "dirs": 4},
+	{"faction": "beasts", "budget": 469.0, "mix": {"spider": 2, "wyvern": 5, "dragon": 1}, "dirs": 4},
 	{"faction": "humans", "budget": 540.0, "mix": {"knight": 3, "sapper": 1, "ram": 14, "fire_archer": 1, "torchbearer": 1, "zeppelin": 1}, "dirs": 4},
 	{"faction": "horde", "budget": 621.0, "mix": {"orc": 1, "troll": 3, "ogre": 5, "shaman": 1, "cyclops": 1}, "dirs": 4},
 	{"faction": "all", "budget": 800.0, "mix": {"orc": 1, "troll": 3, "ogre": 22, "shaman": 1, "spider": 1, "wyvern": 3, "knight": 1, "sapper": 1, "ram": 3, "torchbearer": 1, "fire_archer": 1}, "dirs": 4},

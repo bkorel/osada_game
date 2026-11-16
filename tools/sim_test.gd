@@ -288,6 +288,7 @@ func _initialize() -> void:
 	ok = _lead_bolt_move() and ok
 	ok = _lead_wall() and ok
 	ok = _sword_flyer() and ok
+	ok = _dragon_breath() and ok
 	ok = _lead_night3() and ok
 	ok = _mage_produce() and ok
 	ok = _mage_gate() and ok
@@ -7969,6 +7970,99 @@ func _sword_flyer() -> bool:
 	var low := before - wy.hp
 	print("  меч и летун: на 7 м −%.0f, отошёл %.1f, снизился −%.0f" % [high, stayed, low])
 	return high <= 0.05 and stayed < 1.2 and low > 0.0
+
+
+## В воздухе дракон жжёт дерево и людей, меч в упор не берёт. Сел — берут меч и мечник.
+func _dragon_breath() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var yard := _army_arm(st)
+	if yard == null:
+		print("  дракон: нет казармы")
+		return false
+	var man := sim._spawn_soldier(yard, "swordsman")
+	var h := sim.add_hero(1)
+	h.pos = st.muster_point(yard)
+	h.hp = 4000.0
+	man.hp = 4000.0
+	man.max_hp = 4000.0
+	var dragon := _plant(sim, "dragon", yard.pos + Vector3(8.0, 0.0, 1.0))
+	var hero0 := h.hp
+	var man0 := man.hp
+	var burned := false
+	var people := 0.0
+	var guard := int(round(25.0 / Defs.TICK))
+	while guard > 0 and not (burned and people > 0.0):
+		guard -= 1
+		_step_sim(sim)
+		if dragon.lift <= Defs.SWORD_LIFT:
+			break
+		if yard.burn > 0.0 or yard.hp < yard.max_hp:
+			burned = true
+		var loss := maxf(hero0 - h.hp, man0 - man.hp)
+		if loss > people:
+			people = loss
+	var min_lift := dragon.lift
+	var probe := 0.0
+	var before := 0.0
+	var stand := Vector3.ZERO
+	var face := Vector3.ZERO
+	if min_lift > Defs.SWORD_LIFT:
+		before = dragon.hp
+		for _i in int(round(1.4 / Defs.TICK)):
+			stand = Vector3(dragon.pos.x + 2.2, 0.0, dragon.pos.z)
+			stand.y = st.ground(stand.x, stand.z)
+			face = Vector3(dragon.pos.x - stand.x, 0.0, dragon.pos.z - stand.z)
+			sim.command(1, ["move", stand, atan2(-face.x, -face.z), false, stand])
+			sim.command(1, ["atk", face])
+			_step_sim(sim)
+			if dragon.lift < min_lift:
+				min_lift = dragon.lift
+		probe = before - dragon.hp
+	h.swing = -1.0
+	h.attack_cd = 1000.0
+	h.pos = Vector3(12.0, 0.0, 14.0)
+	h.pos.y = st.ground(h.pos.x, h.pos.z)
+	var seq0 := man.act_seq
+	var sat := false
+	var muster := st.muster_point(yard)
+	guard = int(round(55.0 / Defs.TICK))
+	while guard > 0:
+		guard -= 1
+		_step_sim(sim)
+		if dragon.lift <= Defs.SWORD_LIFT - 0.15 and _xy(dragon.pos, muster) <= Defs.YARD_AGGRO:
+			sat = true
+			break
+	var man_loss := 0.0
+	if sat:
+		before = dragon.hp
+		var left := 8.0
+		while left > 0.0 and man_loss <= 0.05:
+			h.swing = -1.0
+			h.attack_cd = 1000.0
+			_step_sim(sim)
+			left -= Defs.TICK
+			man_loss = before - dragon.hp
+	var hero_loss := 0.0
+	if sat and man_loss > 0.05 and dragon.lift <= Defs.SWORD_LIFT:
+		man.cd = 30.0
+		man.attack_t = -1.0
+		h.swing = -1.0
+		h.attack_cd = 0.0
+		before = dragon.hp
+		for _i in int(round(1.4 / Defs.TICK)):
+			man.cd = 30.0
+			man.attack_t = -1.0
+			stand = Vector3(dragon.pos.x + 2.2, 0.0, dragon.pos.z)
+			stand.y = st.ground(stand.x, stand.z)
+			face = Vector3(dragon.pos.x - stand.x, 0.0, dragon.pos.z - stand.z)
+			sim.command(1, ["move", stand, atan2(-face.x, -face.z), false, stand])
+			sim.command(1, ["atk", face])
+			_step_sim(sim)
+		hero_loss = before - dragon.hp
+	var low := dragon.lift
+	print("  дракон: огонь %s горение %.1f людям −%.0f, в воздухе меч −%.0f высота %.1f; сел %s меч −%.0f мечник −%.0f взмах %d→%d" % [burned, yard.burn, people, probe, min_lift, sat, hero_loss, man_loss, seq0, man.act_seq])
+	return burned and people > 0.0 and probe <= 0.05 and min_lift > Defs.SWORD_LIFT and sat and man_loss > 0.05 and man.act_seq > seq0 and hero_loss > 0.05 and low <= Defs.SWORD_LIFT
 
 
 ## Ночь 3, зерно 7, казармы и расчёты, герой у точки рождения, не у стены.

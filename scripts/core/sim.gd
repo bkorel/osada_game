@@ -72,6 +72,10 @@ var _mend_dry := {}    # шаман: сколько секунд рядом не
 var _wood_next := PackedInt32Array()  # клетка → шаг к ближайшему дереву для incendiary; -1 — пути нет
 var _wood_wait := 0.0                  # поле общее на всех лучников, чаще 0.5 с его не пересобираем
 var _drop := {}        # осадная башня и цеппелин: стыковка и очередь высадки
+var _drake := {}       # дракон: заход и посадка. Высота и так уходит снимком
+var _burn_rate := {}   # id строения → прочность в секунду. Чей огонь зажёг последним
+var _breath_at := Vector3.ZERO
+var _breath_s: GameState.Struct = null
 var wave_rest := 0.0   # остаток бюджета после набора волны; проверка смотрит, что он меньше самого дешёвого
 var _born: Array = []  # отряд башни, появляется после хода — словарь врагов в обходе не меняем
 var _aim := Aim.new()   # одна цель на ход врага, без нового объекта каждый тик
@@ -1227,6 +1231,7 @@ func _tick_enemy(e: GameState.Enemy, dt: float) -> void:
 			_mend_ready.erase(e.id)
 			_mend_dry.erase(e.id)
 			_drop.erase(e.id)
+			_drake.erase(e.id)
 			st.enemies.erase(e.id)
 		return
 	if e.slow > 0.0:
@@ -1282,6 +1287,9 @@ func _move_enemy(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
 	# Раньше выбора героя: иначе лучник бросит ворота и пойдёт стрелять в людей.
 	if d["role"] == "incendiary":
 		_incendiary(e, d, dt)
+		return
+	if d["role"] == "drake":
+		_drake_step(e, d, dt)
 		return
 	_pick_aim(e, d)
 	if e.camp >= 0:
@@ -1581,6 +1589,9 @@ func _begin(e: GameState.Enemy, hero_id: int, struct_id: int, soldier_id: int = 
 
 func _strike(e: GameState.Enemy, d: Dictionary) -> void:
 	var role: String = d["role"]
+	if role == "drake":
+		_drake_hit(e, d)
+		return
 	if role == "incendiary":
 		_loose_fire(e, d)
 		return
@@ -1721,6 +1732,316 @@ func _fly(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
 	e.pos.y = st.ground(e.pos.x, e.pos.z)
 	e.yaw = lerp_angle(e.yaw, atan2(-dir.x, -dir.z), minf(6.0 * dt, 1.0))
 	e.moving = true
+
+
+## Дракон не пикирует, как виверна: над замком держит alt и дышит.
+## Каждый perch-й заход садится — во двор или на стену — и только тогда его берёт меч.
+func _drake_step(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
+	var job := _drake_job(e)
+	var mode := String(job["mode"])
+	if mode == "down" or mode == "sit" or mode == "up":
+		_drake_perch(e, d, dt, job)
+		return
+	if mode == "out":
+		_drake_out(e, d, dt, job)
+		return
+	_drake_air(e, d, dt, job)
+
+
+func _drake_job(e: GameState.Enemy) -> Dictionary:
+	if not _drake.has(e.id):
+		_drake[e.id] = {
+			"mode": "in",
+			"pass": 0,
+			"lit": false,
+			"lands": 0,
+			"spot": e.pos,
+			"lift": 0.0,
+			"bite": -1,
+			"at": e.pos,
+			"until": 0.0,
+			"from": e.pos,
+			"aim": -1,
+		}
+	var job: Dictionary = _drake[e.id]
+	return job
+
+
+## true — в пределе есть дерево или человек. Точка лежит в _breath_at.
+## Дерево важнее: огонь и так задевает людей у постройки.
+func _drake_focus(e: GameState.Enemy, limit: float) -> bool:
+	_breath_s = null
+	var wood := _nearest_wood(e.pos, limit)
+	if wood != null:
+		_breath_at = wood.pos
+		_breath_s = wood
+		return true
+	var best := limit
+	var found := false
+	var dist := 0.0
+	for h: GameState.Hero in st.heroes.values():
+		if not h.alive:
+			continue
+		dist = _xz(e.pos, h.pos)
+		if dist > best:
+			continue
+		best = dist
+		_breath_at = h.pos
+		found = true
+	if st.soldiers.is_empty():
+		return found
+	for u: GameState.Soldier in st.soldiers.values():
+		if not u.alive or u.hidden:
+			continue
+		dist = _xz(e.pos, u.pos)
+		if dist > best:
+			continue
+		best = dist
+		_breath_at = u.pos
+		found = true
+	return found
+
+
+## Держит выбранное дерево, пока оно живое. Иначе заход срывается на первую дверь по пути.
+func _drake_hold(job: Dictionary) -> bool:
+	var id := int(job["aim"])
+	if id < 0 or id >= st.structs.size():
+		return false
+	var s := st.structs[id]
+	if not _wood_target(s):
+		job["aim"] = -1
+		return false
+	_breath_at = s.pos
+	_breath_s = s
+	return true
+
+
+func _drake_air(e: GameState.Enemy, d: Dictionary, dt: float, job: Dictionary) -> void:
+	e.lift = move_toward(e.lift, float(d["alt"]), float(d["dive"]) * dt)
+	# Выдох доигрывается в общем замахе. Здесь — только когда он уже кончился.
+	if bool(job["lit"]) and e.attack_t < 0.0:
+		job["lit"] = false
+		var n := int(job["pass"]) + 1
+		job["pass"] = n
+		if n % int(d["perch"]) == 0:
+			_drake_land(e, d, job)
+		else:
+			job["mode"] = "out"
+			job["from"] = job["at"]
+		return
+	# Одна постройка на весь заход: иначе на обратном пути он пересядет на ближайшую дверь.
+	if not _drake_hold(job):
+		if not _drake_focus(e, 1.0e9):
+			_drake_goto(e, d, st.sanctuary.pos, dt)
+			return
+		if _breath_s != null:
+			job["aim"] = _breath_s.id
+	if _xz(e.pos, _breath_at) > float(d["range"]):
+		_drake_goto(e, d, _breath_at, dt)
+		return
+	_face(e, _breath_at, dt)
+	e.moving = false
+	if e.cd > 0.0 or e.attack_t >= 0.0:
+		return
+	job["at"] = _breath_at
+	var struct_id := -1
+	if _breath_s != null:
+		struct_id = _breath_s.id
+	_begin(e, -1, struct_id)
+	if e.attack_t >= 0.0:
+		job["lit"] = true
+
+
+## Уходит за пятно огня и заходит снова. Иначе один круг считался бы новым заходом каждый выдох.
+func _drake_out(e: GameState.Enemy, d: Dictionary, dt: float, job: Dictionary) -> void:
+	e.lift = move_toward(e.lift, float(d["alt"]), float(d["dive"]) * dt)
+	var origin: Vector3 = job["from"]
+	var away := Vector3(e.pos.x - origin.x, 0.0, e.pos.z - origin.z)
+	var dist := away.length()
+	var need := float(d["range"]) + float(d["lap"])
+	if dist >= need:
+		job["mode"] = "in"
+		return
+	if dist < 0.4:
+		away = Vector3(e.pos.x - st.sanctuary.pos.x, 0.0, e.pos.z - st.sanctuary.pos.z)
+		dist = away.length()
+		if dist < 0.4:
+			away = Vector3(1.0, 0.0, 0.0)
+			dist = 1.0
+	_drake_goto(e, d, e.pos + away / dist * (need - dist + 1.0), dt)
+
+
+func _drake_goto(e: GameState.Enemy, d: Dictionary, at: Vector3, dt: float) -> void:
+	var dist := _xz(e.pos, at)
+	if dist < 0.05:
+		e.moving = false
+		return
+	var dir := Vector3(at.x - e.pos.x, 0.0, at.z - e.pos.z) / dist
+	var step := minf(float(d["speed"]) * dt, dist)
+	e.pos += dir * step
+	e.pos.y = st.ground(e.pos.x, e.pos.z)
+	e.yaw = lerp_angle(e.yaw, atan2(-dir.x, -dir.z), minf(6.0 * dt, 1.0))
+	e.moving = true
+
+
+## Чётная посадка — двор у дерева, нечётная — на ближайшую наружную стену.
+## На стене брюхо держим ниже меча: иначе «сел» и «меч не берёт» спорят друг с другом.
+func _drake_land(e: GameState.Enemy, _d: Dictionary, job: Dictionary) -> void:
+	var yard := int(job["lands"]) % 2 == 0
+	job["lands"] = int(job["lands"]) + 1
+	var bite: GameState.Struct = null
+	if not yard:
+		bite = _drake_wall(e)
+	var spot := e.pos
+	var lift := 0.0
+	if bite == null:
+		var aim_id := int(job["aim"])
+		if aim_id >= 0 and aim_id < st.structs.size() and _wood_target(st.structs[aim_id]):
+			bite = st.structs[aim_id]
+		else:
+			bite = _nearest_wood(e.pos, 1.0e9)
+		var around := st.sanctuary.pos
+		if bite != null:
+			around = bite.pos
+		spot = _drake_yard(around)
+	else:
+		spot = bite.pos
+		lift = minf(_wall_top(bite) - 0.2, Defs.SWORD_LIFT - 0.25)
+		if lift < 0.0:
+			lift = 0.0
+	job["spot"] = spot
+	job["lift"] = lift
+	job["bite"] = -1 if bite == null else bite.id
+	job["mode"] = "down"
+
+
+func _drake_wall(e: GameState.Enemy) -> GameState.Struct:
+	var best: GameState.Struct = null
+	var best_d := 1.0e9
+	for s: GameState.Struct in st.structs:
+		if s.kind != "wall" or not s.blocks or not s.alive():
+			continue
+		var dist := _xz(e.pos, s.pos)
+		if dist >= best_d:
+			continue
+		best_d = dist
+		best = s
+	return best
+
+
+func _drake_yard(around: Vector3) -> Vector3:
+	var to := Vector3(st.sanctuary.pos.x - around.x, 0.0, st.sanctuary.pos.z - around.z)
+	if to.length() < 0.2:
+		to = Vector3(1.0, 0.0, 0.0)
+	to = to.normalized()
+	var radii: Array[float] = [3.6, 4.6, 5.8, 2.6, 7.2]
+	var rad := 0.0
+	var p := Vector3.ZERO
+	for i in radii.size():
+		rad = radii[i]
+		p = around + to * rad
+		if _drake_stand(p):
+			return p
+	for ring in range(2, 12):
+		rad = float(ring) * 1.15
+		for k in 8:
+			var a := TAU * float(k) / 8.0
+			p = around + Vector3(cos(a) * rad, 0.0, sin(a) * rad)
+			if _drake_stand(p):
+				return p
+	return around
+
+
+func _drake_stand(p: Vector3) -> bool:
+	return st.inside_walls(p) and st.hero_fits(p.x, p.z)
+
+
+func _drake_perch(e: GameState.Enemy, d: Dictionary, dt: float, job: Dictionary) -> void:
+	var mode := String(job["mode"])
+	var spot: Vector3 = job["spot"]
+	var want := float(job["lift"])
+	var dive := float(d["dive"])
+	if mode == "up":
+		e.lift = move_toward(e.lift, float(d["alt"]), dive * dt)
+		e.moving = false
+		if e.lift >= float(d["alt"]) - 0.35 and e.attack_t < 0.0:
+			job["mode"] = "out"
+			job["from"] = e.pos
+		return
+	if mode == "down":
+		e.lift = move_toward(e.lift, want, dive * dt)
+		if _xz(e.pos, spot) > 0.85:
+			_drake_goto(e, d, spot, dt)
+			return
+		e.moving = false
+		if absf(e.lift - want) <= 0.2:
+			job["mode"] = "sit"
+			job["until"] = st.time + float(d["sit"])
+		return
+	e.lift = move_toward(e.lift, want, dive * dt)
+	e.moving = false
+	var bite_id := int(job["bite"])
+	if bite_id >= 0 and bite_id < st.structs.size():
+		_face(e, st.structs[bite_id].pos, dt)
+	if e.cd <= 0.0 and e.attack_t < 0.0:
+		_begin(e, -1, bite_id)
+	if st.time >= float(job["until"]) and e.attack_t < 0.0:
+		job["mode"] = "up"
+
+
+func _drake_hit(e: GameState.Enemy, d: Dictionary) -> void:
+	var job := _drake_job(e)
+	if String(job["mode"]) == "sit":
+		_drake_bite(e, d, job)
+	else:
+		_drake_breath(e, d, job)
+
+
+## Пятно у точки прицела. Камень получает удар и гаснет сразу, дерево остаётся гореть.
+func _drake_breath(_e: GameState.Enemy, d: Dictionary, job: Dictionary) -> void:
+	var at: Vector3 = job["at"]
+	var radius := float(d["scorch"])
+	var burn: Dictionary = d["burn"]
+	var amount := float(d["struct"])
+	var body := float(d["dmg"])
+	for s: GameState.Struct in st.structs:
+		if not s.breakable() or not s.alive() or s.kind == "bridge":
+			continue
+		if _xz(s.pos, at) > radius:
+			continue
+		if _wood_target(s):
+			_ignite(s, burn)
+		_damage_struct(s, amount, s.pos + Vector3(0, 1.5, 0))
+	for h: GameState.Hero in st.heroes.values():
+		if h.alive and _xz(h.pos, at) <= radius:
+			_damage_hero(h, body)
+	if st.soldiers.is_empty():
+		return
+	for u: GameState.Soldier in st.soldiers.values():
+		if u.alive and not u.hidden and _xz(u.pos, at) <= radius:
+			_damage_soldier(u, body)
+
+
+func _drake_bite(e: GameState.Enemy, d: Dictionary, job: Dictionary) -> void:
+	var reach := float(d["reach"])
+	var bite_id := int(job["bite"])
+	if bite_id >= 0 and bite_id < st.structs.size():
+		var s := st.structs[bite_id]
+		if s.breakable() and s.alive() and _dist_struct(e.pos, s) <= reach:
+			var hit_at := (e.pos + s.pos) * 0.5 + Vector3(0, 1.2, 0)
+			_damage_struct(s, float(d["struct"]), hit_at)
+	var body := float(d["dmg"])
+	for h: GameState.Hero in st.heroes.values():
+		if h.alive and _xz(e.pos, h.pos) <= reach + Defs.HERO_RADIUS:
+			_damage_hero(h, body)
+	if st.soldiers.is_empty():
+		return
+	for u: GameState.Soldier in st.soldiers.values():
+		if not u.alive or u.hidden:
+			continue
+		var gap := reach + float(Defs.SOLDIERS[u.kind]["r"])
+		if _xz(e.pos, u.pos) <= gap:
+			_damage_soldier(u, body)
 
 
 ## Дерево, которое имеет смысл жечь: живое, чинится деревом, не мост.
@@ -2958,18 +3279,29 @@ func _tick_shots(dt: float) -> void:
 			st.shots.erase(s.id)
 
 
-## Горение тикает после попаданий этого же кадра: срок в Defs, скорость не складывается.
+## Срок ставит заново тот, кто зажёг. Скорость горения — его, пока огонь не сбит и не погас.
 ## Событие — когда огонь погас, строение пало, просело за 40% или ушло больше 4% прочности.
+func _ignite(s: GameState.Struct, burn: Dictionary) -> void:
+	s.burn = float(burn["time"])
+	_burn_rate[s.id] = float(burn["dps"])
+
+
 func _tick_burn(dt: float) -> void:
 	var spec: Dictionary = Defs.ENEMIES["fire_archer"]["burn"]
-	var dps: float = spec["dps"]
+	var base := float(spec["dps"])
 	for s: GameState.Struct in st.structs:
 		if s.burn <= 0.0:
+			if _burn_rate.has(s.id):
+				_burn_rate.erase(s.id)
 			continue
 		if not s.alive() or not _wood_target(s):
 			s.burn = 0.0
+			_burn_rate.erase(s.id)
 			_struct_changed(s)
 			continue
+		var dps := base
+		if _burn_rate.has(s.id):
+			dps = float(_burn_rate[s.id])
 		var step := minf(dt, s.burn)
 		s.burn -= step
 		var before := s.hp / s.max_hp
@@ -2977,6 +3309,7 @@ func _tick_burn(dt: float) -> void:
 		var after := s.hp / s.max_hp
 		if s.hp <= 0.0:
 			s.burn = 0.0
+			_burn_rate.erase(s.id)
 			_dirty = true
 			_struct_changed(s)
 			_fx("collapse", s.pos, s.id)
@@ -3104,7 +3437,7 @@ func _land_fire(s: GameState.Shot) -> void:
 		if not _wood_target(b):
 			return
 		var spec: Dictionary = Defs.ENEMIES["fire_archer"]["burn"]
-		b.burn = float(spec["time"])
+		_ignite(b, spec)
 		_damage_struct(b, s.struct_dmg, s.to)
 		return
 	for h: GameState.Hero in st.heroes.values():
