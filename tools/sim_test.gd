@@ -184,6 +184,9 @@ func _initialize() -> void:
 	ok = _army_ring_still() and ok
 	ok = _army_ring_yard() and ok
 	ok = _army_busy() and ok
+	ok = _field_same() and ok
+	ok = _field_fresh() and ok
+	ok = _field_pace() and ok
 	ok = _army_slow() and ok
 	ok = _worker_produce() and ok
 	ok = _worker_wood() and ok
@@ -2931,7 +2934,7 @@ func _army_slow() -> bool:
 	var fields := float(_worst_fields_us) / 1000.0
 	var path := float(sim._us_path) / 1000.0
 	print("  долгий тик с отрядом: %.2f мс, из них поле врагов %.2f, путь своих %.2f" % [ms, fields, path])
-	return path > 0.0 and path < 20.0 and sim._path_overlap == 0
+	return path > 0.0 and path < 20.0 and sim._path_overlap == 0 and ms <= 12.0
 
 
 # ---------- войско: казарма лучников ----------
@@ -7849,3 +7852,291 @@ func _lead_night3() -> bool:
 			break
 	print("  ночь 3, зерно 7: до 0/10/9/0, после лучники %d, баллиста %d, катапульта %d, меч %d" % [sim.fell_arrow, sim.fell_bolt, sim.fell_boulder, sim.fell_sword])
 	return true
+
+
+## Временный замер: куда уходит время _dial и совпадает ли быстрый обход со старым.
+func _field_diff(a: PackedInt32Array, b: PackedInt32Array) -> int:
+	var n: int = mini(a.size(), b.size())
+	var bad := 0
+	if a.size() != b.size():
+		bad += absi(a.size() - b.size())
+	var i := 0
+	while i < n:
+		if a[i] != b[i]:
+			bad += 1
+		i += 1
+	return bad
+
+
+func _field_world(mode: int) -> Sim:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	if mode == 1:
+		var gate := _south_gate(st)
+		if gate != null:
+			gate.hp = 0.0
+		sim._rebuild_fields()
+	elif mode == 2:
+		for s in st.structs:
+			if not s.built:
+				s.built = true
+				if s.max_hp > 0.0:
+					s.hp = s.max_hp
+		for s in st.structs:
+			if s.kind == "wall" and s.pos.x < -20.0 and absf(s.pos.z) < 40.0:
+				s.hp = 0.0
+				break
+		sim._rebuild_fields()
+	return sim
+
+
+## Старый обход, клетка в клетку. В правилах его больше нет: сверка живёт только здесь.
+func _dial_old(sim: Sim, climb: bool) -> PackedInt32Array:
+	var g := Defs.GRID
+	var n := g * g
+	var dist := PackedInt32Array()
+	dist.resize(n)
+	dist.fill(Sim.INF)
+	var pen := PackedInt32Array()
+	pen.resize(n)
+	var c := 0
+	while c < n:
+		var p := 0
+		var t: int = sim.map.cells[c]
+		if t == WorldMap.ROCK:
+			p = -1
+		elif t == WorldMap.WATER:
+			var b: int = sim.st.bridge_at[c]
+			p = 0 if (b > 0 and sim.st.structs[b - 1].alive()) else -1
+		elif t == WorldMap.FORD:
+			p = 12
+		var sb: int = sim.st.block[c]
+		if sb > 0:
+			var s: GameState.Struct = sim.st.structs[sb - 1]
+			if s.blocks and s.alive():
+				if s.kind == "sanctuary":
+					p = 0
+				elif not s.breakable():
+					p = -1
+				elif climb and Sim.WALLISH.has(s.kind):
+					p = 40
+				else:
+					p = sim._penalty(s)
+		if sim.st.node_blocks(c):
+			p = -1
+		pen[c] = p
+		c += 1
+	var buckets: Array = [[]]
+	var seeds := sim.st.sanctuary.cells
+	var si := 0
+	while si < seeds.size():
+		var seed: int = seeds[si]
+		si += 1
+		dist[seed] = 0
+		buckets[0].append(seed)
+	var idx := 0
+	while idx < buckets.size():
+		var bucket: Array = buckets[idx]
+		var i := 0
+		while i < bucket.size():
+			var cell: int = bucket[i]
+			i += 1
+			if dist[cell] != idx:
+				continue
+			var cx := cell % g
+			var cz := cell / g
+			var base: int = idx + pen[cell]
+			for dz in [-1, 0, 1]:
+				var nz: int = cz + dz
+				if nz < 0 or nz >= g:
+					continue
+				for dx in [-1, 0, 1]:
+					if dx == 0 and dz == 0:
+						continue
+					var nx: int = cx + dx
+					if nx < 0 or nx >= g:
+						continue
+					var nc: int = nz * g + nx
+					if pen[nc] < 0:
+						continue
+					var step := 10
+					if dx != 0 and dz != 0:
+						if pen[cz * g + nx] != 0 or pen[nz * g + cx] != 0:
+							continue
+						step = 14
+					var nd: int = base + step
+					if nd < dist[nc]:
+						dist[nc] = nd
+						while buckets.size() <= nd:
+							buckets.append([])
+						buckets[nd].append(nc)
+		buckets[idx] = []
+		idx += 1
+	return dist
+
+
+func _field_pair(sim: Sim) -> Array:
+	var walk: PackedInt32Array = _dial_old(sim, false)
+	var climb: PackedInt32Array = _dial_old(sim, true)
+	return [_field_diff(sim._field, walk), _field_diff(sim._field_climb, climb)]
+
+
+func _field_same() -> bool:
+	var whole: Array = _field_pair(_field_world(0))
+	var gates: Array = _field_pair(_field_world(1))
+	var yard: Array = _field_pair(_field_world(2))
+	print("  поле: целый %d/%d, ворота %d/%d, двор %d/%d" % [whole[0], whole[1], gates[0], gates[1], yard[0], yard[1]])
+	return int(whole[0]) == 0 and int(whole[1]) == 0 and int(gates[0]) == 0 and int(gates[1]) == 0 and int(yard[0]) == 0 and int(yard[1]) == 0
+
+
+## После падения ворот оба поля целые: идущие не позже 0.6 с, лезущие не позже 0.8 с.
+func _field_fresh() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var gate := _south_gate(st)
+	if gate == null:
+		print("  свежесть: идущие -1 тиков / -1 с, лезущие -1 тиков / -1 с, частичных -1")
+		return false
+	var before_w: PackedInt32Array = _dial_old(sim, false)
+	var before_c: PackedInt32Array = _dial_old(sim, true)
+	gate.hp = 0.0
+	sim._dirty = true
+	var after_w: PackedInt32Array = _dial_old(sim, false)
+	var after_c: PackedInt32Array = _dial_old(sim, true)
+	var partial := 0
+	var seen_w := -1.0
+	var seen_c := -1.0
+	var tick_w := -1
+	var tick_c := -1
+	var steps := int(round(0.8 / Defs.TICK))
+	var i := 0
+	while i < steps:
+		sim.tick(Defs.TICK)
+		sim.events.clear()
+		var walk_ok := _field_diff(sim._field, before_w) == 0 or _field_diff(sim._field, after_w) == 0
+		var climb_ok := _field_diff(sim._field_climb, before_c) == 0 or _field_diff(sim._field_climb, after_c) == 0
+		if not walk_ok or not climb_ok:
+			partial += 1
+		if tick_w < 0 and _field_diff(sim._field, after_w) == 0:
+			seen_w = st.time
+			tick_w = i + 1
+		if tick_c < 0 and _field_diff(sim._field_climb, after_c) == 0:
+			seen_c = st.time
+			tick_c = i + 1
+		i += 1
+	print("  свежесть: идущие %d тиков / %.2f с, лезущие %d тиков / %.2f с, частичных %d" % [tick_w, seen_w, tick_c, seen_c, partial])
+	var slack := Defs.TICK * 0.5
+	return tick_w > 0 and seen_w <= 0.6 + slack and tick_c > 0 and seen_c <= 0.8 + slack and partial == 0
+
+
+## Ночь с падением ворот дважды. Второй прогон после падения ворот тормозит каждый тик
+## на 15 мс внутри замера поля: при бюджете по часам кусок выбрасывается и поле не дописывается.
+func _field_fork() -> Vector3:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var before: PackedInt32Array = sim._field.duplicate()
+	var gate := _south_gate(st)
+	if gate != null:
+		gate.hp = 0.0
+	for s in st.structs:
+		if s.kind == "wall" and s.pos.x < -20.0 and absf(s.pos.z) < 8.0:
+			s.hp = 0.0
+			break
+	sim._rebuild_fields()
+	var after: PackedInt32Array = sim._field
+	var pick := Vector3(40.0, 0.0, 40.0)
+	var c := 0
+	while c < before.size():
+		var old_n := sim._best_neighbor(before, c)
+		var new_n := sim._best_neighbor(after, c)
+		if old_n >= 0 and new_n >= 0 and old_n != new_n:
+			var p := WorldMap.cell_center(c)
+			if absf(p.x) > 30.0 and absf(p.x) < 60.0 and absf(p.z) < 60.0:
+				return p
+		c += 1
+	return pick
+
+
+func _field_run(lag: bool, fork: Vector3) -> Dictionary:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	sim.add_hero(1)
+	sim.command(1, ["horn"])
+	var gate := _south_gate(st)
+	var ticks := 0
+	var broke := false
+	var cap := 4500
+	var worst := 0
+	while st.over == "" and ticks < cap:
+		if not broke and ticks == 220:
+			if gate != null:
+				gate.hp = 0.0
+			for s in st.structs:
+				if s.kind == "wall" and s.pos.x < -20.0 and absf(s.pos.z) < 8.0:
+					s.hp = 0.0
+					break
+			sim._dirty = true
+			broke = true
+		# Каждый пятый тик поле опаздывает на один ход — враги этого не замечают.
+		# Тормозим каждый тик после падения ворот: на часах кусок тогда пустой.
+		if lag and broke:
+			sim._field_lag_msec = 15
+		if ticks == 300:
+			_plant(sim, "orc", fork)
+		sim.tick(Defs.TICK)
+		sim.events.clear()
+		if sim._tick_fields > worst:
+			worst = sim._tick_fields
+		ticks += 1
+	var ids: Array[int] = []
+	for k in st.enemies:
+		ids.append(int(k))
+	ids.sort()
+	var pos := PackedFloat32Array()
+	var alive := 0
+	var hx := 0
+	var hz := 0
+	var sx := 0
+	var sz := 0
+	var marked := false
+	for id in ids:
+		var e: GameState.Enemy = st.enemies[id]
+		pos.append(e.pos.x)
+		pos.append(e.pos.z)
+		hx = hx * 131 + int(round(e.pos.x * 100.0))
+		hz = hz * 131 + int(round(e.pos.z * 100.0))
+		if e.alive:
+			alive += 1
+			if not marked:
+				sx = int(round(e.pos.x * 100.0))
+				sz = int(round(e.pos.z * 100.0))
+				marked = true
+	var gate_cost := -1
+	if gate != null:
+		gate_cost = int(sim._field[WorldMap.cell_of(gate.pos.x, gate.pos.z)])
+	return {"tick": ticks, "alive": alive, "n": ids.size(), "pos": pos, "over": st.over, "worst": worst, "gate": gate_cost, "job": sim._field_job, "hx": hx, "hz": hz, "sx": sx, "sz": sz, "npos": pos.size()}
+
+
+func _field_pace() -> bool:
+	var fork := _field_fork()
+	var calm := _field_run(false, fork)
+	var slow := _field_run(true, fork)
+	var pa: PackedFloat32Array = calm["pos"]
+	var pb: PackedFloat32Array = slow["pos"]
+	var miss := 0
+	if pa.size() != pb.size():
+		miss = absi(pa.size() - pb.size())
+	var n: int = mini(pa.size(), pb.size())
+	var i := 0
+	while i < n:
+		if pa[i] != pb[i]:
+			miss += 1
+		i += 1
+	var ta := int(calm["tick"])
+	var tb := int(slow["tick"])
+	var aa := int(calm["alive"])
+	var ab := int(slow["alive"])
+	print("  независимость: тик %d/%d, врагов %d/%d, мимо %d, точек %d/%d, место %d,%d/%d,%d, след %d,%d/%d,%d" % [ta, tb, aa, ab, miss, int(calm["npos"]), int(slow["npos"]), int(calm["sx"]), int(calm["sz"]), int(slow["sx"]), int(slow["sz"]), int(calm["hx"]), int(calm["hz"]), int(slow["hx"]), int(slow["hz"])])
+	var same_place := int(calm["hx"]) == int(slow["hx"]) and int(calm["hz"]) == int(slow["hz"])
+	return ta == tb and aa == ab and int(calm["n"]) == int(slow["n"]) and miss == 0 and same_place and String(calm["over"]) == "defeat" and String(slow["over"]) == "defeat"
+

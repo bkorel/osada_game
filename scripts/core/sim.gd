@@ -6,6 +6,7 @@ extends RefCounted
 
 const INF := 1 << 28
 const WALLISH := ["wall", "cwall", "gate", "cdoor"]
+const _DIAL_W := 512
 const QUARRY_NODE := -2 # node_id работяги: рубит каменоломню, а не залежь. -1 — цели нет.
 const MINE_NODE := -3 # то же для шахты. Цвет вспышки «+N» в игре смотрит на этот номер.
 
@@ -90,6 +91,18 @@ var _meet_gen := -1
 var _open := PackedByteArray()   # 1 — герой проходит, 2 — нет; кэш на поколение преград
 var _open_gen := -1
 var _tick_fields := 0            # мкс поля врагов в текущем тике, 0 если не пересобирали
+var _field_lag_msec := 0         # проверка: задержка внутри замера поля, в игре всегда 0
+var _field_job := 0              # 1 — дописываем поле идущих, 2 — поле лазающих
+var _dial_idx := 0
+var _dial_at := 0               # с какой клетки корзины продолжить на следующем тике
+var _dial_used := 0             # сколько клеток раскрыл последний кусок
+var _dial_max := 0
+var _dial_lim := 0
+var _dial_dist := PackedInt32Array()
+var _dial_pen := PackedInt32Array()
+var _dial_cells := PackedInt32Array()
+var _dial_cnt := PackedInt32Array()
+var _dial_extra: Array = []
 var _us_path := 0                # самый долгий поиск пути своих, мкс
 var fell_arrow := 0              # чем добит враг; проверка ночи читает, на правила не влияет
 var fell_bolt := 0
@@ -759,17 +772,26 @@ func tick(dt: float) -> void:
 	_tick_spawns(dt)
 	_field_wait -= dt
 	_wood_wait -= dt
-	# Поле врагов и путь отряда — оба тяжёлые. За тик гоняем не больше одного.
+	# Поле врагов и путь отряда — оба тяжёлые. За тик гоняем не больше одного,
+	# и само поле режем по числу клеток: на любой машине оно готово на том же тике.
 	_heavy = false
 	_tick_fields = 0
-	var due := _dirty and _field_wait <= 0.0
+	var due := _field_job != 0 or (_dirty and _field_wait <= 0.0)
 	if _nodes_dirty and st.time >= _nodes_ready:
 		due = true
 	if due:
 		var t_field := Time.get_ticks_usec()
-		_rebuild_fields()
+		var lag := _field_lag_msec
+		_field_lag_msec = 0
+		if lag > 0:
+			OS.delay_msec(lag)
+		if _field_job == 0:
+			_field_start()
+		_field_slice(Defs.FIELD_CELLS)
 		_tick_fields = Time.get_ticks_usec() - t_field
 		_heavy = true
+	else:
+		_field_lag_msec = 0
 	_hash.clear()
 	for e: GameState.Enemy in st.enemies.values():
 		if e.alive:
@@ -5819,6 +5841,7 @@ func _penalty(s: GameState.Struct) -> int:
 
 
 func _rebuild_fields() -> void:
+	_field_job = 0
 	_dirty = false
 	_nodes_dirty = false
 	_field_wait = 0.35
@@ -5829,29 +5852,82 @@ func _rebuild_fields() -> void:
 	_route_stamp += 1
 
 
+## Тик не тянет оба обхода целиком. Сначала дописываем поле идущих, потом лезущих;
+## пока новое не готово целиком, враги идут по предыдущему.
+func _field_start() -> void:
+	_dirty = false
+	_nodes_dirty = false
+	_field_wait = 0.35
+	_nodes_ready = st.time + 1.0
+	_dial_begin(_dial_pen_of(false))
+	_field_job = 1
+
+
+func _field_slice(budget_cells: int) -> void:
+	var left := budget_cells
+	while _field_job != 0 and left > 0:
+		if not _dial_pump(left):
+			return
+		left -= _dial_used
+		if _field_job == 1:
+			_field = _dial_take()
+			_pass_gen += 1
+			_route_stamp += 1
+			_dial_begin(_dial_pen_of(true))
+			_field_job = 2
+		else:
+			_field_climb = _dial_take()
+			_field_job = 0
+
+
 ## Кратчайшая «цена пути» от каждой клетки до камня души. Ломаемые преграды проходимы,
 ## но дороги: враг сам выбирает, идти в обход к пролому или ломать стену перед собой.
 func _dial(climb: bool) -> PackedInt32Array:
-	var g := Defs.GRID
-	var n := g * g
-	var dist := PackedInt32Array()
-	dist.resize(n)
-	dist.fill(INF)
+	_field_job = 0
+	_dial_begin(_dial_pen_of(climb))
+	while not _dial_pump(1 << 30):
+		pass
+	return _dial_take()
+
+
+func _dial_take() -> PackedInt32Array:
+	var out := _dial_dist
+	_dial_dist = PackedInt32Array()
+	return out
+
+
+func _dial_pen_of(climb: bool) -> PackedInt32Array:
+	var n := Defs.GRID * Defs.GRID
 	var pen := PackedInt32Array()
 	pen.resize(n)
-	for c in n:
+	var cells := map.cells
+	var block := st.block
+	var bridges := st.bridge_at
+	var nodes := st.node_block
+	var structs := st.structs
+	var c := 0
+	while c < n:
+		var t: int = cells[c]
+		var sb: int = block[c]
+		var nb: int = nodes[c]
+		if t == 0 and sb == 0 and nb == 0:
+			pen[c] = 0
+			c += 1
+			continue
 		var p := 0
-		var t := map.cells[c]
 		if t == WorldMap.ROCK:
 			p = -1
 		elif t == WorldMap.WATER:
-			var b := st.bridge_at[c]
-			p = 0 if (b > 0 and st.structs[b - 1].alive()) else -1
+			var b: int = bridges[c]
+			if b > 0:
+				var br: GameState.Struct = structs[b - 1]
+				p = 0 if br.alive() else -1
+			else:
+				p = -1
 		elif t == WorldMap.FORD:
 			p = 12
-		var sb := st.block[c]
 		if sb > 0:
-			var s := st.structs[sb - 1]
+			var s: GameState.Struct = structs[sb - 1]
 			if s.blocks and s.alive():
 				if s.kind == "sanctuary":
 					p = 0
@@ -5861,49 +5937,313 @@ func _dial(climb: bool) -> PackedInt32Array:
 					p = 40
 				else:
 					p = _penalty(s)
-		if st.node_blocks(c):
+		if nb != 0:
 			p = -1
 		pen[c] = p
-	var buckets: Array = [[]]
-	for c in st.sanctuary.cells:
-		dist[c] = 0
-		buckets[0].append(c)
-	var idx := 0
-	while idx < buckets.size():
-		var bucket: Array = buckets[idx]
-		var i := 0
-		while i < bucket.size():
-			var c: int = bucket[i]
-			i += 1
-			if dist[c] != idx:
-				continue
-			var cx := c % g
-			var cz := c / g
-			var base := idx + pen[c]
-			for dz in [-1, 0, 1]:
-				var nz: int = cz + dz
-				if nz < 0 or nz >= g:
+		c += 1
+	return pen
+
+
+func _dial_begin(pen: PackedInt32Array) -> void:
+	var n := Defs.GRID * Defs.GRID
+	var dist := PackedInt32Array()
+	dist.resize(n)
+	dist.fill(INF)
+	if _dial_cnt.size() > 0:
+		_dial_cnt.fill(0)
+	_dial_extra.clear()
+	_dial_dist = dist
+	_dial_pen = pen
+	_dial_idx = 0
+	_dial_at = 0
+	_dial_max = 0
+	var seeds := st.sanctuary.cells
+	var si := 0
+	while si < seeds.size():
+		var seed: int = seeds[si]
+		si += 1
+		_dial_dist[seed] = 0
+		_dial_push(0, seed)
+
+
+func _dial_grow(nd: int) -> void:
+	var lim := _dial_lim
+	if lim < 2048:
+		lim = 2048
+	while lim <= nd:
+		lim *= 2
+	_dial_cnt.resize(lim)
+	_dial_cells.resize(lim * _DIAL_W)
+	_dial_lim = lim
+
+
+func _dial_extra_push(nd: int, nc: int) -> void:
+	if _dial_extra.size() <= nd:
+		_dial_extra.resize(nd + 1)
+	var raw: Variant = _dial_extra[nd]
+	var bucket: Array = raw if raw is Array else []
+	bucket.append(nc)
+	_dial_extra[nd] = bucket
+
+
+## Корзина по точной цене. Пишем в поля объекта: локальная копия упакованного массива
+## при записи отщепляется и правки теряются.
+func _dial_push(nd: int, nc: int) -> void:
+	if nd >= _dial_lim:
+		_dial_grow(nd)
+	var cntp: int = _dial_cnt[nd]
+	if cntp < _DIAL_W:
+		_dial_cells[nd * _DIAL_W + cntp] = nc
+		_dial_cnt[nd] = cntp + 1
+	else:
+		_dial_extra_push(nd, nc)
+
+
+func _dial_pump(budget_cells: int) -> bool:
+	var dist := _dial_dist
+	_dial_dist = PackedInt32Array()
+	var pen := _dial_pen
+	_dial_pen = PackedInt32Array()
+	var cells := _dial_cells
+	_dial_cells = PackedInt32Array()
+	var cnts := _dial_cnt
+	_dial_cnt = PackedInt32Array()
+	var g := Defs.GRID
+	var idx := _dial_idx
+	var max_d := _dial_max
+	var resume := _dial_at
+	var expanded := 0
+	var done := false
+	var stop := false
+	while true:
+		if idx > max_d:
+			done = true
+			break
+		var ncell: int = cnts[idx] if idx < cnts.size() else 0
+		var extra_n := 0
+		var extra_bucket: Array = []
+		if idx < _dial_extra.size():
+			var raw: Variant = _dial_extra[idx]
+			if raw is Array:
+				extra_bucket = raw
+				extra_n = extra_bucket.size()
+		var total := ncell + extra_n
+		var i := resume
+		resume = 0
+		if total > 0:
+			var base_i: int = idx * _DIAL_W
+			while i < total:
+				var cell: int = cells[base_i + i] if i < ncell else int(extra_bucket[i - ncell])
+				i += 1
+				if dist[cell] != idx:
 					continue
-				for dx in [-1, 0, 1]:
-					if dx == 0 and dz == 0:
-						continue
-					var nx: int = cx + dx
-					if nx < 0 or nx >= g:
-						continue
-					var nc := nz * g + nx
-					if pen[nc] < 0:
-						continue
-					var step := 10
-					if dx != 0 and dz != 0:
-						if pen[cz * g + nx] != 0 or pen[nz * g + cx] != 0:
-							continue
-						step = 14
-					var nd := base + step
-					if nd < dist[nc]:
-						dist[nc] = nd
-						while buckets.size() <= nd:
-							buckets.append([])
-						buckets[nd].append(nc)
-		buckets[idx] = []
+				expanded += 1
+				var cx: int = cell % g
+				var cz: int = int(cell / g)
+				var base: int = idx + pen[cell]
+				var row: int = cz * g
+				var nx: int = cx + 1
+				if nx < g:
+					var nc: int = row + nx
+					if pen[nc] >= 0:
+						var nd: int = base + 10
+						if nd < dist[nc]:
+							dist[nc] = nd
+							if nd >= cnts.size():
+								_dial_cnt = cnts
+								_dial_cells = cells
+								_dial_grow(nd)
+								cnts = _dial_cnt
+								cells = _dial_cells
+								_dial_cnt = PackedInt32Array()
+								_dial_cells = PackedInt32Array()
+							var cntp: int = cnts[nd]
+							if cntp < _DIAL_W:
+								cells[nd * _DIAL_W + cntp] = nc
+								cnts[nd] = cntp + 1
+							else:
+								_dial_extra_push(nd, nc)
+							if nd > max_d:
+								max_d = nd
+				nx = cx - 1
+				if nx >= 0:
+					var nc2: int = row + nx
+					if pen[nc2] >= 0:
+						var nd2: int = base + 10
+						if nd2 < dist[nc2]:
+							dist[nc2] = nd2
+							if nd2 >= cnts.size():
+								_dial_cnt = cnts
+								_dial_cells = cells
+								_dial_grow(nd2)
+								cnts = _dial_cnt
+								cells = _dial_cells
+								_dial_cnt = PackedInt32Array()
+								_dial_cells = PackedInt32Array()
+							var cntp2: int = cnts[nd2]
+							if cntp2 < _DIAL_W:
+								cells[nd2 * _DIAL_W + cntp2] = nc2
+								cnts[nd2] = cntp2 + 1
+							else:
+								_dial_extra_push(nd2, nc2)
+							if nd2 > max_d:
+								max_d = nd2
+				var nz: int = cz + 1
+				if nz < g:
+					var nc3: int = nz * g + cx
+					if pen[nc3] >= 0:
+						var nd3: int = base + 10
+						if nd3 < dist[nc3]:
+							dist[nc3] = nd3
+							if nd3 >= cnts.size():
+								_dial_cnt = cnts
+								_dial_cells = cells
+								_dial_grow(nd3)
+								cnts = _dial_cnt
+								cells = _dial_cells
+								_dial_cnt = PackedInt32Array()
+								_dial_cells = PackedInt32Array()
+							var cntp3: int = cnts[nd3]
+							if cntp3 < _DIAL_W:
+								cells[nd3 * _DIAL_W + cntp3] = nc3
+								cnts[nd3] = cntp3 + 1
+							else:
+								_dial_extra_push(nd3, nc3)
+							if nd3 > max_d:
+								max_d = nd3
+				nz = cz - 1
+				if nz >= 0:
+					var nc4: int = nz * g + cx
+					if pen[nc4] >= 0:
+						var nd4: int = base + 10
+						if nd4 < dist[nc4]:
+							dist[nc4] = nd4
+							if nd4 >= cnts.size():
+								_dial_cnt = cnts
+								_dial_cells = cells
+								_dial_grow(nd4)
+								cnts = _dial_cnt
+								cells = _dial_cells
+								_dial_cnt = PackedInt32Array()
+								_dial_cells = PackedInt32Array()
+							var cntp4: int = cnts[nd4]
+							if cntp4 < _DIAL_W:
+								cells[nd4 * _DIAL_W + cntp4] = nc4
+								cnts[nd4] = cntp4 + 1
+							else:
+								_dial_extra_push(nd4, nc4)
+							if nd4 > max_d:
+								max_d = nd4
+				nx = cx + 1
+				nz = cz + 1
+				if nx < g and nz < g and pen[row + nx] == 0 and pen[nz * g + cx] == 0:
+					var nc5: int = nz * g + nx
+					if pen[nc5] >= 0:
+						var nd5: int = base + 14
+						if nd5 < dist[nc5]:
+							dist[nc5] = nd5
+							if nd5 >= cnts.size():
+								_dial_cnt = cnts
+								_dial_cells = cells
+								_dial_grow(nd5)
+								cnts = _dial_cnt
+								cells = _dial_cells
+								_dial_cnt = PackedInt32Array()
+								_dial_cells = PackedInt32Array()
+							var cntp5: int = cnts[nd5]
+							if cntp5 < _DIAL_W:
+								cells[nd5 * _DIAL_W + cntp5] = nc5
+								cnts[nd5] = cntp5 + 1
+							else:
+								_dial_extra_push(nd5, nc5)
+							if nd5 > max_d:
+								max_d = nd5
+				nx = cx + 1
+				nz = cz - 1
+				if nx < g and nz >= 0 and pen[row + nx] == 0 and pen[nz * g + cx] == 0:
+					var nc6: int = nz * g + nx
+					if pen[nc6] >= 0:
+						var nd6: int = base + 14
+						if nd6 < dist[nc6]:
+							dist[nc6] = nd6
+							if nd6 >= cnts.size():
+								_dial_cnt = cnts
+								_dial_cells = cells
+								_dial_grow(nd6)
+								cnts = _dial_cnt
+								cells = _dial_cells
+								_dial_cnt = PackedInt32Array()
+								_dial_cells = PackedInt32Array()
+							var cntp6: int = cnts[nd6]
+							if cntp6 < _DIAL_W:
+								cells[nd6 * _DIAL_W + cntp6] = nc6
+								cnts[nd6] = cntp6 + 1
+							else:
+								_dial_extra_push(nd6, nc6)
+							if nd6 > max_d:
+								max_d = nd6
+				nx = cx - 1
+				nz = cz + 1
+				if nx >= 0 and nz < g and pen[row + nx] == 0 and pen[nz * g + cx] == 0:
+					var nc7: int = nz * g + nx
+					if pen[nc7] >= 0:
+						var nd7: int = base + 14
+						if nd7 < dist[nc7]:
+							dist[nc7] = nd7
+							if nd7 >= cnts.size():
+								_dial_cnt = cnts
+								_dial_cells = cells
+								_dial_grow(nd7)
+								cnts = _dial_cnt
+								cells = _dial_cells
+								_dial_cnt = PackedInt32Array()
+								_dial_cells = PackedInt32Array()
+							var cntp7: int = cnts[nd7]
+							if cntp7 < _DIAL_W:
+								cells[nd7 * _DIAL_W + cntp7] = nc7
+								cnts[nd7] = cntp7 + 1
+							else:
+								_dial_extra_push(nd7, nc7)
+							if nd7 > max_d:
+								max_d = nd7
+				nx = cx - 1
+				nz = cz - 1
+				if nx >= 0 and nz >= 0 and pen[row + nx] == 0 and pen[nz * g + cx] == 0:
+					var nc8: int = nz * g + nx
+					if pen[nc8] >= 0:
+						var nd8: int = base + 14
+						if nd8 < dist[nc8]:
+							dist[nc8] = nd8
+							if nd8 >= cnts.size():
+								_dial_cnt = cnts
+								_dial_cells = cells
+								_dial_grow(nd8)
+								cnts = _dial_cnt
+								cells = _dial_cells
+								_dial_cnt = PackedInt32Array()
+								_dial_cells = PackedInt32Array()
+							var cntp8: int = cnts[nd8]
+							if cntp8 < _DIAL_W:
+								cells[nd8 * _DIAL_W + cntp8] = nc8
+								cnts[nd8] = cntp8 + 1
+							else:
+								_dial_extra_push(nd8, nc8)
+							if nd8 > max_d:
+								max_d = nd8
+				if expanded >= budget_cells:
+					_dial_at = i
+					stop = true
+					break
+		if stop:
+			break
 		idx += 1
-	return dist
+	if done:
+		_dial_at = 0
+	_dial_used = expanded
+	_dial_idx = idx
+	_dial_max = max_d
+	_dial_dist = dist
+	_dial_pen = pen
+	_dial_cells = cells
+	_dial_cnt = cnts
+	return done
