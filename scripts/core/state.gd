@@ -111,6 +111,9 @@ class Enemy:
 	var bulk := false              # поднятый из крупного трупа; хост, для потолка крупных
 	var spent := false             # труп уже отдан подъёму; хост
 	var died := -1.0               # секунда смерти, −1 пока жив; хост
+	var haul_n := 0                # сколько несёт на склад базы; хост, в снимок не входит
+	var haul_res := ""             # wood | stone | iron, пока руки заняты
+	var haul_node := -1            # залежь, к которой идёт; −1 — несёт на склад или стоит
 
 
 ## Свой боец. Не враг: чужие циклы его не видят. Отряд и дом нужны следующим шагам
@@ -195,6 +198,7 @@ var phase := "day"                 # day | night
 var phase_left := Defs.FIRST_DAY
 var night_time := 0.0
 var stock := {}
+var base_stock: Array = []        # склады четырёх баз: дерево, камень, железо. Ночь не тратит
 var structs: Array[Struct] = []
 var nodes: Array[ResNode] = []
 var heroes := {}
@@ -219,6 +223,9 @@ var _node_bin := {}                  # клетка -> залежи, чей це
 func _init(p_map: WorldMap) -> void:
 	map = p_map
 	stock = Defs.START_STOCK.duplicate()
+	base_stock = []
+	for _base in Defs.BASES.size():
+		base_stock.append({"wood": 0, "stone": 0, "iron": 0})
 	block.resize(Defs.GRID * Defs.GRID)
 	bridge_at.resize(Defs.GRID * Defs.GRID)
 	for i in map.structs.size():
@@ -695,11 +702,12 @@ func built_pit(kind: String) -> Struct:
 
 
 ## Живая тварь стоянки ближе dist. Одно правило для работяги и для подсказки хижины.
+## Носильщик базы тоже помечен лагерем, но это не стоянка: своих он не разгоняет.
 func camp_near(at: Vector3, dist: float) -> bool:
 	var lim2 := dist * dist
 	for o in enemies.values():
 		var e: Enemy = o
-		if not e.alive or e.camp < 0:
+		if not e.alive or e.camp < 0 or e.kind == "hauler":
 			continue
 		var dx := e.pos.x - at.x
 		var dz := e.pos.z - at.z
@@ -1216,6 +1224,11 @@ func apply(ev: Array) -> void:
 			map.dig(ev[1], ev[2], ev[3], ev[4])
 		"stock":
 			stock = ev[1]
+		"base_stock":
+			var bi := int(ev[1])
+			if bi >= 0 and bi < base_stock.size():
+				var got: Dictionary = ev[2]
+				base_stock[bi] = got.duplicate()
 		"phase":
 			phase = ev[1]
 			day = ev[2]
@@ -1560,7 +1573,7 @@ func pack_full() -> Dictionary:
 		if String(bags[id].kind) != "":
 			row.append(bags[id].kind)
 		bs.append(row)
-	return {"seed": map.seed_value, "structs": ss, "nodes": ns, "plants": plants, "craters": craters, "stock": stock, "phase": ["phase", phase, day, phase_left], "wave": ["wave", wave_faction, wave_dirs, wave_total], "over": over, "bags": bs}
+	return {"seed": map.seed_value, "structs": ss, "nodes": ns, "plants": plants, "craters": craters, "stock": stock, "bases": base_stock.duplicate(true), "phase": ["phase", phase, day, phase_left], "wave": ["wave", wave_faction, wave_dirs, wave_total], "over": over, "bags": bs}
 
 
 func unpack_full(data: Dictionary) -> void:
@@ -1579,6 +1592,13 @@ func unpack_full(data: Dictionary) -> void:
 	for c in data["craters"]:
 		apply(["crater", c[0], c[1], c[2], c[3]])
 	stock = data["stock"]
+	if data.has("bases"):
+		var rows: Array = data["bases"]
+		for i in rows.size():
+			if i >= base_stock.size():
+				break
+			var row: Dictionary = rows[i]
+			base_stock[i] = row.duplicate()
 	apply(data["phase"])
 	apply(data["wave"])
 	over = data["over"]

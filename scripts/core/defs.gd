@@ -245,6 +245,15 @@ const PLANT_MODELS := ["tree_oak_a", "tree_oak_b", "tree_birch", "tree_pine_a", 
 # Цвет и мерцание факела общие: гоблин, факелоносец и осадные машины.
 const TORCH_COLOR := Color(1.0, 0.6, 0.26)
 const TORCH_FLICK := {"hz": 13.0, "base": 0.86, "a": 0.1, "b": 0.06, "k": 2.7}
+# Носильщики лагерей. Одна фигура на все базы. Ночь склад не тратит,
+# недостающих восполняет следующее утро. Дальше HAUL_REACH от ворот не ищем:
+# иначе дорога ведёт через замок.
+const HAULERS := 3
+const HAUL_CARRY := 8
+const HAUL_STRIKE := 1.8
+const HAUL_REACH := 120.0
+const HAUL_PIT := 18.0
+const HAUL_CAMP := 20.0
 const ENEMIES := {
 	"goblin": {"h": 1.3, "name": "Гоблин", "faction": "horde", "hp": 34.0, "speed": 5.4, "r": 0.4, "dmg": 6.0, "struct": 5.0, "cd": 0.85, "reach": 1.5, "hit": 0.43, "alen": 0.45, "pace": 2.0, "move": "ground", "role": "melee", "cost": 1.0, "wood_bonus": 1.6, "light": {"bone": "hand_l", "off": Vector3(0, 0.45, 0), "color": TORCH_COLOR, "range": 9.0, "atten": 1.3, "day": 0.5, "night": 2.4, "flick": TORCH_FLICK, "fire": {"kind": "flame", "at": [Vector3(0, 0.45, 0)]}}},
 	"orc": {"h": 2.1, "name": "Орк", "faction": "horde", "hp": 100.0, "speed": 3.5, "r": 0.55, "dmg": 14.0, "struct": 16.0, "cd": 1.2, "reach": 1.9, "hit": 0.5, "alen": 0.67, "pace": 1.7, "move": "ground", "role": "melee", "cost": 2.5},
@@ -276,6 +285,8 @@ const ENEMIES := {
 	"lich": {"h": 1.95, "name": "Лич", "faction": "necropolis", "hp": 78.0, "speed": 3.0, "r": 0.4, "dmg": 0.0, "struct": 0.0, "cd": 3.4, "reach": 1.5, "range": 32.0, "hit": 0.55, "alen": 1.05, "pace": 1.2, "move": "ground", "role": "lich", "cost": 10.0, "bar": true, "rear": 11.0, "gap": 4.5, "cloud": {"dps": 9.0, "hang": 4.0, "splash": 7.5}},
 	"necromancer": {"h": 1.9, "name": "Некромант", "faction": "necropolis", "hp": 64.0, "speed": 3.2, "r": 0.4, "dmg": 0.0, "struct": 0.0, "cd": 1.2, "reach": 1.4, "hit": 0.5, "alen": 0.8, "pace": 1.2, "move": "ground", "role": "raiser", "cost": 9.0, "bar": true, "rear": 11.0, "gap": 4.5, "raise": {"range": 14.0, "every": 4.5, "cap": 4, "big": 1, "p": 0.3, "mob": {"skeleton": 3, "skel_archer": 2, "zombie": 2}, "rare": {"lich": 1, "vampire": 1}}},
 	"ice_dragon": {"h": 3.6, "name": "Ледяной дракон", "faction": "necropolis", "hp": 1300.0, "speed": 6.8, "r": 1.85, "dmg": 28.0, "struct": 36.0, "cd": 2.4, "reach": 4.0, "hit": 20.0 / 42.0, "alen": 42.0 / 30.0, "pace": 6.8, "move": "fly", "role": "drake", "cost": 78.0, "alt": 12.0, "range": 16.0, "scorch": 8.0, "perch": 9, "sit": 6.0, "lap": 16.0, "dive": 7.0, "frost": {"slow": 0.45, "time": 4.0}, "bar": true, "crystals": 4, "raise": "never"},
+	# Одна модель на все базы: hauler.glb. Клип работы — work. В волну не входит и не дерётся.
+	"hauler": {"h": 1.7, "name": "Носильщик", "faction": "all", "hp": 40.0, "speed": 4.6, "r": 0.42, "dmg": 0.0, "struct": 0.0, "cd": HAUL_STRIKE, "reach": 1.4, "hit": 14.0 / 24.0, "alen": 24.0 / 30.0, "pace": 4.6, "move": "ground", "role": "hauler", "cost": 1.0, "anim_attack": "work", "raise": "never"},
 }
 
 const FACTION_NAME := {"horde": "Орда", "beasts": "Чудовища", "humans": "Осаждающие", "necropolis": "Некрополис", "all": "Все силы врага"}

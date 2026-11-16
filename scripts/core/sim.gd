@@ -82,6 +82,8 @@ var _drake := {}       # дракон: заход и посадка. Высот�
 var _lich_at := {}     # лич: куда летит облако
 var _hold := {}        # лич и некромант: точка, вокруг которой ходят сзади строя
 var _jam := {}         # id → бок, которым выходим из толпы у пролома, и точка, откуда начали
+var _haul_stuck := {}  # id носильщика → точка, откуда мерили затык по дороге к залежи
+var _haul_bad := {}    # id залежи → секунда, до которой к ней не идём: прямая упёрлась
 var _rite := {}        # некромант: когда снова поднимать
 var _eat: Array = []   # трупы, забранные в этом тике; стираем после обхода врагов
 var _burn_rate := {}   # id строения → прочность в секунду. Чей огонь зажёг последним
@@ -144,6 +146,7 @@ func _init(p_state: GameState, p_seed: int) -> void:
 	rng.seed = p_seed * 31 + 5
 	_rebuild_fields()
 	_spawn_camps()
+	_haul_fill_all()
 
 
 # ---------- события ----------
@@ -901,6 +904,7 @@ func _tick_phase(dt: float) -> void:
 			_emit(["over", "victory"])
 			return
 		_emit(["phase", "day", st.day + 1, Defs.DAY_LEN])
+		_haul_fill_all()
 		_planted_today = 0
 		_grow_saplings()
 		for h: GameState.Hero in st.heroes.values():
@@ -1189,6 +1193,293 @@ func _spawn_camps() -> void:
 			spawn_enemy(camp["kind"], at + Vector3(cos(a), 0, sin(a)) * 4.5, i)
 
 
+## Утро восполняет недостающих. Случайность рождения не сдвигает ночь:
+## зерно генератора возвращаем, перезарядка фигур уже записана.
+func _haul_fill_all() -> void:
+	var saved := rng.state
+	for i in Defs.BASES.size():
+		_haul_fill(i)
+	rng.state = saved
+
+
+func _haul_fill(base_i: int) -> void:
+	var have := 0
+	for o in st.enemies.values():
+		var e: GameState.Enemy = o
+		if e.alive and e.kind == "hauler" and e.camp == base_i:
+			have += 1
+	var guard := 0
+	while have < Defs.HAULERS and guard < Defs.HAULERS:
+		guard += 1
+		var slot := _haul_slot(base_i, have)
+		var born := spawn_enemy("hauler", slot, base_i)
+		if _haul_feet(slot):
+			born.pos = Vector3(slot.x, st.ground(slot.x, slot.z), slot.z)
+		born.home = born.pos
+		born.haul_n = 0
+		born.haul_res = ""
+		born.haul_node = -1
+		have += 1
+
+
+func _haul_slot(base_i: int, n: int) -> Vector3:
+	var shelter: Vector3 = Defs.BASES[base_i]["shelter"]
+	var a := TAU * float(n % Defs.HAULERS) / float(Defs.HAULERS)
+	return shelter + Vector3(cos(a), 0.0, sin(a)) * 2.2
+
+
+func _haul_feet(at: Vector3) -> bool:
+	return _enemy_can_enter(WorldMap.cell_of(at.x, at.z), false)
+
+
+func _haul_step(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
+	e.cd = maxf(e.cd - dt, 0.0)
+	if e.camp < 0 or e.camp >= Defs.BASES.size():
+		e.moving = false
+		return
+	if st.phase != "day":
+		e.haul_node = -1
+		_haul_stuck.erase(e.id)
+		_haul_home(e, d, dt)
+		return
+	var node := _haul_live(e)
+	if e.haul_n > 0 and (e.haul_n >= Defs.HAUL_CARRY or node == null):
+		_haul_to_stock(e, d, dt)
+		return
+	if node == null:
+		if e.cd > 0.0:
+			e.moving = false
+			return
+		e.haul_node = _haul_pick(e)
+		node = _haul_live(e)
+		if node == null:
+			e.cd = 8.0
+			e.moving = false
+			return
+	if _xz(e.pos, node.pos) <= Defs.GATHER_REACH:
+		if _haul_chop(e, node, dt):
+			if e.haul_n >= Defs.HAUL_CARRY or node.left <= 0:
+				e.haul_node = -1
+		else:
+			e.haul_node = -1
+		return
+	_haul_go(e, d, node.pos, dt, true)
+
+
+func _haul_live(e: GameState.Enemy) -> GameState.ResNode:
+	if e.haul_node < 0 or e.haul_node >= st.nodes.size():
+		return null
+	var n: GameState.ResNode = st.nodes[e.haul_node]
+	if n.left <= 0:
+		return null
+	return n
+
+
+func _haul_home(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
+	var slot := _haul_slot(e.camp, e.id)
+	if _xz(e.pos, slot) <= 1.35:
+		e.moving = false
+		var gate: Vector3 = Defs.BASES[e.camp]["gate"]
+		_face(e, gate, dt)
+		return
+	_haul_go(e, d, slot, dt, false)
+
+
+func _haul_to_stock(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
+	var stock_at: Vector3 = Defs.BASES[e.camp]["stock"]
+	if _xz(e.pos, stock_at) <= 2.4:
+		_haul_drop(e)
+		e.moving = false
+		_haul_stuck.erase(e.id)
+		return
+	_haul_go(e, d, stock_at, dt, false)
+
+
+func _haul_drop(e: GameState.Enemy) -> void:
+	if e.haul_n <= 0:
+		return
+	var cur: Dictionary = st.base_stock[e.camp]
+	var next: Dictionary = {"wood": int(cur.get("wood", 0)), "stone": int(cur.get("stone", 0)), "iron": int(cur.get("iron", 0))}
+	if not next.has(e.haul_res):
+		return
+	next[e.haul_res] = int(next[e.haul_res]) + e.haul_n
+	_emit(["base_stock", e.camp, next])
+	e.haul_n = 0
+	e.haul_res = ""
+	e.haul_node = -1
+	_fx("deposit", e.pos)
+
+
+func _haul_chop(e: GameState.Enemy, n: GameState.ResNode, dt: float) -> bool:
+	e.moving = false
+	_haul_stuck.erase(e.id)
+	_face(e, n.pos, dt)
+	if e.cd > 0.0:
+		return true
+	var info: Dictionary = Defs.NODES[n.kind]
+	var room := Defs.HAUL_CARRY - e.haul_n
+	var res := String(info["res"])
+	if room <= 0 or (e.haul_n > 0 and e.haul_res != res):
+		return false
+	var gain := mini(int(info["gain"]), room)
+	if gain <= 0:
+		return false
+	e.haul_res = res
+	e.haul_n += gain
+	e.cd = Defs.HAUL_STRIKE
+	e.act_seq += 1
+	_emit(["node", n.id, n.left - 1])
+	_fx("chop", n.pos, n.id, gain)
+	return true
+
+
+func _haul_go(e: GameState.Enemy, d: Dictionary, target: Vector3, dt: float, to_node: bool) -> void:
+	var prev := e.pos
+	_steer(e, d, target, dt, 1.0)
+	if st.inside_walls(e.pos):
+		e.pos = prev
+		e.moving = false
+	if to_node:
+		_haul_watch(e)
+	else:
+		_haul_stuck.erase(e.id)
+
+
+func _haul_watch(e: GameState.Enemy) -> void:
+	var rec: Variant = _haul_stuck.get(e.id)
+	if rec == null:
+		_haul_stuck[e.id] = [e.pos.x, e.pos.z, st.time]
+		return
+	var row: Array = rec
+	var dx := e.pos.x - float(row[0])
+	var dz := e.pos.z - float(row[1])
+	if dx * dx + dz * dz >= 1.44:
+		_haul_stuck[e.id] = [e.pos.x, e.pos.z, st.time]
+		return
+	if st.time - float(row[2]) < 6.0:
+		return
+	if e.haul_node >= 0:
+		_haul_bad[e.haul_node] = st.time + 25.0
+	e.haul_node = -1
+	_haul_stuck.erase(e.id)
+
+
+## Меньше всего на складе. При равенстве трое расходятся по дереву, камню и железу,
+## иначе все носят дерево, и железо за день не начинается.
+func _haul_want(e: GameState.Enemy) -> String:
+	var bag: Dictionary = st.base_stock[e.camp]
+	var order: Array[String] = ["wood", "stone", "iron"]
+	var best := 1 << 30
+	var tied: Array[String] = []
+	for res in order:
+		var n := int(bag.get(res, 0))
+		if n < best:
+			best = n
+			tied = [res]
+		elif n == best:
+			tied.append(res)
+	return tied[e.id % tied.size()]
+
+
+func _haul_pick(e: GameState.Enemy) -> int:
+	var want := _haul_want(e)
+	var claimed := {}
+	for o in st.enemies.values():
+		var other: GameState.Enemy = o
+		if other == e or not other.alive or other.kind != "hauler":
+			continue
+		if other.haul_node >= 0:
+			claimed[other.haul_node] = true
+	var best := -1
+	var best_d := 1.0e12
+	var alt := -1
+	var alt_d := 1.0e12
+	for n in st.nodes:
+		if claimed.has(n.id) or not _haul_ok(e, n):
+			continue
+		var dist := _xz(e.pos, n.pos)
+		var res := String(Defs.NODES[n.kind]["res"])
+		if res == want and dist < best_d:
+			best_d = dist
+			best = n.id
+		elif dist < alt_d:
+			alt_d = dist
+			alt = n.id
+	if best >= 0:
+		return best
+	return alt
+
+
+func _haul_ok(e: GameState.Enemy, n: GameState.ResNode) -> bool:
+	if n.left <= 0 or float(_haul_bad.get(n.id, 0.0)) > st.time:
+		return false
+	if n.kind != "tree" and n.kind != "stone" and n.kind != "rock" and n.kind != "iron":
+		return false
+	if st.inside_walls(n.pos):
+		return false
+	var gate: Vector3 = Defs.BASES[e.camp]["gate"]
+	if _xz(gate, n.pos) > Defs.HAUL_REACH:
+		return false
+	if gate.x * n.pos.x + gate.z * n.pos.z <= 0.0:
+		return false
+	var gate_d := sqrt(gate.x * gate.x + gate.z * gate.z)
+	var node_d := sqrt(n.pos.x * n.pos.x + n.pos.z * n.pos.z)
+	if node_d > gate_d + 12.0:
+		return false
+	for s: GameState.Struct in st.structs:
+		if s.kind != "quarry" and s.kind != "mine":
+			continue
+		if _xz(s.pos, n.pos) < Defs.HAUL_PIT:
+			return false
+	for raw in Defs.CAMPS:
+		var camp: Dictionary = raw
+		var at: Vector3 = camp["at"]
+		if _xz(at, n.pos) < Defs.HAUL_CAMP:
+			return false
+	return _haul_clear(e.pos, n.pos)
+
+
+## Прямая не задевает двор, скалу и воду без моста. Ствол на пути не запрет:
+## носильщик обходит его шагом, а клетка самой залежи в проверку не входит.
+func _haul_clear(a: Vector3, b: Vector3) -> bool:
+	var dx := b.x - a.x
+	var dz := b.z - a.z
+	var len2 := dx * dx + dz * dz
+	if len2 < 0.01:
+		return not st.inside_walls(a)
+	var len := sqrt(len2)
+	var t := clampf(-(a.x * dx + a.z * dz) / len2, 0.0, 1.0)
+	var cx := a.x + dx * t
+	var cz := a.z + dz * t
+	if cx * cx + cz * cz < (Defs.WALL + 4.0) * (Defs.WALL + 4.0):
+		return false
+	var stop := maxf(len - Defs.GATHER_REACH, 0.0)
+	var steps := int(stop / 2.0) + 1
+	for i in steps:
+		var along := minf(float(i) * 2.0, stop)
+		var p := Vector3(a.x + dx * along / len, 0.0, a.z + dz * along / len)
+		if st.inside_walls(p):
+			return false
+		if not _haul_ground(WorldMap.cell_of(p.x, p.z)):
+			return false
+	return true
+
+
+func _haul_ground(cell: int) -> bool:
+	if cell < 0 or cell >= map.cells.size():
+		return false
+	var kind := map.cells[cell]
+	if kind == WorldMap.ROCK:
+		return false
+	if kind == WorldMap.WATER:
+		var b := st.bridge_at[cell]
+		return b > 0 and st.structs[b - 1].alive()
+	var s := st.struct_at(cell)
+	if s != null and s.blocks and s.alive():
+		return false
+	return true
+
+
 # ---------- герои ----------
 
 func _tick_heroes(dt: float) -> void:
@@ -1461,6 +1752,10 @@ func _note_step(e: GameState.Enemy, x0: float, z0: float) -> void:
 
 ## Ход врага: куда идти и бить. Про высоту не знает — её считает _tick_enemy после возврата.
 func _move_enemy(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
+	# Носильщик не бьёт и не идёт по полю к замку: свой ход, склад и укрытие.
+	if String(d["role"]) == "hauler":
+		_haul_step(e, d, dt)
+		return
 	e.cd = maxf(e.cd - dt, 0.0)
 	e.repath -= dt
 	# Башня стыкуется со стеной. Цеппелин летит: бомбит стену и высаживается за ней.
@@ -3818,6 +4113,7 @@ func _forget_enemy(e: GameState.Enemy) -> void:
 	_lich_at.erase(e.id)
 	_hold.erase(e.id)
 	_jam.erase(e.id)
+	_haul_stuck.erase(e.id)
 	_rite.erase(e.id)
 	st.enemies.erase(e.id)
 

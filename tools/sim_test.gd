@@ -367,6 +367,7 @@ func _initialize() -> void:
 	ok = _faction_bases() and ok
 	ok = _map_wide() and ok
 	ok = _cliff_far() and ok
+	ok = _haul_camps() and ok
 	print("SIM %s" % ("ok" if ok else "FAIL"))
 	quit(0 if ok else 1)
 
@@ -7487,6 +7488,14 @@ func _mine_dig() -> bool:
 	sim.fill_hut()
 	_mine_raise(sim, m)
 	hut.mode = 3
+	# Носильщики врага днём законно выбирают дальние залежи, здесь мерим только своих работяг.
+	var drop: Array[int] = []
+	for e in st.enemies.values():
+		var foe: GameState.Enemy = e
+		if foe.kind == "hauler":
+			drop.append(foe.id)
+	for id in drop:
+		st.enemies.erase(id)
 	var left0 := _iron_left(st)
 	st.phase_left = 1000.0
 	var iron0 := int(st.stock.get("iron", 0))
@@ -10266,3 +10275,199 @@ func _base_decor(map: WorldMap) -> bool:
 			old = false
 	return near and clear and old
 
+
+## За день склады баз выросли. Ночью носильщики у укрытия и не в волне. После ночи остаток тот же.
+func _haul_camps() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var edge := _haul_edge(st)
+	st.phase_left = 90.0
+	var saw := false
+	var bad_ev := false
+	var guard := 0
+	var cap := int(90.0 / Defs.TICK) + 30
+	while st.phase == "day" and guard < cap:
+		sim.tick(Defs.TICK)
+		for ev in sim.events:
+			var row: Array = ev
+			if String(row[0]) != "base_stock":
+				continue
+			if row.size() < 3:
+				bad_ev = true
+				continue
+			var idx := int(row[1])
+			var bag: Dictionary = row[2]
+			if idx < 0 or idx >= Defs.BASES.size() or not bag.has("wood") or not bag.has("stone") or not bag.has("iron"):
+				bad_ev = true
+			else:
+				saw = true
+		sim.events.clear()
+		guard += 1
+	var grew_rows := _haul_rows(st)
+	var grew := _haul_grew(grew_rows)
+	var night := st.phase == "night"
+	var in_wave := _haul_wave(sim)
+	var parked := false
+	var home_n := 0
+	var far := 0.0
+	var night_cap := int(75.0 / Defs.TICK)
+	var n := 0
+	while st.phase == "night" and n < night_cap:
+		sim.tick(Defs.TICK)
+		sim.events.clear()
+		st.sanctuary.hp = st.sanctuary.max_hp
+		n += 1
+		var park: Array = _haul_park(st)
+		home_n = int(park[0])
+		far = float(park[1])
+		if not bool(park[2]) and home_n == Defs.HAULERS * Defs.BASES.size():
+			parked = true
+			break
+	if _haul_wave(sim):
+		in_wave = true
+	var dusk := _haul_rows(st)
+	var victim: GameState.Enemy = null
+	for o in st.enemies.values():
+		var e: GameState.Enemy = o
+		if e.alive and e.kind == "hauler":
+			victim = e
+			break
+	if victim != null:
+		sim._damage_enemy(victim, victim.hp + 1.0, "sword")
+	sim._queue.clear()
+	for o in st.enemies.values():
+		var foe: GameState.Enemy = o
+		if foe.camp < 0:
+			foe.alive = false
+			foe.hp = 0.0
+	var dawn_n := 0
+	while st.phase == "night" and dawn_n < int(40.0 / Defs.TICK):
+		sim.tick(Defs.TICK)
+		sim.events.clear()
+		st.sanctuary.hp = st.sanctuary.max_hp
+		dawn_n += 1
+	var morn := _haul_rows(st)
+	var same := _haul_same(dusk, morn)
+	var mirror := GameState.new(WorldMap.new(7))
+	mirror.unpack_full(st.pack_full())
+	var mirrored := _haul_same(morn, _haul_rows(mirror))
+	var alive := _haul_alive(st)
+	var want := Defs.HAULERS * Defs.BASES.size()
+	var castle := int(st.stock.get("wood", -1)) == int(Defs.START_STOCK["wood"]) and int(st.stock.get("stone", -1)) == int(Defs.START_STOCK["stone"]) and int(st.stock.get("iron", -1)) == int(Defs.START_STOCK["iron"])
+	var day2 := st.phase == "day" and st.day == 2
+	print("  носильщики: %s | дома %d/%d даль %.1f | волна %d | ночь %s → %s | зеркало %d | снова %d | событие %d | замок %d | край %s" % [_haul_text(grew_rows), home_n, want, far, 1 if in_wave else 0, _haul_text(dusk), _haul_text(morn), 1 if mirrored else 0, alive, 1 if saw and not bad_ev else 0, 1 if castle else 0, edge])
+	return grew and night and parked and not in_wave and same and mirrored and saw and not bad_ev and alive == want and castle and day2
+
+
+func _haul_rows(st: GameState) -> Array:
+	var rows: Array = []
+	for i in st.base_stock.size():
+		var bag: Dictionary = st.base_stock[i]
+		rows.append([int(bag.get("wood", 0)), int(bag.get("stone", 0)), int(bag.get("iron", 0))])
+	return rows
+
+
+func _haul_grew(rows: Array) -> bool:
+	if rows.is_empty():
+		return false
+	for item in rows:
+		var row: Array = item
+		if int(row[0]) + int(row[1]) + int(row[2]) <= 0:
+			return false
+	return true
+
+
+func _haul_same(a: Array, b: Array) -> bool:
+	if a.size() != b.size():
+		return false
+	for i in a.size():
+		var left: Array = a[i]
+		var right: Array = b[i]
+		if int(left[0]) != int(right[0]) or int(left[1]) != int(right[1]) or int(left[2]) != int(right[2]):
+			return false
+	return true
+
+
+func _haul_text(rows: Array) -> String:
+	var parts := PackedStringArray()
+	for i in rows.size():
+		var row: Array = rows[i]
+		var name := "?"
+		if i < Defs.BASES.size():
+			var base: Dictionary = Defs.BASES[i]
+			name = String(base["faction"])
+		parts.append("%s %d/%d/%d" % [name, int(row[0]), int(row[1]), int(row[2])])
+	return ", ".join(parts)
+
+
+func _haul_park(st: GameState) -> Array:
+	var n := 0
+	var far := 0.0
+	var bad := false
+	for o in st.enemies.values():
+		var e: GameState.Enemy = o
+		if not e.alive or e.kind != "hauler":
+			continue
+		n += 1
+		if e.camp < 0 or e.camp >= Defs.BASES.size():
+			bad = true
+			continue
+		var shelter: Vector3 = Defs.BASES[e.camp]["shelter"]
+		var gap := _xy(e.pos, shelter)
+		if gap > far:
+			far = gap
+		if gap > 9.0:
+			bad = true
+	return [n, far, bad]
+
+
+func _haul_alive(st: GameState) -> int:
+	var n := 0
+	for o in st.enemies.values():
+		var e: GameState.Enemy = o
+		if e.alive and e.kind == "hauler":
+			n += 1
+	return n
+
+
+func _haul_wave(sim: Sim) -> bool:
+	for item in sim._queue:
+		var row: Dictionary = item
+		if String(row.get("kind", "")) == "hauler":
+			return true
+	for o in sim.st.enemies.values():
+		var e: GameState.Enemy = o
+		if e.alive and e.kind == "hauler" and e.camp < 0:
+			return true
+	return false
+
+
+func _haul_edge(st: GameState) -> String:
+	var parts := PackedStringArray()
+	for i in Defs.BASES.size():
+		var base: Dictionary = Defs.BASES[i]
+		var gate: Vector3 = base["gate"]
+		var wood := -1.0
+		var stone := -1.0
+		var iron := -1.0
+		for n in st.nodes:
+			if n.left <= 0:
+				continue
+			var dist := _xy(gate, n.pos)
+			var res := ""
+			if n.kind == "tree":
+				res = "wood"
+			elif n.kind == "stone" or n.kind == "rock":
+				res = "stone"
+			elif n.kind == "iron":
+				res = "iron"
+			else:
+				continue
+			if res == "wood" and (wood < 0.0 or dist < wood):
+				wood = dist
+			elif res == "stone" and (stone < 0.0 or dist < stone):
+				stone = dist
+			elif res == "iron" and (iron < 0.0 or dist < iron):
+				iron = dist
+		parts.append("%s д%.0f к%.0f ж%.0f" % [String(base["faction"]), wood, stone, iron])
+	return ", ".join(parts)
