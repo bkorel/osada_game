@@ -25,7 +25,7 @@ const START_STOCK := {"wood": 30, "stone": 20, "iron": 0, "crystal": 0}
 const FIRST_DAY := 100.0
 const DAY_LEN := 130.0
 const NIGHT_MIN := 25.0
-const NIGHTS := 9
+const NIGHTS := 20
 
 # Герой
 const HERO_HP := 120.0
@@ -289,6 +289,10 @@ const ARCHER_ARC := 8.0          # высота дуги, м, плюс доба�
 const ARCHER_ARC_M := 0.08
 
 # Ночи: фракция, бюджет, из кого набирается волна (тип: вес).
+# После девятой круг орда → чудовища → осаждающие продолжается по номеру ночи.
+# Каждая пятая (10, 15, 20) — все фракции, бюджет выше обеих соседних; обычная ночь дороже предыдущей обычной примерно на 15%.
+# Состав смещён к дорогим врагам, чтобы набор не упирался в потолок 110 голов.
+# Циклоп, дракон, цеппелин и маги добавляются в mix поздних ночей, когда появятся.
 const NIGHT_PLAN := [
 	{"faction": "horde", "budget": 22.0, "mix": {"goblin": 5, "orc": 1}, "dirs": 1},
 	{"faction": "beasts", "budget": 30.0, "mix": {"wolf": 4, "spider": 1, "bat": 3}, "dirs": 2},
@@ -299,6 +303,17 @@ const NIGHT_PLAN := [
 	{"faction": "horde", "budget": 116.0, "mix": {"goblin": 5, "orc": 4, "troll": 1, "ogre": 1, "shaman": 1}, "dirs": 3},
 	{"faction": "humans", "budget": 140.0, "mix": {"knight": 4, "crossbowman": 3, "sapper": 2, "ram": 1, "trebuchet": 1, "siege_tower": 1, "torchbearer": 2, "fire_archer": 2}, "dirs": 3},
 	{"faction": "all", "budget": 190.0, "mix": {"goblin": 4, "orc": 4, "troll": 1, "ogre": 1, "shaman": 1, "wolf": 3, "spider": 3, "wyvern": 1, "bat": 3, "knight": 4, "crossbowman": 3, "sapper": 2, "ram": 1, "trebuchet": 1, "siege_tower": 1, "torchbearer": 2, "fire_archer": 1}, "dirs": 4},
+	{"faction": "all", "budget": 230.0, "mix": {"goblin": 1, "orc": 3, "troll": 2, "ogre": 2, "shaman": 1, "wolf": 1, "spider": 2, "wyvern": 2, "knight": 3, "crossbowman": 1, "sapper": 1, "ram": 1, "trebuchet": 1, "siege_tower": 1, "torchbearer": 1, "fire_archer": 1}, "dirs": 4},
+	{"faction": "beasts", "budget": 200.0, "mix": {"wolf": 2, "spider": 4, "wyvern": 3}, "dirs": 3},
+	{"faction": "humans", "budget": 230.0, "mix": {"knight": 4, "crossbowman": 2, "fire_archer": 2, "sapper": 2, "ram": 4, "torchbearer": 1}, "dirs": 3},
+	{"faction": "horde", "budget": 264.0, "mix": {"orc": 2, "troll": 3, "ogre": 2, "shaman": 1}, "dirs": 3},
+	{"faction": "beasts", "budget": 304.0, "mix": {"wolf": 1, "spider": 3, "wyvern": 4}, "dirs": 4},
+	{"faction": "all", "budget": 470.0, "mix": {"orc": 1, "troll": 3, "ogre": 5, "shaman": 1, "spider": 2, "wyvern": 3, "knight": 2, "sapper": 1, "ram": 3, "torchbearer": 1, "fire_archer": 1}, "dirs": 4},
+	{"faction": "horde", "budget": 408.0, "mix": {"orc": 1, "troll": 3, "ogre": 4, "shaman": 1}, "dirs": 4},
+	{"faction": "beasts", "budget": 469.0, "mix": {"spider": 2, "wyvern": 5}, "dirs": 4},
+	{"faction": "humans", "budget": 540.0, "mix": {"knight": 3, "sapper": 1, "ram": 14, "fire_archer": 1, "torchbearer": 1}, "dirs": 4},
+	{"faction": "horde", "budget": 621.0, "mix": {"orc": 1, "troll": 3, "ogre": 5, "shaman": 1}, "dirs": 4},
+	{"faction": "all", "budget": 800.0, "mix": {"orc": 1, "troll": 3, "ogre": 22, "shaman": 1, "spider": 1, "wyvern": 3, "knight": 1, "sapper": 1, "ram": 3, "torchbearer": 1, "fire_archer": 1}, "dirs": 4},
 ]
 
 const SPAWNS := [Vector3(0, 0, 84), Vector3(-84, 0, 10), Vector3(84, 0, 24), Vector3(-28, 0, -84), Vector3(40, 0, -84)]

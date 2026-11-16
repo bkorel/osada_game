@@ -123,8 +123,9 @@ func _initialize() -> void:
 	print("  лазарет, лечение: без %.2f, с лазаретом %.2f" % [heal_off, heal_on])
 	ok = ok and heal_on > heal_off and _near(heal_on / heal_off, Defs.INFIRMARY_REGEN_MUL)
 	# залипание: в любую ночь каждый враг должен дойти до дела, а не стоять на месте
-	for day in [1, 2, 3, 4, 5, 6, 7, 8, 9]:
-		ok = _night_flow(day) and ok
+	for day in Defs.NIGHTS:
+		ok = _night_flow(day + 1) and ok
+	ok = _late_nights() and ok
 	ok = _spider_off_wall() and ok
 	ok = _spider_crests(1) and ok
 	ok = _spider_crests(2) and ok
@@ -363,6 +364,88 @@ func _night_flow(day: int) -> bool:
 	return stuck == 0
 
 
+## Девятая ночь ещё не победа: рассвет и следующий день. Победа — только после последней.
+## Волна ночей 10–20 набирается из существующих видов и тратит не меньше 85% бюджета.
+func _late_nights() -> bool:
+	var early := _night_end(9)
+	var before := _night_end(Defs.NIGHTS - 1)
+	var last := _night_end(Defs.NIGHTS)
+	var ok := early == "day" and before == "day" and last == "victory"
+	print("  конец партии: ночь 9 → %s, ночь %d → %s, ночь %d → %s" % [early, Defs.NIGHTS - 1, before, Defs.NIGHTS, last])
+	if Defs.NIGHT_PLAN.size() != Defs.NIGHTS:
+		print("  таблица ночей: записей %d, ночей %d" % [Defs.NIGHT_PLAN.size(), Defs.NIGHTS])
+		ok = false
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var seeds: Array[int] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+	for day in range(10, Defs.NIGHTS + 1):
+		var plan: Dictionary = Defs.NIGHT_PLAN[day - 1]
+		var mix: Dictionary = plan["mix"]
+		var budget := float(plan["budget"])
+		for kind in mix:
+			if not Defs.ENEMIES.has(String(kind)):
+				ok = false
+		var worst := 1.0
+		var got := 0
+		var spent7 := 0.0
+		var kinds := {}
+		for seed in seeds:
+			sim.rng.seed = seed * 31 + 5
+			st.day = day
+			st.over = ""
+			sim._start_night()
+			sim.events.clear()
+			var n := sim._queue.size()
+			var spent := budget - sim.wave_rest
+			var ratio := 1.0
+			if budget > 0.0:
+				ratio = spent / budget
+			if n <= 0 or ratio < 0.85:
+				ok = false
+			if ratio < worst:
+				worst = ratio
+			if seed != 7:
+				continue
+			got = n
+			spent7 = spent
+			for item in sim._queue:
+				var rec: Dictionary = item
+				var key := String(rec["kind"])
+				kinds[key] = int(kinds.get(key, 0)) + 1
+		var parts: Array[String] = []
+		for kind in mix:
+			var key := String(kind)
+			var count := int(kinds.get(key, 0))
+			if count <= 0 or not Defs.ENEMIES.has(key):
+				continue
+			var info: Dictionary = Defs.ENEMIES[key]
+			parts.append("%s %d" % [String(info["name"]).to_lower(), count])
+		var faction: String = String(Defs.FACTION_NAME[String(plan["faction"])])
+		var cap := ""
+		if got >= 110:
+			cap = ", потолок 110"
+		var share := 0.0
+		if budget > 0.0:
+			share = spent7 / budget * 100.0
+		print("  ночь %d (%s, бюджет %.0f, направления %d): набрано %d, потрачено %.0f%% (худшее %.0f%%)%s — %s" % [day, faction, budget, int(plan["dirs"]), got, share, worst * 100.0, cap, ", ".join(parts)])
+	return ok
+
+
+## Пустая волна на перемотанной ночи: рассвет, если ночь не последняя, победа — если последняя.
+func _night_end(day: int) -> String:
+	var st := GameState.new(WorldMap.new(1))
+	var sim := Sim.new(st, 1)
+	st.phase = "night"
+	st.day = day
+	st.night_time = Defs.NIGHT_MIN
+	sim.tick(Defs.TICK)
+	if st.over == "victory":
+		return "victory"
+	if st.over == "" and st.phase == "day" and st.day == day + 1:
+		return "day"
+	return "%s/%s/%d" % [st.over, st.phase, st.day]
+
+
 ## Ночи осаждающих и ночь всех сил: в каждом направлении волны есть факелоносец.
 ## Карта одна — набор волны от карты не зависит, зерно крутит только генератор партии.
 func _torch_columns() -> bool:
@@ -370,7 +453,7 @@ func _torch_columns() -> bool:
 	var st := GameState.new(map)
 	var sim := Sim.new(st, 1)
 	var seeds: Array[int] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
-	var nights: Array[int] = [3, 6, 8, 9]
+	var nights: Array[int] = [3, 6, 8, 9, 10, 12, 15, 18, 20]
 	var lanes := 0
 	var dark := 0
 	var torches := 0
@@ -1119,7 +1202,9 @@ func _tower_docks() -> bool:
 func _wave_fill() -> bool:
 	var st := GameState.new(WorldMap.new(1))
 	var sim := Sim.new(st, 1)
-	var days: Array[int] = [3, 6, 8, 9]
+	var days: Array[int] = []
+	for day in Defs.NIGHTS:
+		days.append(day + 1)
 	var ok := true
 	var line := ""
 	for day in days:
