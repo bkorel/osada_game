@@ -17,7 +17,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from foes_rig import ONLY  # noqa: E402
 
 NAMES = ["goblin", "orc", "troll", "ogre", "shaman", "knight", "crossbowman", "fire_archer", "sapper", "torchbearer", "cyclops", "dark_mage",
-	"skeleton", "skeleton_archer", "zombie", "vampire", "vurdalak", "lich", "necromancer", "vampire_bat"]
+	"skeleton", "skeleton_archer", "zombie", "vampire", "vurdalak", "lich", "necromancer", "vampire_bat", "hauler"]
 
 for name in NAMES:
     if ONLY and name not in ONLY:
