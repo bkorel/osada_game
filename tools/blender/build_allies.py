@@ -1,8 +1,8 @@
-"""Свои люди замка: мечник, командир, лучник, работяга, лекарь, работяга с ножом, мушкетёр.
+"""Свои люди замка: мечник, командир, лучник, работяга, лекарь, работяга с ножом, мушкетёр, маг.
 
 Та же сборка, что у героя (Biped): синий и золото, светлая сталь.
 Чего в Biped нет — лук, колчан, знамя, высокий плюмаж, шапка, топор в плоскости удара,
-маска чумного доктора, нож и мушкет — собрано здесь. Оружие висит на fore_l/fore_r, как меч героя.
+маска чумного доктора, нож, мушкет и посох мага — собрано здесь. Оружие висит на fore_l/fore_r, как меч героя.
 
 Без имён собираются все; с именами — только названные, как у build_foes.py:
 
@@ -33,13 +33,15 @@ LINEN = "#c4b18a"
 PANTS = "#6a4b32"
 FPS = 30.0
 # Кадры удара: замах меча (biped slash), выпуск стрелы, нижняя точка топора (biped work),
-# верх жеста лечения, выпад ножом, выстрел мушкета (из 30 кадров, ровно секунда).
+# верх жеста лечения, выпад ножом, выстрел мушкета (из 30 кадров, ровно секунда),
+# удар посохом мага (из 24 кадров).
 SLASH_HIT = 8
 SHOT_HIT = 14
 WORK_HIT = 13
 HEAL_HIT = 12
 KNIFE_HIT = 8
 MUSKET_HIT = 14
+MAGE_HIT = 12
 
 # Доктор тёмный сам по себе: вощёный плащ почти чёрный, чтобы синий знак замка читался сверху.
 WAX = "#141210"
@@ -2029,6 +2031,889 @@ def musketeer():
 	]))
 
 
+# Посох вдоль +Z: хват в нуле, центр кристалла на MAGE_UP, низ не длиннее MAGE_DOWN_MAX.
+# Кристалл холодный голубой — не зелёный огонь шамана и не фиолетовый огонь тёмных магов.
+MAGE_UP = 0.98
+MAGE_EXTRA = 0.10
+# Низ короткий: длинный хвост при замахе ложится поперёк туловища и сбоку выглядит как протыкание.
+MAGE_DOWN_MAX = 0.42
+MAGE_BUTT = 0.10
+MAGE_SHAFT_R = 0.02
+MAGE_GEM_R = 0.068
+MAGE_GRIP = Vector((0.015, 0.02, 0.005))
+
+# Замах и удар. Те же числа идут в ключи атаки, чтобы поиск и клип совпадали.
+MAGE_WIND = {
+	"spine": (4.0, 0.0, -14.0),
+	"head": (-2.0, 0.0, 8.0),
+	"arm_l": (26.0, 30.0, 0.0),
+	"fore_l": (16.0, 0.0, 0.0),
+	"hips.loc": (0.0, -0.02, -0.008),
+}
+MAGE_STRIKE = {
+	"spine": (-8.0, 0.0, 16.0),
+	"head": (6.0, 0.0, -10.0),
+	"arm_l": (-6.0, 14.0, 0.0),
+	"fore_l": (32.0, 0.0, 0.0),
+	"thigh_l": (16.0, 0.0, 6.0),
+	"thigh_r": (-12.0, 0.0, -6.0),
+	"shin_l": (-22.0, 0.0, 0.0),
+	"hips.loc": (0.0, 0.045, -0.03),
+}
+
+
+def _prof_r(z, pts):
+	if z <= pts[0][1]:
+		return pts[0][0]
+	if z >= pts[-1][1]:
+		return pts[-1][0]
+	for i in range(len(pts) - 1):
+		r0, z0 = pts[i]
+		r1, z1 = pts[i + 1]
+		if (z0 <= z <= z1) or (z1 <= z <= z0):
+			span = z1 - z0
+			t = 0.0 if abs(span) < 1e-6 else (z - z0) / span
+			return r0 + (r1 - r0) * t
+	return pts[-1][0]
+
+
+def _lathe_gap(local, prof, scale_y, shift_y):
+	"""Насколько точка снаружи тела вращения. Отрицательное — внутри ткани."""
+	z = local.z
+	if z < prof[0][1] - 0.03 or z > prof[-1][1] + 0.04:
+		return 1.0
+	rx = max(_prof_r(z, prof), 1e-4)
+	ry = max(rx * scale_y, 1e-4)
+	rad = math.hypot(local.x / rx, (local.y - shift_y) / ry)
+	return (rad - 1.0) * min(rx, ry)
+
+
+def mage_hat_pts(hr):
+	"""Оболочка шляпы в осях головы: золотая лента шире тульи, верх — остриё."""
+	z0 = hr * 0.40
+	return [
+		(hr * 1.18, z0 - 0.012),
+		(hr * 1.10, z0 + hr * 0.18),
+		(hr * 0.58, z0 + hr * 0.95),
+		(hr * 0.18, z0 + hr * 1.55),
+		(0.02, z0 + hr * 2.05),
+	]
+
+
+def mage_clothes(b):
+	"""Мантия до щиколоток с разрезом спереди: шаг проходит в разрез, а не сквозь ткань.
+
+	Снизу подол шире плеч — сверху это синий круг с золотым краем, не солдатский плащ.
+	"""
+	s, J = b.s, b.J
+	w = s["waist"]
+	wr, cr, sr = s["torso_r"]
+	hem = 0.10
+	length = w - hem
+	shift_y = -0.045
+	skirt_sy = 1.06
+	bodice_sy = 0.90
+	hem_r = 0.42
+	waist_r = wr * 1.72
+	slit = 36.0
+	skirt_rel = [
+		(hem_r, -length),
+		(hem_r * 0.86, -length * 0.58),
+		(waist_r * 0.92, -length * 0.18),
+		(wr * 1.50, 0.10),
+	]
+	bodice_rel = [
+		(wr * 1.58, -0.04),
+		(wr * 1.38, 0.05),
+		(cr * 1.26, s["chest"] - w),
+		(sr * 1.32, s["shoulder"] - w - 0.02),
+		(sr * 0.92, s["shoulder"] - w + 0.05),
+		(0.075, s["neck"] - w),
+	]
+	spec = {
+		"slit": slit,
+		"skirt": [(r, z + w) for r, z in skirt_rel],
+		"skirt_sy": skirt_sy,
+		"skirt_shift": shift_y,
+		"bodice": [(r, z + w) for r, z in bodice_rel],
+		"bodice_sy": bodice_sy,
+		"bodice_shift": 0.0,
+	}
+	slit_rad = math.radians(slit)
+
+	def open_front(c):
+		return c.y > 0.02 and abs(math.atan2(c.x, max(c.y, 1e-4))) < slit_rad
+
+	robe = lathe(bodice_rel, col=TEAM, seg=16, scale=(1.0, bodice_sy, 1.0), smooth=180)
+	move(robe, at=J["waist"])
+	b.add(robe, "chest")
+	skirt = lathe(skirt_rel, col=TEAM, seg=20, scale=(1.0, skirt_sy, 1.0), smooth=180, cap=False)
+	move(skirt, at=(0.0, shift_y, w))
+	_drop_faces(skirt, open_front)
+
+	def folds(c, _n):
+		ang = math.atan2(c.x, c.y)
+		if int(math.floor((ang + math.pi) / 0.62)) % 2 == 0:
+			return DARK
+		return None
+
+	paint_faces(skirt, folds)
+	b.add(skirt, "hips")
+	hem_ring = lathe(
+		[(hem_r * 0.98, -0.006), (hem_r * 1.045, 0.006), (hem_r * 1.045, 0.026), (hem_r * 0.98, 0.038)],
+		col=P.gold, seg=24, scale=(1.0, skirt_sy, 1.0), mat=METAL(), cap=False)
+	move(hem_ring, at=(0.0, shift_y, hem))
+	_drop_faces(hem_ring, open_front)
+	b.add(hem_ring, "hips")
+	cord_r = wr * 1.64
+	cord = lathe(
+		[(cord_r, -0.012), (cord_r * 1.06, 0.0), (cord_r, 0.012)],
+		col=P.gold, seg=18, scale=(1.0, bodice_sy, 1.0), mat=METAL(), cap=False)
+	move(cord, at=J["waist"])
+	b.add(cord, "chest")
+	# Малый крест замка, чтобы маг читался своим, но не латником.
+	y = cr * 1.26 * bodice_sy + 0.016
+	z = (s["chest"] + s["shoulder"]) * 0.5 - 0.03
+	b.add(box((0.026, 0.012, 0.082), at=(0.0, y, z), col=P.gold, bevel=0.002, mat=METAL()), "chest")
+	b.add(box((0.082, 0.012, 0.026), at=(0.0, y, z + 0.004), col=P.gold, bevel=0.002, mat=METAL()), "chest")
+	return spec
+
+
+def mage_hat(b):
+	"""Острый колпак без широких полей: лицо открыто, посох не обязан обходить диск шляпы."""
+	s, J = b.s, b.J
+	hr, h = s["head_r"], J["head"]
+	z0 = hr * 0.40
+	b.add(lathe(
+		[
+			(hr * 1.02, z0),
+			(hr * 1.10, z0 + hr * 0.16),
+			(hr * 0.62, z0 + hr * 0.9),
+			(hr * 0.20, z0 + hr * 1.5),
+			(0.0, z0 + hr * 2.05),
+		],
+		at=h, col=TEAM, seg=16, smooth=180), "head")
+	b.add(lathe(
+		[
+			(hr * 1.05, z0 - 0.004),
+			(hr * 1.18, z0 + 0.006),
+			(hr * 1.18, z0 + hr * 0.22),
+			(hr * 1.02, z0 + hr * 0.28),
+		],
+		at=h, col=P.gold, seg=14, mat=METAL(), cap=False), "head")
+	neck = J["neck"]
+	b.add(lathe(
+		[(0.052, -0.02), (0.086, 0.012), (0.068, 0.05), (0.046, 0.072)],
+		at=neck, col=TEAM, seg=14, smooth=180), "head")
+	b.add(lathe(
+		[(0.074, 0.038), (0.092, 0.05), (0.074, 0.062)],
+		at=neck, col=P.gold, seg=12, mat=METAL(), cap=False), "head")
+	hair = "#3a2a22"
+	for sx in (-1.0, 1.0):
+		b.add(limb(
+			h + Vector((sx * hr * 0.82, -0.02, hr * 0.12)),
+			h + Vector((sx * hr * 0.62, 0.04, -hr * 0.28)),
+			hr * 0.16, hr * 0.07, col=hair, seg=6), "head")
+
+
+def mage_sleeves(b):
+	"""Широкий рукав обрывается до кисти: посох выходит из ладони, а не из ткани."""
+	s, J = b.s, b.J
+	for side in ("l", "r"):
+		sh, el, wr = J["shoulder_" + side], J["elbow_" + side], J["wrist_" + side]
+		b.add(limb(sh, el, s["arm_r"][0] * 1.45, s["arm_r"][1] * 1.2, col=TEAM, seg=8), "arm_" + side)
+		cuff_at = el.lerp(wr, 0.74)
+		b.add(limb(el, cuff_at, s["arm_r"][1] * 1.28, s["arm_r"][2] * 1.55, col=TEAM, seg=8), "fore_" + side)
+		d = (wr - el).normalized()
+		cuff = cyl(s["arm_r"][2] * 1.75, 0.022, col=P.gold, seg=10, mat=METAL())
+		place_along(cuff, cuff_at, d)
+		b.add(cuff, "fore_" + side)
+
+
+def make_mage_staff(up, down, k):
+	"""Древко вдоль +Z. Хват в нуле, кристалл вокруг +up, нижний конец в −down."""
+	gem_h = 0.16 * k
+	top = up - 0.04 * k
+	length = top + down
+	crystal = "#3ec8f0"
+	# Свечение слабое, иначе в превью кристалл выгорает в белый.
+	gem_mat = glow("mage_crystal", crystal, 1.5)
+	core_mat = glow("mage_core", "#c9f4ff", 2.4)
+	parts = [
+		cyl(0.015 * k, length, at=(0.0, 0.0, (top - down) * 0.5), col=P.wood_dark, seg=8),
+		cyl(0.022 * k, 0.11 * k, at=(0.0, 0.0, 0.0), col=P.leather_dark, seg=8),
+		cyl(0.026 * k, 0.018 * k, at=(0.0, 0.0, 0.065 * k), col=TEAM, seg=8),
+		sphere(0.028 * k, at=(0.0, 0.0, -down), col=P.gold, seg=8, mat=METAL()),
+		cyl(0.022 * k, 0.05 * k, at=(0.0, 0.0, up - 0.055 * k), col=P.gold, seg=8, mat=METAL()),
+	]
+	for z in (-down * 0.42, up * 0.42):
+		parts.append(cyl(0.023 * k, 0.016 * k, at=(0.0, 0.0, z), col=P.gold, seg=8, mat=METAL()))
+	gem = lathe(
+		[
+			(0.0, -gem_h * 0.42),
+			(0.032 * k, -gem_h * 0.16),
+			(0.056 * k, 0.02 * k),
+			(0.038 * k, gem_h * 0.28),
+			(0.0, gem_h * 0.52),
+		],
+		col=crystal, seg=6, mat=gem_mat, smooth=0)
+	move(gem, at=(0.0, 0.0, up))
+	parts.append(gem)
+	parts.append(sphere(0.016 * k, at=(0.0, 0.0, up), col="#c9f4ff", seg=8, mat=core_mat))
+	for i in range(4):
+		ang = math.tau * i / 4.0 + 0.4
+		c, s = math.cos(ang), math.sin(ang)
+		base = Vector((c * 0.018 * k, s * 0.018 * k, up - 0.02 * k))
+		tip = Vector((c * 0.046 * k, s * 0.046 * k, up + 0.045 * k))
+		parts.append(limb(base, tip, 0.007 * k, 0.0025 * k, col=P.gold, seg=4))
+	return join(parts, "staff")
+
+
+def mage_pose(arm, fore):
+	"""Покой: правая держит посох сбоку, левая чуть приподнята — это не стойка солдата."""
+	return {
+		"spine": (-6.0, 0.0, 2.0),
+		"head": (2.0, 0.0, -2.0),
+		"arm_r": arm,
+		"fore_r": fore,
+		"arm_l": (16.0, 22.0, -4.0),
+		"fore_l": (24.0, 0.0, 0.0),
+		"thigh_r": (-4.0, 0.0, -6.0),
+		"thigh_l": (6.0, 0.0, 6.0),
+		"shin_l": (-10.0, 0.0, 0.0),
+		"hips.loc": (0.0, 0.0, -0.012),
+	}
+
+
+def _mage_quat(pb, euler):
+	rest = pb.bone.matrix_local.to_3x3()
+	world = Euler((math.radians(euler[0]), math.radians(euler[1]), math.radians(euler[2])), "XYZ").to_matrix()
+	return (rest.inverted() @ world @ rest).to_quaternion()
+
+
+def _mage_apply(b, spec):
+	pose = b.rig.ob.pose.bones
+	for pb in pose:
+		pb.rotation_quaternion = (1.0, 0.0, 0.0, 0.0)
+		pb.location = (0.0, 0.0, 0.0)
+	for name, value in spec.items():
+		if name.endswith(".loc"):
+			pb = pose[name[:-4]]
+			pb.location = pb.bone.matrix_local.to_3x3().inverted() @ Vector(value)
+		else:
+			pose[name].rotation_quaternion = _mage_quat(pose[name], value)
+	bpy.context.view_layer.update()
+
+
+def _mage_hold(rig):
+	ad = rig.ob.animation_data
+	state = (ad.action, [tr.mute for tr in ad.nla_tracks])
+	ad.action = None
+	for tr in ad.nla_tracks:
+		tr.mute = True
+	bpy.context.scene.frame_set(0)
+	bpy.context.view_layer.update()
+	return state
+
+
+def _mage_unhold(rig, state):
+	ad = rig.ob.animation_data
+	ad.action = state[0]
+	for tr, was in zip(ad.nla_tracks, state[1]):
+		tr.mute = was
+	for pb in rig.ob.pose.bones:
+		pb.rotation_quaternion = (1.0, 0.0, 0.0, 0.0)
+		pb.location = (0.0, 0.0, 0.0)
+	bpy.context.view_layer.update()
+
+
+def _mage_bone_mat(b, name):
+	pb = b.rig.ob.pose.bones[name]
+	return pb.matrix @ pb.bone.matrix_local.inverted()
+
+
+def _staff_pts(a, c):
+	span = max((c - a).length, 1e-4)
+	n = max(int(span / 0.055) + 1, 6)
+	return [a.lerp(c, i / float(n - 1)) for i in range(n)]
+
+
+def _bone_clear(b, bone, samples, butt, gem, grip, pad, ignore):
+	pb = b.rig.ob.pose.bones[bone]
+	worst = 1.0
+	for t in samples:
+		p = pb.head.lerp(pb.tail, t)
+		ab = gem - butt
+		denom = ab.length_squared
+		u = 0.0 if denom < 1e-8 else max(0.0, min(1.0, (p - butt).dot(ab) / denom))
+		closest = butt + ab * u
+		if (closest - grip).length >= ignore:
+			worst = min(worst, (closest - p).length - pad - MAGE_SHAFT_R)
+		worst = min(worst, (gem - p).length - pad - MAGE_GEM_R)
+	return worst
+
+
+def _cloth_gap(b, pts, pack, bone, key, grip, gem):
+	spec = pack["spec"]
+	prof = spec[key]
+	inv = _mage_bone_mat(b, bone).inverted()
+	slit = spec["slit"] if key == "skirt" else None
+	worst = 1.0
+	for p in pts:
+		if (p - grip).length < 0.12:
+			continue
+		local = inv @ p
+		gap = _lathe_gap(local, prof, spec[key + "_sy"], spec[key + "_shift"])
+		pad = MAGE_GEM_R if (p - gem).length < 0.12 else MAGE_SHAFT_R
+		gap -= pad
+		if slit is not None and local.y > 0.02 and abs(math.atan2(local.x, max(local.y, 1e-4))) < math.radians(slit):
+			gap = max(gap, 0.08)
+		worst = min(worst, gap)
+	return worst
+
+
+def _hat_gap(b, pts, thick):
+	inv = _mage_bone_mat(b, "head").inverted()
+	head = Vector(b.J["head"])
+	prof = mage_hat_pts(b.s["head_r"])
+	worst = 1.0
+	for p in pts:
+		local = inv @ p - head
+		if local.z < prof[0][1] - 0.02 or local.z > prof[-1][1] + 0.03:
+			continue
+		worst = min(worst, math.hypot(local.x, local.y) - _prof_r(local.z, prof) - thick)
+	return worst
+
+
+def _foot_clear(b, butt, gem):
+	worst = 1.0
+	for side in ("l", "r"):
+		mat = _mage_bone_mat(b, "shin_" + side)
+		ank = Vector(b.J["ankle_" + side])
+		fl = b.s["foot"][1]
+		for extra in ((0.0, fl * 0.16, 0.03), (0.0, fl * 0.42, 0.035), (0.0, -0.04, 0.03)):
+			p = mat @ (ank + Vector(extra))
+			worst = min(worst, _segment_gap(p, butt, gem) - 0.06 - MAGE_SHAFT_R)
+			worst = min(worst, (gem - p).length - 0.06 - MAGE_GEM_R)
+	return worst
+
+
+def _mage_gaps(b, grip, gem, butt, tip, pack):
+	head_m = _mage_bone_mat(b, "head")
+	head = head_m @ b.J["head"]
+	hr = b.s["head_r"] * 1.06
+	neck = b.rig.ob.pose.bones["head"].head
+	pts = _staff_pts(butt, tip)
+	return {
+		"head": min(
+			_segment_gap(head, butt, gem) - hr - MAGE_SHAFT_R,
+			(gem - head).length - hr - MAGE_GEM_R,
+			(tip - head).length - hr - 0.025,
+		),
+		"hat": min(_hat_gap(b, pts, MAGE_SHAFT_R), _hat_gap(b, [gem, tip], MAGE_GEM_R)),
+		"neck": min(
+			_segment_gap(neck, butt, gem) - 0.10 - MAGE_SHAFT_R,
+			(gem - neck).length - 0.10 - MAGE_GEM_R,
+		),
+		"bodice": _cloth_gap(b, pts, pack, "chest", "bodice", grip, gem),
+		"skirt": _cloth_gap(b, pts, pack, "hips", "skirt", grip, gem),
+		"arm": min(
+			_bone_clear(b, "arm_r", (0.35, 0.65), butt, gem, grip, b.s["arm_r"][0] * 1.55, 0.12),
+			_bone_clear(b, "fore_r", (0.35, 0.6), butt, gem, grip, b.s["arm_r"][1] * 1.5, 0.13),
+		),
+		"leg": min(
+			_bone_clear(b, "thigh_l", (0.35, 0.7), butt, gem, grip, b.s["leg_r"][0], 0.0),
+			_bone_clear(b, "thigh_r", (0.35, 0.7), butt, gem, grip, b.s["leg_r"][0], 0.0),
+			_bone_clear(b, "shin_l", (0.3, 0.75), butt, gem, grip, b.s["leg_r"][1], 0.0),
+			_bone_clear(b, "shin_r", (0.3, 0.75), butt, gem, grip, b.s["leg_r"][1], 0.0),
+			_foot_clear(b, butt, gem),
+		),
+		"ground": min(butt.z, gem.z, tip.z) - 0.035,
+	}
+
+
+def _crosses_body(butt, gem):
+	"""Древко на виде сбоку проходит сквозь грудь: не сбоку от неё, а через её силуэт."""
+	for i in range(9):
+		p = butt.lerp(gem, i / 8.0)
+		if 0.78 < p.z < 1.62 and p.y < 0.20:
+			return True
+	return False
+
+
+def _staff_idle_world(b, dx, dy):
+	"""Поза уже включена. Кристалл вперёд-вверх, короткий низ остаётся перед мантией."""
+	mat = _mage_bone_mat(b, "fore_r")
+	hand = mat @ b.grip("r")
+	grip = hand + MAGE_GRIP
+	direction = Vector((dx, dy, 0.85)).normalized()
+	if direction.z < 0.35:
+		return None
+	down = MAGE_DOWN_MAX
+	gem = grip + direction * MAGE_UP
+	butt = grip - direction * down
+	tip = gem + direction * MAGE_EXTRA
+	if butt.z < MAGE_BUTT:
+		return None
+	return grip, gem, butt, tip, down
+
+
+def _idle_ok(hand, gem, butt, gaps, strict):
+	if hand.x < (0.28 if strict else 0.18):
+		return False
+	lo_z, hi_z = (0.86, 1.30) if strict else (0.75, 1.42)
+	if not lo_z < hand.z < hi_z:
+		return False
+	if gem.y < (0.32 if strict else 0.14) or gem.z < (1.50 if strict else 1.28):
+		return False
+	if not (0.40 <= butt.z <= 1.05) or butt.x < (0.10 if strict else 0.0):
+		return False
+	if _crosses_body(butt, gem):
+		return False
+	need = {
+		"head": 0.06 if strict else 0.0,
+		"hat": 0.04 if strict else 0.0,
+		"neck": 0.03 if strict else 0.0,
+		"bodice": 0.015 if strict else -0.01,
+		"skirt": 0.0 if strict else -0.01,
+		"arm": 0.015 if strict else -0.01,
+		"leg": 0.015 if strict else 0.0,
+		"ground": 0.035 if strict else 0.0,
+	}
+	for key, lim in need.items():
+		if gaps[key] < lim:
+			return False
+	return True
+
+
+def _idle_score(hand, gem, butt, gaps):
+	score = 1.6
+	score -= abs(hand.z - 1.02) * 1.3
+	score -= abs(hand.y - 0.12) * 0.7
+	score -= abs(hand.x - 0.40) * 0.45
+	score += min(gem.y, 0.9) * 0.8
+	score += 0.35 if gem.x > 0.18 else 0.0
+	score += 0.35 if butt.y > -0.02 else -0.4
+	score += min(gaps["head"], 0.2) + min(gaps["hat"], 0.12)
+	return score
+
+
+def choose_mage_idle(b, spec):
+	"""Рука сбоку и чуть впереди, посох диагональю: сверху палка с кристаллом рядом с мантией."""
+	pack = {"spec": spec}
+	found = []
+	max_x = -9.0
+	state = _mage_hold(b.rig)
+	try:
+		for ax in (16.0, 32.0, 48.0):
+			for ay in (-64.0, -40.0, -18.0, 28.0, 52.0):
+				for fx in (12.0, 30.0):
+					arm = (ax, ay, 0.0)
+					fore = (fx, 0.0, 0.0)
+					_mage_apply(b, mage_pose(arm, fore))
+					hand = _mage_bone_mat(b, "fore_r") @ b.grip("r")
+					max_x = max(max_x, hand.x)
+					if hand.x < 0.12 or not (0.7 < hand.z < 1.45):
+						continue
+					for dx in (0.06, 0.18):
+						for dy in (0.48, 0.72):
+							got = _staff_idle_world(b, dx, dy)
+							if got is None:
+								continue
+							grip, gem, butt, tip, down = got
+							gaps = _mage_gaps(b, grip, gem, butt, tip, pack)
+							found.append({
+								"arm": arm, "fore": fore, "dx": dx, "dy": dy, "down": down,
+								"hand": hand.copy(), "gem": gem.copy(), "butt": butt.copy(), "gaps": gaps,
+							})
+	finally:
+		_mage_unhold(b.rig, state)
+	good = [it for it in found if _idle_ok(it["hand"], it["gem"], it["butt"], it["gaps"], True)]
+	if not good:
+		good = [it for it in found if _idle_ok(it["hand"], it["gem"], it["butt"], it["gaps"], False)]
+		print("MAGE idle relaxed")
+	print("MAGE idle candidates %d hands_max_x %.2f" % (len(found), max_x))
+	if not good:
+		near = max(found, key=lambda it: it["gaps"]["head"]) if found else None
+		if near:
+			g = near["gaps"]
+			print("MAGE idle none hand (%.2f %.2f %.2f) gem (%.2f %.2f %.2f) head %.2f hat %.2f sk %.2f bd %.2f" % (
+				near["hand"].x, near["hand"].y, near["hand"].z, near["gem"].x, near["gem"].y, near["gem"].z,
+				g["head"], g["hat"], g["skirt"], g["bodice"]))
+		raise RuntimeError("нет позы покоя мага")
+	best = max(good, key=lambda it: _idle_score(it["hand"], it["gem"], it["butt"], it["gaps"]))
+	g = best["gaps"]
+	print("MAGE idle arm (%.0f %.0f) fore %.0f dx %.2f dy %.2f hand (%.2f %.2f %.2f) gem (%.2f %.2f %.2f) butt (%.2f %.2f %.2f) head %.2f hat %.2f" % (
+		best["arm"][0], best["arm"][1], best["fore"][0], best["dx"], best["dy"],
+		best["hand"].x, best["hand"].y, best["hand"].z, best["gem"].x, best["gem"].y, best["gem"].z,
+		best["butt"].x, best["butt"].y, best["butt"].z, g["head"], g["hat"]))
+	return best
+
+
+def mage_key_hold(b, pose):
+	"""Рука с посохом почти неподвижна: большой мах на шаге пронёс бы древко сквозь голову."""
+	arm, fore = pose["arm_r"], pose["fore_r"]
+	key_euler(b.rig, "idle", "spine", [(0, pose["spine"]), (30, (pose["spine"][0] - 1.5, 0.0, pose["spine"][2])), (60, pose["spine"])])
+	key_euler(b.rig, "idle", "head", [(0, pose["head"]), (30, (pose["head"][0] + 1.0, 0.0, pose["head"][2])), (60, pose["head"])])
+	key_euler(b.rig, "idle", "arm_r", [(0, arm), (30, arm), (60, arm)])
+	key_euler(b.rig, "idle", "fore_r", [(0, fore), (30, fore), (60, fore)])
+	key_euler(b.rig, "idle", "arm_l", [(0, pose["arm_l"]), (30, (pose["arm_l"][0] + 2.0, pose["arm_l"][1], pose["arm_l"][2])), (60, pose["arm_l"])])
+	key_euler(b.rig, "idle", "fore_l", [(0, pose["fore_l"]), (30, pose["fore_l"]), (60, pose["fore_l"])])
+	# Дыхание груди из общего покоя наклоняло бы посох. Дышит только спина.
+	key_euler(b.rig, "idle", "chest", [(0, (0.0, 0.0, 0.0)), (30, (0.0, 0.0, 0.0)), (60, (0.0, 0.0, 0.0))])
+	# Поворот бёдер и спины из общего шага заносит древко в силуэт груди.
+	key_euler(b.rig, "walk", "hips", [(0, (0.0, 0.0, 0.0)), (12, (0.0, 0.0, 0.0)), (24, (0.0, 0.0, 0.0))])
+	key_euler(b.rig, "walk", "spine", [(0, pose["spine"]), (12, pose["spine"]), (24, pose["spine"])])
+	key_euler(b.rig, "walk", "head", [(0, pose["head"]), (12, pose["head"]), (24, pose["head"])])
+	key_euler(b.rig, "walk", "arm_r", [(0, arm), (12, arm), (24, arm)])
+	key_euler(b.rig, "walk", "fore_r", [(0, fore), (12, fore), (24, fore)])
+	la = pose["arm_l"]
+	key_euler(b.rig, "walk", "arm_l", [(0, (la[0] + 8.0, la[1], 0.0)), (12, (la[0] - 12.0, la[1], 0.0)), (24, (la[0] + 8.0, la[1], 0.0))])
+	key_euler(b.rig, "walk", "fore_l", [(0, pose["fore_l"]), (12, (pose["fore_l"][0] + 8.0, 0.0, 0.0)), (24, pose["fore_l"])])
+	key_euler(b.rig, "death", "arm_r", [(0, arm), (8, arm), (18, arm), (30, arm)])
+	key_euler(b.rig, "death", "fore_r", [(0, fore), (8, fore), (18, fore), (30, fore)])
+	key_euler(b.rig, "death", "spine", [(0, pose["spine"])])
+	# Кивок слабее солдатского: длинный колпак иначе достаёт кристалл.
+	key_euler(b.rig, "death", "head", [
+		(0, pose["head"]), (6, (-12.0, 0.0, 0.0)), (16, (14.0, 0.0, 8.0)), (30, (10.0, 0.0, 12.0)),
+	])
+
+
+def plant_mage_staff(b, k, dx, dy, spec):
+	mat = deform(b.rig, "idle", 0, "fore_r")
+	hand = mat @ b.grip("r")
+	grip = hand + MAGE_GRIP
+	direction = Vector((dx, dy, 0.85)).normalized()
+	down = MAGE_DOWN_MAX
+	origin = mat.inverted() @ grip
+	local = (mat.to_3x3().inverted() @ direction).normalized()
+	staff = make_mage_staff(MAGE_UP, down, k)
+	place_along(staff, origin, local)
+	attach(b, staff, "fore_r")
+	return {
+		"origin": origin, "local": local, "up": MAGE_UP, "down": down,
+		"extra": MAGE_EXTRA, "spec": spec,
+	}
+
+
+def _staff_from_pack(b, pack):
+	mat = _mage_bone_mat(b, "fore_r")
+	grip = mat @ Vector(pack["origin"])
+	direction = (mat.to_3x3() @ Vector(pack["local"])).normalized()
+	gem = grip + direction * pack["up"]
+	butt = grip - direction * pack["down"]
+	tip = gem + direction * pack["extra"]
+	return grip, gem, butt, tip
+
+
+def _hit_why(gem, idle_gem, gaps, butt):
+	"""Почему поза не годится в кадр удара. Пустой список — годится."""
+	why = []
+	if gaps["head"] < 0.0:
+		why.append("head")
+	if gaps["hat"] < 0.0:
+		why.append("hat")
+	if gaps["neck"] < 0.0:
+		why.append("neck")
+	if gaps["bodice"] < -0.01:
+		why.append("bd")
+	if gaps["skirt"] < -0.01:
+		why.append("sk")
+	if gaps["arm"] < -0.01:
+		why.append("arm")
+	if gaps["leg"] < 0.0:
+		why.append("leg")
+	if gaps["ground"] < 0.0:
+		why.append("gnd")
+	# Посох в покое уже смотрит вперёд-вверх. Удар — кристалл ещё дальше перед магом.
+	if gem.y < idle_gem.y + 0.16:
+		why.append("fwd")
+	if not (0.85 < gem.z < 1.95):
+		why.append("z")
+	if gem.x < -0.05:
+		why.append("x")
+	if _crosses_body(butt, gem):
+		why.append("cross")
+	return why
+
+
+def _swing_ok(gem, idle_gem, gaps, kind, butt):
+	if kind == "hit":
+		return not _hit_why(gem, idle_gem, gaps, butt)
+	if gaps["head"] < 0.0 or gaps["hat"] < 0.0 or gaps["neck"] < 0.0:
+		return False
+	if gaps["bodice"] < -0.01 or gaps["skirt"] < -0.01 or gaps["arm"] < -0.01 or gaps["leg"] < 0.0:
+		return False
+	if gaps["ground"] < 0.0 or _crosses_body(butt, gem):
+		return False
+	# Замах — кристалл выше, чем в покое, и ещё не в точке удара.
+	if gem.z < idle_gem.z + 0.05 or gem.y > idle_gem.y + 0.04:
+		return False
+	return True
+
+
+def choose_mage_swing(b, pack, pose):
+	"""Удар — замах посохом вперёд. Кадр MAGE_HIT: кристалл дальше всего перед магом."""
+	state = _mage_hold(b.rig)
+	try:
+		_mage_apply(b, pose)
+		_idle_grip, idle_gem, _butt, _tip = _staff_from_pack(b, pack)
+		winds = []
+		wind_near = []
+		for ax in (-20.0, 0.0, 16.0, 36.0, 58.0):
+			for ay in (-58.0, -40.0, -22.0):
+				for fx in (12.0, 30.0, 46.0):
+					arm = (ax, ay, 0.0)
+					fore = (fx, 0.0, 0.0)
+					spec = mage_pose(pose["arm_r"], pose["fore_r"])
+					spec.update(MAGE_WIND)
+					spec["arm_r"] = arm
+					spec["fore_r"] = fore
+					_mage_apply(b, spec)
+					grip, gem, butt, tip = _staff_from_pack(b, pack)
+					gaps = _mage_gaps(b, grip, gem, butt, tip, pack)
+					if _swing_ok(gem, idle_gem, gaps, "wind", butt):
+						score = (gem.z - idle_gem.z) + (idle_gem.y - gem.y) * 0.4 + min(gaps["head"], 0.15)
+						winds.append((score, arm, fore, gem.copy()))
+					else:
+						wind_near.append((gem.z, arm, fore, gem.copy(), _crosses_body(butt, gem), gaps["head"], gaps["hat"]))
+		hits = []
+		near = []
+		# Плюс по X у висящей руки несёт кисть вперёд, но кристалл при этом закидывает назад.
+		# Поэтому удар ищем и в обратную сторону: древко выравнивается вперёд.
+		for ax in (-90.0, -55.0, -20.0, 10.0, 40.0, 70.0, 100.0):
+			for ay in (-70.0, -40.0, -10.0, 20.0):
+				for az in (-24.0, 0.0, 24.0):
+					for fx in (6.0, 22.0):
+						arm = (ax, ay, az)
+						fore = (fx, 0.0, 0.0)
+						spec = mage_pose(pose["arm_r"], pose["fore_r"])
+						spec.update(MAGE_STRIKE)
+						spec["arm_r"] = arm
+						spec["fore_r"] = fore
+						_mage_apply(b, spec)
+						grip, gem, butt, tip = _staff_from_pack(b, pack)
+						gaps = _mage_gaps(b, grip, gem, butt, tip, pack)
+						why = _hit_why(gem, idle_gem, gaps, butt)
+						if not why:
+							score = (gem.y - idle_gem.y) + min(gaps["head"], 0.16) + min(gaps["hat"], 0.1)
+							hits.append((score, arm, fore, gem.copy()))
+						else:
+							near.append((gem.y, arm, fore, gem.copy(), gaps, why))
+	finally:
+		_mage_unhold(b.rig, state)
+	winds.sort(key=lambda it: it[0], reverse=True)
+	hits.sort(key=lambda it: it[0], reverse=True)
+	print("MAGE swing winds %d hits %d idle_gem (%.2f %.2f %.2f)" % (
+		len(winds), len(hits), idle_gem.x, idle_gem.y, idle_gem.z))
+	if winds:
+		arm, fore, gem = winds[0][1], winds[0][2], winds[0][3]
+		print("MAGE wind best arm (%.0f %.0f %.0f) fore %.0f gem (%.2f %.2f %.2f)" % (
+			arm[0], arm[1], arm[2], fore[0], gem.x, gem.y, gem.z))
+	elif wind_near:
+		wind_near.sort(key=lambda it: it[0], reverse=True)
+		for gem_z, arm, fore, gem, crossed, head, hat in wind_near[:4]:
+			print("MAGE wind near arm (%.0f %.0f) fore %.0f gem (%.2f %.2f %.2f) cross %d head %.2f hat %.2f" % (
+				arm[0], arm[1], fore[0], gem.x, gem.y, gem.z, 1 if crossed else 0, head, hat))
+	if not hits:
+		near.sort(key=lambda it: it[0], reverse=True)
+		for gem_y, arm, fore, gem, gaps, why in near[:5]:
+			print("MAGE hit near arm (%.0f %.0f %.0f) fore %.0f gem (%.2f %.2f %.2f) head %.2f hat %.2f bd %.2f sk %.2f gnd %.2f %s" % (
+				arm[0], arm[1], arm[2], fore[0], gem.x, gem.y, gem.z,
+				gaps["head"], gaps["hat"], gaps["bodice"], gaps["skirt"], gaps["ground"], ",".join(why)))
+	if not winds or not hits:
+		best = near[0][0] if near else idle_gem.y
+		raise RuntimeError("нет замаха посоха best_y %.2f" % best)
+	pairs = []
+	for wind in winds[:3]:
+		for hit in hits[:4]:
+			pairs.append((wind[0] + hit[0], wind, hit))
+	pairs.sort(key=lambda it: it[0], reverse=True)
+	return idle_gem, pairs
+
+
+def _mix3(a, c, t):
+	return tuple(a[i] + (c[i] - a[i]) * t for i in range(3))
+
+
+def mage_attack_keys(pose, wind_arm, wind_fore, hit_arm, hit_fore):
+	keys = {}
+	for bone in ("spine", "head", "arm_l", "fore_l"):
+		wind = MAGE_WIND.get(bone, pose[bone])
+		hit = MAGE_STRIKE.get(bone, pose[bone])
+		keys[bone] = [
+			(0, pose[bone]), (7, wind), (MAGE_HIT, hit),
+			(17, _mix3(hit, pose[bone], 0.42)), (24, pose[bone]),
+		]
+	keys["arm_r"] = [
+		(0, pose["arm_r"]), (7, wind_arm), (MAGE_HIT, hit_arm),
+		(17, _mix3(hit_arm, pose["arm_r"], 0.4)), (24, pose["arm_r"]),
+	]
+	keys["fore_r"] = [
+		(0, pose["fore_r"]), (7, wind_fore), (MAGE_HIT, hit_fore),
+		(17, _mix3(hit_fore, pose["fore_r"], 0.4)), (24, pose["fore_r"]),
+	]
+	for bone in ("thigh_l", "thigh_r", "shin_l"):
+		keys[bone] = [(0, pose[bone]), (MAGE_HIT, MAGE_STRIKE.get(bone, pose[bone])), (24, pose[bone])]
+	keys["hips.loc"] = [
+		(0, pose["hips.loc"]),
+		(7, MAGE_WIND["hips.loc"]),
+		(MAGE_HIT, MAGE_STRIKE["hips.loc"]),
+		(24, pose["hips.loc"]),
+	]
+	return keys
+
+
+def mage_linear(act, bones):
+	"""Прямые ключи: Безье между замахом и ударом проносит посох сквозь тело."""
+	want = tuple('["%s"]' % name for name in bones)
+	groups = []
+	legacy = getattr(act, "fcurves", None)
+	if legacy:
+		groups.append(legacy)
+	for layer in getattr(act, "layers", []) or []:
+		for strip in getattr(layer, "strips", []) or []:
+			bags = getattr(strip, "channelbags", None)
+			if bags:
+				for bag in bags:
+					groups.append(bag.fcurves)
+			elif hasattr(strip, "channelbag"):
+				for slot in getattr(act, "slots", []) or []:
+					bag = strip.channelbag(slot)
+					if bag:
+						groups.append(bag.fcurves)
+	n = 0
+	for fcs in groups:
+		for fc in fcs:
+			if "rotation_quaternion" not in fc.data_path and "location" not in fc.data_path:
+				continue
+			if not any(tok in fc.data_path for tok in want):
+				continue
+			for kp in fc.keyframe_points:
+				kp.interpolation = "LINEAR"
+				n += 1
+	return n
+
+
+def _mage_discard(rig, name):
+	ad = rig.ob.animation_data
+	if ad.action is not None:
+		ad.action = None
+	for tr in list(ad.nla_tracks):
+		if tr.name == name:
+			ad.nla_tracks.remove(tr)
+	for act in list(bpy.data.actions):
+		if act.name == name or act.name.startswith(name + "."):
+			bpy.data.actions.remove(act)
+
+
+def mage_problems(b, pack, actions):
+	"""Кадры, где посох входит в голову, ткань, руку, ногу или землю."""
+	bad = []
+	peak_y = -9.0
+	peak_f = 0
+	for action, frames, need_ground in actions:
+		ad, muted = _with_action(b.rig, action)
+		for frame in frames:
+			bpy.context.scene.frame_set(frame)
+			bpy.context.view_layer.update()
+			grip, gem, butt, tip = _staff_from_pack(b, pack)
+			gaps = _mage_gaps(b, grip, gem, butt, tip, pack)
+			if action == "attack" and gem.y > peak_y:
+				peak_y = gem.y
+				peak_f = frame
+			print("MAGE %s f%d gem (%.2f %.2f %.2f) butt_z %.2f head %.2f hat %.2f neck %.2f bd %.2f sk %.2f arm %.2f leg %.2f gnd %.2f" % (
+				action, frame, gem.x, gem.y, gem.z, butt.z,
+				gaps["head"], gaps["hat"], gaps["neck"], gaps["bodice"], gaps["skirt"],
+				gaps["arm"], gaps["leg"], gaps["ground"]))
+			names = []
+			for key, lim in (("head", 0.0), ("hat", 0.0), ("neck", 0.0), ("bodice", -0.012), ("skirt", -0.012), ("arm", -0.008), ("leg", 0.0)):
+				if gaps[key] < lim:
+					names.append(key)
+			if need_ground and gaps["ground"] < 0.0:
+				names.append("ground")
+			if action != "death" and _crosses_body(butt, gem):
+				names.append("cross")
+			if names:
+				bad.append("%s f%d %s" % (action, frame, ",".join(names)))
+			if action == "idle" and frame == 0:
+				deps = bpy.context.evaluated_depsgraph_get()
+				ev = b.rig.mesh.evaluated_get(deps)
+				me = ev.to_mesh()
+				mw = ev.matrix_world
+				hi_y = max((mw @ v.co).y for v in me.vertices)
+				ev.to_mesh_clear()
+				print("MAGE mesh y %.2f gem_y %.2f" % (hi_y, gem.y))
+				if hi_y < gem.y - 0.12:
+					bad.append("idle f0 mesh")
+		_restore(b.rig, ad, muted)
+	if peak_y > -8.0:
+		print("MAGE peak f%d y %.2f" % (peak_f, peak_y))
+	return bad
+
+
+def mage():
+	"""Хрупкий человек в синей мантии с золотом. Посох с холодным голубым кристаллом.
+
+	Плечи уже, чем у мечника. Сверху читаются широкий подол и посох сбоку от тела.
+	"""
+	reset()
+	b = Biped(
+		"mage", torso="#e6e0d2", legs="#243044", boots="#2a2118", hands=P.skin, skin=P.skin,
+		**proportions(1.80, 0.76, 0.82))
+	b.body().face(brow="#4a3428")
+	add_hands(b)
+	k = scale_of(b)
+	spec = mage_clothes(b)
+	mage_hat(b)
+	mage_sleeves(b)
+	b.boots("#2a2118")
+	b.build().anims("none")
+	chosen = choose_mage_idle(b, spec)
+	pose = mage_pose(chosen["arm"], chosen["fore"])
+	mage_key_hold(b, pose)
+	for name in ("idle", "walk", "death"):
+		print("MAGE linear %s %d" % (name, mage_linear(bpy.data.actions[name], ("arm_r", "fore_r", "spine", "head", "chest"))))
+	pack = plant_mage_staff(b, k, chosen["dx"], chosen["dy"], spec)
+	base = (
+		("idle", (0, 30, 60), True),
+		("walk", (0, 3, 6, 9, 12, 15, 18, 21, 24), True),
+		("death", (0, 6, 10, 16, 22, 30), False),
+	)
+	base_bad = mage_problems(b, pack, base)
+	if base_bad:
+		raise RuntimeError("посох в покое или на шаге: " + "; ".join(base_bad[:8]))
+	_idle_gem, pairs = choose_mage_swing(b, pack, pose)
+	attack_frames = tuple(range(0, 25))
+	kept = None
+	last = None
+	for score, wind, hit in pairs:
+		_mage_discard(b.rig, "attack")
+		act = b.rig.action("attack", 24, mage_attack_keys(pose, wind[1], wind[2], hit[1], hit[2]))
+		print("MAGE linear %d" % mage_linear(act, ("arm_r", "fore_r", "arm_l", "fore_l", "spine", "head", "hips")))
+		bad = mage_problems(b, pack, (("attack", attack_frames, True),))
+		if not bad:
+			kept = (wind, hit, score)
+			break
+		last = bad
+		print("MAGE swing retry %s" % "; ".join(bad[:4]))
+	if kept is None:
+		raise RuntimeError("замах посоха пересекает фигуру: " + "; ".join((last or ["пусто"])[:8]))
+	wind, hit, _score = kept
+	print("MAGE hit f%d wind (%.0f %.0f / %.0f) strike (%.0f %.0f / %.0f)" % (
+		MAGE_HIT, wind[1][0], wind[1][1], wind[2][0], hit[1][0], hit[1][1], hit[2][0]))
+	sword_w = proportions(1.85, 0.96, 0.98)["shoulder_w"]
+	print("MAGE shoulder %.3f swordsman %.3f" % (b.s["shoulder_w"], sword_w))
+	publish(b, "attack f%d" % MAGE_HIT, [
+		("front", dict(action="idle", frame=0, yaw=0, pitch=10, zoom=0.88)),
+		("attack", dict(action="attack", frame=MAGE_HIT, yaw=90, pitch=8, zoom=0.84)),
+		("side", dict(action="idle", frame=0, yaw=90, pitch=8, zoom=0.86)),
+		("top", dict(action="idle", frame=0, yaw=16, pitch=68, zoom=0.8)),
+		("windup", dict(action="attack", frame=7, yaw=70, pitch=16, zoom=0.84)),
+		("walk", dict(action="walk", frame=6, yaw=48, pitch=14, zoom=0.86)),
+	])
+
+
 for _name, _fn in (
 	("swordsman", swordsman),
 	("commander", commander),
@@ -2037,6 +2922,7 @@ for _name, _fn in (
 	("doctor", doctor),
 	("worker_knife", worker_knife),
 	("musketeer", musketeer),
+	("mage", mage),
 ):
 	if ONLY and _name not in ONLY:
 		continue
