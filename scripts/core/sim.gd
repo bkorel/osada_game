@@ -1395,15 +1395,21 @@ func _haul_pick(e: GameState.Enemy) -> int:
 	var best_d := 1.0e12
 	var alt := -1
 	var alt_d := 1.0e12
+	# Дорогие условия (ямы, стоянки, прямая) — только у залежи ближе уже найденной:
+	# у баз сотни залежей дальнего пояса, полный разбор каждой не влезал в тик.
 	for n in st.nodes:
-		if claimed.has(n.id) or not _haul_ok(e, n):
+		if claimed.has(n.id) or not _haul_near(e, n):
 			continue
 		var dist := _xz(e.pos, n.pos)
 		var res := String(Defs.NODES[n.kind]["res"])
 		if res == want and dist < best_d:
+			if not _haul_ok(e, n):
+				continue
 			best_d = dist
 			best = n.id
-		elif dist < alt_d:
+		elif res != want and dist < alt_d:
+			if not _haul_ok(e, n):
+				continue
 			alt_d = dist
 			alt = n.id
 	if best >= 0:
@@ -1411,7 +1417,8 @@ func _haul_pick(e: GameState.Enemy) -> int:
 	return alt
 
 
-func _haul_ok(e: GameState.Enemy, n: GameState.ResNode) -> bool:
+## Дешёвая часть условий: остаток, вид, досягаемость от ворот.
+func _haul_near(e: GameState.Enemy, n: GameState.ResNode) -> bool:
 	if n.left <= 0 or float(_haul_bad.get(n.id, 0.0)) > st.time:
 		return false
 	if n.kind != "tree" and n.kind != "stone" and n.kind != "rock" and n.kind != "iron":
@@ -1425,8 +1432,11 @@ func _haul_ok(e: GameState.Enemy, n: GameState.ResNode) -> bool:
 		return false
 	var gate_d := sqrt(gate.x * gate.x + gate.z * gate.z)
 	var node_d := sqrt(n.pos.x * n.pos.x + n.pos.z * n.pos.z)
-	if node_d > gate_d + 12.0:
-		return false
+	return node_d <= gate_d + 12.0
+
+
+## Остальное: ямы каменоломни и шахты, стоянки, прямая без преград. Зовётся после _haul_near.
+func _haul_ok(e: GameState.Enemy, n: GameState.ResNode) -> bool:
 	for s: GameState.Struct in st.structs:
 		if s.kind != "quarry" and s.kind != "mine":
 			continue
@@ -9048,6 +9058,8 @@ func _seal_part(budget: int) -> void:
 			pen = _pen_fill(pen, _belt_climb, _belt_olo, _belt_ohi, cz2 + 1, _belt_cursor)
 			dist = _belt_rows(dist, pen, g, _belt_cursor, cz2 + 1, -1, _belt_olo, _belt_ohi)
 			_belt_cursor = cz2
+	if _belt_stage >= 4:
+		dist = _belt_holes(dist, pen)
 	_dial_dist = dist
 	_belt_pen = pen
 	if _belt_stage >= 4:
@@ -9188,8 +9200,59 @@ func _seal_belt() -> void:
 	if ilo - 1 >= olo:
 		pen = _pen_fill(pen, _belt_climb, olo, ohi, olo, ilo - 1)
 		dist = _belt_rows(dist, pen, g, ilo - 1, olo, -1, olo, ohi)
+	dist = _belt_holes(dist, pen)
 	_dial_dist = dist
 	_belt_pen = pen
+
+
+## Полосы идут только наружу. Карман в роще, куда вход лишь шагом к замку, остаётся без цены,
+## и враг в нём встал бы. Такие клетки дописываем от соседей, пока цена меняется.
+func _belt_holes(dist: PackedInt32Array, pen: PackedInt32Array) -> PackedInt32Array:
+	var g := Defs.GRID
+	var inner := _belt_span(_OLD_RIM)
+	var outer := _belt_span(Defs.HALF - 8.0)
+	var holes := PackedInt32Array()
+	for cz in range(outer.x, outer.y + 1):
+		var row := cz * g
+		var mid := cz >= inner.x and cz <= inner.y
+		for cx in range(outer.x, outer.y + 1):
+			if mid and cx >= inner.x and cx <= inner.y:
+				continue
+			var c := row + cx
+			if pen[c] >= 0 and dist[c] >= INF:
+				holes.append(c)
+	var changed := not holes.is_empty()
+	var guard := 0
+	while changed and guard < holes.size() + 1:
+		guard += 1
+		changed = false
+		for c in holes:
+			var cx := c % g
+			var cz := int(c / g)
+			var best: int = dist[c]
+			for dz in [-1, 0, 1]:
+				var nz: int = cz + int(dz)
+				if nz < 0 or nz >= g:
+					continue
+				for dx in [-1, 0, 1]:
+					var nx: int = cx + int(dx)
+					if (dx == 0 and dz == 0) or nx < 0 or nx >= g:
+						continue
+					var nc: int = nz * g + nx
+					if pen[nc] < 0 or dist[nc] >= INF:
+						continue
+					var step := 10
+					if dx != 0 and dz != 0:
+						if pen[cz * g + nx] != 0 or pen[nz * g + cx] != 0:
+							continue
+						step = 14
+					var nd: int = dist[nc] + pen[nc] + step
+					if nd < best:
+						best = nd
+			if best < dist[c]:
+				dist[c] = best
+				changed = true
+	return dist
 
 
 ## Столбцы пояса от внутренней кромки наружу. step +1 — восток, −1 — запад.

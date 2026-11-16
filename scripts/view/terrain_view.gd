@@ -118,7 +118,7 @@ func _outer_color(x: float, z: float, h: float, slope: float) -> Color:
 	c = c.lerp(_rock(h), smoothstep(0.1, 0.24, slope))
 	# каменная кромка поля продолжается наружу и сходит на нет
 	var edge := maxf(absf(x), -z)
-	c = c.lerp(Color("#7d786e"), smoothstep(86.0, 91.0, edge) * (1.0 - smoothstep(97.0, 110.0, edge)))
+	c = c.lerp(Color("#7d786e"), smoothstep(Defs.HALF - 10.0, Defs.HALF - 5.0, edge) * (1.0 - smoothstep(Defs.HALF + 1.0, Defs.HALF + 14.0, edge)))
 	c = c.lerp(Color("#dfe3e6"), smoothstep(27.0, 36.0, h))
 	var lin := c.srgb_to_linear()
 	lin.a = 1.0
@@ -186,7 +186,7 @@ func _color(x: float, z: float, h: float, slope: float, scorch: float) -> Color:
 		c = c.lerp(Color("#4c5f58"), 1.0 - smoothstep(-1.5, -0.8, h))
 	c = c.lerp(_rock(h), smoothstep(0.16, 0.3, slope))
 	var edge := maxf(absf(x), -z)       # каменная кромка — у гор; на юге вместо гор обрыв
-	c = c.lerp(Color("#7d786e"), smoothstep(86.0, 91.0, edge))
+	c = c.lerp(Color("#7d786e"), smoothstep(Defs.HALF - 10.0, Defs.HALF - 5.0, edge))
 	var box := maxf(absf(x), absf(z))
 	if box < 31.0:
 		c = c.lerp(Color("#84704f"), 1.0 - smoothstep(26.5, 31.0, box))
@@ -220,8 +220,9 @@ func _build_water() -> void:
 
 # ---------- трава и мелочь ----------
 
-func _grass_ok(x: float, z: float) -> bool:
-	if maxf(absf(x), absf(z)) < 29.0 or maxf(absf(x), absf(z)) > 86.0:
+func _grass_ok(x: float, z: float, lo: float, hi: float) -> bool:
+	var far := maxf(absf(x), absf(z))
+	if far < lo or far > hi:
 		return false
 	if WorldMap.road_mask(x, z) > 0.15:
 		return false
@@ -239,9 +240,19 @@ func _build_grass() -> void:
 	for extra in [["flower_red", 900], ["flower_yellow", 900], ["mushroom", 250]]:
 		if Models.has(extra[0]):
 			_scatter(extra[0], null, int(extra[1]), mat, 0.8, 1.4, false)
+	# Дальний пояс той же густоты: попыток больше во столько раз, во сколько шире квадрат.
+	# После старого поля, чтобы трава в нём не сдвинулась.
+	var reach := Defs.HALF - WorldMap.BELT_EDGE
+	var more := (reach * reach) / (86.0 * 86.0)
+	_scatter("", _blade_mesh(), int(34000 * more), mat, 0.9, 1.9, true, WorldMap.BELT_FROM, reach)
+	for extra in [["flower_red", 900], ["flower_yellow", 900], ["mushroom", 250]]:
+		if Models.has(extra[0]):
+			_scatter(extra[0], null, int(int(extra[1]) * more), mat, 0.8, 1.4, false, WorldMap.BELT_FROM, reach)
 
 
-func _scatter(model: String, fallback: Mesh, total: int, mat: Material, s0: float, s1: float, track: bool) -> void:
+## lo и hi — квадратное кольцо от центра. Пояс за старым полем рисуется только вблизи камеры:
+## его травы втрое больше, чем в старом поле.
+func _scatter(model: String, fallback: Mesh, total: int, mat: Material, s0: float, s1: float, track: bool, lo: float = 29.0, hi: float = 86.0) -> void:
 	var mesh: Mesh = fallback
 	var base := Transform3D.IDENTITY
 	var got := Models.mesh_of(model) if model != "" else []
@@ -252,9 +263,9 @@ func _scatter(model: String, fallback: Mesh, total: int, mat: Material, s0: floa
 		return
 	var buckets := {}
 	for _i in total:
-		var x := _rng.randf_range(-86.0, 86.0)
-		var z := _rng.randf_range(-86.0, 86.0)
-		if not _grass_ok(x, z):
+		var x := _rng.randf_range(-hi, hi)
+		var z := _rng.randf_range(-hi, hi)
+		if not _grass_ok(x, z, lo, hi):
 			continue
 		var key := Vector2i(int(floor((x + Defs.HALF) / GRASS_CHUNK)), int(floor((z + Defs.HALF) / GRASS_CHUNK)))
 		if not buckets.has(key):
@@ -278,6 +289,10 @@ func _scatter(model: String, fallback: Mesh, total: int, mat: Material, s0: floa
 		mmi.multimesh = mm
 		mmi.material_override = mat
 		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		if lo > 29.0:
+			mmi.visibility_range_end = 120.0
+			mmi.visibility_range_end_margin = 20.0
+			mmi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_SELF
 		add_child(mmi)
 		if track:
 			_grass.append({"mm": mm, "pos": pts})

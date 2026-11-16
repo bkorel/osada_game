@@ -385,6 +385,8 @@ func _initialize() -> void:
 	ok = _pass("map_wide", _map_wide()) and ok
 	ok = _pass("cliff_far", _cliff_far()) and ok
 	ok = _pass("haul_camps", _haul_camps()) and ok
+	ok = _pass("map_belt", _map_belt()) and ok
+	ok = _pass("node_block_local", _node_block_local()) and ok
 	_say_fails()
 	print("SIM %s" % ("ok" if ok else "FAIL"))
 	quit(0 if ok else 1)
@@ -8597,15 +8599,35 @@ func _lead_night3() -> bool:
 
 
 ## Временный замер: куда уходит время _dial и совпадает ли быстрый обход со старым.
+## a — поле Sim, b — точный обход. Внутри старой кромки они равны. Пояс Sim дописывает
+## полосами наружу: за рощей цена бывает выше точной, но не ниже, путь не пропадает,
+## и у клетки всегда есть сосед дешевле — враг не встаёт.
 func _field_diff(a: PackedInt32Array, b: PackedInt32Array) -> int:
 	var n: int = mini(a.size(), b.size())
 	var bad := 0
 	if a.size() != b.size():
 		bad += absi(a.size() - b.size())
+	var g := Defs.GRID
 	var i := 0
 	while i < n:
-		if a[i] != b[i]:
+		var at := WorldMap.cell_center(i)
+		if maxf(absf(at.x), absf(at.z)) <= Sim._OLD_RIM:
+			if a[i] != b[i]:
+				bad += 1
+		elif (a[i] >= Sim.INF) != (b[i] >= Sim.INF) or a[i] < b[i]:
 			bad += 1
+		elif a[i] < Sim.INF and a[i] > 0:
+			var cx := i % g
+			var cz := i / g
+			var lower := false
+			for dz in [-1, 0, 1]:
+				for dx in [-1, 0, 1]:
+					var nx: int = cx + dx
+					var nz: int = cz + dz
+					if (dx != 0 or dz != 0) and nx >= 0 and nx < g and nz >= 0 and nz < g and a[nz * g + nx] < a[i]:
+						lower = true
+			if not lower:
+				bad += 1
 		i += 1
 	return bad
 
@@ -10040,21 +10062,23 @@ func _map_wide() -> bool:
 		if trees7[i].distance_to(trees11[i]) > 0.01:
 			differ = true
 		i += 1
-	# Пояс и _free_spot меряют max(|x|, |z|), не прямую: угол квадрата 84 м дальше 90 м от нуля.
+	# Пояс и _free_spot меряют max(|x|, |z|), не прямую: угол квадрата дальше края от нуля.
+	# С 16.11.2026 деревья стоят и в дальнем поясе, но не в горах: не дальше 14 м до края.
+	var tree_edge := Defs.HALF - 14.0 + 0.01
 	var inside := trees7.size() > 0 and trees11.size() > 0
 	var far_box := 0.0
 	i = 0
 	while i < trees7.size():
 		var box := maxf(absf(trees7[i].x), absf(trees7[i].y))
 		far_box = maxf(far_box, box)
-		if box >= 90.0:
+		if box > tree_edge:
 			inside = false
 		i += 1
 	i = 0
 	while i < trees11.size():
 		var box11 := maxf(absf(trees11[i].x), absf(trees11[i].y))
 		far_box = maxf(far_box, box11)
-		if box11 >= 90.0:
+		if box11 > tree_edge:
 			inside = false
 		i += 1
 	var grove := Vector2(-50.0, 62.0)
@@ -10489,3 +10513,85 @@ func _haul_edge(st: GameState) -> String:
 				iron = dist
 		parts.append("%s д%.0f к%.0f ж%.0f" % [String(base["faction"]), wood, stone, iron])
 	return ", ".join(parts)
+
+
+## Дальний пояс поля не пустой: деревья, валуны, кусты и залежи всех трёх видов.
+## Полоса от ворот баз к замку свободна, от каждых ворот есть путь, зерно даёт тот же пояс.
+func _map_belt() -> bool:
+	var ok := true
+	var bits: Array[String] = []
+	for seed in [7, 11]:
+		var map := WorldMap.new(seed)
+		var count := {"tree": 0, "rock": 0, "stone": 0, "iron": 0, "crystal": 0}
+		var on_lane := 0
+		for raw in map.nodes:
+			var n: Dictionary = raw
+			var p: Vector3 = n["pos"]
+			if maxf(absf(p.x), absf(p.z)) <= 86.0:
+				continue
+			var kind := String(n["kind"])
+			if count.has(kind):
+				count[kind] = int(count[kind]) + 1
+			if _near_base_lane(p, 8.0):
+				on_lane += 1
+		var bushes := 0
+		for raw in map.decor:
+			var d: Dictionary = raw
+			var p: Vector3 = d["pos"]
+			if String(d["model"]).begins_with("bush") and maxf(absf(p.x), absf(p.z)) > 86.0:
+				bushes += 1
+		var again := WorldMap.new(seed)
+		var same := again.nodes.size() == map.nodes.size()
+		for i in mini(again.nodes.size(), map.nodes.size()):
+			var a: Vector3 = map.nodes[i]["pos"]
+			var b: Vector3 = again.nodes[i]["pos"]
+			if a.distance_to(b) > 0.01:
+				same = false
+				break
+		var st := GameState.new(map)
+		var sim := Sim.new(st, seed)
+		var paths := 0
+		for raw in Defs.BASES:
+			var base: Dictionary = raw
+			var gate: Vector3 = base["gate"]
+			if sim._field[WorldMap.cell_of(gate.x, gate.z)] < Sim.INF:
+				paths += 1
+		bits.append("зерно %d: деревьев %d валунов %d кустов %d, камень %d железо %d кристаллы %d, на полосе %d, пути %d/4, то же %s" % [seed, count["tree"], count["rock"], bushes, count["stone"], count["iron"], count["crystal"], on_lane, paths, same])
+		ok = ok and int(count["tree"]) >= 400 and int(count["rock"]) >= 250 and bushes >= 400
+		ok = ok and int(count["stone"]) >= 15 and int(count["iron"]) >= 9 and int(count["crystal"]) >= 4
+		ok = ok and on_lane == 0 and paths == 4 and same
+	print("  дальний пояс: %s" % " | ".join(bits))
+	return ok
+
+
+func _near_base_lane(p: Vector3, width: float) -> bool:
+	for raw in Defs.BASES:
+		var base: Dictionary = raw
+		var gate: Vector3 = base["gate"]
+		var a := Vector2(gate.x, gate.z)
+		var t := clampf(Vector2(p.x, p.z).dot(a) / a.length_squared(), 0.0, 1.0)
+		if Vector2(p.x, p.z).distance_to(a * t) < width:
+			return true
+	return false
+
+
+## Удар по залежи пересчитывает маску преград только вокруг неё. Итог тот же, что у полной пересборки.
+func _node_block_local() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 5
+	var changed := 0
+	for _i in 600:
+		var n: GameState.ResNode = st.nodes[rng.randi() % st.nodes.size()]
+		var left := 0 if rng.randf() < 0.6 else int(Defs.NODES[n.kind]["hits"])
+		if left != n.left:
+			changed += 1
+		st.apply(["node", n.id, left])
+	var local := st.node_block.duplicate()
+	st._rebuild_node_block()
+	var diff := 0
+	for c in local.size():
+		if local[c] != st.node_block[c]:
+			diff += 1
+	print("  маска залежей: изменено %d, расхождений с полной пересборкой %d" % [changed, diff])
+	return changed > 100 and diff == 0

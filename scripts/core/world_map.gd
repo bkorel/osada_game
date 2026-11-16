@@ -40,6 +40,35 @@ const STONE_SITES := [
 ]
 # места под дозорные вышки — по центрам клеток, чтобы преграда совпадала с моделью
 const OUTPOSTS := [Vector2(1, 59), Vector2(-47, 41), Vector2(49, 41), Vector2(-39, -45), Vector2(43, -45)]
+# Дальний пояс: от старого квадрата до гор. Густота мелочи та же, что в старом поле,
+# залежи здесь — награда за дальний поход днём.
+const BELT_FROM := 86.0
+const BELT_EDGE := 14.0        # от края поля; горы начинаются за 11 м
+const BELT_LANE := 10.0        # полоса от ворот базы к замку остаётся пустой
+const BELT_BASE := 24.0        # у палаток, склада и укрытия базы пусто
+const BELT_LOOSE := {"tree": 230, "rock": 300, "bush": 500}
+const BELT_FORESTS := [
+	{"at": Vector2(-125, -60), "r": 22.0, "n": 60, "kinds": ["tree_pine_a", "tree_pine_b"]},
+	{"at": Vector2(105, -100), "r": 20.0, "n": 50, "kinds": ["tree_pine_a", "tree_pine_b", "tree_oak_a"]},
+	{"at": Vector2(-105, 100), "r": 22.0, "n": 60, "kinds": ["tree_oak_a", "tree_oak_b", "tree_birch"]},
+	{"at": Vector2(130, 25), "r": 18.0, "n": 44, "kinds": ["tree_oak_a", "tree_birch", "tree_oak_b"]},
+	{"at": Vector2(15, 125), "r": 16.0, "n": 36, "kinds": ["tree_oak_b", "tree_birch"]},
+	{"at": Vector2(-160, -135), "r": 16.0, "n": 36, "kinds": ["tree_pine_b", "tree_dead"]},
+	{"at": Vector2(150, -140), "r": 18.0, "n": 44, "kinds": ["tree_pine_a", "tree_pine_b"]},
+	{"at": Vector2(-60, -130), "r": 18.0, "n": 44, "kinds": ["tree_dead", "tree_pine_b"]},
+]
+const BELT_SITES := [
+	{"at": Vector2(-115, -115), "n": 5, "kind": "stone"},
+	{"at": Vector2(120, 105), "n": 5, "kind": "stone"},
+	{"at": Vector2(-150, 120), "n": 5, "kind": "stone"},
+	{"at": Vector2(110, -125), "n": 5, "kind": "stone"},
+	{"at": Vector2(-150, -95), "n": 3, "kind": "iron"},
+	{"at": Vector2(160, 55), "n": 3, "kind": "iron"},
+	{"at": Vector2(95, 155), "n": 3, "kind": "iron"},
+	{"at": Vector2(-55, 160), "n": 3, "kind": "iron"},
+	{"at": Vector2(-125, -155), "n": 3, "kind": "crystal"},
+	{"at": Vector2(140, 150), "n": 3, "kind": "crystal"},
+]
 
 var seed_value := 1
 var heights := PackedFloat32Array()
@@ -52,6 +81,9 @@ var _n1 := FastNoiseLite.new()
 var _n2 := FastNoiseLite.new()
 var _rng := RandomNumberGenerator.new()
 var _taken: Array[Vector3] = []     # занятые круги: x, z, радиус
+# Те же круги по квадратам 8 м. Перебор всего _taken на тысячу узлов пояса растянул бы постройку карты.
+var _belt_grid := {}
+var _belt_on := false
 
 
 func _init(p_seed: int = 1) -> void:
@@ -313,6 +345,8 @@ func _free_spot(x: float, z: float, radius: float, road_ok: bool = false) -> boo
 func _node(kind: String, model: String, x: float, z: float, scale: float) -> void:
 	nodes.append({"kind": kind, "model": model, "pos": Vector3(x, height(x, z), z), "yaw": _rng.randf() * TAU, "scale": scale, "left": int(Defs.NODES[kind]["hits"])})
 	_taken.append(Vector3(x, z, 1.6 if kind == "tree" else 2.4))
+	if _belt_on:
+		_belt_take(_taken[-1])
 
 
 func _build_sites() -> void:
@@ -332,16 +366,20 @@ func _build_sites() -> void:
 			_node(kind, kind + "_node", x, z, _rng.randf_range(0.9, 1.2))
 			placed += 1
 		if kind == "crystal":
-			_deco("ruin_altar", at.x, at.y, 0.0, 1.0, 3.0)
-			_deco("ruin_arch", at.x - 7, at.y - 5, 0.5, 1.0, 3.0)
-			_deco("ruin_pillar", at.x + 6, at.y - 6, 0.0, 1.0, 1.2)
-			_deco("ruin_pillar", at.x + 8, at.y + 3, 1.0, 0.85, 1.2)
-			_deco("ruin_wall", at.x - 5, at.y + 8, 2.4, 1.0, 3.0)
+			_ruins(at)
 		elif kind == "stone" and int(site["n"]) > 3:
 			_node("rock", "rock_c", at.x - 9, at.y - 6, 1.3)
 			_node("rock", "rock_c", at.x - 10, at.y + 5, 1.0)
 			_deco("cart", at.x + 6, at.y + 6, 1.0, 1.0, 1.5)
 		_taken.append(Vector3(at.x, at.y, 3.0))
+
+
+func _ruins(at: Vector2) -> void:
+	_deco("ruin_altar", at.x, at.y, 0.0, 1.0, 3.0)
+	_deco("ruin_arch", at.x - 7, at.y - 5, 0.5, 1.0, 3.0)
+	_deco("ruin_pillar", at.x + 6, at.y - 6, 0.0, 1.0, 1.2)
+	_deco("ruin_pillar", at.x + 8, at.y + 3, 1.0, 0.85, 1.2)
+	_deco("ruin_wall", at.x - 5, at.y + 8, 2.4, 1.0, 3.0)
 
 
 func _build_forests() -> void:
@@ -379,6 +417,8 @@ func _deco(model: String, x: float, z: float, yaw: float, scale: float, radius: 
 	decor.append({"model": model, "pos": Vector3(x, height(x, z), z), "yaw": yaw, "scale": scale})
 	if radius > 0.0:
 		_taken.append(Vector3(x, z, radius))
+		if _belt_on:
+			_belt_take(_taken[-1])
 
 
 func _build_decor() -> void:
@@ -470,6 +510,8 @@ func _build_decor() -> void:
 	_place_mine()
 	# Палатки баз в конце и без своего генератора: лес и скалы по краю не сдвигаются.
 	_place_bases()
+	# Пояс последним: всё, что стоит в старом квадрате, не сдвигается.
+	_build_belt()
 
 
 ## Каменоломня у каменной залежи, ближайшей к южным воротам.
@@ -651,6 +693,152 @@ func _place_bases() -> void:
 		var shelter: Vector3 = base["shelter"]
 		var fire := Vector2(shelter.x, shelter.z) + side * 3.5
 		decor.append({"model": "campfire", "pos": Vector3(fire.x, height_any(fire.x, fire.y), fire.y), "yaw": 0.0, "scale": 1.0})
+
+
+## Дальний пояс: залежи, рощи, одиночные деревья, валуны и кусты той же густоты, что в старом поле.
+func _build_belt() -> void:
+	_belt_on = true
+	for t in _taken:
+		_belt_take(t)
+	for site in BELT_SITES:
+		var kind: String = site["kind"]
+		var at := _belt_anchor(site["at"], 8.0 if kind == "crystal" else 5.0)
+		if not at.is_finite():
+			continue
+		var placed := 0
+		var tries := 0
+		while placed < int(site["n"]) and tries < 200:
+			tries += 1
+			var a := _rng.randf() * TAU
+			var d := _rng.randf_range(2.0, 9.0)
+			var x := at.x + cos(a) * d
+			var z := at.y + sin(a) * d
+			if not _belt_spot(x, z, 2.4):
+				continue
+			_node(kind, kind + "_node", x, z, _rng.randf_range(0.9, 1.2))
+			placed += 1
+		if kind == "crystal":
+			_ruins(at)
+		_belt_take(Vector3(at.x, at.y, 3.0))
+	for forest in BELT_FORESTS:
+		var at: Vector2 = forest["at"] + Vector2(_rng.randf_range(-8.0, 8.0), _rng.randf_range(-8.0, 8.0))
+		var kinds: Array = forest["kinds"]
+		var placed := 0
+		var tries := 0
+		while placed < int(forest["n"]) and tries < 900:
+			tries += 1
+			var a := _rng.randf() * TAU
+			var d := sqrt(_rng.randf()) * float(forest["r"])
+			var x := at.x + cos(a) * d
+			var z := at.y + sin(a) * d
+			if not _belt_spot(x, z, 1.7):
+				continue
+			_node("tree", kinds[_rng.randi() % kinds.size()], x, z, _rng.randf_range(0.85, 1.25))
+			placed += 1
+	var reach := Defs.HALF - BELT_EDGE
+	var trees := ["tree_oak_a", "tree_oak_b", "tree_birch", "tree_pine_a", "tree_pine_b"]
+	var rocks := ["rock_a", "rock_a", "rock_b", "rock_b", "rock_c"]
+	var count := 0
+	var guard := 0
+	while count < int(BELT_LOOSE["tree"]) and guard < 8000:
+		guard += 1
+		var x := _rng.randf_range(-reach, reach)
+		var z := _rng.randf_range(-reach, reach)
+		if not _belt_spot(x, z, 2.5):
+			continue
+		_node("tree", trees[_rng.randi() % trees.size()], x, z, _rng.randf_range(0.8, 1.3))
+		count += 1
+	count = 0
+	guard = 0
+	while count < int(BELT_LOOSE["rock"]) and guard < 10000:
+		guard += 1
+		var x := _rng.randf_range(-reach, reach)
+		var z := _rng.randf_range(-reach, reach)
+		if not _belt_spot(x, z, 2.0):
+			continue
+		_node("rock", rocks[_rng.randi() % rocks.size()], x, z, _rng.randf_range(0.7, 1.4))
+		count += 1
+	count = 0
+	guard = 0
+	while count < int(BELT_LOOSE["bush"]) and guard < 12000:
+		guard += 1
+		var x := _rng.randf_range(-reach, reach)
+		var z := _rng.randf_range(-reach, reach)
+		if not _belt_spot(x, z, 1.0):
+			continue
+		_deco("bush_a" if _rng.randf() < 0.6 else "bush_b", x, z, _rng.randf() * TAU, _rng.randf_range(0.8, 1.5), 0.0)
+		count += 1
+	_belt_on = false
+	_belt_grid.clear()
+
+
+## Ближайшее к задуманному годное место: кольца по 6 м, без случайности.
+func _belt_anchor(want: Vector2, radius: float) -> Vector2:
+	for ring in 6:
+		var steps := maxi(ring * 8, 1)
+		for k in steps:
+			var a := TAU * k / steps
+			var p := want + Vector2(cos(a), sin(a)) * 6.0 * ring
+			if _belt_spot(p.x, p.y, radius):
+				return p
+	return Vector2(INF, INF)
+
+
+func _belt_spot(x: float, z: float, radius: float) -> bool:
+	var far := maxf(absf(x), absf(z))
+	if far <= BELT_FROM or far > Defs.HALF - BELT_EDGE:
+		return false
+	if absf(z - river_z(x)) < 9.0 or road_mask(x, z) > 0.05 or on_base_lane(x, z, BELT_LANE):
+		return false
+	var p := Vector2(x, z)
+	for raw in Defs.BASES:
+		var base: Dictionary = raw
+		for key in ["gate", "stock", "shelter"]:
+			var at: Vector3 = base[key]
+			if p.distance_to(Vector2(at.x, at.z)) < BELT_BASE:
+				return false
+	for raw in Defs.CAMPS:
+		var camp: Dictionary = raw
+		var at: Vector3 = camp["at"]
+		if p.distance_to(Vector2(at.x, at.z)) < 20.0:
+			return false
+	var h := height(x, z)
+	if absf(height(x + 2.0, z) - h) + absf(height(x, z + 2.0) - h) > 1.6:
+		return false
+	var c := Vector2i(floori(x / 8.0), floori(z / 8.0))
+	for dx in range(-1, 2):
+		for dz in range(-1, 2):
+			var key := Vector2i(c.x + dx, c.y + dz)
+			if not _belt_grid.has(key):
+				continue
+			for t: Vector3 in _belt_grid[key]:
+				if Vector2(x - t.x, z - t.y).length() < t.z + radius:
+					return false
+	return true
+
+
+## Круг ложится во все квадраты, которые задевает: тогда поиску хватает соседних квадратов,
+## пока радиус места не больше 8 м.
+func _belt_take(t: Vector3) -> void:
+	for cx in range(floori((t.x - t.z) / 8.0), floori((t.x + t.z) / 8.0) + 1):
+		for cz in range(floori((t.y - t.z) / 8.0), floori((t.y + t.z) / 8.0) + 1):
+			var key := Vector2i(cx, cz)
+			if not _belt_grid.has(key):
+				_belt_grid[key] = []
+			_belt_grid[key].append(t)
+
+
+## Прямая от ворот базы к замку. Волна идёт по ней, лес и валуны её не перегораживают.
+static func on_base_lane(x: float, z: float, width: float) -> bool:
+	var p := Vector2(x, z)
+	for raw in Defs.BASES:
+		var base: Dictionary = raw
+		var gate: Vector3 = base["gate"]
+		var a := Vector2(gate.x, gate.z)
+		var t := clampf(p.dot(a) / a.length_squared(), 0.0, 1.0)
+		if p.distance_to(a * t) < width:
+			return true
+	return false
 
 
 ## Чаша на крыше донжона. Клеток нет: цитадель уже занята донжоном, путь к камню души не меняется.

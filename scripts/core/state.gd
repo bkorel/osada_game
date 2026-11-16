@@ -365,31 +365,57 @@ func _rebuild_node_block() -> void:
 	node_block.fill(0)
 	var g := Defs.GRID
 	for n in nodes:
-		if n.left <= 0 or n.kind == "sapling":
-			continue
-		var home := WorldMap.cell_of(n.pos.x, n.pos.z)
+		_mark_node(n, Rect2i(0, 0, g, g))
+
+
+## Удар меняет остаток одной залежи: пересчёт только клеток вокруг неё. Полный обход
+## на каждый удар работяг и носильщиков не влезал в долгий тик, когда залежей стало втрое больше.
+func _reblock_near(n: ResNode) -> void:
+	var g := Defs.GRID
+	var home := WorldMap.cell_of(n.pos.x, n.pos.z)
+	var cx := home % g
+	var cz := int(home / g)
+	var area := Rect2i(cx - 1, cz - 1, 3, 3).intersection(Rect2i(0, 0, g, g))
+	for z in range(area.position.y, area.end.y):
+		for x in range(area.position.x, area.end.x):
+			node_block[z * g + x] = 0
+	# Залежь задевает клетки не дальше соседней, поэтому хватает бинов на две клетки вокруг.
+	for z in range(maxi(cz - 2, 0), mini(cz + 3, g)):
+		for x in range(maxi(cx - 2, 0), mini(cx + 3, g)):
+			var bin: Array = _node_bin.get(z * g + x, [])
+			for other: ResNode in bin:
+				_mark_node(other, area)
+
+
+## Отметка одной залежи, только в клетках area.
+func _mark_node(n: ResNode, area: Rect2i) -> void:
+	if n.left <= 0 or n.kind == "sapling":
+		return
+	var g := Defs.GRID
+	var home := WorldMap.cell_of(n.pos.x, n.pos.z)
+	var cx := home % g
+	var cz := int(home / g)
+	if area.has_point(Vector2i(cx, cz)):
 		node_block[home] = 1
-		var rad := node_radius(n)
-		if rad <= 1.0:
+	var rad := node_radius(n)
+	if rad <= 1.0:
+		return
+	for dz in [-1, 0, 1]:
+		var nz: int = cz + int(dz)
+		if nz < 0 or nz >= g:
 			continue
-		var cx := home % g
-		var cz := int(home / g)
-		for dz in [-1, 0, 1]:
-			var nz: int = cz + int(dz)
-			if nz < 0 or nz >= g:
+		for dx in [-1, 0, 1]:
+			if int(dx) == 0 and int(dz) == 0:
 				continue
-			for dx in [-1, 0, 1]:
-				if int(dx) == 0 and int(dz) == 0:
-					continue
-				var nx: int = cx + int(dx)
-				if nx < 0 or nx >= g:
-					continue
-				var nc: int = nz * g + nx
-				var c := WorldMap.cell_center(nc)
-				var ddx := n.pos.x - c.x
-				var ddz := n.pos.z - c.z
-				if ddx * ddx + ddz * ddz <= rad * rad:
-					node_block[nc] = 1
+			var nx: int = cx + int(dx)
+			if nx < 0 or nx >= g or not area.has_point(Vector2i(nx, nz)):
+				continue
+			var nc: int = nz * g + nx
+			var c := WorldMap.cell_center(nc)
+			var ddx := n.pos.x - c.x
+			var ddz := n.pos.z - c.z
+			if ddx * ddx + ddz * ddz <= rad * rad:
+				node_block[nc] = 1
 
 
 ## Что добудет удар героя: залежь или построенный бесконечный источник. Одно правило для меча и подсказки.
@@ -1196,7 +1222,7 @@ func apply(ev: Array) -> void:
 				_widen_hut(s)
 		"node":
 			nodes[ev[1]].left = ev[2]
-			_rebuild_node_block()
+			_reblock_near(nodes[ev[1]])
 		"sprout":
 			# Карта из зерна саженцев не знает: и хост, и клиент заводят их только отсюда.
 			var id := int(ev[1])
