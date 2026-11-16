@@ -362,6 +362,7 @@ func _initialize() -> void:
 	ok = _vampire_bite() and ok
 	ok = _lich_cloud() and ok
 	ok = _ice_breath() and ok
+	ok = _map_wide() and ok
 	print("SIM %s" % ("ok" if ok else "FAIL"))
 	quit(0 if ok else 1)
 
@@ -9864,4 +9865,100 @@ func _ice_breath() -> bool:
 		swung = true
 	print("  ледяной дракон: людям −%.0f горение %s шаг %.2f/%.2f холод %s, меч −%.0f высота %.1f, короткий шаг %s перенос %s" % [people, burning, best_walk, full, man.slow, probe, min_lift, clamp_ok, warp_ok])
 	return people > 0.0 and not burning and yard.burn == 0.0 and slow_step and swung and probe <= 0.05 and min_lift > Defs.SWORD_LIFT and clamp_ok and warp_ok
+
+
+## Сторона 384 м: замок и входы на старых метрах, новый пояс проходим, рощи не уехали.
+func _map_wide() -> bool:
+	var grid_ok := Defs.GRID == 192 and Defs.HALF == 192.0 and WorldMap.N == 385
+	var map := WorldMap.new(7)
+	var wall_ok := false
+	var bridge_ok := false
+	for raw in map.structs:
+		var s: Dictionary = raw
+		var p: Vector3 = s["pos"]
+		if String(s["kind"]) == "wall" and absf(absf(p.z) - Defs.WALL) < 0.2:
+			wall_ok = true
+		if String(s["kind"]) == "bridge" and absf(p.x + 30.0) < 1.0:
+			bridge_ok = true
+	var spawn_ok := false
+	for raw_sp in Defs.SPAWNS:
+		var sp: Vector3 = raw_sp
+		if sp.is_equal_approx(Vector3(0, 0, 84)):
+			spawn_ok = true
+	var mid := WorldMap.cell_of(0.0, 120.0)
+	var side := WorldMap.cell_of(150.0, 0.0)
+	var edge := WorldMap.cell_of(0.0, 188.0)
+	var mid_at := WorldMap.cell_center(mid)
+	var side_at := WorldMap.cell_center(side)
+	var edge_at := WorldMap.cell_center(edge)
+	var open_mid := map.cells[mid] == WorldMap.OPEN and absf(mid_at.x) < 2.0 and absf(mid_at.z - 120.0) < 2.0
+	var open_side := map.cells[side] == WorldMap.OPEN and absf(side_at.x - 150.0) < 2.0 and absf(side_at.z) < 2.0
+	var h120 := map.height(0.0, 120.0)
+	var high_ok := h120 > -4.0
+	var rock_ok := map.cells[edge] == WorldMap.ROCK and absf(edge_at.x) < 2.0 and absf(edge_at.z - 188.0) < 2.0
+	var trees7 := PackedVector2Array()
+	var trees7b := PackedVector2Array()
+	var trees11 := PackedVector2Array()
+	var worlds: Array[WorldMap] = [map, WorldMap.new(7), WorldMap.new(11)]
+	for which in 3:
+		var world: WorldMap = worlds[which]
+		for raw_n in world.nodes:
+			var node: Dictionary = raw_n
+			if String(node["kind"]) != "tree":
+				continue
+			var tp: Vector3 = node["pos"]
+			var flat := Vector2(tp.x, tp.z)
+			if which == 0:
+				trees7.append(flat)
+			elif which == 1:
+				trees7b.append(flat)
+			else:
+				trees11.append(flat)
+	var same := trees7.size() > 0 and trees7.size() == trees7b.size()
+	var i := 0
+	while same and i < trees7.size():
+		if trees7[i].distance_to(trees7b[i]) > 0.01:
+			same = false
+		i += 1
+	var differ := trees7.size() != trees11.size()
+	i = 0
+	while not differ and i < trees7.size():
+		if trees7[i].distance_to(trees11[i]) > 0.01:
+			differ = true
+		i += 1
+	# Пояс и _free_spot меряют max(|x|, |z|), не прямую: угол квадрата 84 м дальше 90 м от нуля.
+	var inside := trees7.size() > 0 and trees11.size() > 0
+	var far_box := 0.0
+	i = 0
+	while i < trees7.size():
+		var box := maxf(absf(trees7[i].x), absf(trees7[i].y))
+		far_box = maxf(far_box, box)
+		if box >= 90.0:
+			inside = false
+		i += 1
+	i = 0
+	while i < trees11.size():
+		var box11 := maxf(absf(trees11[i].x), absf(trees11[i].y))
+		far_box = maxf(far_box, box11)
+		if box11 >= 90.0:
+			inside = false
+		i += 1
+	var grove := Vector2(-50.0, 62.0)
+	var hit7 := false
+	var hit11 := false
+	i = 0
+	while i < trees7.size():
+		if trees7[i].distance_to(grove) < 20.0:
+			hit7 = true
+			break
+		i += 1
+	i = 0
+	while i < trees11.size():
+		if trees11[i].distance_to(grove) < 20.0:
+			hit11 = true
+			break
+		i += 1
+	var grove_ok := hit7 and hit11
+	print("  широкое поле: сетка %s стена %s мост %s вход %s открыто %s/%s высота %.2f скала %s деревья %d те же %s другие %s внутри %s (край %.1f) роща %s" % [grid_ok, wall_ok, bridge_ok, spawn_ok, open_mid, open_side, h120, rock_ok, trees7.size(), same, differ, inside, far_box, grove_ok])
+	return grid_ok and wall_ok and bridge_ok and spawn_ok and open_mid and open_side and high_ok and rock_ok and same and differ and inside and grove_ok
 

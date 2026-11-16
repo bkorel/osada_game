@@ -7,6 +7,8 @@ extends RefCounted
 const INF := 1 << 28
 const WALLISH := ["wall", "cwall", "gate", "cdoor"]
 const _DIAL_W := 512
+const _OLD_RIM := 88.0        # прежняя скала. Внутри обход как раньше, снаружи пояс дописывается отдельно.
+const _BELT_STEP := 7000      # клеток пояса за тик: целиком пояс не влезает в долгий тик
 const QUARRY_NODE := -2 # node_id работяги: рубит каменоломню, а не залежь. -1 — цели нет.
 const MINE_NODE := -3 # то же для шахты. Цвет вспышки «+N» в игре смотрит на этот номер.
 
@@ -116,6 +118,16 @@ var _dial_pen := PackedInt32Array()
 var _dial_cells := PackedInt32Array()
 var _dial_cnt := PackedInt32Array()
 var _dial_extra: Array = []
+var _belt_pen := PackedInt32Array()   # полные штрафы: пояс дописывается ими, в обход за кромку не пускаем
+var _belt_climb := false
+var _belt_on := false
+var _belt_arm := false             # следующее поле ещё не начато: обход откроем на свободном тике
+var _belt_stage := 0
+var _belt_cursor := 0
+var _belt_ilo := 0
+var _belt_ihi := 0
+var _belt_olo := 0
+var _belt_ohi := 0
 var _us_path := 0                # самый долгий поиск пути своих, мкс
 var fell_arrow := 0              # чем добит враг; проверка ночи читает, на правила не влияет
 var fell_bolt := 0
@@ -8373,20 +8385,123 @@ func _field_start() -> void:
 
 
 func _field_slice(budget_cells: int) -> void:
+	if _belt_arm:
+		_belt_arm = false
+		_dial_begin(_dial_pen_of(true))
+	if _belt_on:
+		_seal_part(_BELT_STEP)
+		if _belt_on:
+			return
+		_publish_dial()
+		return
 	var left := budget_cells
 	while _field_job != 0 and left > 0:
 		if not _dial_pump(left):
 			return
 		left -= _dial_used
-		if _field_job == 1:
-			_field = _dial_take()
-			_pass_gen += 1
-			_route_stamp += 1
-			_dial_begin(_dial_pen_of(true))
-			_field_job = 2
+		_belt_begin()
+		if _belt_on:
+			return
+		_publish_dial()
+		return
+
+
+func _publish_dial() -> void:
+	if _field_job == 1:
+		_field = _dial_take()
+		_pass_gen += 1
+		_route_stamp += 1
+		_field_job = 2
+		_belt_arm = true
+	else:
+		_field_climb = _dial_take()
+		_field_job = 0
+
+
+func _belt_begin() -> void:
+	var inner := _belt_span(_OLD_RIM)
+	var outer := _belt_span(Defs.HALF - 8.0)
+	_belt_ilo = inner.x
+	_belt_ihi = inner.y
+	_belt_olo = outer.x
+	_belt_ohi = outer.y
+	_belt_stage = 0
+	_belt_cursor = _belt_ihi + 1
+	_belt_on = false
+	if _belt_cursor <= _belt_ohi or _belt_ilo - 1 >= _belt_olo:
+		_belt_on = true
+		if _belt_cursor > _belt_ohi:
+			_belt_stage = 1
+			_belt_cursor = _belt_ilo - 1
+
+
+## Полоса пояса. Восток и запад раньше юга и севера: те опираются на их цену у кромки.
+func _seal_part(budget: int) -> void:
+	var dist := _dial_dist
+	var pen := _belt_pen
+	if pen.size() != dist.size() or dist.is_empty():
+		_belt_on = false
+		return
+	var g := Defs.GRID
+	var used := 0
+	var guard := 0
+	while used < budget and _belt_stage < 4 and guard < 8:
+		guard += 1
+		if _belt_stage == 0:
+			if _belt_cursor > _belt_ohi:
+				_belt_stage = 1
+				_belt_cursor = _belt_ilo - 1
+				continue
+			var width := _belt_ihi - _belt_ilo + 1
+			var cx1 := _belt_cursor
+			while cx1 <= _belt_ohi and (used == 0 or used + width <= budget):
+				used += width
+				cx1 += 1
+			pen = _pen_fill(pen, _belt_climb, _belt_cursor, cx1 - 1, _belt_ilo, _belt_ihi)
+			dist = _belt_cols(dist, pen, g, _belt_cursor, cx1 - 1, 1, _belt_ilo, _belt_ihi)
+			_belt_cursor = cx1
+		elif _belt_stage == 1:
+			if _belt_cursor < _belt_olo:
+				_belt_stage = 2
+				_belt_cursor = _belt_ihi + 1
+				continue
+			var width1 := _belt_ihi - _belt_ilo + 1
+			var cx2 := _belt_cursor
+			while cx2 >= _belt_olo and (used == 0 or used + width1 <= budget):
+				used += width1
+				cx2 -= 1
+			pen = _pen_fill(pen, _belt_climb, cx2 + 1, _belt_cursor, _belt_ilo, _belt_ihi)
+			dist = _belt_cols(dist, pen, g, _belt_cursor, cx2 + 1, -1, _belt_ilo, _belt_ihi)
+			_belt_cursor = cx2
+		elif _belt_stage == 2:
+			if _belt_cursor > _belt_ohi:
+				_belt_stage = 3
+				_belt_cursor = _belt_ilo - 1
+				continue
+			var width2 := _belt_ohi - _belt_olo + 1
+			var cz1 := _belt_cursor
+			while cz1 <= _belt_ohi and (used == 0 or used + width2 <= budget):
+				used += width2
+				cz1 += 1
+			pen = _pen_fill(pen, _belt_climb, _belt_olo, _belt_ohi, _belt_cursor, cz1 - 1)
+			dist = _belt_rows(dist, pen, g, _belt_cursor, cz1 - 1, 1, _belt_olo, _belt_ohi)
+			_belt_cursor = cz1
 		else:
-			_field_climb = _dial_take()
-			_field_job = 0
+			if _belt_cursor < _belt_olo:
+				_belt_stage = 4
+				continue
+			var width3 := _belt_ohi - _belt_olo + 1
+			var cz2 := _belt_cursor
+			while cz2 >= _belt_olo and (used == 0 or used + width3 <= budget):
+				used += width3
+				cz2 -= 1
+			pen = _pen_fill(pen, _belt_climb, _belt_olo, _belt_ohi, cz2 + 1, _belt_cursor)
+			dist = _belt_rows(dist, pen, g, _belt_cursor, cz2 + 1, -1, _belt_olo, _belt_ohi)
+			_belt_cursor = cz2
+	_dial_dist = dist
+	_belt_pen = pen
+	if _belt_stage >= 4:
+		_belt_on = false
 
 
 ## Кратчайшая «цена пути» от каждой клетки до камня души. Ломаемые преграды проходимы,
@@ -8396,6 +8511,7 @@ func _dial(climb: bool) -> PackedInt32Array:
 	_dial_begin(_dial_pen_of(climb))
 	while not _dial_pump(1 << 30):
 		pass
+	_seal_belt()
 	return _dial_take()
 
 
@@ -8406,51 +8522,226 @@ func _dial_take() -> PackedInt32Array:
 
 
 func _dial_pen_of(climb: bool) -> PackedInt32Array:
+	# В тяжёлый обход входит только прежний квадрат. Пояс за 88 м дописывается полосой,
+	# иначе старт поля читает всю новую сетку и не влезает в долгий тик.
+	_belt_climb = climb
 	var n := Defs.GRID * Defs.GRID
 	var pen := PackedInt32Array()
 	pen.resize(n)
+	pen.fill(-1)
+	var span := _belt_span(_OLD_RIM)
+	pen = _pen_fill(pen, climb, span.x, span.y, span.x, span.y)
+	_belt_pen = pen.duplicate()
+	return pen
+
+
+## Штраф клеток прямоугольника. Снаружи кромки в поясе тот же расчёт, но отдельным куском.
+func _pen_fill(pen: PackedInt32Array, climb: bool, cx0: int, cx1: int, cz0: int, cz1: int) -> PackedInt32Array:
+	var xa := mini(cx0, cx1)
+	var xb := maxi(cx0, cx1)
+	var za := mini(cz0, cz1)
+	var zb := maxi(cz0, cz1)
+	if xa > xb or za > zb:
+		return pen
+	var g := Defs.GRID
 	var cells := map.cells
 	var block := st.block
 	var bridges := st.bridge_at
 	var nodes := st.node_block
 	var structs := st.structs
-	var c := 0
-	while c < n:
-		var t: int = cells[c]
-		var sb: int = block[c]
-		var nb: int = nodes[c]
-		if t == 0 and sb == 0 and nb == 0:
-			pen[c] = 0
-			c += 1
-			continue
-		var p := 0
-		if t == WorldMap.ROCK:
-			p = -1
-		elif t == WorldMap.WATER:
-			var b: int = bridges[c]
-			if b > 0:
-				var br: GameState.Struct = structs[b - 1]
-				p = 0 if br.alive() else -1
-			else:
+	var cz := za
+	while cz <= zb:
+		var row := cz * g
+		var cx := xa
+		while cx <= xb:
+			var c := row + cx
+			var t: int = cells[c]
+			var sb: int = block[c]
+			var nb: int = nodes[c]
+			if t == 0 and sb == 0 and nb == 0:
+				pen[c] = 0
+				cx += 1
+				continue
+			var p := 0
+			if t == WorldMap.ROCK:
 				p = -1
-		elif t == WorldMap.FORD:
-			p = 12
-		if sb > 0:
-			var s: GameState.Struct = structs[sb - 1]
-			if s.blocks and s.alive():
-				if s.kind == "sanctuary":
-					p = 0
-				elif not s.breakable():
-					p = -1
-				elif climb and WALLISH.has(s.kind):
-					p = 40
+			elif t == WorldMap.WATER:
+				var b: int = bridges[c]
+				if b > 0:
+					var br: GameState.Struct = structs[b - 1]
+					p = 0 if br.alive() else -1
 				else:
-					p = _penalty(s)
-		if nb != 0:
-			p = -1
-		pen[c] = p
-		c += 1
+					p = -1
+			elif t == WorldMap.FORD:
+				p = 12
+			if sb > 0:
+				var s: GameState.Struct = structs[sb - 1]
+				if s.blocks and s.alive():
+					if s.kind == "sanctuary":
+						p = 0
+					elif not s.breakable():
+						p = -1
+					elif climb and WALLISH.has(s.kind):
+						p = 40
+					else:
+						p = _penalty(s)
+			if nb != 0:
+				p = -1
+			pen[c] = p
+			cx += 1
+		cz += 1
 	return pen
+
+
+## Первая и последняя клетка, чей центр не дальше limit от середины поля.
+func _belt_span(limit: float) -> Vector2i:
+	var g := Defs.GRID
+	var lo := 0
+	while lo < g:
+		var x := (float(lo) + 0.5) * Defs.CELL - Defs.HALF
+		if absf(x) <= limit:
+			break
+		lo += 1
+	var hi := g - 1
+	while hi >= 0:
+		var xh := (float(hi) + 0.5) * Defs.CELL - Defs.HALF
+		if absf(xh) <= limit:
+			break
+		hi -= 1
+	return Vector2i(lo, hi)
+
+
+## Клетки за старой кромкой. Река режет пояс, обхода через внешний край нет,
+## поэтому цена внутри кромки уже верная, а снаружи её дописывает обход от кромки.
+func _seal_belt() -> void:
+	var dist := _dial_dist
+	var pen := _belt_pen
+	if pen.size() != dist.size() or dist.is_empty():
+		return
+	var g := Defs.GRID
+	var inner := _belt_span(_OLD_RIM)
+	var outer := _belt_span(Defs.HALF - 8.0)
+	var ilo := inner.x
+	var ihi := inner.y
+	var olo := outer.x
+	var ohi := outer.y
+	# Сначала боковые полосы: южный и северный ряды опираются на их цену у кромки.
+	if ihi + 1 <= ohi:
+		pen = _pen_fill(pen, _belt_climb, ihi + 1, ohi, ilo, ihi)
+		dist = _belt_cols(dist, pen, g, ihi + 1, ohi, 1, ilo, ihi)
+	if ilo - 1 >= olo:
+		pen = _pen_fill(pen, _belt_climb, olo, ilo - 1, ilo, ihi)
+		dist = _belt_cols(dist, pen, g, ilo - 1, olo, -1, ilo, ihi)
+	if ihi + 1 <= ohi:
+		pen = _pen_fill(pen, _belt_climb, olo, ohi, ihi + 1, ohi)
+		dist = _belt_rows(dist, pen, g, ihi + 1, ohi, 1, olo, ohi)
+	if ilo - 1 >= olo:
+		pen = _pen_fill(pen, _belt_climb, olo, ohi, olo, ilo - 1)
+		dist = _belt_rows(dist, pen, g, ilo - 1, olo, -1, olo, ohi)
+	_dial_dist = dist
+	_belt_pen = pen
+
+
+## Столбцы пояса от внутренней кромки наружу. step +1 — восток, −1 — запад.
+func _belt_cols(dist: PackedInt32Array, pen: PackedInt32Array, g: int, cx0: int, cx1: int, step: int, cz0: int, cz1: int) -> PackedInt32Array:
+	var cx := cx0
+	while (step > 0 and cx <= cx1) or (step < 0 and cx >= cx1):
+		var prev := cx - step
+		var cz := cz0
+		while cz <= cz1:
+			var cell := cz * g + cx
+			if pen[cell] >= 0:
+				var best: int = dist[cell]
+				var src := cz * g + prev
+				if pen[src] >= 0 and dist[src] < INF:
+					var nd := dist[src] + pen[src] + 10
+					if nd < best:
+						best = nd
+				if cz > cz0:
+					var diag := (cz - 1) * g + prev
+					if pen[cz * g + prev] == 0 and pen[(cz - 1) * g + cx] == 0 and pen[diag] >= 0 and dist[diag] < INF:
+						var ndd := dist[diag] + pen[diag] + 14
+						if ndd < best:
+							best = ndd
+				if cz < cz1:
+					var diag2 := (cz + 1) * g + prev
+					if pen[cz * g + prev] == 0 and pen[(cz + 1) * g + cx] == 0 and pen[diag2] >= 0 and dist[diag2] < INF:
+						var ndd2 := dist[diag2] + pen[diag2] + 14
+						if ndd2 < best:
+							best = ndd2
+				dist[cell] = best
+			cz += 1
+		cz = cz0 + 1
+		while cz <= cz1:
+			var down := cz * g + cx
+			var up := (cz - 1) * g + cx
+			if pen[down] >= 0 and pen[up] >= 0 and dist[up] < INF:
+				var ndu := dist[up] + pen[up] + 10
+				if ndu < dist[down]:
+					dist[down] = ndu
+			cz += 1
+		cz = cz1 - 1
+		while cz >= cz0:
+			var up2 := cz * g + cx
+			var down2 := (cz + 1) * g + cx
+			if pen[up2] >= 0 and pen[down2] >= 0 and dist[down2] < INF:
+				var ndn := dist[down2] + pen[down2] + 10
+				if ndn < dist[up2]:
+					dist[up2] = ndn
+			cz -= 1
+		cx += step
+	return dist
+
+
+## Ряды пояса от внутренней кромки наружу. step +1 — юг, −1 — север.
+func _belt_rows(dist: PackedInt32Array, pen: PackedInt32Array, g: int, cz0: int, cz1: int, step: int, cx0: int, cx1: int) -> PackedInt32Array:
+	var cz := cz0
+	while (step > 0 and cz <= cz1) or (step < 0 and cz >= cz1):
+		var prev := cz - step
+		var cx := cx0
+		while cx <= cx1:
+			var cell := cz * g + cx
+			if pen[cell] >= 0:
+				var best: int = dist[cell]
+				var src := prev * g + cx
+				if pen[src] >= 0 and dist[src] < INF:
+					var nd := dist[src] + pen[src] + 10
+					if nd < best:
+						best = nd
+				if cx > cx0:
+					var diag := prev * g + (cx - 1)
+					if pen[prev * g + cx] == 0 and pen[cz * g + (cx - 1)] == 0 and pen[diag] >= 0 and dist[diag] < INF:
+						var ndd := dist[diag] + pen[diag] + 14
+						if ndd < best:
+							best = ndd
+				if cx < cx1:
+					var diag2 := prev * g + (cx + 1)
+					if pen[prev * g + cx] == 0 and pen[cz * g + (cx + 1)] == 0 and pen[diag2] >= 0 and dist[diag2] < INF:
+						var ndd2 := dist[diag2] + pen[diag2] + 14
+						if ndd2 < best:
+							best = ndd2
+				dist[cell] = best
+			cx += 1
+		cx = cx0 + 1
+		while cx <= cx1:
+			var right := cz * g + cx
+			var left := cz * g + (cx - 1)
+			if pen[right] >= 0 and pen[left] >= 0 and dist[left] < INF:
+				var ndl := dist[left] + pen[left] + 10
+				if ndl < dist[right]:
+					dist[right] = ndl
+			cx += 1
+		cx = cx1 - 1
+		while cx >= cx0:
+			var left2 := cz * g + cx
+			var right2 := cz * g + (cx + 1)
+			if pen[left2] >= 0 and pen[right2] >= 0 and dist[right2] < INF:
+				var ndr := dist[right2] + pen[right2] + 10
+				if ndr < dist[left2]:
+					dist[left2] = ndr
+			cx -= 1
+		cz += step
+	return dist
 
 
 func _dial_begin(pen: PackedInt32Array) -> void:

@@ -8,7 +8,7 @@ const WATER := 1
 const ROCK := 2
 const FORD := 3
 
-const N := 193                 # отсчётов высоты по стороне (шаг 1 м)
+const N := 385                 # отсчётов высоты по стороне (шаг 1 м, от -HALF до HALF)
 const WATER_Y := -0.78
 const BRIDGE_X := [-30.0, 36.0]
 const FORD_X := 78.0
@@ -109,15 +109,16 @@ func _raw_height(x: float, z: float) -> float:
 	var ford := (1.0 - smoothstep(3.5, 7.0, absf(x - FORD_X))) * (1.0 - smoothstep(6.0, 12.0, dr))
 	if ford > 0.0:
 		h = lerpf(h, -0.62 + 0.25 * smoothstep(3.0, 9.0, dr), ford)
-	# Горы по северному, западному и восточному краю поля.
+	# Горы по северному, западному и восточному краю. Тот же зазор, что был у 85…96 м
+	# при половине 96 м: начинаются за 11 м до края и доходят до него.
 	var far_side := maxf(absf(x), -z)
-	var rim := smoothstep(85.0, 96.0, far_side) * 15.0
+	var rim := smoothstep(Defs.HALF - 11.0, Defs.HALF, far_side) * 15.0
 	# За полем горы растут дальше. Туда не дойти, это задник, чтобы за границей не было пустоты.
 	rim += smoothstep(0.0, 70.0, far_side - Defs.HALF) * (14.0 + 10.0 * _n2.get_noise_2d(x * 1.7 + 300.0, z * 1.7))
 	h += rim * smoothstep(5.0, 16.0, dr)      # река проходит сквозь горы, а не взбирается на них
 	# С юга поле обрывается в долину. Камера смотрит с юга, и гора на этом краю закрывала бы героя.
-	# Дорога идёт дальше по гребню.
-	var drop := smoothstep(87.0, 97.0, z) * (1.0 - road)
+	# Дорога идёт дальше по гребню. Зазор тот же, что у 87…97 м при половине 96 м.
+	var drop := smoothstep(Defs.HALF - 9.0, Defs.HALF + 1.0, z) * (1.0 - road)
 	h = lerpf(h, -16.0 + h * 0.4, drop)
 	return h
 
@@ -186,7 +187,8 @@ func _build_cells() -> void:
 		var kind := OPEN
 		if absf(p.z - river_z(p.x)) < 6.6:      # столько же, сколько видно воды: раньше по мелководью у берега ходили
 			kind = FORD if absf(p.x - FORD_X) < 4.0 else WATER
-		if maxf(absf(p.x), absf(p.z)) > 88.0:
+		# 8 м до края, как раньше 88 м при половине 96 м. Пояс до этой линии — земля.
+		if maxf(absf(p.x), absf(p.z)) > Defs.HALF - 8.0:
 			kind = ROCK
 		cells[cell] = kind
 
