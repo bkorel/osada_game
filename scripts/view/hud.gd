@@ -32,6 +32,8 @@ var _end_title: Label
 var _end_text: Label
 var _help: Label
 var _dead: Label
+var _tip: PanelContainer
+var _tip_box: VBoxContainer
 
 
 func setup(p_state: GameState, p_fog: FogView, p_id: int) -> void:
@@ -184,6 +186,16 @@ func setup(p_state: GameState, p_fog: FogView, p_id: int) -> void:
 	_shadow(_dead)
 	mid.add_child(_dead)
 
+	# подсказка под курсором — поверх остального интерфейса, клики не перехватывает
+	_tip = _panel()
+	_tip.visible = false
+	_tip.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(_tip)
+	_tip_box = VBoxContainer.new()
+	_tip_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_tip_box.add_theme_constant_override("separation", 2)
+	_tip.add_child(_tip_box)
+
 	# итог
 	_end = _panel()
 	_end.set_anchors_preset(Control.PRESET_CENTER)
@@ -251,6 +263,38 @@ func _bar(size: Vector2, color: Color) -> Array:
 
 func _set_bar(fill: ColorRect, frac: float) -> void:
 	fill.size.x = float(fill.get_meta("full")) * clampf(frac, 0.0, 1.0)
+
+
+## Пустой список прячет панель. at — точка экрана, панель садится ниже и правее неё.
+func hover_tip(lines: PackedStringArray, at: Vector2) -> void:
+	if _tip == null:
+		return
+	if lines.is_empty():
+		_tip.visible = false
+		return
+	_tip.visible = true
+	while _tip_box.get_child_count() < lines.size():
+		var label := _label(16, DIM)
+		_shadow(label)
+		_tip_box.add_child(label)
+	for i in _tip_box.get_child_count():
+		var label: Label = _tip_box.get_child(i)
+		var show := i < lines.size()
+		label.visible = show
+		if not show:
+			continue
+		label.text = lines[i]
+		label.add_theme_font_size_override("font_size", 22 if i == 0 else 16)
+		label.add_theme_color_override("font_color", INK if i == 0 else DIM)
+	var sz := _tip.get_combined_minimum_size()
+	if sz.x < 8.0:
+		sz = Vector2(240, 28.0 + 24.0 * lines.size())
+	_tip.size = sz
+	var view := get_viewport().get_visible_rect().size
+	var pos := at + Vector2(18, 20)
+	pos.x = clampf(pos.x, 12.0, maxf(view.x - sz.x - 12.0, 12.0))
+	pos.y = clampf(pos.y, 12.0, maxf(view.y - sz.y - 12.0, 12.0))
+	_tip.position = pos
 
 
 func toast(text: String) -> void:

@@ -17,6 +17,7 @@ extends Node
 ## menu (показать меню даже вместе с shot= и at=, снять кадр и выйти).
 ## victory (сразу сцена победы без партии; вместе с shot= и at= снимает кадр и выходит).
 ## pause (в одиночной партии сразу меню паузы; вместе с shot= и at= снимает кадр и выходит).
+## tip=gate (подсказка южных ворот без мыши), tip=enemy (вместе с night — подсказка первого живого врага в обзоре).
 
 const _TitleScene := preload("res://scripts/view/title_scene.gd")
 const _VictoryScene := preload("res://scripts/view/victory_scene.gd")

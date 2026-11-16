@@ -48,6 +48,7 @@ var _shot_done := false
 var _free_cam := false
 var _kb_aim := false            # прицел с клавиатуры: включается клавишами P и O, выключается движением мыши
 var _aim_mark: MeshInstance3D
+var _hover_ring: MeshInstance3D
 var _shadow_tick := 0.0
 var _victory_wait := -1.0
 var _victory_cut := false
@@ -208,6 +209,19 @@ func _build_view() -> void:
 	_aim_mark.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_aim_mark.visible = false
 	add_child(_aim_mark)
+	# Кольцо на земле, не подмена материала фигуры: без записи в трафарет
+	# силуэт сквозь стену закрыл бы всю модель.
+	_hover_ring = MeshInstance3D.new()
+	_hover_ring.mesh = ImmediateMesh.new()
+	var hover_mat := StandardMaterial3D.new()
+	hover_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	hover_mat.albedo_color = Color(1.0, 0.84, 0.32)
+	hover_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	_hover_ring.material_override = hover_mat
+	_hover_ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_hover_ring.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
+	_hover_ring.visible = false
+	add_child(_hover_ring)
 	var me: GameState.Hero = st.heroes.get(my_id)
 	_cam_at = me.pos if me != null else Defs.HERO_SPAWN
 	_update_light(100.0)
@@ -273,6 +287,7 @@ func _process(dt: float) -> void:
 	_sync_burn()
 	_update_light(dt)
 	_update_enemy_shadows(dt)
+	_update_hover()
 	_watch_victory(dt)
 	if args.has("nettest") and not _shot_done and _clock >= 9.0:
 		_shot_done = true
@@ -1138,6 +1153,312 @@ func _draw_aim_mark(at: Vector3, radius: float) -> void:
 			var x: float = at.x + cos(a) * r
 			var z: float = at.z + sin(a) * r
 			mesh.surface_add_vertex(Vector3(x, st.ground(x, z) + 0.2, z))
+	mesh.surface_end()
+
+
+## Подсказка под курсором. Ключи tip= показывают её без мыши.
+func _update_hover() -> void:
+	if hud == null or cam == null or _hover_ring == null:
+		return
+	var pick := _hover_pick()
+	if pick.is_empty():
+		_hover_ring.visible = false
+		hud.hover_tip(PackedStringArray(), Vector2.ZERO)
+		return
+	var at: Vector3 = pick["at"]
+	var radius: float = pick["radius"]
+	var lines: PackedStringArray = pick["lines"]
+	var anchor: Vector2 = pick["anchor"]
+	_draw_hover_ring(at, radius)
+	_hover_ring.visible = true
+	hud.hover_tip(lines, anchor)
+
+
+func _hover_pick() -> Dictionary:
+	var forced := String(args.get("tip", ""))
+	if forced == "gate":
+		var gate := _south_gate()
+		if gate == null:
+			return {}
+		return _struct_tip(gate, false)
+	if forced == "enemy":
+		var foe := _first_seen_enemy()
+		if foe == null:
+			return {}
+		return _enemy_tip(foe, false)
+	return _hover_under_cursor()
+
+
+func _hover_under_cursor() -> Dictionary:
+	var mouse := get_viewport().get_mouse_position()
+	var origin := cam.project_ray_origin(mouse)
+	var dir := cam.project_ray_normal(mouse)
+	var best_t := 1.0e9
+	var best: Dictionary = {}
+	for s: GameState.Struct in st.structs:
+		if not _struct_seen(s):
+			continue
+		var t := _ray_aabb(origin, dir, _struct_aabb(s))
+		if t < 0.0 or t >= best_t:
+			continue
+		best_t = t
+		best = _struct_tip(s, true)
+	for id in st.enemies:
+		var e: GameState.Enemy = st.enemies[id]
+		# В серой зоне фигура ещё есть, но игрок её сейчас не разбирает — как полоску здоровья.
+		if not e.alive or not fog.seen(e.pos.x, e.pos.z):
+			continue
+		var t := _ray_enemy(origin, dir, e)
+		if t < 0.0 or t >= best_t:
+			continue
+		best_t = t
+		best = _enemy_tip(e, true)
+	return best
+
+
+## Южные ворота: их одни, северные прорубы лежат на меньшем z.
+func _south_gate() -> GameState.Struct:
+	var best: GameState.Struct = null
+	for s: GameState.Struct in st.structs:
+		if s.kind != "gate":
+			continue
+		if best == null or s.pos.z > best.pos.z:
+			best = s
+	return best
+
+
+## Порядок словаря — порядок появления. Стоянки раньше волны.
+func _first_seen_enemy() -> GameState.Enemy:
+	for id in st.enemies:
+		var e: GameState.Enemy = st.enemies[id]
+		if e.alive and fog.seen(e.pos.x, e.pos.z):
+			return e
+	return null
+
+
+func _struct_seen(s: GameState.Struct) -> bool:
+	if s.cells.is_empty():
+		return fog.seen(s.pos.x, s.pos.z)
+	for i in s.cells.size():
+		if fog.seen_cell(s.cells[i]):
+			return true
+	return false
+
+
+func _struct_tip(s: GameState.Struct, follow_mouse: bool) -> Dictionary:
+	var box := _struct_aabb(s)
+	var center := Vector3(box.position.x + box.size.x * 0.5, 0.0, box.position.z + box.size.z * 0.5)
+	var height := _struct_height(s)
+	var radius := maxf(box.size.x, box.size.z) * 0.5 + 0.35
+	var focus := Vector3(center.x, st.ground(center.x, center.z) + height * 0.55, center.z)
+	return {
+		"at": center,
+		"radius": radius,
+		"lines": _struct_lines(s),
+		"anchor": _tip_anchor(focus, follow_mouse),
+	}
+
+
+func _enemy_tip(e: GameState.Enemy, follow_mouse: bool) -> Dictionary:
+	var info: Dictionary = Defs.ENEMIES[e.kind]
+	var height := float(info["h"])
+	var focus := Vector3(e.pos.x, e.pos.y + e.lift + height * 0.75, e.pos.z)
+	var radius := maxf(float(info["r"]) * 2.2, 1.2)
+	return {
+		"at": Vector3(e.pos.x, 0.0, e.pos.z),
+		"radius": radius,
+		"lines": _enemy_lines(e),
+		"anchor": _tip_anchor(focus, follow_mouse),
+	}
+
+
+func _tip_anchor(focus: Vector3, follow_mouse: bool) -> Vector2:
+	if follow_mouse:
+		return get_viewport().get_mouse_position()
+	var view := get_viewport().get_visible_rect().size
+	# Цель за краем кадра: не прижимать панель к ресурсам в левом углу.
+	# Объявление дня и ночи висит по центру, свободное место — под миникартой.
+	if cam.is_position_behind(focus):
+		return _tip_aside(view)
+	var p := cam.unproject_position(focus)
+	if p.x < 8.0 or p.y < 8.0 or p.x > view.x - 8.0 or p.y > view.y - 8.0:
+		return _tip_aside(view)
+	# Объявление по центру. Панель уводим ниже объекта, чтобы название не легло на него.
+	return p + Vector2(36, 86)
+
+
+func _tip_aside(view: Vector2) -> Vector2:
+	return Vector2(view.x - 300.0, 250.0)
+
+
+## Ярус только у того, что улучшается. У ворот и башни этой строки нет.
+func _struct_has_tier(info: Dictionary, kind: String) -> bool:
+	return info.has("upgrade") or info.has("forester") or kind == "wall"
+
+
+func _struct_lines(s: GameState.Struct) -> PackedStringArray:
+	var info: Dictionary = Defs.STRUCT.get(s.kind, {})
+	var lines := PackedStringArray()
+	lines.append(String(info.get("name", s.kind)))
+	if s.max_hp > 0.0:
+		lines.append("Здоровье %d / %d" % [maxi(int(ceil(s.hp)), 0), int(round(s.max_hp))])
+	else:
+		lines.append("Здоровье —")
+	if _struct_has_tier(info, s.kind):
+		lines.append("Ярус %d" % s.tier)
+	# Орудие на башне. Стена и ворота оружия не несут — строки атаки у них нет.
+	if s.weapon != "":
+		var w: Dictionary = Defs.WEAPONS.get(s.weapon, {})
+		if w.has("dmg"):
+			lines.append("Атака %d" % int(round(float(w["dmg"]))))
+	return lines
+
+
+func _enemy_lines(e: GameState.Enemy) -> PackedStringArray:
+	var info: Dictionary = Defs.ENEMIES[e.kind]
+	var lines := PackedStringArray()
+	lines.append(String(info["name"]))
+	lines.append("Здоровье %d / %d" % [maxi(int(ceil(e.hp)), 0), maxi(int(ceil(e.max_hp)), 1)])
+	lines.append("Атака %d" % int(round(float(info["dmg"]))))
+	return lines
+
+
+func _struct_height(s: GameState.Struct) -> float:
+	if s.top > 0.0:
+		return s.top
+	var info: Dictionary = Defs.STRUCT.get(s.kind, {})
+	if info.has("top"):
+		return float(info["top"])
+	if s.kind == "wall":
+		return Defs.WALL2_TOP if s.tier >= 2 else Defs.WALL_TOP
+	if s.kind == "cwall":
+		return Defs.WALL_TOP
+	if s.kind == "tower":
+		return Defs.TOWER_TOP
+	if s.kind == "gatetower":
+		return Defs.GATE_TOWER_TOP
+	return 4.5
+
+
+func _struct_aabb(s: GameState.Struct) -> AABB:
+	var min_x := s.pos.x - 1.5
+	var max_x := s.pos.x + 1.5
+	var min_z := s.pos.z - 1.5
+	var max_z := s.pos.z + 1.5
+	if not s.cells.is_empty():
+		min_x = 1.0e9
+		max_x = -1.0e9
+		min_z = 1.0e9
+		max_z = -1.0e9
+		for i in s.cells.size():
+			var c := WorldMap.cell_center(s.cells[i])
+			min_x = minf(min_x, c.x - Defs.CELL * 0.5)
+			max_x = maxf(max_x, c.x + Defs.CELL * 0.5)
+			min_z = minf(min_z, c.z - Defs.CELL * 0.5)
+			max_z = maxf(max_z, c.z + Defs.CELL * 0.5)
+	var y0 := st.ground(s.pos.x, s.pos.z)
+	return AABB(Vector3(min_x, y0, min_z), Vector3(max_x - min_x, _struct_height(s), max_z - min_z))
+
+
+func _ray_aabb(origin: Vector3, dir: Vector3, box: AABB) -> float:
+	var tmin := 0.0
+	var tmax := 1.0e9
+	var b0 := box.position
+	var b1 := box.position + box.size
+	for axis in 3:
+		var o: float = origin[axis]
+		var d: float = dir[axis]
+		var lo: float = b0[axis]
+		var hi: float = b1[axis]
+		if absf(d) < 1.0e-8:
+			if o < lo or o > hi:
+				return -1.0
+			continue
+		var t1 := (lo - o) / d
+		var t2 := (hi - o) / d
+		if t1 > t2:
+			var swap := t1
+			t1 = t2
+			t2 = swap
+		tmin = maxf(tmin, t1)
+		tmax = minf(tmax, t2)
+		if tmin > tmax:
+			return -1.0
+	if tmax < 0.0:
+		return -1.0
+	if tmin >= 0.0:
+		return tmin
+	return 0.0
+
+
+func _ray_enemy(origin: Vector3, dir: Vector3, e: GameState.Enemy) -> float:
+	var info: Dictionary = Defs.ENEMIES[e.kind]
+	var radius := maxf(float(info["r"]) + 0.35, 0.7)
+	var y0 := e.pos.y + e.lift
+	var y1 := y0 + float(info["h"])
+	return _ray_cylinder(origin, dir, e.pos.x, e.pos.z, radius, y0, y1)
+
+
+func _ray_cylinder(origin: Vector3, dir: Vector3, cx: float, cz: float, radius: float, y0: float, y1: float) -> float:
+	var best := -1.0
+	var ox := origin.x - cx
+	var oz := origin.z - cz
+	var a := dir.x * dir.x + dir.z * dir.z
+	if a > 1.0e-8:
+		var b := 2.0 * (ox * dir.x + oz * dir.z)
+		var c := ox * ox + oz * oz - radius * radius
+		var disc := b * b - 4.0 * a * c
+		if disc >= 0.0:
+			var root := sqrt(disc)
+			var inv := 1.0 / (2.0 * a)
+			best = _cyl_side(origin, dir, (-b - root) * inv, y0, y1, best)
+			best = _cyl_side(origin, dir, (-b + root) * inv, y0, y1, best)
+	best = _cyl_cap(origin, dir, cx, cz, radius, y0, best)
+	best = _cyl_cap(origin, dir, cx, cz, radius, y1, best)
+	return best
+
+
+func _cyl_side(origin: Vector3, dir: Vector3, t: float, y0: float, y1: float, best: float) -> float:
+	if t < 0.0:
+		return best
+	var y := origin.y + dir.y * t
+	if y < y0 or y > y1:
+		return best
+	if best < 0.0 or t < best:
+		return t
+	return best
+
+
+func _cyl_cap(origin: Vector3, dir: Vector3, cx: float, cz: float, radius: float, y: float, best: float) -> float:
+	if absf(dir.y) < 1.0e-8:
+		return best
+	var t := (y - origin.y) / dir.y
+	if t < 0.0:
+		return best
+	var px := origin.x + dir.x * t - cx
+	var pz := origin.z + dir.z * t - cz
+	if px * px + pz * pz > radius * radius:
+		return best
+	if best < 0.0 or t < best:
+		return t
+	return best
+
+
+func _draw_hover_ring(at: Vector3, radius: float) -> void:
+	var mesh: ImmediateMesh = _hover_ring.mesh
+	mesh.clear_surfaces()
+	mesh.surface_begin(Mesh.PRIMITIVE_TRIANGLE_STRIP)
+	var width := clampf(radius * 0.08, 0.14, 0.32)
+	for i in 49:
+		var a := TAU * float(i) / 48.0
+		var c := cos(a)
+		var s := sin(a)
+		var ix := at.x + c * (radius - width)
+		var iz := at.z + s * (radius - width)
+		var ox := at.x + c * (radius + width)
+		var oz := at.z + s * (radius + width)
+		mesh.surface_add_vertex(Vector3(ix, st.ground(ix, iz) + 0.18, iz))
+		mesh.surface_add_vertex(Vector3(ox, st.ground(ox, oz) + 0.18, oz))
 	mesh.surface_end()
 
 
