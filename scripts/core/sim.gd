@@ -63,6 +63,8 @@ var _field_wait := 0.0
 var _nodes_dirty := false
 var _nodes_ready := 0.0          # раньше этого времени поле из-за залежей не пересобираем
 var _queue: Array = []
+var _plant_wait := Defs.PLANT_EVERY
+var _planted_today := 0
 var _next_id := 1
 var _hash := {}
 var _sent_hp := {}
@@ -135,6 +137,9 @@ func _emit(ev: Array) -> void:
 	# Остаток нуля снимает преграду сразу (маска в apply). Поле путей — не чаще раза в секунду:
 	# один выстрел катапульты валит несколько деревьев.
 	if ev[0] == "node" and int(ev[2]) <= 0:
+		_nodes_dirty = true
+	elif ev[0] == "sprout" and String(ev[8]) == "tree":
+		# Саженец клетку не занимал. Взрослое дерево — преграда, пути надо пересчитать.
 		_nodes_dirty = true
 
 
@@ -580,6 +585,11 @@ func _upgrade(h: GameState.Hero) -> void:
 			_fx("built", s.pos, s.id)
 		return
 	if _pay(h.id, cost):
+		if String(offer["what"]) == "forester":
+			s.tier = 3
+			_struct_changed(s)
+			_fx("built", s.pos, s.id)
+			return
 		s.tier = 2
 		_struct_changed(s)
 		_fx("built", s.pos, s.id)
@@ -780,6 +790,7 @@ func tick(dt: float) -> void:
 	st.sight_open()
 	st.time += dt
 	_tick_phase(dt)
+	_tick_planting(dt)
 	_tick_heroes(dt)
 	_tick_spawns(dt)
 	_field_wait -= dt
@@ -845,10 +856,114 @@ func _tick_phase(dt: float) -> void:
 			_emit(["over", "victory"])
 			return
 		_emit(["phase", "day", st.day + 1, Defs.DAY_LEN])
+		_planted_today = 0
+		_grow_saplings()
 		for h: GameState.Hero in st.heroes.values():
 			if h.alive:
 				h.hp = Defs.HERO_HP
 		_fx("dawn", Vector3.ZERO)
+
+
+## Лесник куплен и жив, и хотя бы один его работяга ещё жив.
+func _forester_hut() -> GameState.Struct:
+	for s in st.structs:
+		if s.kind == "hut" and s.tier >= 3 and s.built and s.alive():
+			return s
+	return null
+
+
+func _forester_awake() -> bool:
+	var hut := _forester_hut()
+	if hut == null:
+		return false
+	for u: GameState.Soldier in st.soldiers.values():
+		if u.alive and u.kind == "worker" and u.home == hut.id:
+			return true
+	return false
+
+
+## Днём, не чаще двух раз. Ночью таймер не тикает: иначе рассвет разом высадил бы пачку.
+func _tick_planting(dt: float) -> void:
+	if st.phase != "day" or not _forester_awake():
+		return
+	_plant_wait -= dt
+	if _plant_wait > 0.0:
+		return
+	_plant_wait = Defs.PLANT_EVERY
+	if _planted_today >= Defs.PLANT_CAP:
+		return
+	if _plant_one():
+		_planted_today += 1
+
+
+## Посадили днём D — дерево к утру дня D+2, после второй ночи. Утро D+1 ещё саженец.
+func _grow_saplings() -> void:
+	var hits := int(Defs.NODES["tree"]["hits"])
+	for n in st.nodes:
+		if n.kind != "sapling" or n.due > st.day:
+			continue
+		_emit(["sprout", n.id, n.model, n.pos.x, n.pos.z, n.yaw, Defs.PLANTED_SCALE, hits, "tree", 0])
+
+
+func _plant_one() -> bool:
+	var spots := _plant_spots()
+	if spots.is_empty():
+		return false
+	var cell: int = spots[rng.randi() % spots.size()]
+	var at := WorldMap.cell_center(cell)
+	var models: Array = Defs.PLANT_MODELS
+	var model := String(models[rng.randi() % models.size()])
+	var yaw := rng.randf() * TAU
+	# due = день посадки + 2: к утру после второй ночи.
+	_emit(["sprout", st.nodes.size(), model, at.x, at.z, yaw, Defs.SAPLING_SCALE, 1, "sapling", st.day + 2])
+	return true
+
+
+func _plant_spots() -> Array[int]:
+	var near: Array[Vector2] = []
+	var reach := Defs.PLANT_FAR + Defs.PLANT_GAP
+	for n in st.nodes:
+		if n.left <= 0:
+			continue
+		if maxf(absf(n.pos.x), absf(n.pos.z)) > reach:
+			continue
+		near.append(Vector2(n.pos.x, n.pos.z))
+	var spots: Array[int] = []
+	var g := Defs.GRID
+	var x0 := clampi(int(floor((-Defs.PLANT_FAR + Defs.HALF) / Defs.CELL)), 0, g - 1)
+	var x1 := clampi(int(ceil((Defs.PLANT_FAR + Defs.HALF) / Defs.CELL)), 0, g - 1)
+	for cz in range(x0, x1 + 1):
+		for cx in range(x0, x1 + 1):
+			var cell := cz * g + cx
+			if _plant_free(cell, near):
+				spots.append(cell)
+	return spots
+
+
+## Снаружи у стен, на открытой земле. Не двор, не ворота, не дорога, не чужой участок.
+func _plant_free(cell: int, near: Array[Vector2]) -> bool:
+	var p := WorldMap.cell_center(cell)
+	var x := p.x
+	var z := p.z
+	var out := maxf(absf(x), absf(z))
+	if out < Defs.PLANT_NEAR or out > Defs.PLANT_FAR:
+		return false
+	if st.inside_walls(p):
+		return false
+	# Створ северных и южных ворот, шире самой дороги: плечи выхода тоже не сажаем.
+	if absf(x) < Defs.PLANT_GATE and absf(z) > Defs.WALL - 2.0:
+		return false
+	if st.map.cells[cell] != WorldMap.OPEN:
+		return false
+	if st.block[cell] != 0:
+		return false
+	if WorldMap.road_mask(x, z) > 0.05:
+		return false
+	var at := Vector2(x, z)
+	for spot in near:
+		if at.distance_to(spot) < Defs.PLANT_GAP:
+			return false
+	return true
 
 
 ## В составе ночи ещё есть враг, который помещается в остаток.
@@ -4552,7 +4667,7 @@ func _worker_claim(u: GameState.Soldier) -> void:
 	var best_taken_d := INF
 	var best_taken_at := Vector3.ZERO
 	for n in st.nodes:
-		if n.left <= 0 or not _worker_wants(n, res) or _worker_camp(n):
+		if n.left <= 0 or n.kind == "sapling" or not _worker_wants(n, res) or _worker_camp(n):
 			continue
 		var stand := _node_stand(n, u.pos, u)
 		if stand.y < -100.0:

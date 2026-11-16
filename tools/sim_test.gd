@@ -263,6 +263,7 @@ func _initialize() -> void:
 	ok = _hut_fix() and ok
 	ok = _hut_day6() and ok
 	ok = _hut_wide() and ok
+	ok = _forester() and ok
 	ok = _knife_buy() and ok
 	ok = _knife_hit() and ok
 	ok = _knife_seek() and ok
@@ -5015,7 +5016,8 @@ func _hut_place(h: GameState.Hero, st: GameState, hut: GameState.Struct) -> void
 	h.mount = -1
 
 
-## Покупка у хижины: цена один раз, пустой склад не списывает, клиент видит тот же ярус.
+## Первая покупка у хижины — больше работяг, вторая той же клавишей — лесник.
+## Третья ничего не списывает. Пустой склад не покупает даже первую. Ярус виден клиенту и не слетает с руин.
 func _hut_buy() -> bool:
 	var pack := _worker_world()
 	var hut: GameState.Struct = pack["hut"]
@@ -5040,19 +5042,33 @@ func _hut_buy() -> bool:
 	sim.command(1, ["upgrade"])
 	var wood := wood0 - int(st.stock["wood"])
 	var stone := stone0 - int(st.stock["stone"])
-	var again_w := int(st.stock["wood"])
-	var again_s := int(st.stock["stone"])
-	sim.command(1, ["upgrade"])
-	var again := absi(int(st.stock["wood"]) - again_w) + absi(int(st.stock["stone"]) - again_s)
-	var ev: Array = []
+	var first_ev: Array = []
 	for item in sim.events:
 		var row: Array = item
 		if String(row[0]) == "struct" and int(row[1]) == hut.id:
-			ev = row
+			first_ev = row
+	var again_w := int(st.stock["wood"])
+	var again_s := int(st.stock["stone"])
+	sim.events.clear()
+	sim.command(1, ["upgrade"])
+	var again := absi(int(st.stock["wood"]) - again_w) + absi(int(st.stock["stone"]) - again_s)
+	var ev: Array = []
+	for item2 in sim.events:
+		var row2: Array = item2
+		if String(row2[0]) == "struct" and int(row2[1]) == hut.id:
+			ev = row2
+	var third_w := int(st.stock["wood"])
+	var third_s := int(st.stock["stone"])
+	sim.command(1, ["upgrade"])
+	var third := absi(int(st.stock["wood"]) - third_w) + absi(int(st.stock["stone"]) - third_s)
 	var fresh := GameState.new(WorldMap.new(7))
 	if ev.size() > 4:
 		fresh.apply(ev)
 	var echoed := int(fresh.structs[hut.id].tier)
+	var fresh_first := GameState.new(WorldMap.new(7))
+	if first_ev.size() > 4:
+		fresh_first.apply(first_ev)
+	var echoed_first := int(fresh_first.structs[hut.id].tier)
 	hut.hp = 0.0
 	hut.hp = hut.max_hp
 	var ruins := int(hut.tier)
@@ -5060,6 +5076,9 @@ func _hut_buy() -> bool:
 	var price: Dictionary = info.get("upgrade", {})
 	var want_w := int(price.get("wood", -1))
 	var want_s := int(price.get("stone", -1))
+	var forester_price: Dictionary = info.get("forester", {})
+	var fore_w := int(forester_price.get("wood", -1))
+	var fore_s := int(forester_price.get("stone", -1))
 	var named := 1 if hint.find("Улучшить хижину") >= 0 and hint.find("6") >= 0 else 0
 	var st0 := GameState.new(WorldMap.new(7))
 	var sim0 := Sim.new(st0, 7)
@@ -5073,8 +5092,8 @@ func _hut_buy() -> bool:
 	_hut_place(h0, st0, hut0)
 	sim0.command(1, ["upgrade"])
 	var drained := int(st0.stock["wood"]) + int(st0.stock["stone"])
-	print("  хижина, покупка: ярус %d, дерево −%d (ждали %d), камень −%d (ждали %d), повторно %d, пустой %d/%d, событие %d, руины %d, подсказка %d" % [hut.tier, wood, want_w, stone, want_s, again, hut0.tier, drained, echoed, ruins, named])
-	return hut.built and hut.tier == 2 and wood == want_w and stone == want_s and again == 0 and hut0.tier == 1 and drained == 0 and echoed == 2 and ruins == 2 and named == 1
+	print("  хижина, покупка: ярус %d, дерево −%d (ждали %d), камень −%d (ждали %d), повторно %d (ждали %d), третий %d, пустой %d/%d, событие %d/%d, руины %d, подсказка %d" % [hut.tier, wood, want_w, stone, want_s, again, fore_w + fore_s, third, hut0.tier, drained, echoed_first, echoed, ruins, named])
+	return hut.built and hut.tier == 3 and wood == want_w and stone == want_s and again == fore_w + fore_s and third == 0 and hut0.tier == 1 and drained == 0 and echoed_first == 2 and echoed == 3 and ruins == 3 and named == 1
 
 
 ## До покупки трое, после — шестеро, каждый за свою цену, седьмого нет.
@@ -9370,4 +9389,155 @@ func _griffin_one() -> bool:
 	var spent_i := iron0 - int(st.stock["iron"])
 	print("  грифон, один: живых %d, после гибели %d, двое разом %d, кристаллы −%d, железо −%d" % [n, after, most, spent_c, spent_i])
 	return n == 1 and after == 1 and most <= 1 and spent_c == each_c * 2 and spent_i == each_i * 2
+
+
+# ---------- лесник ----------
+
+func _forester_secs(sim: Sim, seconds: float) -> void:
+	var left := seconds
+	while left > 0.01:
+		var step := minf(1.0, left)
+		sim.tick(step)
+		sim.events.clear()
+		left -= step
+
+
+func _forester_dusk(sim: Sim, st: GameState) -> bool:
+	st.phase_left = 0.02
+	sim.tick(0.05)
+	sim.events.clear()
+	sim._queue.clear()
+	return st.phase == "night"
+
+
+## Довести уже начатую ночь до утра. Очередь волны пустая: проверяем рост, а не штурм.
+func _forester_morning(sim: Sim, st: GameState) -> bool:
+	var guard := 40
+	while st.phase == "night" and guard > 0:
+		guard -= 1
+		sim._queue.clear()
+		sim.tick(1.0)
+		sim.events.clear()
+	return st.phase == "day"
+
+
+func _forester_sprouts(st: GameState) -> int:
+	var n := 0
+	for node in st.nodes:
+		if node.kind == "sapling":
+			n += 1
+	return n
+
+
+func _forester_young(st: GameState) -> GameState.ResNode:
+	var base := st.map.nodes.size()
+	for node in st.nodes:
+		if node.id >= base and node.kind == "sapling":
+			return node
+	return null
+
+
+## Без лесника посадок нет. После покупки днём саженец снаружи двора.
+## Ночью новых нет. К утру после второй ночи на том же месте взрослое дерево, его рубят.
+func _forester() -> bool:
+	var pack := _worker_world()
+	var hut: GameState.Struct = pack["hut"]
+	if hut == null:
+		print("  лесник: нет хижины")
+		return false
+	var st: GameState = pack["st"]
+	var sim: Sim = pack["sim"]
+	var hero: GameState.Hero = pack["hero"]
+	sim.fill_hut6()
+	st.stock = {"wood": 400, "stone": 200, "iron": 40, "crystal": 0}
+	var before := st.nodes.size()
+	_forester_secs(sim, Defs.PLANT_EVERY)
+	var bare := st.nodes.size() == before and _forester_sprouts(st) == 0
+	var info: Dictionary = Defs.STRUCT["hut"]
+	var price: Dictionary = info["forester"]
+	var want_w := int(price["wood"])
+	var want_s := int(price["stone"])
+	_hut_place(hero, st, hut)
+	var hint := _upgrade_text(st, hero)
+	var wood0 := int(st.stock["wood"])
+	var stone0 := int(st.stock["stone"])
+	sim.command(1, ["upgrade"])
+	var paid := wood0 - int(st.stock["wood"]) == want_w and stone0 - int(st.stock["stone"]) == want_s and hut.tier == 3
+	var named := hint.find("Лесник") >= 0
+	var guard := 0
+	while _forester_young(st) == null and guard < 4:
+		guard += 1
+		_forester_secs(sim, Defs.PLANT_EVERY)
+	var sap := _forester_young(st)
+	var place := false
+	var walks := false
+	var no_wood := false
+	var mirrored := false
+	if sap != null:
+		var cell := WorldMap.cell_of(sap.pos.x, sap.pos.z)
+		var mouth := absf(sap.pos.x) < Defs.PLANT_GATE and absf(sap.pos.z) > Defs.WALL - 2.0
+		place = not st.inside_walls(sap.pos) and not mouth and st.block[cell] == 0 and st.map.cells[cell] == WorldMap.OPEN and WorldMap.road_mask(sap.pos.x, sap.pos.z) <= 0.05
+		walks = st.hero_fits(sap.pos.x, sap.pos.z) and not st.node_blocks(cell) and sim._enemy_can_enter(cell, false)
+		var away := Vector3(sap.pos.x, 0.0, sap.pos.z)
+		if away.length() < 0.01:
+			away = Vector3.RIGHT
+		away = away.normalized()
+		var stand := sap.pos + away * 1.5
+		hero.pos = Vector3(stand.x, st.ground(stand.x, stand.z), stand.z)
+		var face := sap.pos - hero.pos
+		var got: Dictionary = st.gather_target(hero, face)
+		no_wood = true
+		if not got.is_empty() and String(got.get("what", "")) == "node":
+			var gn: GameState.ResNode = got["node"]
+			no_wood = gn.id != sap.id
+		no_wood = no_wood and sap.left > 0 and absf(sap.scale - Defs.SAPLING_SCALE) < 0.001
+		var mirror := GameState.new(WorldMap.new(7))
+		mirror.unpack_full(st.pack_full())
+		if sap.id < mirror.nodes.size():
+			var copy: GameState.ResNode = mirror.nodes[sap.id]
+			var mc := WorldMap.cell_of(copy.pos.x, copy.pos.z)
+			mirrored = copy.kind == "sapling" and absf(copy.pos.x - sap.pos.x) < 0.01 and absf(copy.pos.z - sap.pos.z) < 0.01 and not mirror.node_blocks(mc)
+	var sprouts := _forester_sprouts(st)
+	var night := false
+	var still := false
+	var grown := false
+	var chopped := false
+	var gain := int(Defs.NODES["tree"]["gain"])
+	var hits := int(Defs.NODES["tree"]["hits"])
+	if sap != null and _forester_dusk(sim, st):
+		var night_left := Defs.PLANT_EVERY + 1.0
+		while night_left > 0.01 and st.phase == "night":
+			sim._queue.clear()
+			var step := minf(1.0, night_left)
+			sim.tick(step)
+			sim.events.clear()
+			night_left -= step
+		night = st.phase == "night" and _forester_sprouts(st) == sprouts and sap.kind == "sapling"
+		if _forester_morning(sim, st):
+			still = st.day == 2 and sap.kind == "sapling"
+			if _forester_dusk(sim, st) and _forester_morning(sim, st):
+				var cell2 := WorldMap.cell_of(sap.pos.x, sap.pos.z)
+				grown = st.day == 3 and sap.kind == "tree" and sap.left == hits and absf(sap.scale - Defs.PLANTED_SCALE) < 0.001 and st.node_blocks(cell2) and not st.hero_fits(sap.pos.x, sap.pos.z)
+				var tree_mirror := GameState.new(WorldMap.new(7))
+				tree_mirror.unpack_full(st.pack_full())
+				if sap.id < tree_mirror.nodes.size():
+					var adult: GameState.ResNode = tree_mirror.nodes[sap.id]
+					grown = grown and adult.kind == "tree" and adult.left == hits
+				var away2 := Vector3(sap.pos.x, 0.0, sap.pos.z).normalized()
+				var stand2 := sap.pos + away2 * 1.5
+				hero.pos = Vector3(stand2.x, st.ground(stand2.x, stand2.z), stand2.z)
+				hero.alive = true
+				hero.mount = -1
+				hero.carry = {"wood": 0, "stone": 0, "iron": 0, "crystal": 0}
+				hero.attack_cd = 0.0
+				hero.swing = -1.0
+				var left0 := sap.left
+				sim.command(1, ["atk", sap.pos - hero.pos])
+				sim.tick(0.2)
+				chopped = int(hero.carry["wood"]) == gain and sap.left == left0 - 1
+	var where := "нет"
+	if sap != null:
+		where = "%.0f,%.0f" % [sap.pos.x, sap.pos.z]
+	print("  лесник: без %d, подсказка %d, цена %d/%d ярус %d, саженец %s место %d ход %d не рубится %d сеть %d, ночь %d, после первой %d, дерево %d удар %d (ждали %d)" % [1 if bare else 0, 1 if named else 0, want_w, want_s, hut.tier, where, 1 if place else 0, 1 if walks else 0, 1 if no_wood else 0, 1 if mirrored else 0, 1 if night else 0, 1 if still else 0, 1 if grown else 0, 1 if chopped else 0, gain])
+	return bare and paid and named and sap != null and place and walks and no_wood and mirrored and night and still and grown and chopped
 

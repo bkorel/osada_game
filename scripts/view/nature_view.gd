@@ -10,6 +10,7 @@ var _ref := {}          # id ресурсной точки -> [модель, и�
 var _fallback := {}
 var _lights: Array = []
 var _veins := {}        # id залежи кристаллов -> запись [свет, яркость, фаза]
+var _shoots := {}       # id посаженного дерева -> фигура; меньше взрослого, пока саженец
 
 # Чуть слабее алтаря руин (1.6 и 9 м): жила читается ночью, но не спорит с алтарём.
 const VEIN_ENERGY := 1.4
@@ -21,6 +22,8 @@ func build(p_state: GameState, p_fx: Fx) -> void:
 	fx = p_fx
 	var lists := {}
 	for n in st.nodes:
+		if n.id >= st.map.nodes.size():
+			continue
 		if not lists.has(n.model):
 			lists[n.model] = []
 		_ref[n.id] = [n.model, lists[n.model].size()]
@@ -61,6 +64,7 @@ func build(p_state: GameState, p_fx: Fx) -> void:
 			_hide(n, true)
 		elif n.kind == "crystal":
 			_add_vein(n)
+	_sync_planted()
 
 
 func _light_for(model: String, pos: Vector3) -> void:
@@ -158,6 +162,12 @@ func _stand_in(model: String) -> Mesh:
 
 func node_changed(id: int, show_fx: bool) -> void:
 	var n := st.nodes[id]
+	if n.id >= st.map.nodes.size():
+		if n.left <= 0:
+			_drop_shoot(n, not show_fx)
+		else:
+			_sync_planted()
+		return
 	_sync_vein(n)
 	if n.left <= 0:
 		_hide(n, not show_fx)
@@ -202,3 +212,53 @@ func _hide(n: GameState.ResNode, silent: bool) -> void:
 			tw.tween_callback(tree.queue_free)
 	elif not silent:
 		fx.puff(n.pos + Vector3(0, 0.8, 0), Color(0.62, 0.6, 0.56), 10, 2.0, 1.1)
+
+
+## Саженцы появляются по ходу партии, поэтому их нет в общем MultiMesh.
+## Событие посадки игра не разбирает: фигура читает состояние сама.
+func _process(_dt: float) -> void:
+	if st == null:
+		return
+	if st.nodes.size() == st.map.nodes.size() and _shoots.is_empty():
+		return
+	_sync_planted()
+
+
+func _sync_planted() -> void:
+	if st == null:
+		return
+	var base := st.map.nodes.size()
+	for n in st.nodes:
+		if n.id < base or n.left <= 0:
+			continue
+		var body: Node3D = _shoots.get(n.id) as Node3D
+		if body == null or not is_instance_valid(body):
+			body = Models.make(n.model)
+			add_child(body)
+			_shoots[n.id] = body
+		body.transform = Transform3D(Basis(Vector3.UP, n.yaw).scaled(Vector3.ONE * n.scale), n.pos)
+
+
+func _drop_shoot(n: GameState.ResNode, silent: bool) -> void:
+	var body: Node3D = _shoots.get(n.id) as Node3D
+	_shoots.erase(n.id)
+	if body == null or not is_instance_valid(body):
+		return
+	if silent or n.kind != "tree":
+		body.queue_free()
+		return
+	var raw := body.transform
+	if Models.has("tree_stump"):
+		var stump := Models.make("tree_stump")
+		stump.transform = raw
+		stump.scale = Vector3.ONE * n.scale
+		add_child(stump)
+	var axis := Vector3(randf_range(-1, 1), 0, randf_range(-1, 1)).normalized()
+	if axis.length() < 0.1:
+		axis = Vector3.RIGHT
+	var tw := create_tween()
+	tw.tween_method(func(a: float) -> void: body.transform.basis = Basis(axis, a) * raw.basis, 0.0, 1.5, 1.1).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+	tw.tween_callback(func() -> void: if fx != null: fx.puff(raw.origin + Vector3(0, 0.6, 0), Color(0.5, 0.45, 0.32), 10, 2.6, 1.2))
+	tw.tween_interval(1.6)
+	tw.tween_property(body, "scale", Vector3.ONE * 0.01, 0.6)
+	tw.tween_callback(body.queue_free)

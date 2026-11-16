@@ -42,6 +42,7 @@ class ResNode:
 	var yaw := 0.0
 	var scale := 1.0
 	var left := 0
+	var due := 0                  # утро этого дня саженец станет деревом; 0 — не саженец
 
 
 class Hero:
@@ -285,6 +286,8 @@ func hero_fits(x: float, z: float) -> bool:
 
 ## Радиус круга преграды: базовый из Defs, умноженный на масштаб этой залежи.
 func node_radius(n: ResNode) -> float:
+	if not Defs.NODES.has(n.kind):
+		return 0.0
 	var base: float = float(Defs.NODES[n.kind]["r"])
 	return base * n.scale
 
@@ -311,7 +314,7 @@ func _hits_node(x: float, z: float) -> bool:
 				continue
 			var bin: Array = _node_bin.get(nz * g + nx, [])
 			for n: ResNode in bin:
-				if n.left <= 0:
+				if n.left <= 0 or n.kind == "sapling":
 					continue
 				var rad := node_radius(n)
 				var ddx := n.pos.x - x
@@ -341,7 +344,7 @@ func _rebuild_node_block() -> void:
 	node_block.fill(0)
 	var g := Defs.GRID
 	for n in nodes:
-		if n.left <= 0:
+		if n.left <= 0 or n.kind == "sapling":
 			continue
 		var home := WorldMap.cell_of(n.pos.x, n.pos.z)
 		node_block[home] = 1
@@ -402,7 +405,7 @@ func node_in_reach(h: Hero, dir: Vector3) -> ResNode:
 	var best: ResNode = null
 	var best_d := Defs.GATHER_REACH
 	for n in nodes:
-		if n.left <= 0:
+		if n.left <= 0 or n.kind == "sapling":
 			continue
 		var to := Vector3(n.pos.x - h.pos.x, 0, n.pos.z - h.pos.z)
 		var d := to.length()
@@ -988,7 +991,7 @@ func _use_reach(s: Struct) -> float:
 	return Defs.REACH
 
 
-## Ближайшее, что берёт клавиша F: стена первого яруса, целая хижина, целая кузница или целый лазарет.
+## Ближайшее, что берёт клавиша F: стена первого яруса, целая хижина, лесник, целая кузница или целый лазарет.
 ## Пустой словарь — не у чего. Текст и выбор одни для сервера и для подсказки.
 ## Кузница стене по-прежнему нужна, но это проверяет уже Sim: здесь стена остаётся кандидатом.
 func upgrade_offer(h: Hero) -> Dictionary:
@@ -1009,6 +1012,10 @@ func upgrade_offer(h: Hero) -> Dictionary:
 			best_d = d
 			best = s
 			best_what = "hut"
+		elif s.kind == "hut" and s.built and s.alive() and s.tier == 2:
+			best_d = d
+			best = s
+			best_what = "forester"
 		elif s.kind == "forge" and s.built and s.alive() and s.tier < 2:
 			best_d = d
 			best = s
@@ -1025,6 +1032,10 @@ func upgrade_offer(h: Hero) -> Dictionary:
 		var hut_info: Dictionary = Defs.STRUCT["hut"]
 		var hut_cost: Dictionary = hut_info["upgrade"]
 		return {"s": best, "what": "hut", "cost": hut_cost, "text": "Улучшить хижину: до %d работяг (%s)" % [int(hut_info["cap2"]), Defs.cost_text(hut_cost)]}
+	if best_what == "forester":
+		var forester_info: Dictionary = Defs.STRUCT["hut"]
+		var forester_cost: Dictionary = forester_info["forester"]
+		return {"s": best, "what": "forester", "cost": forester_cost, "text": "Лесник: работяги сажают деревья у стен (%s)" % Defs.cost_text(forester_cost)}
 	if best_what == "infirmary":
 		var inf_info: Dictionary = Defs.STRUCT["infirmary"]
 		var inf_cost: Dictionary = inf_info["upgrade"]
@@ -1148,6 +1159,28 @@ func apply(ev: Array) -> void:
 		"node":
 			nodes[ev[1]].left = ev[2]
 			_rebuild_node_block()
+		"sprout":
+			# Карта из зерна саженцев не знает: и хост, и клиент заводят их только отсюда.
+			var id := int(ev[1])
+			var n: ResNode
+			if id == nodes.size():
+				n = ResNode.new()
+				n.id = id
+				nodes.append(n)
+			elif id >= 0 and id < nodes.size():
+				n = nodes[id]
+			else:
+				return
+			var x := float(ev[3])
+			var z := float(ev[4])
+			n.model = String(ev[2])
+			n.pos = Vector3(x, ground(x, z), z)
+			n.yaw = float(ev[5])
+			n.scale = float(ev[6])
+			n.left = int(ev[7])
+			n.kind = String(ev[8])
+			n.due = int(ev[9])
+			_index_nodes()
 		"crater":
 			craters.append([ev[1], ev[2], ev[3], ev[4]])
 			map.dig(ev[1], ev[2], ev[3], ev[4])
@@ -1482,22 +1515,33 @@ func pack_full() -> Dictionary:
 	for s in structs:
 		ss.append(struct_event(s))
 	var ns := PackedInt32Array()
+	var base := map.nodes.size()
+	var plants: Array = []
 	for n in nodes:
-		ns.append(n.left)
+		if n.id >= base:
+			plants.append(["sprout", n.id, n.model, n.pos.x, n.pos.z, n.yaw, n.scale, n.left, n.kind, n.due])
+		else:
+			ns.append(n.left)
 	var bs := []
 	for id in bags:
 		var row := ["bag", id, bags[id].pos, bags[id].carry]
 		if String(bags[id].kind) != "":
 			row.append(bags[id].kind)
 		bs.append(row)
-	return {"seed": map.seed_value, "structs": ss, "nodes": ns, "craters": craters, "stock": stock, "phase": ["phase", phase, day, phase_left], "wave": ["wave", wave_faction, wave_dirs, wave_total], "over": over, "bags": bs}
+	return {"seed": map.seed_value, "structs": ss, "nodes": ns, "plants": plants, "craters": craters, "stock": stock, "phase": ["phase", phase, day, phase_left], "wave": ["wave", wave_faction, wave_dirs, wave_total], "over": over, "bags": bs}
 
 
 func unpack_full(data: Dictionary) -> void:
 	for ev in data["structs"]:
 		apply(ev)
+	var plants: Array = data.get("plants", [])
+	for item in plants:
+		var sprout: Array = item
+		apply(sprout)
 	var ns: PackedInt32Array = data["nodes"]
 	for i in ns.size():
+		if i >= nodes.size():
+			break
 		nodes[i].left = ns[i]
 	_rebuild_node_block()
 	for c in data["craters"]:
