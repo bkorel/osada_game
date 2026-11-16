@@ -90,6 +90,7 @@ func _compose() -> void:
 	_build_defenders()
 	_build_horde()
 	_build_besiegers()
+	_build_necropolis()
 	_build_horizon()
 	_build_lawn()
 
@@ -298,14 +299,23 @@ func _build_castle() -> void:
 
 func _build_defenders() -> void:
 	# Герой один на переднем плане, шеренга на несколько метров сзади — иначе он неотличим от мечников.
+	# Мечников меньше, чем раньше: рядом мушкетёр, маг, доктор и грифон, иначе шеренга снова из одних мечей.
 	_ally("hero_blue", Vector3(4.05, 0.0, -5.15), _FACE_DEF - 0.62, false)
+	_ally("musketeer", Vector3(5.55, 0.0, -2.35))
 	_ally("commander", Vector3(6.7, 0.0, 1.55))
-	_prop("banner_blue", Vector3(7.4, 0.0, 2.95), -0.4)
-	for i in 6:
-		_ally("swordsman", Vector3(6.85 + float(i) * 0.4, 0.0, 0.95 + float(i) * 1.2))
-	var archer_at: Array[Vector3] = [Vector3(8.7, 0.0, 1.6), Vector3(9.2, 0.0, 3.4), Vector3(9.7, 0.0, 5.3)]
+	_ally("doctor", Vector3(6.15, 0.0, 3.35))
+	_prop("banner_blue", Vector3(7.4, 0.0, 3.85), -0.4)
+	for i in 3:
+		_ally("swordsman", Vector3(7.15 + float(i) * 0.45, 0.0, 0.85 + float(i) * 1.15))
+	var archer_at: Array[Vector3] = [Vector3(8.55, 0.0, 1.35), Vector3(9.05, 0.0, 2.85)]
 	for at in archer_at:
 		_ally("archer", at)
+	_ally("mage", Vector3(3.35, 0.0, -3.4))
+	# В воздухе слева, на той же высоте, где справа кружат нетопыри.
+	var griffin_at := Vector3(6.4, 4.6, -0.4)
+	var griffin_h := float(Defs.SOLDIERS["griffin"]["h"])
+	_keep(Vector2(griffin_at.x, griffin_at.z))
+	_actor("griffin", griffin_at, _FACE_DEF, griffin_h, "attack", {}, false, true, false)
 
 
 func _build_horde() -> void:
@@ -316,15 +326,19 @@ func _build_horde() -> void:
 	for z in oz:
 		_foe("orc", Vector3(-6.9, 0.0, z), false)
 	# Огр выше строя, но не у самого края: вплотную к камере его срезало рамкой.
-	_foe("ogre", Vector3(-6.05, 0.0, 5.4), false, _FACE_FOE + 0.5)
+	# Циклоп ещё выше — стоит глубже, иначе рамка срезает голову.
+	_foe("ogre", Vector3(-7.2, 0.0, 4.7), false, _FACE_FOE + 0.5)
 	_foe("troll", Vector3(-7.15, 0.0, 3.35), false)
 	_foe("shaman", Vector3(-7.7, 0.0, 6.5), false)
+	_foe("cyclops", Vector3(-6.15, 0.0, 6.15), false)
 
 
 func _build_besiegers() -> void:
 	var z0 := 4.1
-	for i in 4:
+	for i in 3:
 		_foe("knight", Vector3(-9.15, 0.0, z0 + float(i) * 1.4), false)
+	_foe("fire_archer", Vector3(-9.9, 0.0, z0 + 0.35), false)
+	_foe("dark_mage", Vector3(-10.15, 0.0, z0 + 4.55), false)
 	_prop("banner_red", Vector3(-10.35, 0.0, 6.3), 0.45)
 	_keep(Vector2(-10.35, 6.3))
 	_foe("torchbearer", Vector3(-7.65, 0.0, 3.15), true)
@@ -350,6 +364,17 @@ func _build_besiegers() -> void:
 	_smoke(Vector3(-14.8, 1.6, 16.5))
 	_bat(Vector3(-11.5, 8.2, 9.0), 3.2, 0.42)
 	_bat(Vector3(-8.4, 10.6, 15.5), 4.0, 0.28)
+
+
+## Некрополис дальше осаждающих: читается отдельной группой, не толпой в первом ряду.
+func _build_necropolis() -> void:
+	# Нижний правый план, перед гоблинами: вдали их закрывали башня и панель.
+	_foe("skeleton", Vector3(-7.7, 0.0, -1.7), false)
+	_foe("skeleton", Vector3(-8.55, 0.0, -0.45), false)
+	_foe_model("skel_archer", "skeleton_archer", Vector3(-7.35, 0.0, 0.35), false)
+	_foe("zombie", Vector3(-8.85, 0.0, 1.05), false)
+	_foe("vampire", Vector3(-7.55, 0.0, 1.7), false)
+	_foe("lich", Vector3(-8.7, 0.0, 2.45), false)
 
 
 func _build_horizon() -> void:
@@ -536,6 +561,11 @@ func _ally(kind: String, at: Vector3, yaw: float = _FACE_DEF, jitter: bool = tru
 
 
 func _foe(kind: String, at: Vector3, shadow: bool, yaw: float = _FACE_FOE) -> void:
+	_foe_model(kind, kind, at, shadow, yaw)
+
+
+## Имя файла не всегда совпадает с видом: скелет-лучник лежит в skeleton_archer.
+func _foe_model(kind: String, model: String, at: Vector3, shadow: bool, yaw: float = _FACE_FOE) -> void:
 	var spec: Dictionary = Defs.ENEMIES[kind]
 	var light: Dictionary = {}
 	if spec.has("light"):
@@ -544,7 +574,7 @@ func _foe(kind: String, at: Vector3, shadow: bool, yaw: float = _FACE_FOE) -> vo
 	if spec.has("anim_attack"):
 		attack = String(spec["anim_attack"])
 	_keep(Vector2(at.x, at.z))
-	_actor(kind, at, yaw, float(spec["h"]), attack, light, shadow, false, true)
+	_actor(model, at, yaw, float(spec["h"]), attack, light, shadow, false, true)
 
 
 func _bat(center: Vector3, radius: float, speed: float) -> void:
