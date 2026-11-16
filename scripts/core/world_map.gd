@@ -468,6 +468,8 @@ func _build_decor() -> void:
 	# После залежей и без нового _rng: сервер и клиент получают одну и ту же площадку.
 	_place_quarry()
 	_place_mine()
+	# Палатки баз в конце и без своего генератора: лес и скалы по краю не сдвигаются.
+	_place_bases()
 
 
 ## Каменоломня у каменной залежи, ближайшей к южным воротам.
@@ -628,6 +630,27 @@ func _mine_pad_ok(x: float, z: float, busy: Dictionary) -> bool:
 		if at.z >= river_z(at.x):
 			return false
 	return true
+
+
+
+## Лагерь у ворот базы: палатки и костёр сбоку, створ к замку пустой. Стены не ставим.
+func _place_bases() -> void:
+	for raw in Defs.BASES:
+		var base: Dictionary = raw
+		var gate: Vector3 = base["gate"]
+		var away := Vector2(gate.x, gate.z)
+		if away.length_squared() < 1.0:
+			away = Vector2(0.0, 1.0)
+		away = away.normalized()
+		var side := Vector2(-away.y, away.x)
+		var yaw := atan2(-away.x, -away.y)
+		var left := Vector2(gate.x, gate.z) - side * 8.0 + away * 4.0
+		var right := Vector2(gate.x, gate.z) + side * 8.0 + away * 4.0
+		decor.append({"model": "tent", "pos": Vector3(left.x, height_any(left.x, left.y), left.y), "yaw": yaw, "scale": 1.0})
+		decor.append({"model": "tent", "pos": Vector3(right.x, height_any(right.x, right.y), right.y), "yaw": yaw, "scale": 1.0})
+		var shelter: Vector3 = base["shelter"]
+		var fire := Vector2(shelter.x, shelter.z) + side * 3.5
+		decor.append({"model": "campfire", "pos": Vector3(fire.x, height_any(fire.x, fire.y), fire.y), "yaw": 0.0, "scale": 1.0})
 
 
 ## Чаша на крыше донжона. Клеток нет: цитадель уже занята донжоном, путь к камню души не меняется.

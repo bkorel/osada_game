@@ -362,6 +362,7 @@ func _initialize() -> void:
 	ok = _vampire_bite() and ok
 	ok = _lich_cloud() and ok
 	ok = _ice_breath() and ok
+	ok = _faction_bases() and ok
 	ok = _map_wide() and ok
 	ok = _cliff_far() and ok
 	print("SIM %s" % ("ok" if ok else "FAIL"))
@@ -9989,4 +9990,194 @@ func _cliff_far() -> bool:
 			near += 1
 	print("  кольцо скал: %d штук, ближе 170 м %d, ближайшая %.1f м, юг %d" % [placed, near, nearest, south])
 	return placed > 0 and near == 0 and south == 0
+
+
+## Четыре базы в будущем поясе. Волна фракции выходит из своих ворот, ночь всех сил — из нескольких.
+## Пока клетка ворот в скале, путь к камню души не требуется: его откроет сдвиг скал.
+func _faction_bases() -> bool:
+	var want_gate: Dictionary = {
+		"horde": Vector3(55, 0, 140),
+		"beasts": Vector3(-145, 0, 25),
+		"humans": Vector3(150, 0, -15),
+		"necropolis": Vector3(-15, 0, -150),
+	}
+	var want_camp: Array = [
+		{"at": Vector3(-66, 0, -78), "kind": "spider", "n": 3},
+		{"at": Vector3(76, 0, 56), "kind": "spider", "n": 3},
+		{"at": Vector3(56, 0, -76), "kind": "wolf", "n": 4},
+		{"at": Vector3(-74, 0, -18), "kind": "wolf", "n": 3},
+	]
+	var places := Defs.BASES.size() == 4
+	var far := true
+	var dry := true
+	var seen := {}
+	for raw in Defs.BASES:
+		var base: Dictionary = raw
+		if not base.has("faction") or not base.has("gate") or not base.has("stock") or not base.has("shelter"):
+			places = false
+			continue
+		var faction := String(base["faction"])
+		var gate: Vector3 = base["gate"]
+		var stock: Vector3 = base["stock"]
+		var shelter: Vector3 = base["shelter"]
+		seen[faction] = true
+		var want := Vector3(9999, 0, 9999)
+		if want_gate.has(faction):
+			want = want_gate[faction]
+		if _xy(gate, want) > 0.05:
+			places = false
+		var gate_d := Vector2(gate.x, gate.z).length()
+		var stock_d := Vector2(stock.x, stock.z).length()
+		var shelter_d := Vector2(shelter.x, shelter.z).length()
+		var stock_extra := stock_d - gate_d
+		var shelter_extra := shelter_d - gate_d
+		if stock_extra < 12.0 or stock_extra > 16.0 or shelter_extra < 12.0 or shelter_extra > 16.0:
+			far = false
+		if _xy(stock, shelter) < 4.0:
+			far = false
+		if _base_wet(stock) or _base_wet(shelter) or _base_wet(gate):
+			dry = false
+		if WorldMap.road_mask(stock.x, stock.z) > 0.05 or WorldMap.road_mask(shelter.x, shelter.z) > 0.05:
+			dry = false
+		if WorldMap.road_mask(gate.x, gate.z) > 0.05:
+			dry = false
+	for faction in want_gate:
+		if not seen.has(faction):
+			places = false
+	var camps := Defs.CAMPS.size() == want_camp.size()
+	for i in want_camp.size():
+		if i >= Defs.CAMPS.size():
+			camps = false
+			continue
+		var got: Dictionary = Defs.CAMPS[i]
+		var exp: Dictionary = want_camp[i]
+		var at: Vector3 = got["at"]
+		var eat: Vector3 = exp["at"]
+		if _xy(at, eat) > 0.01 or String(got["kind"]) != String(exp["kind"]) or int(got["n"]) != int(exp["n"]):
+			camps = false
+	var map := WorldMap.new(7)
+	var st := GameState.new(map)
+	var sim := Sim.new(st, 7)
+	var decor_ok := _base_decor(map)
+	var path_ok := true
+	var waiting := 0
+	for raw_b in Defs.BASES:
+		var camp: Dictionary = raw_b
+		var gate_at: Vector3 = camp["gate"]
+		var cell := WorldMap.cell_of(gate_at.x, gate_at.z)
+		var name := String(Defs.FACTION_NAME.get(String(camp["faction"]), String(camp["faction"])))
+		if st.map.cells[cell] != WorldMap.OPEN:
+			waiting += 1
+			print("  путь от ворот %s ждёт сдвига скал" % name)
+			continue
+		var cost := int(sim._field[cell])
+		if cost >= Sim.INF:
+			path_ok = false
+		print("  путь от ворот %s: цена %d" % [name, cost])
+	var horde_gate := Vector3(55, 0, 140)
+	var horde_ok := false
+	var horde_n := 0
+	for i in Defs.NIGHT_PLAN.size():
+		var plan: Dictionary = Defs.NIGHT_PLAN[i]
+		if String(plan["faction"]) != "horde":
+			continue
+		sim.rng.seed = 11
+		st.day = i + 1
+		st.over = ""
+		sim._start_night()
+		sim.events.clear()
+		horde_n += 1
+		var night_ok := sim._queue.size() > 0
+		for item in sim._queue:
+			var rec: Dictionary = item
+			var pos: Vector3 = rec["pos"]
+			if _xy(pos, horde_gate) > 12.0:
+				night_ok = false
+			for spawn in Defs.SPAWNS:
+				var at_spawn: Vector3 = spawn
+				if _xy(pos, at_spawn) < 15.0:
+					night_ok = false
+		if not night_ok:
+			horde_ok = false
+			break
+		horde_ok = true
+	var all_bases := 0
+	var all_nights := 0
+	var spread := true
+	for i in Defs.NIGHT_PLAN.size():
+		var plan_all: Dictionary = Defs.NIGHT_PLAN[i]
+		if String(plan_all["faction"]) != "all":
+			continue
+		sim.rng.seed = 11
+		st.day = i + 1
+		st.over = ""
+		sim._start_night()
+		sim.events.clear()
+		all_nights += 1
+		var used := {}
+		for item in sim._queue:
+			var rec_all: Dictionary = item
+			var pos_all: Vector3 = rec_all["pos"]
+			for bi in Defs.BASES.size():
+				var b: Dictionary = Defs.BASES[bi]
+				var g: Vector3 = b["gate"]
+				if _xy(pos_all, g) <= 12.0:
+					used[bi] = true
+		if used.size() > all_bases:
+			all_bases = used.size()
+		if used.size() <= 1:
+			spread = false
+	if all_nights == 0:
+		spread = false
+	print("  базы: места %s, дальше %s, сухие %s, декор %s, орда %s (%d ночей), все силы %d баз, стоянки %s" % [places, far, dry, decor_ok, horde_ok, horde_n, all_bases, camps])
+	return places and far and dry and decor_ok and horde_ok and spread and camps and path_ok
+
+
+func _base_wet(p: Vector3) -> bool:
+	return absf(p.z - WorldMap.river_z(p.x)) < 6.6
+
+
+## Палатки и костёр у каждой базы, створ ворот пуст. Старые палатки у входов на месте.
+func _base_decor(map: WorldMap) -> bool:
+	var near := true
+	var clear := true
+	for raw in Defs.BASES:
+		var base: Dictionary = raw
+		var gate: Vector3 = base["gate"]
+		var shelter: Vector3 = base["shelter"]
+		var tent := false
+		var fire := false
+		var away := Vector2(gate.x, gate.z).normalized()
+		var side_n := Vector2(-away.y, away.x)
+		for dec in map.decor:
+			var d: Dictionary = dec
+			var model := String(d["model"])
+			var p: Vector3 = d["pos"]
+			if model == "tent" and (_xy(p, gate) <= 16.0 or _xy(p, shelter) <= 16.0):
+				tent = true
+			if model == "campfire" and (_xy(p, gate) <= 20.0 or _xy(p, shelter) <= 12.0):
+				fire = true
+			if model != "tent" and model != "campfire":
+				continue
+			var rel := Vector2(p.x - gate.x, p.z - gate.z)
+			var along := rel.dot(away)
+			var side := absf(rel.dot(side_n))
+			if along < 1.5 and along > -14.0 and side < 2.5:
+				clear = false
+		if not tent or not fire:
+			near = false
+	var old := true
+	for spawn in Defs.SPAWNS:
+		var at: Vector3 = spawn
+		var has := false
+		for dec in map.decor:
+			var d_old: Dictionary = dec
+			if String(d_old["model"]) != "tent":
+				continue
+			var p_old: Vector3 = d_old["pos"]
+			if _xy(p_old, at) <= 10.0:
+				has = true
+		if not has:
+			old = false
+	return near and clear and old
 

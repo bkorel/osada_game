@@ -81,6 +81,7 @@ var _drop := {}        # осадная башня и цеппелин: стык
 var _drake := {}       # дракон: заход и посадка. Высота и так уходит снимком
 var _lich_at := {}     # лич: куда летит облако
 var _hold := {}        # лич и некромант: точка, вокруг которой ходят сзади строя
+var _jam := {}         # id → бок, которым выходим из толпы у пролома, и точка, откуда начали
 var _rite := {}        # некромант: когда снова поднимать
 var _eat: Array = []   # трупы, забранные в этом тике; стираем после обхода врагов
 var _burn_rate := {}   # id строения → прочность в секунду. Чей огонь зажёг последним
@@ -1003,6 +1004,28 @@ func _plant_free(cell: int, near: Array[Vector2]) -> bool:
 	return true
 
 
+## Ночь одной фракции — её база. Ночь всех сил — все четыре, по кругу состава.
+func _night_bases(faction: String) -> Array:
+	var every: Array = []
+	var own: Array = []
+	for i in Defs.BASES.size():
+		var base: Dictionary = Defs.BASES[i]
+		every.append(i)
+		if String(base["faction"]) == faction:
+			own.append(i)
+	if faction == "all" or own.is_empty():
+		return every
+	return own
+
+
+## Сторона отряда — ворота базы, не старая точка входа.
+func _base_gate(dir_i: int) -> Vector3:
+	if dir_i < 0 or dir_i >= Defs.BASES.size():
+		return Vector3.ZERO
+	var base: Dictionary = Defs.BASES[dir_i]
+	return base["gate"]
+
+
 ## В составе ночи ещё есть враг, который помещается в остаток.
 func _mix_fits(mix: Dictionary, budget: float) -> bool:
 	for kind in mix:
@@ -1016,14 +1039,8 @@ func _start_night() -> void:
 	var plan: Dictionary = Defs.NIGHT_PLAN[clampi(st.day - 1, 0, Defs.NIGHT_PLAN.size() - 1)]
 	var budget := float(plan["budget"]) * (1.0 + Defs.PARTY_BUDGET * (players - 1))
 	var mix: Dictionary = plan["mix"]
-	var pool: Array = range(Defs.SPAWNS.size())
-	if st.day > 1:
-		for i in range(pool.size() - 1, 0, -1):
-			var j := rng.randi_range(0, i)
-			var tmp: int = pool[i]
-			pool[i] = pool[j]
-			pool[j] = tmp
-	var dirs: Array = pool.slice(0, mini(int(plan["dirs"]), pool.size()))
+	# Вся волна фракции выходит из своих ворот. Ночь всех сил делится на четыре базы.
+	var dirs: Array = _night_bases(String(plan["faction"]))
 	var total_w := 0.0
 	for kind in mix:
 		total_w += float(mix[kind])
@@ -1085,7 +1102,7 @@ func _start_night() -> void:
 	_queue.clear()
 	var span := minf(50.0, units.size() * 0.9)
 	for i in units.size():
-		var from: Vector3 = Defs.SPAWNS[dirs[slot_of[i]]]
+		var from: Vector3 = _base_gate(int(dirs[slot_of[i]]))
 		_queue.append({"t": 3.0 + span * i / maxf(units.size(), 1.0), "kind": units[i], "pos": from + Vector3(rng.randf_range(-5, 5), 0, rng.randf_range(-5, 5)), "lane": dirs[slot_of[i]]})
 	_emit(["phase", "night", st.day, 0.0])
 	_emit(["wave", plan["faction"], dirs, units.size()])
@@ -1518,12 +1535,23 @@ func _move_enemy(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
 	if d["role"] == "healer":
 		_shaman_follow(e, d, dt)
 		return
-	if bool(d.get("back", false)) and d["role"] == "shooter":
+	var from_back: bool = bool(d.get("back", false)) and d["role"] == "shooter"
+	if from_back:
 		if _back_shot(e, d, dt):
 			return
+	var from_siege: bool = d["role"] == "siege"
+	_slid = false
+	var from_pos := e.pos
 	_follow(e, d, dt)
+	# Путь ушёл в пролом, стена осталась сбоку. Боковой шаг толпу не разбирает —
+	# выстрел идёт, даже если за тик тело уже чуть съехало.
+	# Тролль так же: цель на пути дальше броска, а целая стена рядом.
+	var stuck_step := _xz(from_pos, e.pos) < 0.02
+	if e.attack_t < 0.0 and (from_back and (_slid or stuck_step) or (from_siege and stuck_step)):
+		_near_wall_shot(e, d, dt)
 
 
+var _slid := false     # этот ход ушли вбок из толпы: лучнику сзади есть повод выстрелить
 var _hid := -1
 var _sid := -1
 
@@ -1796,7 +1824,10 @@ func _mage(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
 		return
 	_mend_dry[e.id] = float(_mend_dry.get(e.id, 0.0)) + dt
 	if latched:
+		# Уход с линии качается туда-сюда меньше чем на метр. Взмах в стену
+		# в радиусе посоха всё равно идёт, стена урона не получает.
 		if cross < 1.35 and _mage_yield(e, d, dt):
+			_mage_swing(e, d, dt)
 			return
 		e.moving = false
 		_mage_swing(e, d, dt)
@@ -1805,7 +1836,12 @@ func _mage(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
 		e.moving = false
 		_mage_swing(e, d, dt)
 		return
+	var before := e.pos
 	_shaman_follow(e, d, dt)
+	# Шаг к замку отменился или толпа не пустила. Флаг moving врёт: упор всё равно
+	# помечает шаг. Смотрим сдвиг, иначе задний дальше rear не бьёт и не идёт.
+	if e.attack_t < 0.0 and _xz(before, e.pos) < 0.02:
+		_mage_swing(e, d, dt)
 
 
 ## Стоит, пока впереди в радиусе rear есть боец ближе gap по цене пути.
@@ -1860,6 +1896,10 @@ func _behind_cross_at(e: GameState.Enemy, at: Vector3) -> float:
 			continue
 		var od: Dictionary = Defs.ENEMIES[o.kind]
 		if String(od["move"]) == "fly":
+			continue
+		# Второй маг в четырёх метрах сзади — не линия выстрела. Иначе двое в чистом
+		# поле держат друг друга и не идут к замку, пока впереди нет бойца.
+		if String(od["role"]) == "mage":
 			continue
 		var rel := Vector3(at.x - o.pos.x, 0.0, at.z - o.pos.z)
 		var dd := rel.length()
@@ -1936,6 +1976,8 @@ func _mage_block_heading(e: GameState.Enemy) -> Vector3:
 		var od: Dictionary = Defs.ENEMIES[o.kind]
 		if String(od["move"]) == "fly":
 			continue
+		if String(od["role"]) == "mage":
+			continue
 		var rel := Vector3(e.pos.x - o.pos.x, 0.0, e.pos.z - o.pos.z)
 		var dd := rel.length()
 		if dd > 4.0 or dd < 0.05:
@@ -1988,10 +2030,11 @@ func _mage_front_cost(e: GameState.Enemy) -> int:
 
 ## Взмах без сгустка: человека нет, постройка урона не получает.
 ## Счётчик удара при этом идёт, и ночная проверка не считает мага залипшим.
+## Радиус — дальность посоха, не rear: в очереди у пролома стена часто дальше десяти метров.
 func _mage_swing(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
 	if e.attack_t >= 0.0:
 		return
-	var limit: float = d["rear"]
+	var limit: float = d["range"]
 	var best: GameState.Struct = null
 	var best_d := limit
 	for s: GameState.Struct in st.structs:
@@ -2553,7 +2596,8 @@ func _nearest_wood(from: Vector3, limit: float) -> GameState.Struct:
 	for s: GameState.Struct in st.structs:
 		if not _wood_target(s):
 			continue
-		var dist := _xz(from, s.pos)
+		# До края, не до центра: ворота в четыре метра, лучник у кромки уже достаёт.
+		var dist := _dist_struct(from, s)
 		if dist > best_d:
 			continue
 		best_d = dist
@@ -3553,6 +3597,13 @@ func _steer(e: GameState.Enemy, d: Dictionary, target: Vector3, dt: float, mul: 
 		e.moving = false
 		return
 	var dir := to / dist
+	var goal := WorldMap.cell_of(target.x, target.z)
+	var role := String(d["role"])
+	# В дыру цель открыта, но тело не входит. В стену, которую надо бить, не уводим:
+	# её клетка закрыта, и боковой шаг оставил бы таран и мечника без удара.
+	var unstick := not climb and String(d["move"]) == "ground" and not bool(d.get("machine", false))
+	unstick = unstick and (role == "melee" or role == "shooter" or role == "incendiary")
+	unstick = unstick and _enemy_can_enter(goal, false) and _field[goal] < INF
 	var push := Vector3.ZERO
 	var r := float(d["r"])
 	var g := Defs.GRID
@@ -3577,11 +3628,28 @@ func _steer(e: GameState.Enemy, d: Dictionary, target: Vector3, dt: float, mul: 
 	var v := dir + push * 1.3
 	# Чужая спина погасила шаг вперёд — уходим вбок. Иначе второй так и стоит
 	# в шаге от стены, не дотягиваясь ударить и не сдвигаясь больше чем на метр.
-	if push.length_squared() > 0.04 and v.dot(dir) < 0.2:
-		var side := Vector3(-dir.z, 0.0, dir.x)
+	# Сторону не меняем, пока не пройден метр с лишним: иначе на границе клеток
+	# тело качается туда-сюда и за двадцать пять секунд не сдвигается на метр.
+	var crowded := push.length_squared() > 0.04 and v.dot(dir) < 0.2
+	var hold := unstick and _jam_holding(e)
+	if unstick and (crowded or hold):
+		var aside := _jam_side(e, dir)
+		if aside.length_squared() > 0.01:
+			v = aside
+			_slid = true
+		elif crowded:
+			var side := Vector3(-dir.z, 0.0, dir.x)
+			if e.id % 2 == 1:
+				side = -side
+			v += side
+	elif crowded:
+		var side2 := Vector3(-dir.z, 0.0, dir.x)
 		if e.id % 2 == 1:
-			side = -side
-		v += side
+			side2 = -side2
+		v += side2
+		_jam.erase(e.id)
+	elif _jam.has(e.id):
+		_jam.erase(e.id)
 	if v.length() > 1.0:
 		v = v.normalized()
 	var speed := float(d["speed"]) * mul * _slow_mul(e)
@@ -3609,9 +3677,84 @@ func _steer(e: GameState.Enemy, d: Dictionary, target: Vector3, dt: float, mul: 
 				e.moving = true
 				e.pos.y = st.ground(e.pos.x, e.pos.z)
 				return
+	# Упор в толпу или в угол пролома: шаг вперёд нулевой, клетка цели при этом открыта.
+	if unstick and _xz(np, e.pos) < speed * dt * 0.25:
+		var free := _jam_side(e, dir)
+		if free.length_squared() > 0.01:
+			var slid := e.pos + free * speed * dt
+			if _enemy_can_enter(WorldMap.cell_of(slid.x, slid.z), false):
+				np = slid
+				v = free
+				_slid = true
 	e.pos = Vector3(np.x, st.ground(np.x, np.z), np.z)
 	e.yaw = lerp_angle(e.yaw, atan2(-v.x, -v.z), minf(10.0 * dt, 1.0))
 	e.moving = true
+
+
+## Уже выходим вбок и сторона ещё свободна. Метр с лишним — чтобы ночная проверка
+## увидела сдвиг, а не качание на границе клетки.
+func _jam_holding(e: GameState.Enemy) -> bool:
+	if not _jam.has(e.id):
+		return false
+	var rec: Dictionary = _jam[e.id]
+	var from: Vector3 = rec["from"]
+	if _xz(e.pos, from) >= 1.4:
+		return false
+	var side: Vector3 = rec["side"]
+	var nxt := e.pos + side * 0.35
+	var cell := WorldMap.cell_of(nxt.x, nxt.z)
+	return _enemy_can_enter(cell, false) and _field[cell] < INF
+
+
+func _jam_side(e: GameState.Enemy, dir: Vector3) -> Vector3:
+	if _jam_holding(e):
+		var rec: Dictionary = _jam[e.id]
+		var side: Vector3 = rec["side"]
+		return side
+	var pick := _open_side(e, dir)
+	if pick.length_squared() < 0.01:
+		_jam.erase(e.id)
+		return Vector3.ZERO
+	_jam[e.id] = {"side": pick, "from": e.pos}
+	return pick
+
+
+## Куда шагнуть, если вперёд не пускают. Дальше смотрим на метр с лишним:
+## иначе оба бока в одной клетке кажутся свободными и тело качается на месте меньше чем на метр.
+func _open_side(e: GameState.Enemy, dir: Vector3) -> Vector3:
+	var side := Vector3(-dir.z, 0.0, dir.x)
+	if side.length_squared() < 0.0001:
+		return Vector3.ZERO
+	side = side.normalized()
+	var left_room := _side_room(e, side)
+	var right_room := _side_room(e, -side)
+	if left_room < 0.4 and right_room < 0.4:
+		return Vector3.ZERO
+	if right_room < 0.4:
+		return side
+	if left_room < 0.4:
+		return -side
+	if absf(left_room - right_room) > 0.2:
+		return side if left_room > right_room else -side
+	var left_at := e.pos + side * left_room
+	var right_at := e.pos - side * right_room
+	var left_cost: int = _field[WorldMap.cell_of(left_at.x, left_at.z)]
+	var right_cost: int = _field[WorldMap.cell_of(right_at.x, right_at.z)]
+	if left_cost != right_cost:
+		return side if left_cost < right_cost else -side
+	return side if e.id % 2 == 0 else -side
+
+
+func _side_room(e: GameState.Enemy, side: Vector3) -> float:
+	var room := 0.0
+	var dists: Array[float] = [0.5, 1.1, 1.7]
+	for dist: float in dists:
+		var p := e.pos + side * dist
+		var cell := WorldMap.cell_of(p.x, p.z)
+		if not _enemy_can_enter(cell, false) or _field[cell] >= INF:
+			break
+		room = dist
+	return room
 
 
 func _face(e: GameState.Enemy, at: Vector3, dt: float) -> void:
@@ -3667,6 +3810,7 @@ func _forget_enemy(e: GameState.Enemy) -> void:
 	_drake.erase(e.id)
 	_lich_at.erase(e.id)
 	_hold.erase(e.id)
+	_jam.erase(e.id)
 	_rite.erase(e.id)
 	st.enemies.erase(e.id)
 
@@ -3968,6 +4112,26 @@ func _back_shot(e: GameState.Enemy, d: Dictionary, dt: float) -> bool:
 	var s := st.structs[id]
 	_face(e, s.pos, dt)
 	_begin(e, -1, id)
+	return true
+
+
+## Путь уже в дыре, а целая стена сбоку. Стрела без урона, как по преграде на пути.
+func _near_wall_shot(e: GameState.Enemy, d: Dictionary, dt: float) -> bool:
+	var reach := float(d["range"])
+	var best: GameState.Struct = null
+	var best_d := reach
+	for s: GameState.Struct in st.structs:
+		if not s.blocks or not s.alive() or not s.breakable():
+			continue
+		var dist := _dist_struct(e.pos, s)
+		if dist > best_d:
+			continue
+		best_d = dist
+		best = s
+	if best == null:
+		return false
+	_face(e, best.pos, dt)
+	_begin(e, -1, best.id)
 	return true
 
 
@@ -7479,7 +7643,7 @@ func _intruder(from: Vector3) -> GameState.Enemy:
 
 func _dir_pool() -> Array:
 	if st.wave_dirs.is_empty():
-		return range(Defs.SPAWNS.size())
+		return range(Defs.BASES.size())
 	return st.wave_dirs
 
 
@@ -7488,8 +7652,7 @@ func _lane_of(pos: Vector3) -> int:
 	var best_d := 1.0e20
 	for d in _dir_pool():
 		var i := int(d)
-		var spawn: Vector3 = Defs.SPAWNS[i]
-		var dist := _xz(pos, spawn)
+		var dist := _xz(pos, _base_gate(i))
 		if dist < best_d:
 			best_d = dist
 			best = i
@@ -7500,7 +7663,7 @@ func _lane_of(pos: Vector3) -> int:
 ## Направление запоминаем при первом счёте: у стены ближайший вход уже врёт.
 func _dir_weights() -> PackedFloat32Array:
 	var w := PackedFloat32Array()
-	w.resize(Defs.SPAWNS.size())
+	w.resize(Defs.BASES.size())
 	w.fill(0.0)
 	for e in st.enemies.values():
 		var foe: GameState.Enemy = e
@@ -7566,7 +7729,7 @@ func _keep_dir_rest(cur: int, weights: PackedFloat32Array, avoid: int) -> int:
 
 ## То же направление, но вдоль стены: два отряда не встают в одну точку.
 func _meet_aside(meet: Vector3, dir_i: int) -> Vector3:
-	var spawn: Vector3 = Defs.SPAWNS[dir_i]
+	var spawn: Vector3 = _base_gate(dir_i)
 	var out := _outward(spawn)
 	var along := Vector3(-out.z, 0.0, out.x)
 	var dist := Defs.SORTIE_ASIDE
@@ -8255,7 +8418,7 @@ func _meet_point(dir_i: int) -> Vector3:
 
 ## Точка на пути врага от входа, в SORTIE_MEET метрах снаружи стены или ворот.
 func _trace_meet(dir_i: int) -> Vector3:
-	var spawn: Vector3 = Defs.SPAWNS[dir_i]
+	var spawn: Vector3 = _base_gate(dir_i)
 	var cell := _field_near(spawn)
 	if cell < 0:
 		return _meet_fallback(dir_i)
@@ -8277,6 +8440,10 @@ func _trace_meet(dir_i: int) -> Vector3:
 	var at := _retreat_along(path, WorldMap.cell_center(contact), Defs.SORTIE_MEET)
 	at.y = st.ground(at.x, at.z)
 	if st.inside_walls(at):
+		return _meet_fallback(dir_i)
+	# Западные ворота на одной линии с южной стеной: след упирается в её торец,
+	# и отряд остаётся у угла, не выходя к западной стене.
+	if _side_of(at) != _side_of(spawn):
 		return _meet_fallback(dir_i)
 	return at
 
@@ -8332,7 +8499,7 @@ func _retreat_along(path: Array[int], contact: Vector3, dist: float) -> Vector3:
 
 
 func _meet_fallback(dir_i: int) -> Vector3:
-	var spawn: Vector3 = Defs.SPAWNS[dir_i]
+	var spawn: Vector3 = _base_gate(dir_i)
 	var out := _outward(spawn)
 	var p := out * (Defs.WALL + Defs.SORTIE_MEET)
 	if absf(out.x) > 0.5:
