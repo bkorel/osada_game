@@ -333,6 +333,7 @@ func fill_hut6() -> void:
 		s.hp = s.max_hp
 		s.tier = 2
 		s.mode = 0
+		st._widen_hut(s)
 		for _i in 12:
 			var kind := st.recruit_kind(s)
 			if kind == "":
@@ -583,6 +584,10 @@ func _upgrade(h: GameState.Hero) -> void:
 		_fx("built", s.pos, s.id)
 		if String(offer["what"]) == "forge":
 			_raise_worker_hp()
+		elif String(offer["what"]) == "hut":
+			# Участок вырос в apply: пути и герой внутри новой клетки должны это увидеть.
+			_dirty = true
+			_eject()
 
 
 func _repair(h: GameState.Hero, dt: float) -> void:

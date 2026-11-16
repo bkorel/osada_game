@@ -104,6 +104,8 @@ func _add_model(model: String) -> Node3D:
 # ---------- обновление по состоянию ----------
 
 func refresh() -> void:
+	# Улучшенная хижина сдвигает свой центр вместе с клетками. setup это не повторяет.
+	position = s.pos
 	# Ворота собираются здесь, а не в setup: сегмент может стать ими уже после старта.
 	if s.kind == "gate" and not _gate_ready:
 		_mount_gate()

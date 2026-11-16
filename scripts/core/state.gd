@@ -1124,6 +1124,9 @@ func apply(ev: Array) -> void:
 				s.post = int(ev[13])
 			if ev.size() > 14:
 				s.crew = int(ev[14])
+			# Клетки в событие не входят: и хост, и клиент достраивают их из яруса.
+			if s.kind == "hut" and s.tier >= 2:
+				_widen_hut(s)
 		"node":
 			nodes[ev[1]].left = ev[2]
 			_rebuild_node_block()
@@ -1157,6 +1160,49 @@ func apply(ev: Array) -> void:
 
 func struct_event(s: Struct) -> Array:
 	return ["struct", s.id, s.hp, s.max_hp, s.tier, s.built, s.weapon, s.user, s.blocks, s.burn, s.kind, s.model, s.mode, s.post, s.crew]
+
+
+## Улучшенная хижина шире обычной: модель около 5.55 м, участок в 4 м её не закрывает.
+## Клетка сетки 2 м, поэтому ширина становится 6 м — это на 0.45 м больше модели.
+## Восемь метров дали бы запас 2.45 м и съели бы проход. Клетку берём к западу:
+## восточный край остаётся на месте, створ северных ворот (x≈0) и проход вдоль стены свободны.
+## Глубину не трогаем — хижина уже стоит вплотную к северной стене.
+## Центр переезжает на середину новых клеток, иначе дом так и торчал бы из старых четырёх метров.
+func _widen_hut(s: Struct) -> void:
+	if s.kind != "hut" or s.tier < 2:
+		return
+	var g := Defs.GRID
+	var owned := {}
+	for raw in s.cells:
+		owned[int(raw)] = true
+	var add: Array[int] = []
+	for raw in s.cells:
+		var c := int(raw)
+		var cx := c % g
+		if cx <= 0:
+			continue
+		var west := c - 1
+		if owned.has(west) or block[west] != 0:
+			continue
+		owned[west] = true
+		add.append(west)
+	if add.is_empty():
+		return
+	for cell in add:
+		s.cells.append(cell)
+		block[cell] = s.id + 1
+	s.pos.x = _cells_span_mid_x(s)
+
+
+func _cells_span_mid_x(s: Struct) -> float:
+	var half := Defs.CELL * 0.5
+	var lo := 1.0e9
+	var hi := -1.0e9
+	for raw in s.cells:
+		var x := WorldMap.cell_center(int(raw)).x
+		lo = minf(lo, x - half)
+		hi = maxf(hi, x + half)
+	return (lo + hi) * 0.5
 
 
 # ---------- зеркалирование: подвижные сущности ----------

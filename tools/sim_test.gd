@@ -213,6 +213,7 @@ func _initialize() -> void:
 	ok = _hut_spread() and ok
 	ok = _hut_fix() and ok
 	ok = _hut_day6() and ok
+	ok = _hut_wide() and ok
 	ok = _knife_buy() and ok
 	ok = _knife_hit() and ok
 	ok = _knife_seek() and ok
@@ -5342,6 +5343,76 @@ func _hut_day6() -> bool:
 	var alive := _worker_list(st).size()
 	print("  хижина, день шестерых: дерево +%d, камень +%d, живых %d" % [wood, stone, alive])
 	return alive == 6 and wood > 0 and stone > 0
+
+
+## Края закрытых клеток: lo — север и запад, hi — юг и восток.
+func _hut_bounds(s: GameState.Struct) -> Dictionary:
+	var half := Defs.CELL * 0.5
+	var lo_x := 1.0e9
+	var hi_x := -1.0e9
+	var lo_z := 1.0e9
+	var hi_z := -1.0e9
+	for raw in s.cells:
+		var ctr := WorldMap.cell_center(int(raw))
+		lo_x = minf(lo_x, ctr.x - half)
+		hi_x = maxf(hi_x, ctr.x + half)
+		lo_z = minf(lo_z, ctr.z - half)
+		hi_z = maxf(hi_z, ctr.z + half)
+	return {"lo_x": lo_x, "hi_x": hi_x, "lo_z": lo_z, "hi_z": hi_z}
+
+
+func _hut_owns(s: GameState.Struct, x: float, z: float) -> bool:
+	var cell := WorldMap.cell_of(x, z)
+	for raw in s.cells:
+		if int(raw) == cell:
+			return true
+	return false
+
+
+## До улучшения ширина прежняя. После модель 5.55 м внутри шести метров,
+## восточный край и глубина те же, ось северных ворот свободна. Клиент видит то же.
+func _hut_wide() -> bool:
+	var pack := _worker_world()
+	var hut: GameState.Struct = pack["hut"]
+	if hut == null:
+		print("  хижина, участок: нет хижины")
+		return false
+	var st: GameState = pack["st"]
+	var sim: Sim = pack["sim"]
+	var hero: GameState.Hero = pack["hero"]
+	st.stock = {"wood": 400, "stone": 200, "iron": 40, "crystal": 0}
+	hero.pos = hut.pos
+	hero.pos.y = st.ground(hero.pos.x, hero.pos.z)
+	sim.command(1, ["use"])
+	_hut_place(hero, st, hut)
+	var before := _hut_bounds(hut)
+	var before_w := float(before["hi_x"]) - float(before["lo_x"])
+	sim.events.clear()
+	sim.command(1, ["upgrade"])
+	var after := _hut_bounds(hut)
+	var after_w := float(after["hi_x"]) - float(after["lo_x"])
+	# Модель собрана вокруг своего нуля, yaw разворачивает её на 180° и не меняет ширину.
+	var half := 5.55 * 0.5
+	var covered := float(after["lo_x"]) <= hut.pos.x - half and float(after["hi_x"]) >= hut.pos.x + half
+	var depth_same := is_equal_approx(float(before["lo_z"]), float(after["lo_z"])) and is_equal_approx(float(before["hi_z"]), float(after["hi_z"]))
+	var east_same := is_equal_approx(float(before["hi_x"]), float(after["hi_x"]))
+	var passage := st.hero_can_enter(WorldMap.cell_of(0.0, -23.0)) and st.hero_can_enter(WorldMap.cell_of(-5.0, -23.0))
+	var axis := not _hut_owns(hut, 0.0, -23.0) and not _hut_owns(hut, 0.0, -25.0)
+	var ev: Array = []
+	for item in sim.events:
+		var row: Array = item
+		if String(row[0]) == "struct" and int(row[1]) == hut.id:
+			ev = row
+	var fresh := GameState.new(WorldMap.new(7))
+	if ev.size() > 4:
+		fresh.apply(ev)
+	var echoed: GameState.Struct = fresh.structs[hut.id]
+	var echo_b := _hut_bounds(echoed)
+	var echo_w := float(echo_b["hi_x"]) - float(echo_b["lo_x"])
+	var echo_ok := is_equal_approx(echo_w, after_w) and is_equal_approx(echoed.pos.x, hut.pos.x) and not _hut_owns(echoed, 0.0, -23.0)
+	var margin := after_w - 5.55
+	print("  хижина, участок: до %.0f м, после %.0f м (модель 5.55, запас %.2f), восток %.0f, север %.0f, ось %d, проход %d, клиент %.0f" % [before_w, after_w, margin, float(after["hi_x"]), float(after["lo_z"]), 1 if axis else 0, 1 if passage else 0, echo_w])
+	return is_equal_approx(before_w, 4.0) and is_equal_approx(after_w, 6.0) and covered and depth_same and east_same and passage and axis and echo_ok
 
 
 # ---------- ножи работягам ----------
