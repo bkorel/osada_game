@@ -16,6 +16,8 @@ MODELS = {
     "wyvern": "beast_wyvern",
     "dragon": "beast_dragon",
     "bat": "beast_bat",
+    "vurdalak_wolf": "beast_vurdalak_wolf",
+    "ice_dragon": "beast_ice_dragon",
     "trebuchet": "siege_trebuchet",
     "ram": "siege_ram",
     "siege_tower": "siege_tower",
