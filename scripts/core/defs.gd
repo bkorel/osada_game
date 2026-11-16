@@ -60,6 +60,8 @@ const SHOTS := {
 	"arrow": {"air": true},
 	"boulder": {"air": false},
 	"fire_arrow": {"air": false},
+	# Шар мага летит навесом и летуна в воздухе не задевает.
+	"fireball": {"air": false},
 }
 const SPLASH_FALLOFF := 0.55     # доля урона взрыва, которая теряется к краю радиуса
 const DODGE_CD := 1.6
@@ -113,6 +115,8 @@ const STRUCT := {
 	# если строение разрушили и восстановили: улучшение лежит на самом строении.
 	"barracks_sword": {"name": "Казарма мечников", "hp": 400.0, "repair": "wood", "cost": {"wood": 40, "stone": 30}, "hint": "готовит мечников и командира", "top": 4.5, "train": ["commander", "swordsman"], "cap": 6, "cap2": 12, "upgrade": {"wood": 60, "stone": 40, "iron": 15}, "every": 18.0},
 	"barracks_bow": {"name": "Казарма лучников", "hp": 350.0, "repair": "wood", "cost": {"wood": 40, "stone": 20}, "hint": "готовит лучников", "top": 5.0, "train": ["archer"], "cap": 6, "cap2": 10, "upgrade": {"wood": 50, "stone": 30, "iron": 10}, "every": 18.0},
+	# cap без улучшения: магов мало, второй ярус их не прибавляет.
+	"mage_tower": {"name": "Башня магов", "hp": 320.0, "repair": "wood", "cost": {"wood": 40, "stone": 20, "crystal": 5}, "hint": "готовит магов", "top": 5.7, "train": ["mage"], "cap": 3, "every": 20.0},
 	# cap2 и upgrade — покупка у целой хижины, клавиша F. Ярус становится 2 и не сбрасывается,
 	# если хижину разрушили и восстановили: улучшение лежит на самом строении.
 	"hut": {"name": "Хижина работяг", "hp": 250.0, "repair": "wood", "cost": {"wood": 30, "stone": 10}, "hint": "работяги носят дерево и камень и чинят стены", "top": 2.4, "train": ["worker"], "cap": 3, "cap2": 6, "upgrade": {"wood": 40, "stone": 25}, "every": 25.0},
@@ -218,10 +222,12 @@ const FACTION_NAME := {"horde": "Орда", "beasts": "Чудовища", "human
 
 # Свои солдаты. Числа отдельно от врагов: циклы их не смешивают.
 # cost — со склада, когда казарма готовит. hit и alen — как у врагов: доля замаха и его длина.
-# Порядок ключей — номер вида в снимке. Договорённый: swordsman, commander, archer, worker, doctor.
-# doctor в конце, чтобы прежние номера в снимке не сдвинулись.
+# Порядок ключей — номер вида в снимке. Договорённый: swordsman, commander, archer, worker, doctor, mage.
+# doctor и mage в конце, чтобы прежние номера в снимке не сдвинулись.
 # march: false — за ворота не выходит. range и shot — навесной выстрел, в ближнем бою не дерётся.
 # heal — лечение доктора: hp за раз, range (м), every (с). Нет раненых в радиусе — заряд не тратится.
+# У мага shot — урон огненного шара, splash — радиус, в котором шар задевает толпу.
+# ball_cd и frost_cd — свои сроки двух заклинаний. slow — доля скорости замороженного, slow_time — секунд.
 const DOCTORS_PER_SQUAD := 2
 const SOLDIERS := {
 	"swordsman": {"name": "Мечник", "hp": 90.0, "speed": 4.6, "dmg": 14.0, "cd": 0.9, "reach": 1.7, "r": 0.45, "h": 1.85, "cost": {"wood": 5, "stone": 5}, "hit": 0.45, "alen": 0.55},
@@ -230,6 +236,7 @@ const SOLDIERS := {
 	"worker": {"name": "Работяга", "hp": 40.0, "speed": 4.4, "dmg": 0.0, "cd": 1.6, "reach": 1.5, "r": 0.4, "h": 1.75, "cost": {"wood": 8}, "hit": 0.5, "alen": 1.6, "march": false},
 	# alen — взмах кадила, 24 кадра. dmg и reach нулевые: доктор не бьёт и к врагу не идёт.
 	"doctor": {"name": "Доктор", "hp": 55.0, "speed": 4.6, "dmg": 0.0, "cd": 4.0, "reach": 0.0, "r": 0.45, "h": 2.0, "cost": {"wood": 10, "stone": 5}, "hit": 0.5, "alen": 0.8, "heal": {"hp": 14.0, "range": 6.0, "every": 4.0}},
+	"mage": {"name": "Маг", "hp": 40.0, "speed": 4.2, "dmg": 0.0, "cd": 1.0, "reach": 0.0, "r": 0.4, "h": 1.8, "cost": {"crystal": 3}, "hit": 0.5, "alen": 0.8, "march": false, "range": 24.0, "shot": 22.0, "splash": 3.2, "ball_cd": 5.0, "frost_cd": 5.0, "slow": 0.5, "slow_time": 4.0},
 }
 
 # Работяги. Удар по залежи — как у героя, только реже; починка — то же правило, вдвое медленнее.

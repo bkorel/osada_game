@@ -1229,6 +1229,8 @@ func _tick_enemy(e: GameState.Enemy, dt: float) -> void:
 			_drop.erase(e.id)
 			st.enemies.erase(e.id)
 		return
+	if e.slow > 0.0:
+		e.slow = maxf(e.slow - dt, 0.0)
 	_wall_bump = null
 	var x0 := e.pos.x
 	var z0 := e.pos.z
@@ -1710,12 +1712,12 @@ func _fly(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
 			_begin(e, aim_hero if has_aim else -1, -1 if has_aim else st.sanctuary.id, aim_soldier if has_aim else -1)
 		if swarm > 0.0 and dist > 0.02:
 			var step := Vector3(aim.x - e.pos.x, 0, aim.z - e.pos.z) / dist
-			e.pos += step * minf(float(d["speed"]) * dt, dist)
+			e.pos += step * minf(float(d["speed"]) * _slow_mul(e) * dt, dist)
 			e.pos.y = st.ground(e.pos.x, e.pos.z)
 			e.moving = true
 		return
 	var dir := Vector3(aim.x - e.pos.x, 0, aim.z - e.pos.z) / dist
-	e.pos += dir * float(d["speed"]) * dt
+	e.pos += dir * float(d["speed"]) * _slow_mul(e) * dt
 	e.pos.y = st.ground(e.pos.x, e.pos.z)
 	e.yaw = lerp_angle(e.yaw, atan2(-dir.x, -dir.z), minf(6.0 * dt, 1.0))
 	e.moving = true
@@ -2698,6 +2700,12 @@ func _enemy_can_enter(cell: int, climb: bool) -> bool:
 	return climb and WALLISH.has(s.kind)
 
 
+func _slow_mul(e: GameState.Enemy) -> float:
+	if e.slow <= 0.0:
+		return 1.0
+	return float(Defs.SOLDIERS["mage"]["slow"])
+
+
 func _steer(e: GameState.Enemy, d: Dictionary, target: Vector3, dt: float, mul: float) -> void:
 	var to := Vector3(target.x - e.pos.x, 0, target.z - e.pos.z)
 	var dist := to.length()
@@ -2737,7 +2745,7 @@ func _steer(e: GameState.Enemy, d: Dictionary, target: Vector3, dt: float, mul: 
 		v += side
 	if v.length() > 1.0:
 		v = v.normalized()
-	var speed := float(d["speed"]) * mul
+	var speed := float(d["speed"]) * mul * _slow_mul(e)
 	if map.cells[cell] == WorldMap.FORD:
 		speed *= 0.55
 	var step := v * speed * dt
@@ -3145,12 +3153,30 @@ func _splash_own_people(at: Vector3, radius: float, dmg: float) -> bool:
 	return hit
 
 
+## Огненный шар бьёт только врагов в радиусе. Свои, стены и камень души не задевает:
+## маг стоит во дворе и кидает через стену, взрыв не должен разменять своих.
+func _land_fireball(s: GameState.Shot) -> void:
+	var at := s.to
+	for e in st.enemies.values():
+		var foe: GameState.Enemy = e
+		if not foe.alive or not _shot_hits(foe, s.kind):
+			continue
+		var dist := _xz(foe.pos, at)
+		if dist > s.radius:
+			continue
+		_damage_enemy(foe, s.dmg * _splash_mul(dist, s.radius), "fireball")
+	_fx("boom", at, 1.1)
+
+
 func _land(s: GameState.Shot) -> void:
 	if s.kind == "fire_arrow":
 		_land_fire(s)
 		return
 	if s.kind == "arrow":
 		_land_archer(s)
+		return
+	if s.kind == "fireball":
+		_land_fireball(s)
 		return
 	var at := s.to
 	var on_struct := st.struct_at(WorldMap.cell_of(at.x, at.z)) != null
@@ -4214,6 +4240,9 @@ func _move_soldier(u: GameState.Soldier, dt: float) -> void:
 		_move_doctor(u, spec, dt)
 		return
 	u.cd = maxf(u.cd - dt, 0.0)
+	if u.kind == "mage":
+		u.ball = maxf(u.ball - dt, 0.0)
+		u.frost = maxf(u.frost - dt, 0.0)
 	# Пост уже не держит, а ноги ещё наверху: вниз и обратно в отряд. Сам пост не снимаем.
 	if u.crew >= 0 and not st.on_post(u) and u.crew < st.structs.size():
 		var lost := st.structs[u.crew]
@@ -4238,7 +4267,9 @@ func _move_soldier(u: GameState.Soldier, dt: float) -> void:
 		var alen := float(spec["alen"])
 		if not u.hit_done and u.attack_t >= alen * float(spec["hit"]):
 			u.hit_done = true
-			if _shoots(u):
+			if u.kind == "mage":
+				_loose_mage(u, spec)
+			elif _shoots(u):
 				_loose_archer(u, spec)
 			else:
 				_soldier_hit(u, spec)
@@ -5051,6 +5082,9 @@ func _move_archer(u: GameState.Soldier, spec: Dictionary, dt: float) -> void:
 		post = _archer_spot(u, band)
 		anchor = band.post
 		from_pad = false
+	if u.kind == "mage":
+		_move_mage(u, spec, dt, post)
+		return
 	var foe := _archer_aim(u, anchor, from_pad)
 	if foe != null and _xz(u.pos, post) <= Defs.ARCHER_AT:
 		_face_soldier(u, foe.pos, dt)
@@ -5060,6 +5094,144 @@ func _move_archer(u: GameState.Soldier, spec: Dictionary, dt: float) -> void:
 		return
 	var via := _yard_via(u, post)
 	_step_inside(u, via, float(spec["speed"]), dt)
+
+
+## Маг идёт на то же место у стены, что лучник, и оттуда кидает заклинания.
+## Шар — если рядом стоят двое и больше. Заморозка — по самому дорогому из оставшихся.
+func _move_mage(u: GameState.Soldier, spec: Dictionary, dt: float, post: Vector3) -> void:
+	if _xz(u.pos, post) > Defs.ARCHER_AT:
+		var via := _yard_via(u, post)
+		_step_inside(u, via, float(spec["speed"]), dt)
+		return
+	u.moving = false
+	var crowd := _mage_crowd(u, spec)
+	var peril := _mage_peril(u, spec)
+	if crowd.x < 1.0e7:
+		_face_soldier(u, crowd, dt)
+	elif peril != null:
+		_face_soldier(u, peril.pos, dt)
+	if u.cd > 0.0 or u.attack_t >= 0.0:
+		return
+	if u.ball <= 0.0 and crowd.x < 1.0e7:
+		u.spell = "ball"
+		u.aim_pos = crowd
+		u.target = -1
+		_begin_soldier(u)
+		return
+	if u.frost <= 0.0 and peril != null:
+		u.spell = "frost"
+		u.target = peril.id
+		_begin_soldier(u)
+
+
+func _loose_mage(u: GameState.Soldier, spec: Dictionary) -> void:
+	if u.spell == "ball":
+		_loose_ball(u, spec)
+		u.ball = float(spec["ball_cd"])
+	elif u.spell == "frost":
+		_loose_frost(u, spec)
+		u.frost = float(spec["frost_cd"])
+	u.spell = ""
+
+
+## Точка в толпе: центр кучки, где в радиусе шара стоят хотя бы двое. Нет толпы — x далеко за картой.
+func _mage_crowd(u: GameState.Soldier, spec: Dictionary) -> Vector3:
+	var splash := float(spec["splash"])
+	var foes := _mage_foes(u, spec, true)
+	var best := Vector3(1.0e8, 0.0, 0.0)
+	var best_n := 1
+	var best_d := 1.0e9
+	for foe: GameState.Enemy in foes:
+		var n := 0
+		var sx := 0.0
+		var sz := 0.0
+		for other: GameState.Enemy in foes:
+			if _xz(foe.pos, other.pos) > splash:
+				continue
+			n += 1
+			sx += other.pos.x
+			sz += other.pos.z
+		if n < 2:
+			continue
+		var aim := Vector3(sx / float(n), 0.0, sz / float(n))
+		var dist := _xz(u.pos, aim)
+		if n > best_n or (n == best_n and dist < best_d):
+			best_n = n
+			best_d = dist
+			best = aim
+	return best
+
+
+## Самый опасный — с самой большой ценой в ночном бюджете. При равной цене ближе к камню души.
+func _mage_peril(u: GameState.Soldier, spec: Dictionary) -> GameState.Enemy:
+	var best: GameState.Enemy = null
+	var best_cost := -1.0
+	var best_near := 1.0e9
+	var stone := st.sanctuary.pos
+	for foe: GameState.Enemy in _mage_foes(u, spec, false):
+		var cost := float(Defs.ENEMIES[foe.kind]["cost"])
+		var near := _xz(foe.pos, stone)
+		if cost < best_cost or (cost == best_cost and near >= best_near):
+			continue
+		best = foe
+		best_cost = cost
+		best_near = near
+	return best
+
+
+## ground — шар достаёт только тех, кого достал бы навес. Заморозка берёт и летуна в воздухе.
+func _mage_foes(u: GameState.Soldier, spec: Dictionary, ground: bool) -> Array[GameState.Enemy]:
+	var reach := float(spec["range"])
+	var night := 1.0 if st.is_night() else 0.0
+	var out: Array[GameState.Enemy] = []
+	for e in st.enemies.values():
+		var foe: GameState.Enemy = e
+		if not foe.alive or foe.camp >= 0:
+			continue
+		if ground and not _shot_hits(foe, "fireball"):
+			continue
+		if _xz(foe.pos, u.pos) > reach:
+			continue
+		if not st.sight_at(foe.pos.x, foe.pos.z, night):
+			continue
+		out.append(foe)
+	return out
+
+
+func _loose_ball(u: GameState.Soldier, spec: Dictionary) -> void:
+	var aim := u.aim_pos
+	var night := 1.0 if st.is_night() else 0.0
+	if _xz(u.pos, aim) > float(spec["range"]) + 3.0:
+		return
+	if not st.sight_at(aim.x, aim.z, night):
+		return
+	var origin := u.pos + Vector3(0.0, 1.55, 0.0)
+	var to := Vector3(aim.x, st.ground(aim.x, aim.z) + 0.5, aim.z)
+	var shot := _shot("fireball", origin)
+	shot.from = origin
+	shot.to = to
+	var flat := to - origin
+	shot.dir = flat.normalized() if flat.length() > 0.001 else Vector3(0.0, 0.0, -1.0)
+	var dist := _xz(origin, to)
+	shot.dur = Defs.ARCHER_FLIGHT + dist * Defs.ARCHER_FLIGHT_M
+	shot.arc = Defs.ARCHER_ARC + dist * Defs.ARCHER_ARC_M
+	shot.dmg = float(spec["shot"])
+	shot.radius = float(spec["splash"])
+	shot.foe = false
+
+
+func _loose_frost(u: GameState.Soldier, spec: Dictionary) -> void:
+	var foe: GameState.Enemy = st.enemies.get(u.target)
+	if foe == null or not foe.alive:
+		foe = _mage_peril(u, spec)
+	if foe == null:
+		return
+	var night := 1.0 if st.is_night() else 0.0
+	if _xz(u.pos, foe.pos) > float(spec["range"]) + 1.5:
+		return
+	if not st.sight_at(foe.pos.x, foe.pos.z, night):
+		return
+	foe.slow = maxf(foe.slow, float(spec["slow_time"]))
 
 
 ## Снаружи — ближайшие к месту встречи. Враг уже во дворе важнее. С площадки мерим от неё.
@@ -5514,10 +5686,10 @@ func _meet_aside(meet: Vector3, dir_i: int) -> Vector3:
 	return fallback
 
 
-## Кто из лучников делится между отрядами. Расчёт орудия сюда не входит:
-## он закреплён за башней и к стене с отрядом не идёт.
+## Кто из стрелков двора делится между отрядами. Расчёт орудия сюда не входит:
+## он закреплён за башней и к стене с отрядом не идёт. Маг за ворота тоже не ходит.
 func _archer_splits(u: GameState.Soldier) -> bool:
-	return u.alive and u.kind == "archer" and not st.on_post(u)
+	return u.alive and (u.kind == "archer" or u.kind == "mage") and not st.on_post(u)
 
 
 func _commanded_squads() -> Array[int]:

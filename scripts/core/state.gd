@@ -100,6 +100,7 @@ class Enemy:
 	var next_cell := -1
 	var repath := 0.0
 	var pose := false              # держит позу удара: фигура замирает на последнем кадре attack
+	var slow := 0.0                # секунд заморозки осталось; ход считает хост, клиенту едет уже место
 
 
 ## Свой боец. Не враг: чужие циклы его не видят. Отряд и дом нужны следующим шагам
@@ -138,6 +139,9 @@ class Soldier:
 	var task_at := -999.0
 	var fix_acc := 0.0
 	var crew := -1                 # id башни, если лучник назначен расчётом; −1 — в отряде
+	var ball := 0.0                # секунд до огненного шара; хост, в снимок не входит
+	var frost := 0.0               # секунд до заморозки
+	var spell := ""                # ball или frost — что выпустит текущий замах
 
 
 class Shot:
@@ -608,7 +612,10 @@ func barracks_line(s: Struct) -> String:
 	if not s.alive():
 		if s.kind == "infirmary":
 			return "%s: докторов не готовит — лазарет разрушен" % name
-		return "%s: производство стоит — казарма разрушена" % name
+		var broken := "казарма разрушена"
+		if s.kind == "mage_tower":
+			broken = "башня разрушена"
+		return "%s: производство стоит — %s" % [name, broken]
 	var cap := train_cap(s)
 	var n := soldiers_alive(s.id)
 	if s.kind == "infirmary" and s.tier < 2:

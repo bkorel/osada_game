@@ -289,6 +289,9 @@ func _initialize() -> void:
 	ok = _lead_wall() and ok
 	ok = _sword_flyer() and ok
 	ok = _lead_night3() and ok
+	ok = _mage_produce() and ok
+	ok = _mage_gate() and ok
+	ok = _mage_spells() and ok
 	ok = _cyclops_lob() and ok
 	ok = _cyclops_club() and ok
 	ok = _cyclops_goblin() and ok
@@ -7426,7 +7429,7 @@ func _fly_sword() -> bool:
 ## Семь построек двора. По линии центра, от края участка до следующей закрытой клетки,
 ## свободно либо 0 м (вплотную к преграде), либо не меньше 4 м — двух клеток.
 func _yard_kinds() -> Array[String]:
-	var kinds: Array[String] = ["workshop", "forge", "infirmary", "storehouse", "barracks_sword", "barracks_bow", "hut"]
+	var kinds: Array[String] = ["workshop", "forge", "infirmary", "storehouse", "barracks_sword", "barracks_bow", "hut", "mage_tower"]
 	return kinds
 
 
@@ -8421,4 +8424,173 @@ func _cyclops_rocks(kind: String) -> Dictionary:
 			seen[fly.id] = true
 			rocks += 1
 	return {"rocks": rocks, "drop": drop}
+
+
+# ---------- башня магов ----------
+
+## Башня построена, на складе кристаллы: маги до предела, лишние не берутся.
+func _mage_produce() -> bool:
+	if not Defs.STRUCT.has("mage_tower") or not Defs.SOLDIERS.has("mage"):
+		print("  маги: всего 0, предел 0, кристаллы −0 (ждали 0)")
+		return false
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var tower := _of_kind(st, "mage_tower")
+	if tower == null:
+		print("  маги: всего 0, предел 0, кристаллы −0 (ждали 0)")
+		return false
+	tower.built = true
+	tower.blocks = true
+	tower.hp = tower.max_hp
+	st.phase_left = 100000.0
+	var info: Dictionary = Defs.STRUCT["mage_tower"]
+	var every := float(info["every"])
+	var cap := int(info["cap"])
+	var cost: Dictionary = Defs.SOLDIERS["mage"]["cost"]
+	var each := int(cost["crystal"])
+	st.stock = {"wood": 0, "stone": 0, "iron": 0, "crystal": each * cap + 4}
+	var crystal0 := int(st.stock["crystal"])
+	_army_ticks(sim, every * float(cap) + 0.4)
+	var n := _living_kind(st, "mage").size()
+	var spent := crystal0 - int(st.stock["crystal"])
+	_army_ticks(sim, every + 0.3)
+	var later := _living_kind(st, "mage").size()
+	var again := crystal0 - int(st.stock["crystal"])
+	print("  маги: всего %d, предел %d, кристаллы −%d (ждали %d)" % [later, cap, spent, each * cap])
+	return n == cap and later == cap and spent == each * cap and again == spent
+
+
+## Отряд вышел на юг: маги остаются во дворе у той же стены и за ворота не шагают.
+func _mage_gate() -> bool:
+	if not Defs.STRUCT.has("mage_tower"):
+		print("  маги у ворот: на месте 0 из 0, снаружи 0")
+		return false
+	var pack := _sortie_world([0])
+	var sim: Sim = pack["sim"]
+	var st: GameState = pack["st"]
+	var tower := _of_kind(st, "mage_tower")
+	if tower == null:
+		print("  маги у ворот: на месте 0 из 0, снаружи 0")
+		return false
+	tower.built = true
+	tower.blocks = true
+	tower.hp = tower.max_hp
+	st.stock["crystal"] = 0
+	var cap := int(Defs.STRUCT["mage_tower"]["cap"])
+	for _i in cap:
+		sim._spawn_soldier(tower, "mage")
+	_queue_lane(sim, "goblin", 0, 1)
+	var outside := 0
+	var steps := int(round(30.0 / Defs.TICK))
+	for _i in steps:
+		_step_sim(sim)
+		for u in _living_kind(st, "mage"):
+			var man: GameState.Soldier = u
+			if not st.inside_walls(man.pos):
+				outside += 1
+	var mages: Array = _living_kind(st, "mage")
+	var placed := 0
+	for u in mages:
+		var man: GameState.Soldier = u
+		var dz: float = Defs.WALL - man.pos.z
+		if st.inside_walls(man.pos) and dz <= 8.0 and dz > 0.5:
+			placed += 1
+	print("  маги у ворот: на месте %d из %d, снаружи %d" % [placed, mages.size(), outside])
+	return mages.size() == cap and placed == cap and outside == 0
+
+
+## Шар бьёт двоих в толпе и не своих. Заморозка замедляет огра, не гоблина.
+func _mage_spells() -> bool:
+	if not Defs.SOLDIERS.has("mage"):
+		print("  заклинания: шар 0/0, свои 0, стена 0, огр −0, шаг 0.00/0.00, гоблины заморожены 0")
+		return false
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var tower := _of_kind(st, "mage_tower")
+	var sword := _of_kind(st, "barracks_sword")
+	if tower == null or sword == null:
+		print("  заклинания: шар 0/0, свои 0, стена 0, огр −0, шаг 0.00/0.00, гоблины заморожены 0")
+		return false
+	tower.built = true
+	tower.blocks = true
+	tower.hp = tower.max_hp
+	sword.built = true
+	sword.blocks = true
+	sword.hp = sword.max_hp
+	st.phase_left = 100000.0
+	st.stock = {"wood": 0, "stone": 0, "iron": 0, "crystal": 0}
+	var mage := sim._spawn_soldier(tower, "mage")
+	var ally := sim._spawn_soldier(sword, "swordsman")
+	var hero := sim.add_hero(1)
+	var wall := _struct_near(st, "wall", Vector3(mage.pos.x, 0.0, -Defs.WALL))
+	var wall0 := wall.hp
+	var mid := Vector3(mage.pos.x, 0.0, -Defs.WALL - 8.0)
+	var left := mid + Vector3(-1.0, 0.0, 0.0)
+	var right := mid + Vector3(1.0, 0.0, 0.0)
+	var gob_a := _plant(sim, "goblin", left)
+	var gob_b := _plant(sim, "goblin", right)
+	var ogre_at := Vector3(mage.pos.x + 14.0, 0.0, -Defs.WALL - 5.0)
+	var ogre := _plant(sim, "ogre", ogre_at)
+	var hp_a := gob_a.hp
+	var hp_b := gob_b.hp
+	var hp_o := ogre.hp
+	var hero0 := hero.hp
+	var ally0 := ally.hp
+	var ally_at := mid + Vector3(0.0, 0.0, 2.2)
+	var steps := int(round(8.0 / Defs.TICK))
+	var ready := false
+	for _i in steps:
+		_hold_enemy(st, gob_a, left)
+		_hold_enemy(st, gob_b, right)
+		_hold_enemy(st, ogre, ogre_at)
+		ally.pos = Vector3(ally_at.x, st.ground(ally_at.x, ally_at.z), ally_at.z)
+		ally.attack_t = -1.0
+		ally.hit_done = true
+		ally.cd = 100.0
+		ally.target = -1
+		hero.pos = Vector3(mid.x, st.ground(mid.x, mid.z), mid.z)
+		hero.moving = false
+		_step_sim(sim)
+		if gob_a.hp < hp_a and gob_b.hp < hp_b and ogre.slow > 0.0:
+			ready = true
+			break
+	var own := 1 if hero.hp < hero0 - 0.1 or ally.hp < ally0 - 0.1 else 0
+	var gob_slow := 1 if gob_a.slow > 0.0 or gob_b.slow > 0.0 else 0
+	var wall_lost := wall0 - wall.hp
+	var ogre_hurt := hp_o - ogre.hp
+	ally.pos = Vector3(0.0, st.ground(0.0, 0.0), 0.0)
+	hero.pos = Vector3(2.0, st.ground(2.0, 2.0), 2.0)
+	# У стены огр сразу бьёт и шаг нулевой. Замер — на дороге к южным воротам, до удара далеко.
+	var sprint := Vector3(0.0, 0.0, Defs.WALL + 17.0)
+	ogre.pos = Vector3(sprint.x, st.ground(sprint.x, sprint.z), sprint.z)
+	ogre.target_hero = -1
+	ogre.target_soldier = -1
+	ogre.target_struct = -1
+	ogre.attack_t = -1.0
+	ogre.hit_done = true
+	mage.ball = 100.0
+	mage.frost = 100.0
+	mage.cd = 100.0
+	mage.attack_t = -1.0
+	var origin := sprint
+	var sec := int(round(1.0 / Defs.TICK))
+	for _j in sec:
+		_hold_enemy(st, gob_a, left)
+		_hold_enemy(st, gob_b, right)
+		ally.pos = Vector3(0.0, st.ground(0.0, 0.0), 0.0)
+		hero.pos = Vector3(2.0, st.ground(2.0, 2.0), 2.0)
+		_step_sim(sim)
+	var bound := _xy(origin, ogre.pos)
+	var st2 := GameState.new(WorldMap.new(7))
+	var sim2 := Sim.new(st2, 7)
+	var free_e := _plant(sim2, "ogre", sprint)
+	var p0 := free_e.pos
+	for _k in sec:
+		_step_sim(sim2)
+	var free := _xy(p0, free_e.pos)
+	print("  заклинания: шар %.0f/%.0f, свои %d, стена %.0f, огр −%.0f, шаг %.2f/%.2f, гоблины заморожены %d" % [hp_a - gob_a.hp, hp_b - gob_b.hp, own, wall_lost, ogre_hurt, bound, free, gob_slow])
+	var ball_ok := gob_a.hp < hp_a and gob_b.hp < hp_b and gob_a.alive and gob_b.alive
+	var slow_ok := ready and gob_slow == 0 and free > 0.8 and bound < free * 0.72 and bound > free * 0.25
+	var safe := own == 0 and wall_lost <= 0.05 and ogre_hurt <= 0.05
+	return ball_ok and slow_ok and safe
 
