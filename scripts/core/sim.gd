@@ -271,6 +271,32 @@ func fill_hut() -> void:
 	st.stock["stone"] = maxi(int(st.stock.get("stone", 0)), 40)
 
 
+## Ключ запуска knives: кузница стоит, ножи уже куплены. Живым работягам фартук добавляется сразу.
+func fill_knives() -> void:
+	for s in st.structs:
+		if s.kind != "forge":
+			continue
+		s.built = true
+		s.blocks = true
+		s.hp = s.max_hp
+		s.tier = 2
+		_dirty = true
+	_raise_worker_hp()
+
+
+## Уже живым — новый предел и столько же к текущему. Мёртвых и тех, кто уже в фартуке, не трогаем.
+func _raise_worker_hp() -> void:
+	var cap := st.worker_max_hp()
+	var add := cap - float(Defs.SOLDIERS["worker"]["hp"])
+	if add <= 0.0:
+		return
+	for u: GameState.Soldier in st.soldiers.values():
+		if u.kind != "worker" or not u.alive or u.max_hp >= cap - 0.01:
+			continue
+		u.max_hp = cap
+		u.hp += add
+
+
 ## Ключ запуска workers6: хижина стоит и улучшена, шестеро уже готовы.
 func fill_hut6() -> void:
 	for s in st.structs:
@@ -529,6 +555,8 @@ func _upgrade(h: GameState.Hero) -> void:
 		s.tier = 2
 		_struct_changed(s)
 		_fx("built", s.pos, s.id)
+		if String(offer["what"]) == "forge":
+			_raise_worker_hp()
 
 
 func _repair(h: GameState.Hero, dt: float) -> void:
@@ -1467,6 +1495,9 @@ func _strike(e: GameState.Enemy, d: Dictionary) -> void:
 			s.foe = true
 			return
 		if _xz(e.pos, aim_pos) <= float(d["reach"]) + aim_r + 1.2:
+			# Удар в упор запоминается: нож отвечает и тому, кто достал чуть дальше своего замаха.
+			if _aim.soldier != null and _aim.soldier.kind == "worker":
+				_aim.soldier.target = e.id
 			_damage_aim(float(d["dmg"]))
 		return
 	if e.target_struct < 0:
@@ -2854,7 +2885,7 @@ func _spawn_soldier(s: GameState.Struct, kind: String) -> GameState.Soldier:
 	u.slot_i = _free_slot(s, kind, u.squad)
 	u.slot = _stand_at(s, u.slot_i, u.squad)
 	u.pos = u.slot
-	u.max_hp = float(spec["hp"])
+	u.max_hp = st.worker_max_hp() if kind == "worker" else float(spec["hp"])
 	u.hp = u.max_hp
 	var forward := GameState.struct_forward(s)
 	u.yaw = atan2(-forward.x, -forward.z)
@@ -2922,6 +2953,9 @@ func _move_worker(u: GameState.Soldier, dt: float) -> void:
 			var door := _hut_door_for(home, u)
 			if st.hero_fits(door.x, door.z):
 				u.pos = door
+	# Ночь и работа важнее драки: ответ только если враг уже рядом, и то на месте.
+	if _worker_knife(u, dt):
+		return
 	if u.carry_n > 0 and st.inside_walls(u.pos):
 		_worker_deposit(u)
 		if u.job == "haul":
@@ -2955,6 +2989,67 @@ func _move_worker(u: GameState.Soldier, dt: float) -> void:
 		_worker_assign(u)
 	if u.job == "" or u.job == "wait":
 		_worker_travel(u, _hut_door_for(home, u), dt)
+
+
+## Отпор ножом. false — врага рядом нет, работяга продолжает дело и никуда за ним не идёт.
+## Замах доигрывается на месте: шаг к врагу отсюда не начинается.
+func _worker_knife(u: GameState.Soldier, dt: float) -> bool:
+	if not st.knives() or not u.alive or u.hidden:
+		return false
+	if u.attack_t >= 0.0:
+		_worker_knife_step(u, dt)
+		return true
+	var foe := _worker_knife_foe(u)
+	if foe == null:
+		return false
+	u.moving = false
+	u.working = false
+	_face_soldier(u, foe.pos, dt)
+	if u.cd > 0.0:
+		return true
+	u.attack_t = 0.0
+	u.hit_done = false
+	u.act_seq += 1
+	u.target = foe.id
+	return true
+
+
+func _worker_knife_step(u: GameState.Soldier, dt: float) -> void:
+	u.moving = false
+	u.working = false
+	u.attack_t += dt
+	var foe := _worker_knife_foe(u)
+	if foe != null:
+		_face_soldier(u, foe.pos, dt)
+	if not u.hit_done and u.attack_t >= Defs.KNIFE_ALEN * Defs.KNIFE_HIT:
+		u.hit_done = true
+		if foe != null:
+			_damage_enemy(foe, Defs.KNIFE_DMG, "sword")
+	if u.attack_t >= Defs.KNIFE_ALEN:
+		u.attack_t = -1.0
+		u.cd = Defs.KNIFE_CD
+
+
+## Ближний враг в досягаемости ножа или тот, кто только что ударил и всё ещё в упор.
+## Летун выше меча не цель: нож по воздуху не достаёт.
+func _worker_knife_foe(u: GameState.Soldier) -> GameState.Enemy:
+	var best: GameState.Enemy = null
+	var best_d := 1.0e9
+	var body := float(Defs.SOLDIERS["worker"]["r"])
+	for o in st.enemies.values():
+		var e: GameState.Enemy = o
+		if not e.alive or e.lift > Defs.SWORD_LIFT:
+			continue
+		var spec: Dictionary = Defs.ENEMIES[e.kind]
+		var dist := _xz(u.pos, e.pos)
+		var reach := Defs.KNIFE_REACH + float(spec["r"])
+		var struck := u.target == e.id and dist <= float(spec["reach"]) + body
+		if dist > reach and not struck:
+			continue
+		if dist < best_d:
+			best_d = dist
+			best = e
+	return best
 
 
 func _worker_flee(u: GameState.Soldier, home: GameState.Struct, dt: float) -> void:

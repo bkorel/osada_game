@@ -96,7 +96,8 @@ const STRUCT := {
 	"sanctuary": {"name": "Камень души", "hp": 1500.0, "top": 4.6},
 	"bridge": {"name": "Мост", "hp": 160.0, "repair": "wood"},
 	"workshop": {"name": "Мастерская", "hp": 300.0, "repair": "wood", "cost": {"wood": 40, "stone": 20}, "hint": "открывает орудия на башнях", "top": 4.8},
-	"forge": {"name": "Кузница", "hp": 300.0, "repair": "wood", "cost": {"wood": 30, "stone": 30, "iron": 10}, "hint": "урон героя +40%, второй ярус стен", "top": 4.0},
+	# upgrade — ножи работягам, клавиша F. Ярус становится 2 и не сбрасывается, если кузницу разрушили.
+	"forge": {"name": "Кузница", "hp": 300.0, "repair": "wood", "cost": {"wood": 30, "stone": 30, "iron": 10}, "hint": "урон героя +40%, второй ярус стен", "top": 4.0, "upgrade": {"wood": 30, "iron": 20}},
 	"infirmary": {"name": "Лазарет", "hp": 300.0, "repair": "wood", "cost": {"wood": 30, "stone": 10, "crystal": 2}, "hint": "быстрое возрождение и лечение", "top": 4.2},
 	"storehouse": {"name": "Склад", "hp": 300.0, "repair": "wood", "cost": {"wood": 30}, "hint": "герой несёт вдвое больше", "top": 4.0},
 	"watchtower": {"name": "Дозорная вышка", "hp": 200.0, "repair": "wood", "cost": {"wood": 20}, "hint": "открывает обзор вокруг", "top": 7.8},
@@ -216,6 +217,15 @@ const WORKER_CARRY := 12
 const WORKER_REPAIR_MUL := 0.5
 const WORKER_CAMP_CLEAR := 20.0
 const WORKER_HIDE := 4.8
+# Ножи покупаются у кузницы один раз. Работяга сам врага не ищет: бьёт, только если тот подошёл
+# или ударил в упор. Выше SWORD_LIFT нож не достаёт — летун в воздухе остаётся безнаказанным.
+# alen и hit — выпад модели worker_knife: 0.5 с, удар на 8-м кадре из 15.
+const KNIFE_HP := 55.0
+const KNIFE_DMG := 6.0
+const KNIFE_CD := 1.2
+const KNIFE_REACH := 1.3
+const KNIFE_ALEN := 0.5
+const KNIFE_HIT := 8.0 / 15.0
 const HUT_MODE := ["дерево", "камень", "поровну"]
 const HUT_IRON := "железо"      # четвёртый режим, только когда шахта построена
 const QUARRY_GAIN := 1           # камня за удар: у залежи stone 3, у валуна 2; здесь медленнее, зато запас не кончается

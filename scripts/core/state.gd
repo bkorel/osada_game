@@ -896,7 +896,7 @@ func _use_reach(s: Struct) -> float:
 	return Defs.REACH
 
 
-## Ближайшее, что берёт клавиша F: стена первого яруса или целая хижина.
+## Ближайшее, что берёт клавиша F: стена первого яруса, целая хижина или целая кузница.
 ## Пустой словарь — не у чего. Текст и выбор одни для сервера и для подсказки.
 ## Кузница стене по-прежнему нужна, но это проверяет уже Sim: здесь стена остаётся кандидатом.
 func upgrade_offer(h: Hero) -> Dictionary:
@@ -917,13 +917,36 @@ func upgrade_offer(h: Hero) -> Dictionary:
 			best_d = d
 			best = s
 			best_what = "hut"
+		elif s.kind == "forge" and s.built and s.alive() and s.tier < 2:
+			best_d = d
+			best = s
+			best_what = "forge"
 	if best == null:
 		return {}
 	if best_what == "wall":
 		return {"s": best, "what": "wall", "cost": Defs.WALL2_COST, "text": "Надстроить второй ярус стены (%s)" % Defs.cost_text(Defs.WALL2_COST)}
-	var info: Dictionary = Defs.STRUCT["hut"]
+	if best_what == "hut":
+		var hut_info: Dictionary = Defs.STRUCT["hut"]
+		var hut_cost: Dictionary = hut_info["upgrade"]
+		return {"s": best, "what": "hut", "cost": hut_cost, "text": "Улучшить хижину: до %d работяг (%s)" % [int(hut_info["cap2"]), Defs.cost_text(hut_cost)]}
+	var info: Dictionary = Defs.STRUCT["forge"]
 	var cost: Dictionary = info["upgrade"]
-	return {"s": best, "what": "hut", "cost": cost, "text": "Улучшить хижину: до %d работяг (%s)" % [int(info["cap2"]), Defs.cost_text(cost)]}
+	return {"s": best, "what": "forge", "cost": cost, "text": "Ножи работягам: дают отпор, когда на них нападают (%s)" % Defs.cost_text(cost)}
+
+
+## Ножи куплены: ярус кузницы 2. Руины его не снимают — улучшение лежит на строении.
+func knives() -> bool:
+	for s in structs:
+		if s.kind == "forge" and s.tier >= 2:
+			return true
+	return false
+
+
+## Предел работяги: с ножами кожаный фартук, без них — как в таблице солдат.
+func worker_max_hp() -> float:
+	if knives():
+		return Defs.KNIFE_HP
+	return float(Defs.SOLDIERS["worker"]["hp"])
 
 
 ## Что герой может сделать прямо сейчас с тем, что рядом. Одна логика для сервера и подсказок.
@@ -1140,7 +1163,8 @@ func _pack_soldiers() -> PackedByteArray:
 		buf.put_16(clampi(int(round(u.pos.z * 100.0)), -32767, 32767))
 		buf.put_u8(int(fposmod(u.yaw, TAU) / TAU * 255.0))
 		buf.put_u16(clampi(int(round(u.hp * 100.0)), 0, 65535))
-		buf.put_u8((1 if u.alive else 0) | (2 if u.moving else 0) | (4 if u.working else 0))
+		# 8 — замах ножа: клиенту нужен только факт, таймер удара остаётся на хосте.
+		buf.put_u8((1 if u.alive else 0) | (2 if u.moving else 0) | (4 if u.working else 0) | (8 if u.attack_t >= 0.0 else 0))
 		buf.put_u8(u.act_seq & 0xff)
 		buf.put_u16(u.home & 0xffff)
 		buf.put_u8(u.squad & 0xff)
@@ -1177,7 +1201,7 @@ func _unpack_soldiers(raw: PackedByteArray) -> void:
 			soldiers[id] = u
 		seen[id] = true
 		u.kind = kind
-		u.max_hp = float(Defs.SOLDIERS[kind]["hp"])
+		u.max_hp = worker_max_hp() if kind == "worker" else float(Defs.SOLDIERS[kind]["hp"])
 		u.home = home
 		u.squad = squad
 		u.crew = -1 if crew == 0xffff else crew
@@ -1189,6 +1213,7 @@ func _unpack_soldiers(raw: PackedByteArray) -> void:
 		u.working = (flags & 4) != 0
 		u.hidden = false
 		u.act_seq = act
+		u.attack_t = 0.0 if (flags & 8) != 0 else -1.0
 	for id in soldiers.keys():
 		if not seen.has(id):
 			soldiers.erase(id)

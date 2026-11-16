@@ -66,6 +66,8 @@ func start(p_mode: String, seed_value: int) -> void:
 		sim.fill_hut6()
 	elif args.has("workers"):
 		sim.fill_hut()
+	if args.has("knives"):
+		sim.fill_knives()
 	if args.has("crew"):
 		sim.fill_crew()
 	if args.has("train"):
@@ -783,6 +785,13 @@ func _sync_soldiers(dt: float) -> void:
 				view.queue_free()
 				_soldiers.erase(id)
 			continue
+		var model_name := u.kind
+		if u.kind == "worker" and st.knives():
+			model_name = "worker_knife"
+		if view != null and String(view.get_meta("model", "")) != model_name:
+			view.queue_free()
+			_soldiers.erase(id)
+			view = null
 		if view == null:
 			if not u.alive:
 				continue
@@ -790,15 +799,20 @@ func _sync_soldiers(dt: float) -> void:
 			view = UnitView.new()
 			add_child(view)
 			# Синий силуэт как у героя, но слабее: за стеной свой строй читается, героя не перекрывает.
-			view.setup(u.kind, Color(0.3, 0.5, 0.9), Color(0.35, 0.75, 1.0), float(spec["h"]), Color(0.35, 0.65, 1.0, 0.32), true)
+			view.setup(model_name, Color(0.3, 0.5, 0.9), Color(0.35, 0.75, 1.0), float(spec["h"]), Color(0.35, 0.65, 1.0, 0.32), true)
 			view.walk_speed = clampf(float(spec["speed"]) / 2.4, 0.6, 2.2)
 			view.set_meta("seq", u.act_seq)
+			view.set_meta("model", model_name)
 			view.place(u.pos, u.yaw)
 			_soldiers[id] = view
 		view.follow(u.pos, u.yaw, u.moving, dt)
 		view.set_hp(u.hp / u.max_hp)
 		if u.kind == "worker":
-			if u.working and not view.busy():
+			if u.act_seq != int(view.get_meta("seq")):
+				view.set_meta("seq", u.act_seq)
+				if u.attack_t >= 0.0:
+					view.act("attack", Defs.KNIFE_ALEN)
+			if u.working and u.attack_t < 0.0 and not view.busy():
 				view.act("work", Defs.WORKER_STRIKE)
 		elif u.act_seq != int(view.get_meta("seq")):
 			view.set_meta("seq", u.act_seq)

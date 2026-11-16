@@ -202,6 +202,11 @@ func _initialize() -> void:
 	ok = _hut_spread() and ok
 	ok = _hut_fix() and ok
 	ok = _hut_day6() and ok
+	ok = _knife_buy() and ok
+	ok = _knife_hit() and ok
+	ok = _knife_seek() and ok
+	ok = _knife_hp() and ok
+	ok = _knife_night() and ok
 	ok = _bow_produce() and ok
 	ok = _bow_wall() and ok
 	ok = _bow_arc() and ok
@@ -4909,6 +4914,300 @@ func _hut_day6() -> bool:
 	var alive := _worker_list(st).size()
 	print("  хижина, день шестерых: дерево +%d, камень +%d, живых %d" % [wood, stone, alive])
 	return alive == 6 and wood > 0 and stone > 0
+
+
+# ---------- ножи работягам ----------
+
+## Дерево подальше от стоянок: гоблин у залежи не должен смешаться с лагерем.
+func _knife_tree(st: GameState) -> GameState.ResNode:
+	var best: GameState.ResNode = null
+	var best_d := -1.0
+	for n in st.nodes:
+		if n.kind != "tree" or n.left <= 0 or st.inside_walls(n.pos):
+			continue
+		var near := 1.0e9
+		for o in st.enemies.values():
+			var e: GameState.Enemy = o
+			if not e.alive or e.camp < 0:
+				continue
+			near = minf(near, _xy(e.pos, n.pos))
+		if near > best_d:
+			best_d = near
+			best = n
+	return best
+
+
+## Один работяга у дерева. armed — ярус кузницы уже 2, как после покупки.
+func _knife_pair(armed: bool) -> Dictionary:
+	var pack := _worker_world()
+	var st: GameState = pack["st"]
+	var sim: Sim = pack["sim"]
+	sim.fill_hut()
+	st.phase = "day"
+	st.phase_left = 100000.0
+	var workers := _worker_list(st)
+	if workers.is_empty():
+		return {}
+	var man: GameState.Soldier = workers[0]
+	var drop: Array[int] = []
+	for u in workers:
+		var other: GameState.Soldier = u
+		if other.id != man.id:
+			drop.append(other.id)
+	for id in drop:
+		st.soldiers.erase(id)
+	var node := _knife_tree(st)
+	if node == null:
+		return {}
+	var spot := Vector3.ZERO
+	var found := false
+	for k in 8:
+		var ang := TAU * float(k) / 8.0
+		var try_at := node.pos + Vector3(cos(ang), 0.0, sin(ang)) * 1.6
+		if st.hero_fits(try_at.x, try_at.z):
+			spot = Vector3(try_at.x, st.ground(try_at.x, try_at.z), try_at.z)
+			found = true
+			break
+	if not found:
+		return {}
+	man.pos = spot
+	man.job = "chop"
+	man.node_id = node.id
+	man.cd = 0.0
+	man.attack_t = -1.0
+	man.working = false
+	man.hidden = false
+	man.carry_n = 0
+	man.carry_res = ""
+	if armed:
+		var forge := _of_kind(st, "forge")
+		if forge == null:
+			return {}
+		forge.tier = 2
+	var foe := sim.spawn_enemy("goblin", man.pos, 1)
+	var at := man.pos + Vector3(1.2, 0.0, 0.0)
+	foe.pos = Vector3(at.x, st.ground(at.x, at.z), at.z)
+	foe.home = foe.pos
+	foe.lift = 0.0
+	foe.camp = 1
+	var hero: GameState.Hero = pack["hero"]
+	hero.pos = Vector3(0.0, st.ground(0.0, 0.0), 0.0)
+	return {"st": st, "sim": sim, "man": man, "foe": foe, "node": node}
+
+
+## Гоблин остаётся в заданной точке: за тик он успевает шагнуть, проверка смотрит ответ работяги.
+func _knife_ticks(sim: Sim, foe: GameState.Enemy, at: Vector3, seconds: float) -> void:
+	var st := sim.st
+	var n := int(round(seconds / Defs.TICK))
+	for _i in n:
+		foe.pos = Vector3(at.x, st.ground(at.x, at.z), at.z)
+		foe.home = foe.pos
+		foe.lift = 0.0
+		sim.tick(Defs.TICK)
+		sim.events.clear()
+
+
+func _knife_wall(st: GameState) -> GameState.Struct:
+	var best: GameState.Struct = null
+	var best_d := 1.0e9
+	var want := Vector3(25.0, 0.0, -20.0)
+	for s in st.structs:
+		if s.kind != "wall":
+			continue
+		var d := Vector2(s.pos.x - want.x, s.pos.z - want.z).length()
+		if d < best_d:
+			best_d = d
+			best = s
+	return best
+
+
+## Покупка у кузницы: цена один раз, клиент видит тот же ярус, F у хижины и стены не отбирается.
+func _knife_buy() -> bool:
+	var pack := _worker_world()
+	var st: GameState = pack["st"]
+	var sim: Sim = pack["sim"]
+	var hero: GameState.Hero = pack["hero"]
+	var forge := _of_kind(st, "forge")
+	var hut: GameState.Struct = pack["hut"]
+	if forge == null or hut == null:
+		print("  ножи, покупка: нет кузницы")
+		return false
+	sim.fill_hut()
+	st.stock = {"wood": 400, "stone": 200, "iron": 80, "crystal": 0}
+	hero.pos = forge.pos
+	hero.pos.y = st.ground(hero.pos.x, hero.pos.z)
+	sim.command(1, ["use"])
+	var spot := forge.pos + Vector3(0.0, 0.0, -4.0)
+	hero.pos = Vector3(spot.x, st.ground(spot.x, spot.z), spot.z)
+	hero.alive = true
+	hero.mount = -1
+	var hint := _upgrade_text(st, hero)
+	var want_w := 30
+	var want_i := 20
+	var price: Dictionary = Defs.STRUCT["forge"].get("upgrade", {})
+	var price_ok := int(price.get("wood", -1)) == want_w and int(price.get("iron", -1)) == want_i
+	var wood0 := int(st.stock["wood"])
+	var iron0 := int(st.stock["iron"])
+	sim.events.clear()
+	sim.command(1, ["upgrade"])
+	var wood := wood0 - int(st.stock["wood"])
+	var iron := iron0 - int(st.stock["iron"])
+	var again_w := int(st.stock["wood"])
+	var again_i := int(st.stock["iron"])
+	sim.command(1, ["upgrade"])
+	var again := absi(int(st.stock["wood"]) - again_w) + absi(int(st.stock["iron"]) - again_i)
+	var ev: Array = []
+	for item in sim.events:
+		var row: Array = item
+		if String(row[0]) == "struct" and int(row[1]) == forge.id:
+			ev = row
+	var echoed := -1
+	if ev.size() > 4:
+		var fresh := GameState.new(WorldMap.new(7))
+		fresh.apply(ev)
+		echoed = int(fresh.structs[forge.id].tier)
+	forge.hp = 0.0
+	forge.hp = forge.max_hp
+	var ruins := int(forge.tier)
+	var named := 1 if hint.find("Ножи работягам") >= 0 else 0
+	_hut_place(hero, st, hut)
+	var hut_offer: Dictionary = st.upgrade_offer(hero)
+	var hut_what := String(hut_offer.get("what", ""))
+	var wall := _knife_wall(st)
+	var wall_what := ""
+	if wall != null:
+		var wp := wall.pos + Vector3(-3.0, 0.0, 0.0)
+		hero.pos = Vector3(wp.x, st.ground(wp.x, wp.z), wp.z)
+		var wall_offer: Dictionary = st.upgrade_offer(hero)
+		wall_what = String(wall_offer.get("what", ""))
+	print("  ножи, покупка: ярус %d, дерево −%d (ждали %d), железо −%d (ждали %d), цена %d, повторно %d, событие %d, руины %d, подсказка %d, F хижина %s, F стена %s" % [forge.tier, wood, want_w, iron, want_i, 1 if price_ok else 0, again, echoed, ruins, named, hut_what, wall_what])
+	return forge.built and forge.tier == 2 and wood == want_w and iron == want_i and price_ok and again == 0 and echoed == 2 and ruins == 2 and named == 1 and hut_what == "hut" and wall_what == "wall"
+
+
+## Гоблин бьёт работягу у залежи. С ножами получает урон, без ножей — нет.
+func _knife_hit() -> bool:
+	var on := _knife_pair(true)
+	var off := _knife_pair(false)
+	if on.is_empty() or off.is_empty():
+		print("  ножи, отпор: нет сцены")
+		return false
+	var foe_on: GameState.Enemy = on["foe"]
+	var man_on: GameState.Soldier = on["man"]
+	var at_on := man_on.pos + Vector3(1.2, 0.0, 0.0)
+	var hp_on := foe_on.hp
+	_knife_ticks(on["sim"], foe_on, at_on, 1.0)
+	var dealt_on := hp_on - foe_on.hp
+	var foe_off: GameState.Enemy = off["foe"]
+	var man_off: GameState.Soldier = off["man"]
+	var at_off := man_off.pos + Vector3(1.2, 0.0, 0.0)
+	var hp_off := foe_off.hp
+	_knife_ticks(off["sim"], foe_off, at_off, 1.0)
+	var dealt_off := hp_off - foe_off.hp
+	print("  ножи, отпор: с ножами %.0f (ждали 6), без %.0f" % [dealt_on, dealt_off])
+	return dealt_on == 6.0 and dealt_off == 0.0
+
+
+## Гоблин в 6 м: работяга остаётся на работе и сам к нему не идёт.
+func _knife_seek() -> bool:
+	var scene := _knife_pair(true)
+	if scene.is_empty():
+		print("  ножи, не воин: нет сцены")
+		return false
+	var st: GameState = scene["st"]
+	var sim: Sim = scene["sim"]
+	var man: GameState.Soldier = scene["man"]
+	var foe: GameState.Enemy = scene["foe"]
+	var anchor := man.pos + Vector3(0.0, 0.0, 6.0)
+	var pos0 := man.pos
+	var hp0 := foe.hp
+	_knife_ticks(sim, foe, anchor, 2.0)
+	var toward := Vector3(anchor.x - pos0.x, 0.0, anchor.z - pos0.z)
+	var step := Vector3(man.pos.x - pos0.x, 0.0, man.pos.z - pos0.z)
+	var advance := 0.0
+	if toward.length() > 0.1:
+		advance = step.dot(toward.normalized())
+	var working := man.job == "chop" or man.job == "go" or man.job == "haul" or man.working
+	var hurt := hp0 - foe.hp
+	print("  ножи, не воин: к гоблину %.2f м, работа %s, урон гоблину %.0f" % [advance, man.job, hurt])
+	return advance < 1.0 and working and hurt == 0.0 and _xy(man.pos, anchor) > 4.0
+
+
+## Предел 40 до покупки и 55 после. Раненому текущее здоровье растёт на ту же разницу.
+func _knife_hp() -> bool:
+	var pack := _worker_world()
+	var st: GameState = pack["st"]
+	var sim: Sim = pack["sim"]
+	var hero: GameState.Hero = pack["hero"]
+	var hut: GameState.Struct = pack["hut"]
+	var forge := _of_kind(st, "forge")
+	if hut == null or forge == null:
+		print("  ножи, здоровье: нет хижины")
+		return false
+	sim.fill_hut()
+	var workers := _worker_list(st)
+	if workers.is_empty():
+		print("  ножи, здоровье: нет работяги")
+		return false
+	var man: GameState.Soldier = workers[0]
+	var before := man.max_hp
+	man.hp = 20.0
+	st.stock = {"wood": 400, "stone": 200, "iron": 80, "crystal": 0}
+	hero.pos = forge.pos
+	hero.pos.y = st.ground(hero.pos.x, hero.pos.z)
+	sim.command(1, ["use"])
+	var spot := forge.pos + Vector3(0.0, 0.0, -4.0)
+	hero.pos = Vector3(spot.x, st.ground(spot.x, spot.z), spot.z)
+	sim.command(1, ["upgrade"])
+	var born: GameState.Soldier = sim._spawn_soldier(hut, "worker")
+	var grown := man.hp - 20.0
+	print("  ножи, здоровье: до %.0f, после %.0f (ждали 55), раненому +%.0f (ждали 15), новый %.0f" % [before, man.max_hp, grown, born.max_hp])
+	return before == 40.0 and man.max_hp == 55.0 and grown == 15.0 and born.max_hp == 55.0 and man.hp == 35.0
+
+
+## С ножами ночь всё равно прячет работяг, и в хижине по ним не попадают.
+func _knife_night() -> bool:
+	var pack := _worker_world()
+	var hut: GameState.Struct = pack["hut"]
+	if hut == null:
+		print("  ножи, ночь: нет хижины")
+		return false
+	var st: GameState = pack["st"]
+	var sim: Sim = pack["sim"]
+	sim.fill_hut()
+	var forge := _of_kind(st, "forge")
+	if forge != null:
+		forge.tier = 2
+	st.phase_left = 0.05
+	_army_ticks(sim, 0.2)
+	sim._queue.clear()
+	var drop: Array[int] = []
+	for e in st.enemies.values():
+		var foe: GameState.Enemy = e
+		if foe.camp < 0:
+			drop.append(foe.id)
+	for id in drop:
+		st.enemies.erase(id)
+	_army_ticks(sim, 12.0)
+	var alive := _worker_list(st)
+	var hidden := 0
+	var hp := 0.0
+	for u in alive:
+		hp += float(u.hp)
+		if bool(u.hidden):
+			hidden += 1
+	var before := hp
+	sim.spawn_enemy("orc", hut.pos + Vector3(0.0, 0.0, 3.2))
+	_army_ticks(sim, 3.0)
+	hp = 0.0
+	for u in _worker_list(st):
+		hp += float(u.hp)
+	var hurt := before - hp
+	var still := 0
+	for u in _worker_list(st):
+		if bool(u.hidden):
+			still += 1
+	print("  ножи, ночь: спрятано %d из %d, урон %.1f" % [hidden, alive.size(), hurt])
+	return alive.size() > 0 and hidden == alive.size() and hurt <= 0.0 and still == hidden
 
 
 # ---------- второй отряд ----------
