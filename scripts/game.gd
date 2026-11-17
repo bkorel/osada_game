@@ -781,6 +781,24 @@ func _land_dust(at: Vector3) -> void:
 		fx.puff(at + Vector3(0, 0.35, 0), Color(0.5, 0.46, 0.4), 6, 1.0, 0.6)
 
 
+## Снаряжение героя: у модели hero_meshy предметы идут парами — в руке и в
+## укладке; показываем то, что соответствует текущему действию. У моделей без
+## таких узлов (hero_red) ничего не делает.
+func _set_hero_gear(view: UnitView, state: String) -> void:
+	var want := {
+		"sword_hand": state == "sword",
+		"sword_belt": state != "sword",
+		"crossbow_hand": state == "crossbow",
+		"crossbow_back": state != "crossbow",
+		"pick_hand": state == "pick",
+		"pick_back": state != "pick",
+	}
+	for node_name: String in want:
+		var n: Node3D = view.model.find_child(node_name, true, false)
+		if n != null:
+			n.visible = want[node_name]
+
+
 func _sync_heroes(dt: float) -> void:
 	for id in st.heroes:
 		var h: GameState.Hero = st.heroes[id]
@@ -796,7 +814,7 @@ func _sync_heroes(dt: float) -> void:
 				continue
 			view = UnitView.new()
 			add_child(view)
-			view.setup("hero_blue" if h.slot == 0 else "hero_red", Color(0.3, 0.5, 0.9), Color(0.3, 0.8, 0.35), 1.9, Color(0.35, 0.65, 1.0, 0.7) if h.slot == 0 else Color(1.0, 0.45, 0.35, 0.7))
+			view.setup("hero_meshy" if h.slot == 0 else "hero_red", Color(0.3, 0.5, 0.9), Color(0.3, 0.8, 0.35), 1.9, Color(0.35, 0.65, 1.0, 0.7) if h.slot == 0 else Color(1.0, 0.45, 0.35, 0.7))
 			view.walk_speed = 2.0
 			view.set_meta("seq", h.act_seq)
 			_heroes[id] = view
@@ -823,6 +841,20 @@ func _sync_heroes(dt: float) -> void:
 				view.act("shoot", 0.4)
 		if h.working and not view.busy():
 			view.act("work", 0.55)
+		# Снаряжение показываем, только пока играет её анимация: меч — в замахе,
+		# арбалет — при выстреле, кирка — в работе (и между ударами).
+		var gear := "stow"
+		if view.player != null and view.player.is_playing():
+			var anim := view.player.current_animation
+			if anim == "attack":
+				gear = "sword"
+			elif anim == "shoot":
+				gear = "crossbow"
+			elif anim == "work":
+				gear = "pick"
+		elif h.working:
+			gear = "pick"
+		_set_hero_gear(view, gear)
 		if not h.alive and not view.is_dead():
 			# Героя у орудия убивают на верху башни: тело остаётся там, а не падает внутрь её модели.
 			view.die(false)
