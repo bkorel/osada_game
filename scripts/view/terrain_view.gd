@@ -298,6 +298,14 @@ func _scatter(model: String, fallback: Mesh, total: int, mat: Material, s0: floa
 			_grass.append({"mm": mm, "pos": pts})
 
 
+## Доля видимых пучков от настроек графики. Точки в куске разбросаны случайно,
+## поэтому первые N дают ровное прореживание без перестройки.
+func set_grass_density(f: float) -> void:
+	for item in _grass:
+		var mm: MultiMesh = item["mm"]
+		mm.visible_instance_count = int(mm.instance_count * f)
+
+
 func _blade_mesh() -> Mesh:
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)

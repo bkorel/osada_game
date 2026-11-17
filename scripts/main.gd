@@ -18,6 +18,8 @@ extends Node
 ## menu (показать меню даже вместе с shot= и at=, снять кадр и выйти).
 ## victory (сразу сцена победы без партии; вместе с shot= и at= снимает кадр и выходит).
 ## pause (в одиночной партии сразу меню паузы; вместе с shot= и at= снимает кадр и выходит).
+## settings (в главном меню сразу панель графики; вместе с menu, shot= и at= снимает кадр и выходит).
+## gfx=low|med|high (уровень графики на этот запуск, в настройках не запоминается).
 ## tip=gate (подсказка южных ворот без мыши), tip=enemy (вместе с night — подсказка первого живого врага в обзоре).
 
 const _TitleScene := preload("res://scripts/view/title_scene.gd")
@@ -41,6 +43,10 @@ func _ready() -> void:
 	for a in OS.get_cmdline_user_args():
 		var kv := a.trim_prefix("--").split("=", true, 1)
 		_args[kv[0]] = kv[1] if kv.size() > 1 else "1"
+	GfxSettings.load_from_disk()
+	if _args.has("gfx"):
+		GfxSettings.set_level_key(String(_args["gfx"]))
+	GfxSettings.apply_viewport(get_viewport())
 	if _args.has("victory"):
 		_open_victory(false)
 	elif _args.has("menu"):
@@ -203,6 +209,7 @@ func _open_pause() -> void:
 	_menu_outline(title, 10)
 	box.add_child(title)
 	box.add_child(_button("Продолжить", _close_pause))
+	box.add_child(_button("Настройки", func() -> void: _open_settings(hold, panel)))
 	box.add_child(_button("Заново", _replay))
 	box.add_child(_button("В главное меню", _to_menu))
 	get_tree().paused = true
@@ -287,11 +294,14 @@ func _build_menu() -> void:
 	_address.add_theme_font_size_override("font_size", 18)
 	box.add_child(_address)
 	box.add_child(_button("Присоединиться", func() -> void: _join(_address.text.strip_edges())))
+	box.add_child(_button("Настройки", func() -> void: _open_settings(_menu, panel)))
 	_status = Label.new()
 	_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_status.add_theme_color_override("font_color", Color(1.0, 0.75, 0.45))
 	_menu_outline(_status, 4)
 	box.add_child(_status)
+	if _args.has("settings"):
+		_open_settings(_menu, panel)
 
 
 func _menu_outline(label: Label, size: int) -> void:
@@ -346,6 +356,53 @@ func _button(text: String, action: Callable) -> Button:
 	b.add_theme_font_size_override("font_size", 22)
 	b.pressed.connect(action)
 	return b
+
+
+## Панель уровней графики поверх меню или паузы: старую панель прячем,
+## «Назад» возвращает. Смена уровня действует сразу, в том числе посреди партии.
+func _open_settings(host: Control, back_to: Control) -> void:
+	back_to.visible = false
+	var panel := _menu_panel()
+	host.add_child(panel)
+	var box := VBoxContainer.new()
+	box.custom_minimum_size = Vector2(420, 0)
+	box.add_theme_constant_override("separation", 14)
+	panel.add_child(box)
+	var title := Label.new()
+	title.text = "Графика"
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	title.add_theme_font_size_override("font_size", 64)
+	title.add_theme_color_override("font_color", Color(0.96, 0.9, 0.76))
+	_menu_outline(title, 10)
+	box.add_child(title)
+	var sub := Label.new()
+	sub.text = "Густота травы, тени, дальность прорисовки,\nсглаживание и масштаб картинки."
+	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	sub.add_theme_font_size_override("font_size", 18)
+	sub.add_theme_color_override("font_color", Color(0.86, 0.82, 0.74))
+	_menu_outline(sub, 5)
+	box.add_child(sub)
+	for lvl in [GfxSettings.HIGH, GfxSettings.MED, GfxSettings.LOW]:
+		box.add_child(_button(_gfx_label(lvl), func() -> void: _pick_gfx(lvl, host, panel, back_to)))
+	box.add_child(_button("Назад", func() -> void:
+		panel.queue_free()
+		back_to.visible = true
+	))
+
+
+func _pick_gfx(lvl: int, host: Control, panel: Control, back_to: Control) -> void:
+	GfxSettings.set_level(lvl)
+	GfxSettings.apply_viewport(get_viewport())
+	if _game != null:
+		_game.apply_gfx()
+	# Пересобираем панель: галочка переезжает на выбранный уровень.
+	panel.queue_free()
+	_open_settings(host, back_to)
+
+
+func _gfx_label(lvl: int) -> String:
+	var name: String = {GfxSettings.HIGH: "Высокая", GfxSettings.MED: "Средняя", GfxSettings.LOW: "Низкая"}[lvl]
+	return "✓ " + name if lvl == GfxSettings.level else name
 
 
 ## duo — на переднем плане оба героя. veil гаснет, когда сцена уже собрана.

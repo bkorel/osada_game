@@ -244,6 +244,7 @@ func _build_view() -> void:
 		_free_cam = true
 		_cam_at = Vector3(float(parts[0]), 0, float(parts[1]))
 		_zoom = float(parts[2]) if parts.size() > 2 else 30.0
+	apply_gfx()
 
 
 ## Поле уже на экране, а симуляция ещё не шагнула.
@@ -1522,6 +1523,14 @@ func _update_light(dt: float) -> void:
 	UnitView.night = n
 
 
+## Настройки графики: дальность камеры, тень солнца и густота травы.
+## Зовётся при сборке вида и при смене уровня в меню настроек.
+func apply_gfx() -> void:
+	cam.far = GfxSettings.cam_far()
+	sun.shadow_enabled = GfxSettings.sun_shadow()
+	terrain.set_grass_density(GfxSettings.grass_density())
+
+
 ## Тени только у нескольких огоньков рядом с героем. Набор реже кадра: тень дорогая, а враги не прыгают.
 func _update_enemy_shadows(dt: float) -> void:
 	_shadow_tick += dt
@@ -1529,8 +1538,8 @@ func _update_enemy_shadows(dt: float) -> void:
 		return
 	_shadow_tick = 0.0
 	var hero: GameState.Hero = st.heroes.get(my_id)
-	# Днём огонёк слабый, проходы тени ничего не дают.
-	var allow := hero != null and UnitView.night >= 0.5
+	# Днём огонёк слабый, проходы тени ничего не дают. На слабых машинах их выключают настройки.
+	var allow := hero != null and UnitView.night >= 0.5 and GfxSettings.enemy_shadow()
 	var picked: Array[UnitView] = []
 	var dists: Array[float] = []
 	if allow:
