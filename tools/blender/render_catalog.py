@@ -14,9 +14,21 @@ import kit  # noqa: E402
 
 ARGS = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
 ONLY = []
+FILE = None
 for a in ARGS:
     if a.startswith("only="):
         ONLY = a[5:].split(",")
+    elif a.startswith("file="):
+        FILE = os.path.abspath(a[5:])
+
+if FILE:
+    # Разовый снимок чужой модели: картинка кладётся рядом с файлом.
+    kit.PREVIEW = os.path.dirname(FILE)
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    bpy.ops.import_scene.gltf(filepath=FILE)
+    kit.preview(os.path.splitext(os.path.basename(FILE))[0], yaw=35, pitch=28, size=(960, 720))
+    print("СНИМОК ГОТОВ")
+    sys.exit(0)
 
 kit.PREVIEW = os.path.join(kit.PREVIEW, "catalog")
 os.makedirs(kit.PREVIEW, exist_ok=True)
