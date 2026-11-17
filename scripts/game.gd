@@ -99,6 +99,15 @@ func start(p_mode: String, seed_value: int) -> void:
 				s.mode = 3
 	if args.has("northgate"):
 		sim.open_gate_cuts()
+	if args.has("pitch"):
+		for s: GameState.Struct in st.structs:
+			if s.kind == "wall":
+				s.tier = 2
+			elif s.kind == "barracks_bow":
+				s.built = true
+				s.blocks = true
+				s.hp = s.max_hp
+				s.tier = 2
 	if args.has("day"):
 		st.day = clampi(int(args["day"]), 1, Defs.NIGHTS)
 	if args.has("night"):

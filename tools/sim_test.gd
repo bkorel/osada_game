@@ -376,6 +376,7 @@ func _initialize() -> void:
 	ok = _pass("griffin_nest", _griffin_nest()) and ok
 	ok = _pass("wall2_posts", _wall2_posts()) and ok
 	ok = _pass("wall2_pitch", _wall2_pitch()) and ok
+	ok = _pass("pitch_side", _pitch_side()) and ok
 	ok = _pass("necro_nights", _necro_nights()) and ok
 	ok = _pass("corpse_lie", _corpse_lie()) and ok
 	ok = _pass("necro_raise", _necro_raise()) and ok
@@ -9394,6 +9395,30 @@ func _wall2_pitch() -> bool:
 	var pitch_only := splashes >= 1 and splashes <= 2 and absf(hot - float(splashes) * Defs.PITCH_DMG) < 0.05
 	print("  смола: без %.1f (свой %.1f, стена %.1f), со смолой %.1f, свой %.1f, горит %.1f" % [cold, cold_man, cold_wall, hot, hot_man, wall.burn])
 	return cold <= 0.05 and cold_man <= 0.05 and cold_wall <= 0.05 and wall.burn <= 0.0 and pitch_only and hot_man <= 0.05 and hot_wall <= 0.05 and man.alive
+
+
+## Жаровня стоит у внешней кромки сегмента на всех четырёх сторонах стены.
+## Место считает вид (StructView._pitch_local), и поворот сегмента не должен уводить её внутрь.
+## Узел вида поворачивается на s.yaw, поэтому мир = s.pos + локаль.rotated(UP, s.yaw).
+func _pitch_side() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var view := StructView.new()
+	var total := 0
+	var inside := 0
+	for s in st.structs:
+		if String(s.kind) != "wall":
+			continue
+		total += 1
+		view.s = s
+		var at: Vector3 = view._pitch_local()
+		var spos: Vector3 = s.pos
+		var world: Vector3 = spos + at.rotated(Vector3.UP, s.yaw)
+		if maxf(absf(world.x), absf(world.z)) < Defs.WALL + 0.3:
+			inside += 1
+			print("  жаровня внутри: сегмент %s yaw %.2f, в мире %s" % [spos, s.yaw, world])
+	view.free()
+	print("  жаровни: сегментов %d, внутри %d" % [total, inside])
+	return inside == 0 and total > 0
 
 
 # ---------- грифон ----------

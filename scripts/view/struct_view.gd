@@ -712,7 +712,9 @@ func _douse_pitch() -> void:
 	_pitch_light = null
 
 
-## Внешняя кромка в осях сегмента. Модель смотрит в −Z, но у боковых стен это не всегда наружу.
+## Внешняя кромка в осях сегмента. wx/wz — мировое смещение наружу, в локальные оси
+## его переводит обратный поворот на yaw (узел сам повернётся на s.yaw).
+## Прямой поворот здесь — ошибка: на боковых стенах жаровня уходила внутрь замка.
 func _pitch_local() -> Vector3:
 	var wx := 0.0
 	var wz := 0.0
@@ -723,7 +725,7 @@ func _pitch_local() -> Vector3:
 	var yaw := s.yaw
 	var c := cos(yaw)
 	var sn := sin(yaw)
-	return Vector3(wx * c + wz * sn, Defs.WALL2_TOP, -wx * sn + wz * c)
+	return Vector3(wx * c - wz * sn, Defs.WALL2_TOP, wx * sn + wz * c)
 
 
 ## Три языка на воротах, чтобы огонь читался с камеры над полем. Остальное — пара языков на крыше.
