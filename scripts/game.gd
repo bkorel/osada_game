@@ -927,6 +927,9 @@ func _sync_soldiers(dt: float) -> void:
 		var model_name := u.kind
 		if u.kind == "worker" and st.knives():
 			model_name = "worker_knife"
+		# Проба гроковской модели лучника: если не зайдёт, вернуть "archer".
+		if u.kind == "archer":
+			model_name = "archer_grok"
 		var replaced := false
 		var held_seq := 0
 		if view != null and String(view.get_meta("model", "")) != model_name and not view.is_dead():
