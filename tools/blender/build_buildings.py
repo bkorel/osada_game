@@ -637,6 +637,78 @@ def storehouse():
     return fit_plot(join(parts, "storehouse"))
 
 
+# ---------- водяная мельница ----------
+
+@model("mill", 9000)
+def mill():
+	"""Мельница на сваях над рекой: каменный низ, деревянный верх, колесо на передней
+	стене (+Y, к воде). Дом — объект house, колесо — wheel с опорой на оси: игра крутит
+	его сама. Корень — пустой mill, ноль на уровне пола; сваи уходят ниже нуля."""
+	w, d = 4.6, 3.4
+	hx, hy = w / 2, d / 2
+	daub = mix(C.plaster, P.dirt, 0.42)
+	turf = mix(P.thatch, P.moss, 0.25)
+	house = stone_ring(-hx, hx, -hy, hy, 1.5, mix(P.stone, P.dirt, 0.25), seed=61, depth=0.3)
+	body = slab((w - 0.2, d - 0.2, 1.35), at=(0, 0, 1.5), col=daub, base=True)
+	paint_grad(body, mix(daub, P.dirt, 0.35), daub)
+	house.append(body)
+	for sx in (-1, 1):
+		for sy in (-1, 1):
+			house.append(slab((0.13, 0.13, 1.35), at=(sx * (hx - 0.17), sy * (hy - 0.17), 1.5), col=DK, base=True))
+	for sy in (-1, 1):
+		house.append(slab((w - 0.3, 0.05, 0.08), at=(0, sy * (hy - 0.09), 1.62), col=DK))
+		house.append(slab((w - 0.3, 0.05, 0.08), at=(0, sy * (hy - 0.09), 2.74), col=DK))
+	house += gable_roof(w + 1.0, d + 1.0, 2.85, 1.35, col=turf, rows=4, cols=6, thick=0.12, seed=67, vary=0.1, ragged=0.16)
+	# дверь со стороны берега (−Y) с крыльцом на столбиках
+	house += place(door(0.8, 1.4, col=mix(P.wood, P.wood_dark, 0.25), seed=14), (-0.9, -hy - 0.02, 0.0), "-y")
+	house.append(slab((1.6, 0.8, 0.1), at=(-0.9, -hy - 0.4, -0.06), col=mix(P.wood, P.wood_dark, 0.2), base=True))
+	for px in (-1.55, -0.25):
+		house.append(log((px, -hy - 0.7, -1.3), (px, -hy - 0.7, 0.0), 0.06, col=DK, seg=6))
+	house.append(slab((1.0, 0.4, 0.07), at=(-0.9, -hy - 1.0, -0.5), col=P.wood, base=True))
+	# окно под крышей со стороны воды
+	house += place(window(0.55, 0.6, shutters=DK), (-1.1, hy + 0.02, 2.1), "+y")
+	# сваи: дом стоит над водой
+	for px in (-1.9, 0.0, 1.9):
+		for py in (-1.3, 1.3):
+			house.append(log((px, py, -1.8), (px, py, 0.06), 0.09, col=mix(DK, P.black, 0.3), seg=6))
+	house = join(house, "house")
+
+	# колесо: ось вдоль Y на передней стене, за углом — с юга (от камеры) виден
+	# большой кусок обода, лопасти черпают воду снизу; дерево светлое: сторона теневая
+	C0 = Vector((2.6, hy + 0.65, 0.25))
+	r_out = 1.9
+	rim_col = mix(P.wood, P.wood_light, 0.45)
+	wheel = []
+	for py in (C0.y - 0.28, C0.y + 0.28):
+		ring = lathe([(r_out - 0.18, -0.05), (r_out, -0.05), (r_out, 0.05), (r_out - 0.18, 0.05), (r_out - 0.18, -0.05)],
+		             col=rim_col, seg=14, cap=False, smooth=40)
+		move(ring, rot=(90, 0, 0))
+		move(ring, at=(C0.x, py, C0.z))
+		wheel.append(ring)
+	for i in range(8):
+		a = math.tau * i / 8
+		dx, dz = math.cos(a), math.sin(a)
+		wheel.append(log((C0.x + dx * 0.12, C0.y, C0.z + dz * 0.12), (C0.x + dx * (r_out - 0.1), C0.y, C0.z + dz * (r_out - 0.1)), 0.05, col=rim_col, seg=5))
+		pad = plank((0.36, 0.62, 0.05), col=mix(P.wood_light, P.thatch, 0.3), bevel=0.01)
+		move(pad, rot=(0, -math.degrees(a), 0))
+		move(pad, at=(C0.x + dx * (r_out - 0.12), C0.y, C0.z + dz * (r_out - 0.12)))
+		wheel.append(pad)
+	wheel.append(cyl(0.15, 0.8, at=C0, rot=(90, 0, 0), col=mix(P.wood_dark, P.black, 0.3), seg=10))
+	wheel = join(wheel, "wheel")
+	pivot(wheel, C0)
+	# ось и подкос в стену дома — к дому, не к колесу: крутить их не надо
+	house2 = [
+		log((C0.x, hy - 0.1, C0.z), (C0.x, C0.y + 0.2, C0.z), 0.075, col=DK, seg=8),
+		log((C0.x, hy - 0.05, -0.8), (C0.x, C0.y + 0.1, C0.z - 0.1), 0.055, col=DK, seg=6),
+	]
+	for o in house2:
+		o.parent = house
+	root = empty("mill")
+	house.parent = root
+	wheel.parent = root
+	return root
+
+
 # ---------- стройплощадка ----------
 
 @model("build_site", 6000)
@@ -1666,6 +1738,7 @@ SHEETS = [
     ("bld_quarry", ["quarry"], dict(yaw=28, pitches=(26, 55))),
     ("bld_hut_big", ["hut_big"], dict(yaw=28, pitches=(26, 64))),
     ("bld_mage", ["mage_tower"], dict(yaw=28, pitches=(26, 64))),
+    ("bld_mill", ["mill"], dict(yaw=32, pitches=(22, 52))),
     ("bld_ruins", ["ruins_yard", "ruins_small"], dict(yaw=28, pitches=(26, 56), gap=1.6)),
 ]
 

@@ -11,6 +11,10 @@ var _fallback := {}
 var _lights: Array = []
 var _veins := {}        # id залежи кристаллов -> запись [свет, яркость, фаза]
 var _shoots := {}       # id посаженного дерева -> фигура; меньше взрослого, пока саженец
+var _wheels: Array = []     # колёса мельниц: единственный декор с движением, в общий MultiMesh не идёт
+
+# Течение неспешное, колесо еле ворочает.
+const WHEEL_SPEED := 0.6
 
 # Чуть слабее алтаря руин (1.6 и 9 м): жила читается ночью, но не спорит с алтарём.
 const VEIN_ENERGY := 1.4
@@ -30,6 +34,9 @@ func build(p_state: GameState, p_fx: Fx) -> void:
 		lists[n.model].append(Transform3D(Basis(Vector3.UP, n.yaw).scaled(Vector3.ONE * n.scale), n.pos))
 	for d in st.map.decor:
 		var model: String = d["model"]
+		if model == "mill":
+			_spawn_mill(d)
+			continue
 		if not lists.has(model):
 			lists[model] = []
 		lists[model].append(Transform3D(Basis(Vector3.UP, d["yaw"]).scaled(Vector3.ONE * float(d["scale"])), d["pos"]))
@@ -214,9 +221,24 @@ func _hide(n: GameState.ResNode, silent: bool) -> void:
 		fx.puff(n.pos + Vector3(0, 0.8, 0), Color(0.62, 0.6, 0.56), 10, 2.0, 1.1)
 
 
+## Мельница — единственный декор с движущейся частью: дом вместе с колесом
+## отдельной фигурой, колесо крутится в _process.
+func _spawn_mill(d: Dictionary) -> void:
+	if not Models.has("mill"):
+		return
+	var node := Models.make("mill")
+	node.transform = Transform3D(Basis(Vector3.UP, float(d["yaw"])), d["pos"])
+	add_child(node)
+	var wheel := node.find_child("wheel", true, false) as Node3D
+	if wheel != null:
+		_wheels.append(wheel)
+
+
 ## Саженцы появляются по ходу партии, поэтому их нет в общем MultiMesh.
 ## Событие посадки игра не разбирает: фигура читает состояние сама.
-func _process(_dt: float) -> void:
+func _process(dt: float) -> void:
+	for w in _wheels:
+		(w as Node3D).rotation.z -= dt * WHEEL_SPEED
 	if st == null:
 		return
 	if st.nodes.size() == st.map.nodes.size() and _shoots.is_empty():

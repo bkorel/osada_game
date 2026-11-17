@@ -569,6 +569,48 @@ func _build_decor() -> void:
 	_place_bases()
 	# Пояс последним: всё, что стоит в старом квадрате, не сдвигается.
 	_build_belt()
+	# Мельницы в самом конце и без генератора: ничего уже стоящее не сдвигается.
+	_place_mills()
+
+
+## Водяные мельницы на южном берегу: дом на сваях над водой, колёса крутит игра.
+## Место ищется перебором вдоль реки от желаемой точки: в стороне от мостов, брода,
+## баз и всего уже поставленного. Перебор детерминирован, случайность не нужна.
+func _place_mills() -> void:
+	for x0 in [-100.0, 8.0, 112.0]:
+		var x: float = x0
+		for attempt in 12:
+			if _mill_spot_free(x):
+				break
+			x += 4.0
+		if not _mill_spot_free(x):
+			continue
+		var z := river_z(x) + 5.0
+		# дом держим параллельно берегу: у реки с большим уклоном угол не врежется в воду
+		var m := (river_z(x + 2.0) - river_z(x - 2.0)) / 4.0
+		decor.append({"model": "mill", "pos": Vector3(x, WATER_Y + 1.35, z), "yaw": -atan(m), "scale": 1.0})
+
+
+## Свободно ли место мельницы: мосты, брод и базы далеко, в радиусе 7 м пусто.
+func _mill_spot_free(x: float) -> bool:
+	if absf(x - FORD_X) < 16.0:
+		return false
+	for bx in BRIDGE_X:
+		if absf(x - bx) < 16.0:
+			return false
+	var z := river_z(x) + 5.0
+	for s in Defs.SPAWNS:
+		if Vector2(x - s.x, z - s.z).length() < 26.0:
+			return false
+	for n in nodes:
+		var p: Vector3 = n["pos"]
+		if Vector2(x - p.x, z - p.z).length() < 7.0:
+			return false
+	for d in decor:
+		var p: Vector3 = d["pos"]
+		if Vector2(x - p.x, z - p.z).length() < 7.0:
+			return false
+	return true
 
 
 ## Каменоломня у каменной залежи, ближайшей к южным воротам.

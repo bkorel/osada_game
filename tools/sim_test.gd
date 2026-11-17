@@ -390,6 +390,7 @@ func _initialize() -> void:
 	ok = _pass("cliff_far", _cliff_far()) and ok
 	ok = _pass("haul_camps", _haul_camps()) and ok
 	ok = _pass("map_belt", _map_belt()) and ok
+	ok = _pass("map_mills", _map_mills()) and ok
 	ok = _pass("node_block_local", _node_block_local()) and ok
 	_say_fails()
 	print("SIM %s" % ("ok" if ok else "FAIL"))
@@ -10703,6 +10704,51 @@ func _near_base_lane(p: Vector3, width: float) -> bool:
 		if Vector2(p.x, p.z).distance_to(a * t) < width:
 			return true
 	return false
+
+
+## Водяные мельницы: три штуки на южном берегу, над водой, в стороне от мостов,
+## брода и баз; зерно даёт те же места.
+func _map_mills() -> bool:
+	var ok := true
+	var bits: Array[String] = []
+	for seed in [7, 11]:
+		var map := WorldMap.new(seed)
+		var mills: Array = []
+		for raw in map.decor:
+			var d: Dictionary = raw
+			if String(d["model"]) == "mill":
+				mills.append(d)
+		var placed := mills.size() == 3
+		var clear := true
+		for raw in mills:
+			var d: Dictionary = raw
+			var p: Vector3 = d["pos"]
+			if absf(p.z - (WorldMap.river_z(p.x) + 5.0)) > 0.01 or absf(p.y - (WorldMap.WATER_Y + 1.35)) > 0.01:
+				placed = false
+			if absf(p.x - WorldMap.FORD_X) < 16.0:
+				clear = false
+			for bx in WorldMap.BRIDGE_X:
+				if absf(p.x - bx) < 16.0:
+					clear = false
+			for s in Defs.SPAWNS:
+				if Vector2(p.x - s.x, p.z - s.z).length() < 26.0:
+					clear = false
+		var again := WorldMap.new(seed)
+		var same := true
+		var second := 0
+		for raw in again.decor:
+			var d: Dictionary = raw
+			if String(d["model"]) == "mill":
+				second += 1
+				if second <= mills.size():
+					var a: Vector3 = mills[second - 1]["pos"]
+					if a.distance_to(d["pos"]) > 0.01:
+						same = false
+		same = same and second == mills.size()
+		bits.append("зерно %d: %d, место %s, чисто %s, то же %s" % [seed, mills.size(), placed, clear, same])
+		ok = ok and placed and clear and same
+	print("  мельницы: %s" % " | ".join(bits))
+	return ok
 
 
 ## Удар по залежи пересчитывает маску преград только вокруг неё. Итог тот же, что у полной пересборки.
