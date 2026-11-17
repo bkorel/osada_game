@@ -72,6 +72,8 @@ const BELT_SITES := [
 
 var seed_value := 1
 var heights := PackedFloat32Array()
+var dug := PackedFloat32Array()   # сколько земли вынуто взрывами против исходной высоты, м; меняется теми же событиями, что heights
+var deep_cells := 0               # клеток, где воронка глубже порога проходимости; 0 — можно не проверять воронки на каждой клетке
 var cells := PackedByteArray()
 var structs: Array = []
 var nodes: Array = []
@@ -157,6 +159,7 @@ func _raw_height(x: float, z: float) -> float:
 
 func _build_heights() -> void:
 	heights.resize(N * N)
+	dug.resize(N * N)
 	for iz in N:
 		for ix in N:
 			heights[iz * N + ix] = _raw_height(ix - Defs.HALF, iz - Defs.HALF)
@@ -194,8 +197,62 @@ func dig(x: float, z: float, radius: float, depth: float) -> Rect2i:
 			if d < 1.45:
 				var bowl := -depth * (1.0 - smoothstep(0.0, 1.0, d))
 				var rim := depth * 0.32 * exp(-pow((d - 1.05) / 0.22, 2.0))
-				heights[iz * N + ix] += bowl + rim
+				var i := iz * N + ix
+				heights[i] += bowl + rim
+				# Глубина мерится от исходной земли: валик выше неё вынутым не считается.
+				_note_dug(i, ix, iz, maxf(0.0, _raw_height(ix - Defs.HALF, iz - Defs.HALF) - heights[i]))
 	return Rect2i(x0, z0, x1 - x0, z1 - z0)
+
+
+## Засыпка: поднимает землю в круге, но не выше исходной высоты. Тем же событием, что dig, с depth < 0.
+func fill(x: float, z: float, radius: float, amount: float) -> Rect2i:
+	var x0 := maxi(int(floor(x + Defs.HALF - radius)), 0)
+	var x1 := mini(int(ceil(x + Defs.HALF + radius)), N - 1)
+	var z0 := maxi(int(floor(z + Defs.HALF - radius)), 0)
+	var z1 := mini(int(ceil(z + Defs.HALF + radius)), N - 1)
+	for iz in range(z0, z1 + 1):
+		for ix in range(x0, x1 + 1):
+			var d := Vector2(ix - Defs.HALF - x, iz - Defs.HALF - z).length() / radius
+			if d >= 1.0:
+				continue
+			var i := iz * N + ix
+			if dug[i] <= 0.0:
+				continue
+			var raw := _raw_height(ix - Defs.HALF, iz - Defs.HALF)
+			heights[i] = minf(raw, heights[i] + amount * (1.0 - d * d))
+			_note_dug(i, ix, iz, maxf(0.0, raw - heights[i]))
+	return Rect2i(x0, z0, x1 - x0, z1 - z0)
+
+
+## Новая глубина отсчёта. Заодно счётчик клеток-преград: пока он нулевой,
+## проходимость воронками не занята, и проверять её на каждой клетке не надо.
+func _note_dug(i: int, ix: int, iz: int, v: float) -> void:
+	var was := dug[i] >= Defs.CRATER_DEEP
+	dug[i] = v
+	var now := v >= Defs.CRATER_DEEP
+	if was == now or ix % 2 == 0 or iz % 2 == 0:
+		return
+	if now:
+		deep_cells += 1
+	else:
+		deep_cells -= 1
+
+
+## Глубина вмятины в точке по ближайшему отсчёту. Шаг отсчётов метр, точнее и не надо.
+func dug_at(x: float, z: float) -> float:
+	var ix := clampi(int(roundf(x + Defs.HALF)), 0, N - 1)
+	var iz := clampi(int(roundf(z + Defs.HALF)), 0, N - 1)
+	return dug[iz * N + ix]
+
+
+## Глубокая воронка — преграда: глубина в центре клетки за порогом. Центры клеток на нечётных
+## координатах, там ровно отсчёт высоты. Без Vector3 и roundf: зовут на каждой клетке поля.
+func crater_blocks(cell: int) -> bool:
+	if cell < 0 or cell >= Defs.GRID * Defs.GRID:
+		return false
+	var ix := (cell % Defs.GRID) * 2 + 1
+	var iz := int(cell / Defs.GRID) * 2 + 1
+	return dug[iz * N + ix] >= Defs.CRATER_DEEP
 
 
 # ---------- сетка ----------

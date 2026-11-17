@@ -153,8 +153,30 @@ func _init(p_state: GameState, p_seed: int) -> void:
 # ---------- события ----------
 
 func _emit(ev: Array) -> void:
+	# Взрыв и засыпка меняют глубину не одной клетки: следим за квадратом вокруг,
+	# любое пересечение порога глубины — повод пересчитать пути.
+	var watch: Array = []
+	if ev[0] == "crater":
+		var cell := WorldMap.cell_of(float(ev[1]), float(ev[2]))
+		var g := Defs.GRID
+		var cx := cell % g
+		var cz := int(cell / g)
+		for dz in [-1, 0, 1]:
+			var nz: int = cz + dz
+			if nz < 0 or nz >= g:
+				continue
+			for dx in [-1, 0, 1]:
+				var nx: int = cx + dx
+				if nx < 0 or nx >= g:
+					continue
+				var c: int = nz * g + nx
+				watch.append([c, st.map.crater_blocks(c)])
 	st.apply(ev)
 	events.append(ev)
+	for w in watch:
+		if st.map.crater_blocks(int(w[0])) != bool(w[1]):
+			_dirty = true
+			break
 	# Остаток нуля снимает преграду сразу (маска в apply). Поле путей — не чаще раза в секунду:
 	# один выстрел катапульты валит несколько деревьев.
 	if ev[0] == "node" and int(ev[2]) <= 0:
@@ -499,7 +521,8 @@ func _use(h: GameState.Hero) -> void:
 	var opt: Dictionary = st.options_for(h).get("use", {})
 	if opt.is_empty():
 		return
-	var s: GameState.Struct = opt["s"]
+	# У воронки строения нет: там вместо него позиция.
+	var s: GameState.Struct = opt.get("s")
 	match opt["what"]:
 		"mount":
 			s.user = h.id
@@ -559,6 +582,11 @@ func _use(h: GameState.Hero) -> void:
 			if not offer.is_empty() and _pay(h.id, offer["cost"]):
 				s.tier = 2
 				_struct_changed(s)
+		"crater":
+			var at: Vector3 = opt["pos"]
+			_emit(["crater_order", at.x, at.z, true])
+			_fx("shovel", Vector3(at.x, st.ground(at.x, at.z) + 0.5, at.z))
+			_say(h.id, "Засыпьте воронку!")
 
 
 ## Строение стало преградой (построили, подняли из руин): героев, оказавшихся внутри, ставим рядом снаружи.
@@ -3905,6 +3933,8 @@ func _enemy_can_enter(cell: int, climb: bool) -> bool:
 	# Живая залежь закрывает клетку и ходячим, и лазающим. Летуны сюда не заходят.
 	if st.node_blocks(cell):
 		return false
+	if map.deep_cells > 0 and map.crater_blocks(cell):
+		return false
 	var kind := map.cells[cell]
 	if kind == WorldMap.ROCK:
 		return false
@@ -5322,6 +5352,12 @@ func _move_worker(u: GameState.Soldier, dt: float) -> void:
 		else:
 			_worker_do_fix(u, dt)
 			return
+	if u.job == "fill":
+		if not _worker_keep_fill(u):
+			u.job = ""
+		else:
+			_worker_do_fill(u, dt)
+			return
 	if u.job == "crystal":
 		_worker_do_crystal(u, dt)
 		return
@@ -5439,6 +5475,9 @@ func _worker_deposit(u: GameState.Soldier) -> void:
 
 
 func _worker_assign(u: GameState.Soldier) -> void:
+	# Прямой приказ героя важнее починки и добычи.
+	if _worker_fill(u):
+		return
 	var target := _worker_fix_target()
 	if target != null and _worker_fixing() < _worker_fix_cap():
 		u.job = "fix"
@@ -5560,7 +5599,7 @@ func _worker_fixing() -> int:
 	var n := 0
 	for o in st.soldiers.values():
 		var u: GameState.Soldier = o
-		if u.alive and u.kind == "worker" and u.job == "fix":
+		if u.alive and u.kind == "worker" and (u.job == "fix" or u.job == "fill"):
 			n += 1
 	return n
 
@@ -5638,6 +5677,70 @@ func _worker_mend(u: GameState.Soldier, s: GameState.Struct, dt: float) -> void:
 	if s.hp >= s.max_hp:
 		u.job = ""
 		u.fix_id = -1
+
+
+## Заказанная геройом воронка. Предел общий с чинильщиками: добыча не встаёт целиком.
+func _worker_fill(u: GameState.Soldier) -> bool:
+	if st.crater_orders.is_empty() or _worker_fixing() >= _worker_fix_cap():
+		return false
+	for o in st.crater_orders:
+		var pos := Vector3(float(o[0]), 0.0, float(o[1]))
+		if _fill_taken(pos, u):
+			continue
+		if st.map.dug_at(pos.x, pos.z) < Defs.CRATER_FILL_TO:
+			continue
+		u.job = "fill"
+		u.aim_pos = pos
+		u.node_id = -1
+		u.fix_id = -1
+		u.fix_acc = 0.0
+		return true
+	return false
+
+
+func _fill_taken(pos: Vector3, u: GameState.Soldier) -> bool:
+	for o in st.soldiers.values():
+		var other: GameState.Soldier = o
+		if other == u or not other.alive or other.kind != "worker":
+			continue
+		if other.job == "fill" and _xz(other.aim_pos, pos) < Defs.CRATER_FILL_R:
+			return true
+	return false
+
+
+## Заказ ещё жив и воронка всё ещё глубокая.
+func _worker_keep_fill(u: GameState.Soldier) -> bool:
+	if not st.crater_order_near(u.aim_pos.x, u.aim_pos.z, 1.0):
+		return false
+	return st.map.dug_at(u.aim_pos.x, u.aim_pos.z) >= Defs.CRATER_FILL_TO
+
+
+func _worker_do_fill(u: GameState.Soldier, dt: float) -> void:
+	var target := u.aim_pos
+	if _xz(u.pos, target) <= Defs.CRATER_DIG_REACH and st.hero_fits(u.pos.x, u.pos.z):
+		_worker_shovel(u, target, dt)
+		return
+	# Сама воронка — преграда: встаём на ближайшей проходимой клетке рядом с ней.
+	var cell := WorldMap.cell_of(target.x, target.z)
+	if not _friend_open_cell(cell):
+		cell = _friend_goal_cell(target)
+	_worker_travel(u, WorldMap.cell_center(cell), dt)
+
+
+## Черпак в секунду с лишним. Засыпали до проходимой глубины — заказ снят, работяга свободен.
+func _worker_shovel(u: GameState.Soldier, target: Vector3, dt: float) -> void:
+	u.working = true
+	u.moving = false
+	_face_soldier(u, target, dt)
+	u.fix_acc += dt
+	if u.fix_acc < Defs.CRATER_SHOVEL_EVERY:
+		return
+	u.fix_acc -= Defs.CRATER_SHOVEL_EVERY
+	_emit(["crater", target.x, target.z, Defs.CRATER_FILL_R, -Defs.CRATER_SHOVEL])
+	_fx("shovel", Vector3(target.x, st.ground(target.x, target.z) + 0.5, target.z))
+	if st.map.dug_at(target.x, target.z) < Defs.CRATER_FILL_TO:
+		_emit(["crater_order", target.x, target.z, false])
+		u.job = ""
 
 
 func _worker_do_node(u: GameState.Soldier, dt: float) -> void:
@@ -8613,6 +8716,7 @@ func _open_grid() -> PackedByteArray:
 	var block := st.block
 	var nodes := st.node_block
 	var bridges := st.bridge_at
+	var craters := map.deep_cells > 0
 	for c in n:
 		var blocked := false
 		var t := cells[c]
@@ -8622,6 +8726,8 @@ func _open_grid() -> PackedByteArray:
 			var b := bridges[c]
 			blocked = b <= 0 or not st.structs[b - 1].alive()
 		if not blocked and nodes[c] != 0:
+			blocked = true
+		if not blocked and craters and map.crater_blocks(c):
 			blocked = true
 		if not blocked:
 			var sb := block[c]
@@ -9122,6 +9228,7 @@ func _pen_fill(pen: PackedInt32Array, climb: bool, cx0: int, cx1: int, cz0: int,
 	var bridges := st.bridge_at
 	var nodes := st.node_block
 	var structs := st.structs
+	var craters := map.deep_cells > 0
 	var cz := za
 	while cz <= zb:
 		var row := cz * g
@@ -9132,7 +9239,7 @@ func _pen_fill(pen: PackedInt32Array, climb: bool, cx0: int, cx1: int, cz0: int,
 			var sb: int = block[c]
 			var nb: int = nodes[c]
 			if t == 0 and sb == 0 and nb == 0:
-				pen[c] = 0
+				pen[c] = -1 if craters and map.crater_blocks(c) else 0
 				cx += 1
 				continue
 			var p := 0

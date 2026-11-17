@@ -599,7 +599,7 @@ func _on_event(ev: Array) -> void:
 			var n := st.nodes[ev[1]]
 			nature.node_changed(ev[1], fog.known(n.pos.x, n.pos.z))
 		"crater":
-			terrain.crater(ev[1], ev[2], ev[3])
+			terrain.crater(ev[1], ev[2], ev[3], ev[4])
 		"say":
 			if ev[1] == my_id:
 				hud.toast(ev[2])
@@ -680,6 +680,9 @@ func _on_fx(kind: String, pos: Vector3, a: Variant, b: Variant) -> void:
 			fx.burst(pos + Vector3(0, 2.0, 0), Color(1.0, 0.85, 0.4), 16, 6.0, 0.14, 0.8, -4.0, 180.0, false, 1.8)
 		"repair":
 			fx.burst(pos, Color(0.8, 0.75, 0.62), 4, 3.0, 0.14, 0.5, -10.0, 120.0, true)
+		"shovel":
+			if known:
+				fx.puff(pos, Color(0.45, 0.36, 0.26), 5, 1.1, 0.5)
 		"heal":
 			fx.burst(pos, Color(0.45, 0.9, 1.0), 26, 7.0, 0.16, 1.0, 1.0, 180.0, false, 2.2)
 			fx.flash(pos, Color(0.45, 0.9, 1.0), 6.0, 16.0, 0.6)

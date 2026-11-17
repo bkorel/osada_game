@@ -207,6 +207,7 @@ var soldiers := {}                 # свои бойцы, отдельно от 
 var shots := {}
 var bags := {}
 var craters: Array = []
+var crater_orders: Array = []     # [x, z] воронок, которые герой велел засыпать
 var over := ""
 var wave_left := 0
 var wave_total := 0
@@ -284,6 +285,8 @@ func struct_at(cell: int) -> Struct:
 
 ## Может ли герой стоять в клетке. Свои ворота и двери героя пропускают.
 func hero_can_enter(cell: int) -> bool:
+	if map.deep_cells > 0 and map.crater_blocks(cell):
+		return false
 	var kind := map.cells[cell]
 	if kind == WorldMap.ROCK:
 		return false
@@ -1184,12 +1187,50 @@ func options_for(h: Hero) -> Dictionary:
 		if s.built and s.breakable() and s.hp < s.max_hp and Defs.STRUCT[s.kind].has("repair") and s.kind != "bridge" and d < best_rep:
 			best_rep = d
 			out["repair"] = s
+	# Глубокая воронка рядом — приказ работягам засыпать. Тот же выбор по дальности, что у прочих дел.
+	var crater := crater_offer(h)
+	if not crater.is_empty() and float(crater["d"]) < best_use:
+		best_use = float(crater["d"])
+		crater.erase("d")
+		out["use"] = crater
 	if crew_s != null:
 		out["crew"] = crew_prompt(crew_s)
 	var up := upgrade_offer(h)
 	if not up.is_empty():
 		out["upgrade"] = up
 	return out
+
+
+## Воронка, которую можно велеть засыпать: глубокая, рядом и ещё без приказа. Исполняет Sim._use.
+func crater_offer(h: Hero) -> Dictionary:
+	var best := 1.0e9
+	var at := Vector3.ZERO
+	for c in craters:
+		if float(c[3]) <= 0.0:
+			continue
+		var x := float(c[0])
+		var z := float(c[1])
+		if map.dug_at(x, z) < Defs.CRATER_DEEP:
+			continue
+		if crater_order_near(x, z):
+			continue
+		var d := Vector2(x - h.pos.x, z - h.pos.z).length() - float(c[2])
+		if d > Defs.CRATER_ORDER_REACH or d >= best:
+			continue
+		best = d
+		at = Vector3(x, 0.0, z)
+	if best > Defs.CRATER_ORDER_REACH:
+		return {}
+	return {"what": "crater", "pos": at, "d": best, "text": "Велеть засыпать воронку"}
+
+
+## У этой воронки уже есть приказ: заказы ближе within м считаются одним и тем же местом.
+func crater_order_near(x: float, z: float, within := -1.0) -> bool:
+	var r := Defs.CRATER_FILL_R if within < 0.0 else within
+	for o in crater_orders:
+		if Vector2(float(o[0]) - x, float(o[1]) - z).length() < r:
+			return true
+	return false
 
 
 # ---------- зеркалирование: разовые изменения ----------
@@ -1247,7 +1288,20 @@ func apply(ev: Array) -> void:
 			_index_nodes()
 		"crater":
 			craters.append([ev[1], ev[2], ev[3], ev[4]])
-			map.dig(ev[1], ev[2], ev[3], ev[4])
+			# Отрицательная глубина — засыпка: земля поднимается не выше исходной.
+			if float(ev[4]) >= 0.0:
+				map.dig(ev[1], ev[2], ev[3], ev[4])
+			else:
+				map.fill(ev[1], ev[2], ev[3], -float(ev[4]))
+		"crater_order":
+			if bool(ev[3]):
+				if not crater_order_near(ev[1], ev[2]):
+					crater_orders.append([ev[1], ev[2]])
+			else:
+				for i in range(crater_orders.size() - 1, -1, -1):
+					var o: Array = crater_orders[i]
+					if Vector2(float(o[0]) - float(ev[1]), float(o[1]) - float(ev[2])).length() < 1.0:
+						crater_orders.remove_at(i)
 		"stock":
 			stock = ev[1]
 		"base_stock":
@@ -1599,7 +1653,7 @@ func pack_full() -> Dictionary:
 		if String(bags[id].kind) != "":
 			row.append(bags[id].kind)
 		bs.append(row)
-	return {"seed": map.seed_value, "structs": ss, "nodes": ns, "plants": plants, "craters": craters, "stock": stock, "bases": base_stock.duplicate(true), "phase": ["phase", phase, day, phase_left], "wave": ["wave", wave_faction, wave_dirs, wave_total], "over": over, "bags": bs}
+	return {"seed": map.seed_value, "structs": ss, "nodes": ns, "plants": plants, "craters": craters, "orders": crater_orders.duplicate(), "stock": stock, "bases": base_stock.duplicate(true), "phase": ["phase", phase, day, phase_left], "wave": ["wave", wave_faction, wave_dirs, wave_total], "over": over, "bags": bs}
 
 
 func unpack_full(data: Dictionary) -> void:
@@ -1617,6 +1671,8 @@ func unpack_full(data: Dictionary) -> void:
 	_rebuild_node_block()
 	for c in data["craters"]:
 		apply(["crater", c[0], c[1], c[2], c[3]])
+	for o in data.get("orders", []):
+		apply(["crater_order", o[0], o[1], true])
 	stock = data["stock"]
 	if data.has("bases"):
 		var rows: Array = data["bases"]

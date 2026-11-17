@@ -321,18 +321,22 @@ func _blade_mesh() -> Mesh:
 
 # ---------- воронки ----------
 
-func crater(x: float, z: float, radius: float) -> void:
+func crater(x: float, z: float, radius: float, depth: float = 1.0) -> void:
 	var r := radius * 1.5
 	var x0 := maxi(int(floor(x + Defs.HALF - r)), 0)
 	var x1 := mini(int(ceil(x + Defs.HALF + r)), WorldMap.N - 1)
 	var z0 := maxi(int(floor(z + Defs.HALF - r)), 0)
 	var z1 := mini(int(ceil(z + Defs.HALF + r)), WorldMap.N - 1)
+	# Засыпка (depth < 0) гарь не добавляет, а постепенно смывает.
 	for iz in range(z0, z1 + 1):
 		for ix in range(x0, x1 + 1):
 			var d := Vector2(ix - Defs.HALF - x, iz - Defs.HALF - z).length() / r
 			if d < 1.0:
 				var i := iz * WorldMap.N + ix
-				_scorch[i] = maxf(_scorch[i], 1.0 - d * d)
+				if depth >= 0.0:
+					_scorch[i] = maxf(_scorch[i], 1.0 - d * d)
+				else:
+					_scorch[i] = maxf(0.0, _scorch[i] - 0.4 * (1.0 - d * d))
 	for cz in range((z0 - 1) / CHUNK, (z1 + 1) / CHUNK + 1):
 		for cx in range((x0 - 1) / CHUNK, (x1 + 1) / CHUNK + 1):
 			if _chunks.has(Vector2i(cx, cz)):

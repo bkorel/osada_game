@@ -377,6 +377,8 @@ func _initialize() -> void:
 	ok = _pass("wall2_posts", _wall2_posts()) and ok
 	ok = _pass("wall2_pitch", _wall2_pitch()) and ok
 	ok = _pass("pitch_side", _pitch_side()) and ok
+	ok = _pass("crater_block", _crater_block()) and ok
+	ok = _pass("crater_fill", _crater_fill()) and ok
 	ok = _pass("necro_nights", _necro_nights()) and ok
 	ok = _pass("corpse_lie", _corpse_lie()) and ok
 	ok = _pass("necro_raise", _necro_raise()) and ok
@@ -9419,6 +9421,76 @@ func _pitch_side() -> bool:
 	view.free()
 	print("  жаровни: сегментов %d, внутри %d" % [total, inside])
 	return inside == 0 and total > 0
+
+
+## Свободная клетка в поле южнее замка, недалеко от ворот: земля, без строений и залежей.
+func _crater_spot(st: GameState) -> int:
+	var g := Defs.GRID
+	for cz in range(110, 126):
+		for cx in range(100, 120):
+			var c := cz * g + cx
+			if int(st.map.cells[c]) != WorldMap.OPEN:
+				continue
+			if st.struct_at(c) != null or st.node_blocks(c):
+				continue
+			return c
+	return -1
+
+
+## Глубокая воронка — преграда: враг и герой не зайдут, поле врагов её обходит. Мелкая проходима.
+func _crater_block() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var cell := _crater_spot(st)
+	if cell < 0:
+		print("  воронка, преграда: места нет")
+		return false
+	var at := WorldMap.cell_center(cell)
+	var open0 := sim._enemy_can_enter(cell, false) and st.hero_can_enter(cell)
+	st.apply(["crater", at.x, at.z, 2.7, 0.85])
+	var foe_shallow := sim._enemy_can_enter(cell, false)
+	var hero_shallow := st.hero_can_enter(cell)
+	var shallow_deep := st.map.dug_at(at.x, at.z)
+	for _i in 4:
+		st.apply(["crater", at.x, at.z, 2.7, 0.85])
+	var deep := st.map.dug_at(at.x, at.z)
+	var foe_deep := sim._enemy_can_enter(cell, false)
+	var hero_deep := st.hero_can_enter(cell)
+	var field := sim._dial(false)
+	var cost := int(field[cell])
+	print("  воронка, преграда: мелкая %.2f враг/герой %d/%d, глубокая %.2f враг/герой %d/%d, поле %d" % [shallow_deep, 1 if foe_shallow else 0, 1 if hero_shallow else 0, deep, 1 if foe_deep else 0, 1 if hero_deep else 0, cost])
+	return open0 and foe_shallow and hero_shallow and shallow_deep < Defs.CRATER_DEEP and deep >= Defs.CRATER_DEEP and not foe_deep and not hero_deep and cost >= Sim.INF
+
+
+## Приказ у воронки: работяга засыпает её до проходимой глубины, заказ снимается сам, клетка открыта.
+func _crater_fill() -> bool:
+	var pack := _worker_world()
+	if pack["hut"] == null:
+		return _worker_fail("  воронка, засыпка: хижины нет")
+	var st: GameState = pack["st"]
+	var sim: Sim = pack["sim"]
+	var hero: GameState.Hero = pack["hero"]
+	var cell := _crater_spot(st)
+	if cell < 0:
+		print("  воронка, засыпка: места нет")
+		return false
+	var at := WorldMap.cell_center(cell)
+	for _i in 5:
+		st.apply(["crater", at.x, at.z, 2.7, 0.85])
+	var deep0 := st.map.dug_at(at.x, at.z)
+	hero.pos = Vector3(at.x, 0.0, at.z - 4.0)
+	var opt: Dictionary = st.options_for(hero).get("use", {})
+	var what := String(opt.get("what", ""))
+	sim.command(1, ["use"])
+	var ordered := st.crater_orders.size()
+	sim.fill_hut()
+	st.phase_left = 400.0      # засыпка длиннее дня: ночь работяг по домам не загоняем
+	_army_ticks(sim, 80.0)
+	var left := st.map.dug_at(at.x, at.z)
+	var orders := st.crater_orders.size()
+	var open := st.hero_can_enter(cell) and sim._enemy_can_enter(cell, false)
+	print("  воронка, засыпка: было %.2f, подсказка «%s», заказов %d → %d, стало %.2f, проход %d" % [deep0, what, ordered, orders, left, 1 if open else 0])
+	return deep0 >= Defs.CRATER_DEEP and what == "crater" and ordered == 1 and orders == 0 and left < Defs.CRATER_FILL_TO and open
 
 
 # ---------- грифон ----------
