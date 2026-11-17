@@ -16,6 +16,7 @@ var net: NetSession
 
 var terrain: TerrainView
 var nature: NatureView
+var critters: CrittersView
 var fx: Fx
 var fog: FogView
 var hud: Hud
@@ -187,6 +188,9 @@ func _build_view() -> void:
 	nature = NatureView.new()
 	add_child(nature)
 	nature.build(st, fx)
+	critters = CrittersView.new()
+	add_child(critters)
+	critters.build(st)
 	for s in st.structs:
 		var view := StructView.new()
 		add_child(view)
@@ -1514,6 +1518,7 @@ func _update_light(dt: float) -> void:
 	env.fog_light_color = Color(0.7, 0.78, 0.84).lerp(Color(0.95, 0.7, 0.5), dusk).lerp(Color(0.1, 0.14, 0.26), n)
 	_hero_light.light_energy = 1.7 * n
 	nature.set_night(n)
+	critters.set_night(n)
 	UnitView.night = n
 
 

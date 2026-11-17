@@ -21,6 +21,8 @@ MODELS = {
     "trebuchet": "siege_trebuchet",
     "ram": "siege_ram",
     "siege_tower": "siege_tower",
+    "bird": "beast_bird",
+    "hare": "beast_hare",
 }
 
 args = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
