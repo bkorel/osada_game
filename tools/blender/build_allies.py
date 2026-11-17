@@ -153,19 +153,23 @@ def pointed_hood(b, col):
 
 
 def floppy_hat(b, col):
-	"""Мягкий колпак следопыта: низко на лоб, тулья с заломом, хвост висит у щеки."""
+	"""Мягкий колпак следопыта: короткая тулья и большой мягкий верх, падающий
+	назад-вбок почти до плеча. Тулью держим низкой — иначе силуэт читается горшком."""
 	hr, h = b.s["head_r"], b.J["head"]
 	cloth = CLOTH()
 	dark = mix(col, "#000000", 0.2)
 	z0 = hr * 0.22
-	# Тулья: узкая у лба, мягкий мешок выше, верх подхвачен хвостом.
+	# Короткая тулья: узкая у лба, чуть расширяется кверху; верх закрыт вокруг
+	# приплюснутой шапки волос (её верх 0.78 hr, экватор 1.0 hr над центром головы).
 	b.add(lathe(
 		[
 			(hr * 1.1, z0),
-			(hr * 1.22, z0 + hr * 0.2),
-			(hr * 1.1, z0 + hr * 0.55),
-			(hr * 0.82, z0 + hr * 0.85),
-			(hr * 0.4, z0 + hr * 1.0),
+			(hr * 1.2, z0 + hr * 0.22),
+			(hr * 1.06, z0 + hr * 0.45),
+			(hr * 0.8, z0 + hr * 0.58),
+			(hr * 0.55, z0 + hr * 0.68),
+			(hr * 0.22, z0 + hr * 0.8),
+			(0.0, z0 + hr * 0.92),
 		],
 		at=h, col=col, seg=16, smooth=180, cap=False, mat=cloth), "head")
 	# Валик над лбом и светлый кант по его краю.
@@ -175,13 +179,13 @@ def floppy_hat(b, col):
 	b.add(lathe(
 		[(hr * 1.28, z0 + 0.018), (hr * 1.32, z0 + 0.014), (hr * 1.28, z0 + 0.01)],
 		at=h, col=mix(col, "#ffffff", 0.25), seg=16, cap=False, mat=cloth), "head")
-	# Хвост: из залома вниз за ухо, кончик у плеча.
-	top = h + Vector((hr * 0.18, -hr * 0.3, z0 + hr * 0.85))
-	mid = h + Vector((hr * 0.72, -hr * 0.5, z0 + hr * 0.62))
-	tip = h + Vector((hr * 1.05, -hr * 0.35, z0 - hr * 0.5))
-	b.add(limb(top, mid, hr * 0.3, hr * 0.2, col=col, seg=8, mat=cloth), "head")
-	b.add(limb(mid, tip, hr * 0.2, hr * 0.07, col=col, seg=8, mat=cloth), "head")
-	b.add(sphere(hr * 0.09, at=tip, col=col, seg=8, mat=cloth), "head")
+	# Мягкий верх: толстый мешок из двух колен, висит назад-вбок до плеча.
+	root = h + Vector((0.0, -hr * 0.15, z0 + hr * 0.4))
+	kink = h + Vector((hr * 0.28, -hr * 0.5, z0 + hr * 0.88))
+	end = h + Vector((hr * 0.6, -hr * 1.05, z0 - hr * 0.05))
+	b.add(limb(root, kink, hr * 0.6, hr * 0.56, col=col, seg=10, mat=cloth), "head")
+	b.add(limb(kink, end, hr * 0.56, hr * 0.38, col=col, seg=10, mat=cloth), "head")
+	b.add(sphere(hr * 0.38, at=end, col=col, seg=10, mat=cloth), "head")
 
 
 def tunic(b, col):
@@ -200,6 +204,11 @@ def tunic(b, col):
 		col=col, seg=18, scale=(1.0, s["torso_flat"] * 1.06, 1.0), smooth=180, mat=CLOTH())
 	move(ob, at=b.J["waist"])
 	b.add(ob, "chest")
+	# Ворот-стойка поверх края туники.
+	b.add(lathe(
+		[(0.085, 0.0), (0.108, 0.024), (0.096, 0.055)],
+		at=b.J["neck"], col=mix(col, "#000000", 0.14), seg=16,
+		scale=(1.0, s["torso_flat"], 1.0), cap=False, mat=CLOTH()), "chest")
 
 
 def tunic_sleeves(b, col):
@@ -230,33 +239,47 @@ def tunic_skirt(b, col, length, flare):
 
 	paint_faces(ob, folds)
 	b.add(ob, "hips")
+	# Разрез подола спереди: тёмная полоса от низа вверх по складке.
+	flat = s["torso_flat"] * 1.05
+	slit = mix(col, "#000000", 0.4)
+	p_low = Vector((0.0, wr * flare * flat * 1.01, z - length + 0.012))
+	p_high = Vector((0.0, wr * (1.0 + (flare - 1.0) * 0.5) * flat * 1.01, z - length * 0.35))
+	b.add(limb(p_low, p_high, 0.016, 0.011, col=slit, seg=8, mat=CLOTH()), "hips")
 	# Кайма по низу подола.
 	hem = mix(col, "#000000", 0.16)
 	b.add(lathe([(wr * flare * 0.99, z - length - 0.012), (wr * flare * 1.015, z - length + 0.004), (wr * flare * 0.99, z - length + 0.024)], col=hem, seg=28, scale=(1.0, s["torso_flat"] * 1.05, 1.0), cap=False, mat=CLOTH()), "hips")
 
 
 def bracers(b, col):
-	"""Широкие кожаные наручи от запястья почти до локтя, с тёмным краем."""
+	"""Широкие кожаные наручи от запястья почти до локтя, с тёмным краем и ремешками."""
 	s, J = b.s, b.J
 	leather = LEATHER()
 	edge = mix(col, "#000000", 0.25)
+	strap = mix(col, "#000000", 0.45)
 	for side in ("l", "r"):
 		el, wr = J["elbow_" + side], J["wrist_" + side]
 		top = wr.lerp(el, 0.72)
 		b.add(limb(top, wr, s["arm_r"][2] * 1.4, s["arm_r"][2] * 1.26, col=col, mat=leather), "fore_" + side)
 		b.add(limb(top, top.lerp(wr, 0.14), s["arm_r"][2] * 1.5, s["arm_r"][2] * 1.42, col=edge, mat=leather), "fore_" + side)
+		# Два ремешка поверх наруча.
+		for t in (0.32, 0.64):
+			b.add(limb(wr.lerp(top, t), wr.lerp(top, t + 0.055), s["arm_r"][2] * 1.44, s["arm_r"][2] * 1.44, col=strap, mat=leather), "fore_" + side)
 
 
 def cuffed_boots(b, col):
-	"""Высокие сапоги с широким отворотом, как у следопыта."""
+	"""Высокие сапоги с широким отворотом и светлой подошвой, как у следопыта."""
 	s, J = b.s, b.J
 	leather = LEATHER()
 	edge = mix(col, "#000000", 0.2)
+	fw, fl, fh = s["foot"]
+	sole = mix(col, "#ffffff", 0.35)
 	for side in ("l", "r"):
 		knee, ank = J["knee_" + side], J["ankle_" + side]
 		top = ank.lerp(knee, 0.62)
 		b.add(limb(ank, top, s["leg_r"][2] * 1.3, s["leg_r"][1] * 1.18, col=col, mat=leather), "shin_" + side)
 		b.add(limb(top, top.lerp(ank, 0.16), s["leg_r"][1] * 1.42, s["leg_r"][1] * 1.3, col=edge, mat=leather), "shin_" + side)
+		# Светлая подошва чуть шире стопы, чтобы читалась сбоку.
+		b.add(sphere(1.0, at=(ank.x, ank.y + fl * 0.22, fh * 0.42), col=sole, scale=(fw * 0.58, fl * 0.56, fh * 0.3), seg=12, mat=leather), "shin_" + side)
 
 
 def chest_strap(b, k):
@@ -268,25 +291,28 @@ def chest_strap(b, k):
 	b.add(box((0.055 * k, 0.026, 0.07 * k), at=(0.0, y + 0.012, z), col=P.gold, bevel=0.008, rot=(0, 52, 0), mat=METAL()), "chest")
 
 
-def ranger_face(b, brow="#4a3428"):
-	"""Лицо следопыта: большие глаза с белками и бликом, брови, улыбка, уши."""
+def ranger_face(b, brow="#4a3428", hair="#5a3a22"):
+	"""Лицо следопыта: большие тёмные глаза с бликом (без белков — на маленькой
+	голове белки дают сову), брови, улыбка, уши, пряди у висков."""
 	s, J = b.s, b.J
 	hr, h = s["head_r"], J["head"]
 	fy = hr * s["head_scale"][1]
-	gap = hr * 0.52
+	gap = hr * 0.5
 	for sx in (-1.0, 1.0):
-		pos = h + Vector((sx * gap, fy * 0.9, hr * 0.04))
-		# Белок приплюснут к лицу, зрачок и блик впереди него.
-		b.add(sphere(hr * 0.22, at=pos, col="#f2ead9", scale=(1.0, 0.5, 1.2), seg=12), "head")
-		b.add(sphere(hr * 0.11, at=pos + Vector((0.0, hr * 0.1, hr * 0.01)), col="#26221e", seg=10), "head")
-		b.add(sphere(hr * 0.04, at=pos + Vector((-sx * hr * 0.04, hr * 0.16, hr * 0.06)), col="#ffffff", seg=6), "head")
-		b.add(box((hr * 0.3, 0.03, 0.024), at=pos + Vector((0.0, 0.014, hr * 0.23)), col=brow, bevel=0.007, rot=(0, sx * 12, 0)), "head")
+		pos = h + Vector((sx * gap, fy * 0.86, hr * 0.06))
+		# Миндальный тёмный глаз, влипший в лицо; блик у верхнего края.
+		b.add(sphere(hr * 0.19, at=pos, col="#241f1c", scale=(0.85, 0.45, 1.3), seg=12), "head")
+		b.add(sphere(hr * 0.05, at=pos + Vector((hr * 0.05, hr * 0.09, hr * 0.09)), col="#ffffff", seg=6), "head")
+		b.add(box((hr * 0.3, 0.03, 0.024), at=pos + Vector((0.0, 0.014, hr * 0.27)), col=brow, bevel=0.007, rot=(0, sx * 12, 0)), "head")
 		b.add(sphere(hr * 0.2, at=h + Vector((sx * hr * 0.95, 0.0, -hr * 0.02)), col=s["skin"], seg=8), "head")
 	b.add(sphere(hr * 0.16, at=h + Vector((0.0, fy * 0.98, -hr * 0.26)), col=mix(s["skin"], "#804030", 0.25), seg=10, scale=(0.9, 1.1, 1.0)), "head")
 	# Улыбка двумя дольками: концы приподняты.
 	mz = -hr * 0.44
 	for sx in (-1.0, 1.0):
 		b.add(box((hr * 0.2, 0.014, 0.02), at=h + Vector((sx * hr * 0.1, fy * 0.94, mz + hr * 0.05)), col="#8a4a3a", bevel=0.006, rot=(0, -sx * 28, 0)), "head")
+	# Пряди у висков из-под колпака.
+	for sx in (-1.0, 1.0):
+		b.add(sphere(hr * 0.16, at=h + Vector((sx * hr * 0.78, fy * 0.62, hr * 0.12)), col=hair, seg=8, scale=(0.7, 0.8, 1.2)), "head")
 
 
 def hip_pouch(b, k):
@@ -1194,7 +1220,11 @@ def archer():
 	# наискось, наручи и сапоги с отворотами. Кисти голые — наручи их не закрывают.
 	b = Biped("archer", torso=DARK, legs=PANTS, boots=P.leather, hands=P.skin, **proportions(1.85, 0.9, 0.94))
 	b.body()
-	b.hair("#5a3a22")
+	# Волосы под колпаком: штатный шар 1.07 hr пролезает сквозь низкую тулью,
+	# поэтому приплюснутый: экватор чуть шире головы, верх до 0.75 hr. Сдвиг
+	# назад-вниз, чтобы сзади из-под полей читалась полоса волос, а не зигзаг.
+	hr, hh = b.s["head_r"], b.J["head"]
+	b.add(sphere(hr * 1.02, at=hh + Vector((0, -0.05, -0.03)), col="#5a3a22", scale=(1.0, 0.95, 0.78), seg=16), "head")
 	ranger_face(b)
 	add_hands(b)
 	k = scale_of(b)
