@@ -413,28 +413,30 @@ const PITCH_REACH := 3.2         # м от середины внешней кр�
 # Циклоп — вес 1 в ночах орды 11 и 16. Дракон — в ночах чудовищ 12 и 17.
 # Цеппелин и тёмный маг — вес 1 в ночах осаждающих 13 и 18.
 # Ледяной дракон — вес 1 в ночах некрополиса 14 и 19, на общих ночах 15 и 20 вес 0.35.
-# Ночь 4 — только скелеты, скелеты-лучники и зомби. Вампир и вурдалак с ночи 9. Лич и некромант с ночи 14.
+# Ночь 4 — только скелеты, скелеты-лучники и зомби. Вампир и вурдалак с ночи 9. Лич с ночи 14.
+# Некромант гарантирован ключом sure (штуки на ночь из бюджета, вне случайного набора):
+# 2 на ночях 4 и 9, 3 на 14 и 19, 1 в ночи всех сил; весом в mix его больше нет.
 const NIGHT_PLAN := [
 	{"faction": "horde", "budget": 22.0, "mix": {"goblin": 5, "orc": 1}, "dirs": 1},
 	{"faction": "beasts", "budget": 30.0, "mix": {"wolf": 4, "spider": 1, "bat": 3}, "dirs": 2},
 	{"faction": "humans", "budget": 42.0, "mix": {"knight": 3, "crossbowman": 2, "torchbearer": 2}, "dirs": 2},
-	{"faction": "necropolis", "budget": 72.0, "mix": {"skeleton": 8, "skel_archer": 3, "zombie": 2}, "dirs": 2},
-	{"faction": "all", "budget": 120.0, "mix": {"orc": 2, "wolf": 3, "spider": 1, "knight": 2, "crossbowman": 2, "torchbearer": 1, "skeleton": 5, "skel_archer": 2, "zombie": 2}, "dirs": 3},
+	{"faction": "necropolis", "budget": 72.0, "mix": {"skeleton": 8, "skel_archer": 3, "zombie": 2}, "sure": {"necromancer": 2}, "dirs": 2},
+	{"faction": "all", "budget": 120.0, "mix": {"orc": 2, "wolf": 3, "spider": 1, "knight": 2, "crossbowman": 2, "torchbearer": 1, "skeleton": 5, "skel_archer": 2, "zombie": 2}, "sure": {"necromancer": 1}, "dirs": 3},
 	{"faction": "horde", "budget": 88.0, "mix": {"goblin": 4, "orc": 3, "troll": 1, "shaman": 1}, "dirs": 2},
 	{"faction": "beasts", "budget": 104.0, "mix": {"wolf": 4, "spider": 3, "wyvern": 1}, "dirs": 3},
 	{"faction": "humans", "budget": 124.0, "mix": {"knight": 3, "crossbowman": 3, "sapper": 2, "ram": 1, "torchbearer": 2, "fire_archer": 2}, "dirs": 2},
-	{"faction": "necropolis", "budget": 148.0, "mix": {"skel_archer": 3, "zombie": 3, "vampire": 2, "ghoul": 3}, "dirs": 3},
-	{"faction": "all", "budget": 200.0, "mix": {"orc": 2, "troll": 2, "ogre": 8, "shaman": 1, "spider": 2, "wyvern": 2, "knight": 2, "sapper": 1, "torchbearer": 1, "fire_archer": 1, "skel_archer": 2, "zombie": 2, "vampire": 1, "ghoul": 2}, "dirs": 4},
+	{"faction": "necropolis", "budget": 148.0, "mix": {"skel_archer": 3, "zombie": 3, "vampire": 2, "ghoul": 3}, "sure": {"necromancer": 2}, "dirs": 3},
+	{"faction": "all", "budget": 200.0, "mix": {"orc": 2, "troll": 2, "ogre": 8, "shaman": 1, "spider": 2, "wyvern": 2, "knight": 2, "sapper": 1, "torchbearer": 1, "fire_archer": 1, "skel_archer": 2, "zombie": 2, "vampire": 1, "ghoul": 2}, "sure": {"necromancer": 1}, "dirs": 4},
 	{"faction": "horde", "budget": 180.0, "mix": {"orc": 1, "troll": 3, "ogre": 4, "shaman": 1, "cyclops": 1}, "dirs": 3},
 	{"faction": "beasts", "budget": 210.0, "mix": {"spider": 2, "wyvern": 5, "dragon": 1}, "dirs": 4},
 	{"faction": "humans", "budget": 250.0, "mix": {"knight": 2, "crossbowman": 1, "sapper": 1, "ram": 4, "trebuchet": 1, "siege_tower": 1, "torchbearer": 1, "fire_archer": 1, "zeppelin": 1, "dark_mage": 1}, "dirs": 3},
-	{"faction": "necropolis", "budget": 300.0, "mix": {"zombie": 4, "vampire": 2, "ghoul": 3, "lich": 2, "necromancer": 2, "ice_dragon": 1}, "dirs": 4},
-	{"faction": "all", "budget": 430.0, "mix": {"troll": 2, "ogre": 8, "shaman": 1, "wyvern": 3, "knight": 1, "ram": 3, "torchbearer": 1, "fire_archer": 1, "zombie": 2, "vampire": 2, "ghoul": 2, "lich": 1, "necromancer": 1, "ice_dragon": 0.35}, "dirs": 4},
+	{"faction": "necropolis", "budget": 300.0, "mix": {"zombie": 4, "vampire": 2, "ghoul": 3, "lich": 2, "ice_dragon": 1}, "sure": {"necromancer": 3}, "dirs": 4},
+	{"faction": "all", "budget": 430.0, "mix": {"troll": 2, "ogre": 8, "shaman": 1, "wyvern": 3, "knight": 1, "ram": 3, "torchbearer": 1, "fire_archer": 1, "zombie": 2, "vampire": 2, "ghoul": 2, "lich": 1, "ice_dragon": 0.35}, "sure": {"necromancer": 1}, "dirs": 4},
 	{"faction": "horde", "budget": 360.0, "mix": {"troll": 2, "ogre": 6, "shaman": 1, "cyclops": 1}, "dirs": 4},
 	{"faction": "beasts", "budget": 430.0, "mix": {"spider": 1, "wyvern": 5, "dragon": 1}, "dirs": 4},
 	{"faction": "humans", "budget": 500.0, "mix": {"knight": 2, "ram": 10, "sapper": 1, "torchbearer": 1, "fire_archer": 1, "zeppelin": 1, "dark_mage": 1}, "dirs": 4},
-	{"faction": "necropolis", "budget": 540.0, "mix": {"zombie": 3, "vampire": 3, "ghoul": 4, "lich": 2, "necromancer": 2, "ice_dragon": 1}, "dirs": 4},
-	{"faction": "all", "budget": 760.0, "mix": {"ogre": 16, "troll": 2, "shaman": 1, "wyvern": 3, "ram": 4, "torchbearer": 1, "fire_archer": 1, "zombie": 2, "vampire": 2, "ghoul": 2, "lich": 1, "necromancer": 1, "ice_dragon": 0.35}, "dirs": 4},
+	{"faction": "necropolis", "budget": 540.0, "mix": {"zombie": 3, "vampire": 3, "ghoul": 4, "lich": 2, "ice_dragon": 1}, "sure": {"necromancer": 3}, "dirs": 4},
+	{"faction": "all", "budget": 760.0, "mix": {"ogre": 16, "troll": 2, "shaman": 1, "wyvern": 3, "ram": 4, "torchbearer": 1, "fire_archer": 1, "zombie": 2, "vampire": 2, "ghoul": 2, "lich": 1, "ice_dragon": 0.35}, "sure": {"necromancer": 1}, "dirs": 4},
 ]
 
 const SPAWNS := [Vector3(0, 0, 84), Vector3(-84, 0, 10), Vector3(84, 0, 24), Vector3(-28, 0, -84), Vector3(40, 0, -84)]

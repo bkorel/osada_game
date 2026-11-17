@@ -1059,6 +1059,17 @@ func _start_night() -> void:
 	var units: Array = []
 	var info: Dictionary = {}
 	var key := ""
+	# sure — гарантированные единицы из бюджета раньше случайного набора, по штукам на ночь.
+	# Веса этого не обещают: некромант в ночь некрополиса иначе может не попасть вовсе.
+	var sure: Dictionary = plan.get("sure", {})
+	for kind in sure:
+		var need := float(Defs.ENEMIES[kind]["cost"])
+		key = String(kind)
+		for _n in int(sure[kind]):
+			if units.size() >= 110 or need > budget:
+				break
+			budget -= need
+			units.append(key)
 	# per_dir — по одному на направление, из бюджета раньше случайного набора.
 	# Веса этого не обещают: факелоносец в ночь всех сил иначе часто не попадает в колонну.
 	for kind in mix:

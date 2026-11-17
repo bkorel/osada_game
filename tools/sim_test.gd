@@ -205,6 +205,7 @@ func _initialize() -> void:
 	ok = _pass("mage_lane", _mage_lane()) and ok
 	ok = _pass("resource_blocks", _resource_blocks()) and ok
 	ok = _pass("torch_columns", _torch_columns()) and ok
+	ok = _pass("necro_raisers", _necro_raisers()) and ok
 	ok = _pass("fire_burn", _fire_burn()) and ok
 	ok = _pass("fire_nostack", _fire_nostack()) and ok
 	ok = _pass("fire_stone", _fire_stone()) and ok
@@ -611,6 +612,36 @@ func _torch_columns() -> bool:
 					dark += 1
 	print("  факел по направлениям: ночи %d, зёрна %d, колонн %d, без факела %d, факелов %d" % [nights.size(), seeds.size(), lanes, dark, torches])
 	return dark == 0
+
+
+## В ночах некрополиса гарантированные некроманты (sure в NIGHT_PLAN): 4 и 9 — два, 14 и 19 — три,
+## в ночи всех сил — один. На всех зёрнах: случайный набор их числа менять не должен.
+func _necro_raisers() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 1)
+	var want := {4: 2, 9: 2, 14: 3, 19: 3, 5: 1, 10: 1, 15: 1, 20: 1}
+	var seeds: Array[int] = [1, 2, 3, 4, 5]
+	var bad: Array = []
+	for day_v in want:
+		var day := int(day_v)
+		for seed in seeds:
+			sim.rng.seed = seed * 31 + 5
+			st.day = day
+			st.over = ""
+			sim._start_night()
+			var got := 0
+			for item in sim._queue:
+				var rec: Dictionary = item
+				if String(rec["kind"]) == "necromancer":
+					got += 1
+			sim.events.clear()
+			if got != int(want[day]):
+				bad.append("ночь %d зерно %d: %d" % [day, seed, got])
+	var tail := ""
+	if not bad.is_empty():
+		tail = " — " + "; ".join(bad)
+	print("  некроманты по ночам: наборов %d, не сошлось %d%s" % [want.size() * seeds.size(), bad.size(), tail])
+	return bad.is_empty()
 
 
 ## Паук полез на наружную стену, по ту сторону встал герой — паук переключается на него.
@@ -9729,7 +9760,9 @@ func _necro_nights() -> bool:
 	var drag := _mix_w(12, "dragon") == 1 and _mix_w(17, "dragon") == 1 and _mix_w(14, "dragon") == 0
 	var zep := _mix_w(13, "zeppelin") == 1 and _mix_w(18, "zeppelin") == 1 and _mix_w(12, "zeppelin") == 0
 	var mid_ok := _mix_w(9, "vampire") > 0 and _mix_w(9, "ghoul") > 0 and _mix_w(9, "lich") == 0
-	var late_ok := _mix_w(14, "lich") > 0 and _mix_w(14, "necromancer") > 0
+	# Некромант с ночи 4 гарантирован ключом sure, а не весом: из mix он убран (см. _necro_raisers).
+	var sure14: Dictionary = Defs.NIGHT_PLAN[14].get("sure", {})
+	var late_ok := _mix_w(14, "lich") > 0 and _mix_w(14, "necromancer") == 0 and int(sure14.get("necromancer", 0)) > 0
 	var faction4 := String(n4["faction"]) == "necropolis"
 	var faction5 := String(n5["faction"]) == "all"
 	print("  ночи: круг %s, ночь 4 %s, ночь 5 %s, без дракона %s, веса %s" % [cycle_ok, faction4 and early, faction5 and all4, no_ice, ice and cyc and drag and zep and mid_ok and late_ok])
