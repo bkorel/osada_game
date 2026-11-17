@@ -61,6 +61,19 @@ static func material_for(src: Material) -> Material:
 		mat.metallic = 0.62
 		mat.roughness = 0.36
 		mat.metallic_specular = 0.6
+	elif key == "leather":
+		# Кожа: мягкий блик, не зеркало.
+		mat.vertex_color_use_as_albedo = true
+		mat.roughness = 0.55
+		mat.metallic_specular = 0.5
+	elif key == "cloth":
+		# Ткань: тонкий светлый обод по контуру, иначе складки сливаются в пятно.
+		mat.vertex_color_use_as_albedo = true
+		mat.roughness = 0.82
+		mat.metallic_specular = 0.3
+		mat.rim_enabled = true
+		mat.rim = 0.35
+		mat.rim_tint = 0.5
 	elif base != null and base.emission_enabled:
 		mat.albedo_color = base.albedo_color
 		mat.emission_enabled = true

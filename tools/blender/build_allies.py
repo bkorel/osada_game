@@ -155,6 +155,7 @@ def pointed_hood(b, col):
 def floppy_hat(b, col):
 	"""Мягкий колпак следопыта: широкий обод и длинный конец, повисающий к плечу."""
 	hr, h = b.s["head_r"], b.J["head"]
+	cloth = CLOTH()
 	dark = mix(col, "#000000", 0.2)
 	z0 = hr * 0.30
 	b.add(lathe(
@@ -165,17 +166,21 @@ def floppy_hat(b, col):
 			(hr * 0.66, z0 + hr * 0.95),
 			(0.0, z0 + hr * 1.04),
 		],
-		at=h, col=col, seg=16, smooth=180, cap=True), "head")
+		at=h, col=col, seg=16, smooth=180, cap=True, mat=cloth), "head")
 	# Обод мягкий и чуть свисает: наружный край ниже внутреннего.
 	b.add(lathe(
 		[(hr * 1.14, z0 + 0.012), (hr * 1.42, z0 - 0.03), (hr * 1.2, z0 - 0.045)],
-		at=h, col=dark, seg=16, cap=False), "head")
+		at=h, col=dark, seg=16, cap=False, mat=cloth), "head")
+	# Кант по краю обода: тонкая светлая нить, как на референсе.
+	b.add(lathe(
+		[(hr * 1.4, z0 - 0.028), (hr * 1.44, z0 - 0.032), (hr * 1.4, z0 - 0.036)],
+		at=h, col=mix(col, "#ffffff", 0.25), seg=16, cap=False, mat=cloth), "head")
 	top = h + Vector((0.0, -hr * 0.06, z0 + hr * 1.0))
 	mid = h + Vector((hr * 0.42, -hr * 0.5, z0 + hr * 1.02))
 	tip = h + Vector((hr * 0.9, -hr * 0.55, z0 + hr * 0.1))
-	b.add(limb(top, mid, hr * 0.4, hr * 0.28, col=col, seg=8), "head")
-	b.add(limb(mid, tip, hr * 0.28, hr * 0.09, col=col, seg=8), "head")
-	b.add(sphere(hr * 0.11, at=tip, col=col, seg=8), "head")
+	b.add(limb(top, mid, hr * 0.4, hr * 0.28, col=col, seg=8, mat=cloth), "head")
+	b.add(limb(mid, tip, hr * 0.28, hr * 0.09, col=col, seg=8, mat=cloth), "head")
+	b.add(sphere(hr * 0.11, at=tip, col=col, seg=8, mat=cloth), "head")
 
 
 def tunic(b, col):
@@ -191,7 +196,7 @@ def tunic(b, col):
 			(sr * 1.1, s["shoulder"] - w - 0.02), (sr * 0.9, s["shoulder"] - w + 0.045),
 			(0.095, s["neck"] - w + 0.02), (0.0, s["neck"] - w + 0.03),
 		],
-		col=col, seg=18, scale=(1.0, s["torso_flat"] * 1.06, 1.0), smooth=180)
+		col=col, seg=18, scale=(1.0, s["torso_flat"] * 1.06, 1.0), smooth=180, mat=CLOTH())
 	move(ob, at=b.J["waist"])
 	b.add(ob, "chest")
 
@@ -199,32 +204,53 @@ def tunic(b, col):
 def tunic_sleeves(b, col):
 	"""Рукава туники до запястья: тоньше стёганных, чтобы наручи сели сверху."""
 	s, J = b.s, b.J
+	cloth = CLOTH()
 	for side in ("l", "r"):
 		sh, el, wr = J["shoulder_" + side], J["elbow_" + side], J["wrist_" + side]
-		b.add(limb(sh, el, s["arm_r"][0] * 1.22, s["arm_r"][1] * 1.14, col=col, seg=10), "arm_" + side)
-		b.add(limb(el, wr, s["arm_r"][1] * 1.12, s["arm_r"][2] * 1.08, col=col, seg=10), "fore_" + side)
+		b.add(limb(sh, el, s["arm_r"][0] * 1.22, s["arm_r"][1] * 1.14, col=col, seg=10, mat=cloth), "arm_" + side)
+		b.add(limb(el, wr, s["arm_r"][1] * 1.12, s["arm_r"][2] * 1.08, col=col, seg=10, mat=cloth), "fore_" + side)
+
+
+def tunic_skirt(b, col, length, flare):
+	"""Подол туники со складками: затенение волной по кругу, как у gambeson полосы."""
+	s = b.s
+	wr = s["torso_r"][0]
+	z = s["waist"] - 0.02
+	prof = [(wr * flare, z - length), (wr * (1.0 + (flare - 1.0) * 0.5), z - length * 0.5), (wr * 1.06, z)]
+	ob = lathe(prof, col=col, seg=28, scale=(1.0, s["torso_flat"] * 1.05, 1.0), smooth=180, mat=CLOTH())
+
+	def folds(c, _n):
+		wave = math.sin(math.atan2(c.y, c.x) * 7.0)
+		if wave > 0.15:
+			return mix(col, "#000000", 0.18 * wave)
+		return None
+
+	paint_faces(ob, folds)
+	b.add(ob, "hips")
 
 
 def bracers(b, col):
 	"""Широкие кожаные наручи от запястья почти до локтя, с тёмным краем."""
 	s, J = b.s, b.J
+	leather = LEATHER()
 	edge = mix(col, "#000000", 0.25)
 	for side in ("l", "r"):
 		el, wr = J["elbow_" + side], J["wrist_" + side]
 		top = wr.lerp(el, 0.72)
-		b.add(limb(top, wr, s["arm_r"][2] * 1.4, s["arm_r"][2] * 1.26, col=col), "fore_" + side)
-		b.add(limb(top, top.lerp(wr, 0.14), s["arm_r"][2] * 1.5, s["arm_r"][2] * 1.42, col=edge), "fore_" + side)
+		b.add(limb(top, wr, s["arm_r"][2] * 1.4, s["arm_r"][2] * 1.26, col=col, mat=leather), "fore_" + side)
+		b.add(limb(top, top.lerp(wr, 0.14), s["arm_r"][2] * 1.5, s["arm_r"][2] * 1.42, col=edge, mat=leather), "fore_" + side)
 
 
 def cuffed_boots(b, col):
 	"""Высокие сапоги с широким отворотом, как у следопыта."""
 	s, J = b.s, b.J
+	leather = LEATHER()
 	edge = mix(col, "#000000", 0.2)
 	for side in ("l", "r"):
 		knee, ank = J["knee_" + side], J["ankle_" + side]
 		top = ank.lerp(knee, 0.62)
-		b.add(limb(ank, top, s["leg_r"][2] * 1.3, s["leg_r"][1] * 1.18, col=col), "shin_" + side)
-		b.add(limb(top, top.lerp(ank, 0.16), s["leg_r"][1] * 1.42, s["leg_r"][1] * 1.3, col=edge), "shin_" + side)
+		b.add(limb(ank, top, s["leg_r"][2] * 1.3, s["leg_r"][1] * 1.18, col=col, mat=leather), "shin_" + side)
+		b.add(limb(top, top.lerp(ank, 0.16), s["leg_r"][1] * 1.42, s["leg_r"][1] * 1.3, col=edge, mat=leather), "shin_" + side)
 
 
 def chest_strap(b, k):
@@ -232,8 +258,28 @@ def chest_strap(b, k):
 	s = b.s
 	y = s["torso_r"][1] * s["torso_flat"] * 1.18 + 0.015
 	z = (s["chest"] + s["waist"]) * 0.5
-	b.add(box((0.58 * k, 0.018, 0.055 * k), at=(0.0, y, z), col=P.leather_dark, bevel=0.006, rot=(0, 52, 0)), "chest")
+	b.add(box((0.58 * k, 0.018, 0.055 * k), at=(0.0, y, z), col=P.leather_dark, bevel=0.006, rot=(0, 52, 0), mat=LEATHER()), "chest")
 	b.add(box((0.055 * k, 0.026, 0.07 * k), at=(0.0, y + 0.012, z), col=P.gold, bevel=0.008, rot=(0, 52, 0), mat=METAL()), "chest")
+
+
+def face_soft(b):
+	"""Уши и рот: лицо следопыта живое, не манекен."""
+	s, J = b.s, b.J
+	hr, h = s["head_r"], J["head"]
+	for sx in (-1.0, 1.0):
+		b.add(sphere(hr * 0.2, at=h + Vector((sx * hr * 0.95, 0.0, -hr * 0.02)), col=s["skin"], seg=8), "head")
+	mouth = h + Vector((0.0, hr * s["head_scale"][1] * 0.94, -hr * 0.42))
+	b.add(box((hr * 0.26, 0.014, 0.018), at=mouth, col="#8a4a3a", bevel=0.006, rot=(8, 0, 0)), "head")
+
+
+def hip_pouch(b, k):
+	"""Подсумок на поясе слева, поверх подола."""
+	s = b.s
+	x = -s["torso_r"][0] * 1.24
+	z = s["waist"] - 0.1 * k
+	b.add(box((0.1 * k, 0.055 * k, 0.12 * k), at=Vector((x, 0.0, z)), col=P.leather_dark, bevel=0.018, rot=(0, 0, 6), mat=LEATHER()), "hips")
+	b.add(box((0.1 * k, 0.05 * k, 0.03 * k), at=Vector((x, 0.012, z + 0.05 * k)), col=P.leather, bevel=0.008, rot=(0, 0, 6), mat=LEATHER()), "hips")
+	b.add(box((0.028 * k, 0.02 * k, 0.024 * k), at=Vector((x, 0.035, z + 0.02 * k)), col=P.gold, bevel=0.005, mat=METAL()), "hips")
 
 
 def tall_plume(b, col):
@@ -311,8 +357,11 @@ def make_bow(k):
 	]
 	radii = [0.010 * k, 0.015 * k, 0.021 * k, 0.015 * k, 0.009 * k]
 	parts = [limb(pts[i], pts[i + 1], radii[i], radii[i + 1], col=P.wood, seg=7) for i in range(4)]
-	parts.append(cyl(0.026 * k, 0.12 * k, col=P.leather, seg=8))
-	parts.append(cyl(0.030 * k, 0.036 * k, col=P.leather_dark, seg=8))
+	parts.append(cyl(0.026 * k, 0.12 * k, col=P.leather, seg=8, mat=LEATHER()))
+	parts.append(cyl(0.030 * k, 0.036 * k, col=P.leather_dark, seg=8, mat=LEATHER()))
+	# Тёмные обмотки у концов плеч.
+	parts.append(limb(pts[0], Vector(pts[0]).lerp(Vector(pts[1]), 0.4), 0.012 * k, col=P.leather_dark, seg=5, mat=LEATHER()))
+	parts.append(limb(pts[4], Vector(pts[4]).lerp(Vector(pts[3]), 0.4), 0.011 * k, col=P.leather_dark, seg=5, mat=LEATHER()))
 	parts.append(limb(pts[0], pts[-1], 0.008 * k, col=P.rope, seg=5))
 	parts.append(sphere(0.016 * k, at=pts[0], col=P.steel, seg=6, mat=METAL()))
 	parts.append(sphere(0.016 * k, at=pts[-1], col=P.steel, seg=6, mat=METAL()))
@@ -334,10 +383,13 @@ def make_arrow(k):
 
 def add_quiver(b, k):
 	"""Колчан наискось за спиной: горловина к левому плечу, оперение торчит над ним."""
+	leather = LEATHER()
 	parts = [
-		cyl(0.055 * k, 0.44 * k, col=P.leather_dark, seg=8),
-		cyl(0.066 * k, 0.032 * k, at=(0, 0, 0.21 * k), col=P.leather, seg=8),
-		cyl(0.06 * k, 0.03 * k, at=(0, 0, -0.2 * k), col=P.leather, seg=8),
+		cyl(0.055 * k, 0.44 * k, col=P.leather_dark, seg=8, mat=leather),
+		cyl(0.066 * k, 0.032 * k, at=(0, 0, 0.21 * k), col=P.leather, seg=8, mat=leather),
+		cyl(0.06 * k, 0.03 * k, at=(0, 0, -0.2 * k), col=P.leather, seg=8, mat=leather),
+		# Петля лямки на горловине.
+		box((0.02 * k, 0.03 * k, 0.07 * k), at=(0, 0.062 * k, 0.14 * k), col=P.leather, bevel=0.005, mat=leather),
 	]
 	for x, y in ((0.018, 0.012), (-0.018, 0.01), (0.0, -0.018), (0.015, -0.012)):
 		base = Vector((x * k, y * k, 0.22 * k))
@@ -1126,6 +1178,7 @@ def archer():
 	b = Biped("archer", torso=DARK, legs=PANTS, boots=P.leather, hands=P.skin, **proportions(1.85, 0.9, 0.94))
 	b.body().face(brow="#4a3428")
 	b.hair("#5a3a22")
+	face_soft(b)
 	add_hands(b)
 	k = scale_of(b)
 	tunic(b, TEAM)
@@ -1133,9 +1186,11 @@ def archer():
 	floppy_hat(b, TEAM)
 	cuffed_boots(b, P.leather)
 	bracers(b, P.leather)
-	b.skirt(TEAM, length=0.26 * k, flare=1.18).belt(buckle=P.gold)
+	tunic_skirt(b, TEAM, length=0.26 * k, flare=1.18)
+	b.belt(buckle=P.gold)
 	device(b, 1.15)
 	chest_strap(b, k)
+	hip_pouch(b, k)
 	add_quiver(b, k)
 	g = b.grip("l")
 	bow = make_bow(k)

@@ -115,6 +115,16 @@ def METAL():
     return _material("metal", 0.85, 0.38)
 
 
+def LEATHER():
+    """Кожа: мягкий блеск между матом и металлом. В Godot пару пишет Models.fix."""
+    return _material("leather", 0.0, 0.55)
+
+
+def CLOTH():
+    """Ткань: в Godot к ней добавляется светлый обод по контуру (Models.fix)."""
+    return _material("cloth", 0.0, 0.8)
+
+
 def glow(name, col, strength=4.0):
     """Светящийся материал постоянного цвета (кристаллы, глаза, огонь)."""
     mat = bpy.data.materials.get(name)
