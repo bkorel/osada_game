@@ -51,7 +51,8 @@ var _kb_aim := false            # прицел с клавиатуры: вклю
 var _look := false              # обзор: Z зажата, мышь двигает камеру, курсор захвачен
 var _look_back := 0.0           # секунд до возврата камеры к герою после отпускания Z; 0 — следим
 var _look_mouse := Vector2.ZERO # где был курсор до захвата, туда вернём при отпускании
-var _cam_yaw := 0.0             # поворот обзора по X/C, сам сходит на нет
+var _cam_yaw := 0.0             # текущий поворот обзора, догоняет _cam_yaw_goal
+var _cam_yaw_goal := 0.0        # цель поворота от X/C; текущий идёт к ней 45° за 30 с
 var _yaw_back := 0.0            # секунд до плавного сброса поворота
 var _aim_mark: MeshInstance3D
 var _hover_ring: MeshInstance3D
@@ -252,6 +253,7 @@ func _build_view() -> void:
 	if args.has("yaw"):
 		# Проверка поворота обзора (X/C) кадром: yaw=45 — как после одного нажатия.
 		_cam_yaw = deg_to_rad(float(args["yaw"]))
+		_cam_yaw_goal = _cam_yaw
 		_yaw_back = 1000.0
 	apply_gfx()
 
@@ -597,12 +599,13 @@ func _unhandled_input(event: InputEvent) -> void:
 		match event.physical_keycode:
 			KEY_X:
 				# Поворот обзора на 45° влево; живёт только при зажатой Z.
+				# Крутится не сразу: текущий угол догоняет цель в _update_camera.
 				if _look:
-					_cam_yaw -= PI / 4.0
+					_cam_yaw_goal -= PI / 4.0
 					_yaw_back = 10.0
 			KEY_C:
 				if _look:
-					_cam_yaw += PI / 4.0
+					_cam_yaw_goal += PI / 4.0
 					_yaw_back = 10.0
 				else:
 					_cmd(["crew"])
@@ -1245,13 +1248,13 @@ func _update_camera(dt: float) -> void:
 			_look_back = 0.0
 		else:
 			_look_back = maxf(_look_back - dt, 0.0)
-	# Поворот обзора: 10 с держится, потом плавно сходит на нет.
+	# Поворот обзора: 10 с держится, потом цель сходит на нет.
+	# Текущий угол всегда догоняет цель с одной скоростью: 45° за 30 с.
 	if _yaw_back > 0.0:
 		_yaw_back = maxf(_yaw_back - dt, 0.0)
-	elif _cam_yaw != 0.0:
-		_cam_yaw = lerp_angle(_cam_yaw, 0.0, minf(dt * 4.0, 1.0))
-		if absf(_cam_yaw) < 0.01:
-			_cam_yaw = 0.0
+	else:
+		_cam_yaw_goal = 0.0
+	_cam_yaw = move_toward(_cam_yaw, _cam_yaw_goal, dt * (PI / 4.0) / 30.0)
 	var dist := _zoom * (1.8 if mounted else 1.0)
 	var pitch := deg_to_rad(60.0 if mounted else 56.0)
 	var shake := Vector3(randf_range(-1, 1), randf_range(-1, 1), randf_range(-1, 1)) * fx.shake * 0.6
@@ -1611,7 +1614,7 @@ func _update_light(dt: float) -> void:
 	# Ночь — продолжение заката, а не новый свет: солнце докатывается к горизонту
 	# (тени вытягиваются ещё) и гаснет. Иначе направление (-58°, 38°) перескакивало
 	# на другую сторону, и в начале ночи тени бежали обратно по полю.
-	sun.light_energy = lerpf(lerpf(1.08, 0.85, dusk), 0.38, n)
+	sun.light_energy = lerpf(lerpf(1.08, 0.85, dusk), 0.46, n)
 	sun.rotation_degrees = Vector3(lerpf(lerpf(-54.0, -30.0, dusk), -18.0, n), lerpf(lerpf(-34.0, -62.0, dusk), -78.0, n), 0)
 	env.ambient_light_energy = lerpf(0.42, 0.5, n)
 	env.background_energy_multiplier = lerpf(1.0, 0.55, n)
