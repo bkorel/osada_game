@@ -219,6 +219,7 @@ var block := PackedInt32Array()    # клетка -> id строения + 1, е
 var bridge_at := PackedInt32Array()
 var sanctuary: Struct
 var node_block := PackedByteArray() # клетка закрыта живой залежью: для врагов
+var node_fit := PackedByteArray()   # в центре клетки герой уже задевает круг залежи: для путей своих
 var _node_bin := {}                  # клетка -> залежи, чей центр в ней: для круга героя
 
 
@@ -353,6 +354,7 @@ func _hits_node(x: float, z: float) -> bool:
 func _index_nodes() -> void:
 	_node_bin = {}
 	node_block.resize(Defs.GRID * Defs.GRID)
+	node_fit.resize(Defs.GRID * Defs.GRID)
 	for n in nodes:
 		var c := WorldMap.cell_of(n.pos.x, n.pos.z)
 		var bin: Array = _node_bin.get(c, [])
@@ -367,9 +369,29 @@ func _index_nodes() -> void:
 ## Иначе лес запечатал бы проходы: враги идут в центр клетки, а не в каждый угол.
 func _rebuild_node_block() -> void:
 	node_block.fill(0)
+	node_fit.fill(0)
 	var g := Defs.GRID
 	for n in nodes:
 		_mark_node(n, Rect2i(0, 0, g, g))
+	# Плечо героя достаёт до круга залежи только по соседству: меток хватает вокруг бинов.
+	for c in _node_bin:
+		var cx := int(c) % g
+		var cz := int(int(c) / g)
+		for dz in [-1, 0, 1]:
+			var nz: int = cz + int(dz)
+			if nz < 0 or nz >= g:
+				continue
+			for dx in [-1, 0, 1]:
+				var nx: int = cx + int(dx)
+				if nx < 0 or nx >= g:
+					continue
+				_mark_fit(nz * g + nx)
+
+
+## Метка одной клетки: герой, вставший в её центр, уже задевает круг живой залежи.
+func _mark_fit(cell: int) -> void:
+	var ctr := WorldMap.cell_center(cell)
+	node_fit[cell] = 1 if _hits_node(ctr.x, ctr.z) else 0
 
 
 ## Удар меняет остаток одной залежи: пересчёт только клеток вокруг неё. Полный обход
@@ -383,6 +405,7 @@ func _reblock_near(n: ResNode) -> void:
 	for z in range(area.position.y, area.end.y):
 		for x in range(area.position.x, area.end.x):
 			node_block[z * g + x] = 0
+			_mark_fit(z * g + x)
 	# Залежь задевает клетки не дальше соседней, поэтому хватает бинов на две клетки вокруг.
 	for z in range(maxi(cz - 2, 0), mini(cz + 3, g)):
 		for x in range(maxi(cx - 2, 0), mini(cx + 3, g)):

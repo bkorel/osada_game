@@ -8926,6 +8926,10 @@ func _open_grid() -> PackedByteArray:
 				var s := st.structs[sb - 1]
 				if s.blocks and s.alive() and s.kind != "gate" and s.kind != "cdoor":
 					blocked = true
+		# Залежь может не достать до центра клетки, но достать до вставшего в ней:
+		# по такой клетке путь строить нельзя, иначе работяга вечно упирался в камень.
+		if not blocked and st.node_fit[c] != 0:
+			blocked = true
 		grid[c] = 2 if blocked else 1
 	_open = grid
 	_open_gen = _pass_gen
@@ -8937,7 +8941,7 @@ func _friend_open_cell(cell: int) -> bool:
 		return false
 	if _open_gen == _pass_gen and not _open.is_empty():
 		return _open[cell] == 1
-	return st.hero_can_enter(cell) and not st.node_blocks(cell)
+	return st.hero_can_enter(cell) and not st.node_blocks(cell) and st.node_fit[cell] == 0
 
 
 func _friend_goal_cell(p: Vector3) -> int:

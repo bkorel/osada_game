@@ -204,6 +204,7 @@ func _initialize() -> void:
 	ok = _pass("mage_behind", _mage_behind()) and ok
 	ok = _pass("mage_lane", _mage_lane()) and ok
 	ok = _pass("resource_blocks", _resource_blocks()) and ok
+	ok = _pass("rock_edge", _rock_edge()) and ok
 	ok = _pass("torch_columns", _torch_columns()) and ok
 	ok = _pass("necro_raisers", _necro_raisers()) and ok
 	ok = _pass("night_limit", _night_limit()) and ok
@@ -916,6 +917,48 @@ func _resource_blocks() -> bool:
 	var hero_ok := at == 0 and aside == 1 and reach == 1 and after == 1
 	var enemy_ok := can == 0 and can_climb == 0 and can_after == 1 and field_before >= Sim.INF and field_after < Sim.INF
 	return hero_ok and enemy_ok and around
+
+
+## Клетка рядом с валуном: круг до её центра не достаёт, но работяга, вставший в центр,
+## уже задевает валун плечом. Такая клетка закрыта для обхода своих — иначе работяга
+## вечно упирался в камень, который «тут всю дорогу лежал». Северная клетка открыта.
+func _rock_edge() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var node: GameState.ResNode = null
+	for n in st.nodes:
+		if n.kind == "stone" and node == null:
+			node = n
+		n.left = 0
+	st._rebuild_node_block()
+	var g := Defs.GRID
+	var c1 := -1
+	for cz in range(2, g - 2):
+		for cx in range(2, g - 2):
+			var ok := true
+			for dz in range(-1, 2):
+				for dx in range(-1, 2):
+					if not st.hero_can_enter((cz + dz) * g + (cx + dx)):
+						ok = false
+			if ok:
+				c1 = cz * g + cx
+				break
+		if c1 >= 0:
+			break
+	if c1 < 0 or node == null:
+		print("  край валуна: клетка или залежь не нашлись")
+		return false
+	var p := WorldMap.cell_center(c1)
+	node.pos = Vector3(p.x + 1.2, 0.0, p.z)
+	node.scale = 1.0
+	node.left = 10
+	st._index_nodes()
+	sim._pass_gen += 1
+	# до центра 1.2 м: круг валуна (1.0) не достаёт, а плечо работяги (0.45) — уже в круге
+	var closed := not sim._friend_open_cell(c1)
+	var far_open := sim._friend_open_cell(c1 - g)
+	print("  край валуна: клетка у валуна закрыта %s, северная открыта %s" % [closed, far_open])
+	return closed and far_open
 
 
 ## Дерево на открытой земле: и центр, и точка в полутора метрах проходимы по клетке,
@@ -10850,6 +10893,7 @@ func _map_mills() -> bool:
 
 
 ## Удар по залежи пересчитывает маску преград только вокруг неё. Итог тот же, что у полной пересборки.
+## То же правило у маски «в центре клетки герой задевает круг» — ею пользуются пути своих.
 func _node_block_local() -> bool:
 	var st := GameState.new(WorldMap.new(7))
 	var rng := RandomNumberGenerator.new()
@@ -10862,10 +10906,14 @@ func _node_block_local() -> bool:
 			changed += 1
 		st.apply(["node", n.id, left])
 	var local := st.node_block.duplicate()
+	var local_fit := st.node_fit.duplicate()
 	st._rebuild_node_block()
 	var diff := 0
+	var diff_fit := 0
 	for c in local.size():
 		if local[c] != st.node_block[c]:
 			diff += 1
-	print("  маска залежей: изменено %d, расхождений с полной пересборкой %d" % [changed, diff])
-	return changed > 100 and diff == 0
+		if local_fit[c] != st.node_fit[c]:
+			diff_fit += 1
+	print("  маска залежей: изменено %d, расхождений с полной пересборкой %d, по плечу %d" % [changed, diff, diff_fit])
+	return changed > 100 and diff == 0 and diff_fit == 0
