@@ -270,6 +270,10 @@ func _build_view() -> void:
 	_warm.append("skeleton_archer")
 	_warm.append("vurdalak_wolf")
 	_warm.append("vampire_bat")
+	# Рестайлинг Некрополиса от Meshy: если не зайдёт, убрать этот блок и правку в _enemy_model.
+	for kind in ["skeleton", "skel_archer", "necromancer", "vampire"]:
+		_warm.append("restyle_necro/" + kind + "_meshy")
+	_warm.append("restyle_necro/vampire_bat_meshy")
 
 
 ## Поле уже на экране, а симуляция ещё не шагнула.
@@ -854,12 +858,17 @@ func _enemy_model(e: GameState.Enemy) -> String:
 	# Проба зомби от Meshy (adapt_ai.py): если не зайдёт, убрать эти две строки.
 	if e.kind == "zombie":
 		return "zombie_meshy"
+	# Рестайлинг Некрополиса от Meshy: если не зайдёт, убрать этот блок.
+	if e.kind == "skeleton":
+		return "restyle_necro/skeleton_meshy"
 	if e.kind == "skel_archer":
-		return "skeleton_archer"
+		return "restyle_necro/skel_archer_meshy"
+	if e.kind == "necromancer":
+		return "restyle_necro/necromancer_meshy"
+	if e.kind == "vampire":
+		return "restyle_necro/vampire_bat_meshy" if e.air else "restyle_necro/vampire_meshy"
 	if e.kind == "ghoul":
 		return "vurdalak_wolf" if e.form else "vurdalak"
-	if e.kind == "vampire" and e.air:
-		return "vampire_bat"
 	return e.kind
 
 
