@@ -5,3 +5,4 @@
 .backup/
 .agent-tasks.md
 tools/blender/__pycache__/
+meshy_output/
