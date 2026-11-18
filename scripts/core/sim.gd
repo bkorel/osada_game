@@ -634,7 +634,7 @@ func _use(h: GameState.Hero) -> void:
 		"barracks":
 			var offer := st.barracks_upgrade(s)
 			if not offer.is_empty() and _pay(h.id, offer["cost"]):
-				s.tier = 2
+				s.tier += 1
 				_struct_changed(s)
 		"crater":
 			var at: Vector3 = opt["pos"]

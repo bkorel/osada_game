@@ -6915,7 +6915,7 @@ func _archer_split() -> bool:
 	return six.x == 3 and six.y == 3 and ten.x == 5 and ten.y == 5 and lone.x + lone.y == 10 and (lone.x == 10 or lone.y == 10)
 
 
-## Казарма лучников: шесть, после покупки десять и ни одним больше.
+## Казарма лучников: шесть, после покупки двенадцать, после второй — восемнадцать и ни одним больше.
 func _bow_upgrade() -> bool:
 	var st := GameState.new(WorldMap.new(7))
 	var sim := Sim.new(st, 7)
@@ -6926,7 +6926,7 @@ func _bow_upgrade() -> bool:
 		print("  лучники, предел: до 0, после 0, ярус 0, списано 0/0/0")
 		return false
 	_army_stock(st, 400, 400)
-	st.stock["iron"] = 80
+	st.stock["iron"] = 120
 	_army_span(sim, every * float(cap) + 0.4)
 	var before := _army_kinds(_army_living(st), "archer")
 	var h := sim.add_hero(1)
@@ -6938,12 +6938,27 @@ func _bow_upgrade() -> bool:
 	var wood := wood0 - int(st.stock["wood"])
 	var stone := stone0 - int(st.stock["stone"])
 	var iron := iron0 - int(st.stock["iron"])
-	_army_span(sim, every * 4.0 + 0.4)
+	_army_span(sim, every * 6.0 + 0.4)
 	var after := _army_kinds(_army_living(st), "archer")
 	_army_span(sim, every + 0.4)
 	var later := _army_kinds(_army_living(st), "archer")
-	print("  лучники, предел: до %d, после %d, ярус %d, списано %d/%d/%d, дальше %d" % [before, after, yard.tier, wood, stone, iron, later])
-	return before == cap and after == 10 and later == 10 and yard.tier == 2 and wood == 50 and stone == 30 and iron == 10
+	var wood1 := int(st.stock["wood"])
+	var stone1 := int(st.stock["stone"])
+	var iron1 := int(st.stock["iron"])
+	sim.command(1, ["use"])
+	var wood2 := wood1 - int(st.stock["wood"])
+	var stone2 := stone1 - int(st.stock["stone"])
+	var iron2 := iron1 - int(st.stock["iron"])
+	_army_span(sim, every * 6.0 + 0.4)
+	var third := _army_kinds(_army_living(st), "archer")
+	_army_span(sim, every + 0.4)
+	var last := _army_kinds(_army_living(st), "archer")
+	var wood3 := int(st.stock["wood"])
+	var stone3 := int(st.stock["stone"])
+	sim.command(1, ["use"])
+	var free := absi(int(st.stock["wood"]) - wood3) + absi(int(st.stock["stone"]) - stone3)
+	print("  лучники, предел: до %d, после %d, дальше %d, третий ярус %d, конец %d, ярус %d, списано %d/%d/%d и %d/%d/%d, сверх %d" % [before, after, later, third, last, yard.tier, wood, stone, iron, wood2, stone2, iron2, free])
+	return before == cap and after == 12 and later == 12 and third == 18 and last == 18 and yard.tier == 3 and wood == 50 and stone == 30 and iron == 10 and wood2 == 80 and stone2 == 50 and iron2 == 20 and free == 0
 
 
 ## Номер отряда переживает снимок подвижных.
@@ -8354,7 +8369,7 @@ func _yard_pass() -> bool:
 	var clear_h := _north_clear(hut.pos) if hut != null else 0.0
 	print("  кольцо двора: частей %d, мечников %d, лучников %d, работяг %d, в преграде %d" % [parts, swords, archers, workers, blocked])
 	print("  круг: мечники %.1f м, лучники %.1f м, хижина до северной стены %.1f м" % [clear_s, clear_b, clear_h])
-	var ring_ok := parts == 1 and swords == 12 and archers == 10 and workers == 3 and blocked == 0
+	var ring_ok := parts == 1 and swords == 12 and archers == 12 and workers == 3 and blocked == 0
 	var circle_ok := clear_s >= 4.5 and clear_b >= 4.5
 	return gaps_ok and ring_ok and circle_ok
 

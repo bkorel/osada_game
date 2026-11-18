@@ -135,7 +135,8 @@ const STRUCT := {
 	# upgrade — покупка у целой казармы. tier при этом становится 2 и не сбрасывается,
 	# если строение разрушили и восстановили: улучшение лежит на самом строении.
 	"barracks_sword": {"name": "Казарма мечников", "hp": 400.0, "repair": "wood", "cost": {"wood": 40, "stone": 30}, "hint": "готовит мечников и командира", "top": 4.5, "train": ["commander", "swordsman"], "cap": 6, "cap2": 12, "upgrade": {"wood": 60, "stone": 40, "iron": 15}, "every": 18.0},
-	"barracks_bow": {"name": "Казарма лучников", "hp": 350.0, "repair": "wood", "cost": {"wood": 40, "stone": 20}, "hint": "готовит лучников", "top": 5.0, "train": ["archer"], "cap": 6, "cap2": 10, "upgrade": {"wood": 50, "stone": 30, "iron": 10}, "every": 18.0},
+	# У лучников два улучшения подряд: cap → cap2 → cap3, upgrade2 — вторая покупка, ярус 3.
+	"barracks_bow": {"name": "Казарма лучников", "hp": 350.0, "repair": "wood", "cost": {"wood": 40, "stone": 20}, "hint": "готовит лучников", "top": 5.0, "train": ["archer"], "cap": 6, "cap2": 12, "cap3": 18, "upgrade": {"wood": 50, "stone": 30, "iron": 10}, "upgrade2": {"wood": 80, "stone": 50, "iron": 20}, "every": 18.0},
 	# cap без улучшения: магов мало, второй ярус их не прибавляет.
 	"mage_tower": {"name": "Башня магов", "hp": 320.0, "repair": "wood", "cost": {"wood": 40, "stone": 20, "crystal": 5}, "hint": "готовит магов", "top": 5.7, "train": ["mage"], "cap": 3, "every": 20.0},
 	"barracks_musket": {"name": "Казарма мушкетёров", "hp": 350.0, "repair": "wood", "cost": {"wood": 40, "stone": 15, "iron": 12}, "hint": "готовит мушкетёров, залп прошивает строй", "top": 4.6, "train": ["musketeer"], "cap": 6, "cap2": 10, "upgrade": {"wood": 40, "stone": 20, "iron": 16}, "every": 18.0},

@@ -729,18 +729,22 @@ func barracks_line(s: Struct) -> String:
 
 
 ## Покупка улучшения казармы: пустой словарь — нельзя. Текст подсказки и цена одни и те же для сервера.
+## У казармы лучников две покупки подряд: до cap2 на ярусе 1, до cap3 на ярусе 2 по цене upgrade2.
 func barracks_upgrade(s: Struct) -> Dictionary:
-	if not s.built or not s.alive() or s.tier >= 2:
+	if not s.built or not s.alive():
 		return {}
 	var info: Dictionary = Defs.STRUCT.get(s.kind, {})
 	if not info.has("upgrade"):
 		return {}
-	var cost: Dictionary = info["upgrade"]
+	if s.tier >= 3 or (s.tier >= 2 and not (info.has("cap3") and info.has("upgrade2"))):
+		return {}
+	var cost: Dictionary = info["upgrade"] if s.tier < 2 else info["upgrade2"]
 	var text := ""
 	if s.kind == "barracks_sword":
 		text = "Улучшить казарму: второй отряд (%s)" % Defs.cost_text(cost)
 	elif s.kind == "barracks_bow":
-		text = "Улучшить казарму: до %d лучников (%s)" % [int(info["cap2"]), Defs.cost_text(cost)]
+		var want := int(info["cap2"]) if s.tier < 2 else int(info["cap3"])
+		text = "Улучшить казарму: до %d лучников (%s)" % [want, Defs.cost_text(cost)]
 	elif s.kind == "barracks_musket":
 		text = "Улучшить казарму: до %d мушкетёров (%s)" % [int(info["cap2"]), Defs.cost_text(cost)]
 	else:
