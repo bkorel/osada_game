@@ -1357,6 +1357,11 @@ func _hover_pick() -> Dictionary:
 		if foe == null:
 			return {}
 		return _enemy_tip(foe, false)
+	if forced == "soldier":
+		var man := _first_soldier()
+		if man == null:
+			return {}
+		return _soldier_tip(man, false)
 	return _hover_under_cursor()
 
 
@@ -1384,6 +1389,15 @@ func _hover_under_cursor() -> Dictionary:
 			continue
 		best_t = t
 		best = _enemy_tip(e, true)
+	for id in st.soldiers:
+		var u: GameState.Soldier = st.soldiers[id]
+		if not u.alive or u.hidden:
+			continue
+		var t := _ray_soldier(origin, dir, u)
+		if t < 0.0 or t >= best_t:
+			continue
+		best_t = t
+		best = _soldier_tip(u, true)
 	return best
 
 
@@ -1404,6 +1418,15 @@ func _first_seen_enemy() -> GameState.Enemy:
 		var e: GameState.Enemy = st.enemies[id]
 		if e.alive and fog.seen(e.pos.x, e.pos.z):
 			return e
+	return null
+
+
+## Первый живой свой боец вне укрытия — для снимка подсказки ключом tip=soldier.
+func _first_soldier() -> GameState.Soldier:
+	for id in st.soldiers:
+		var u: GameState.Soldier = st.soldiers[id]
+		if u.alive and not u.hidden:
+			return u
 	return null
 
 
@@ -1439,6 +1462,19 @@ func _enemy_tip(e: GameState.Enemy, follow_mouse: bool) -> Dictionary:
 		"at": Vector3(e.pos.x, 0.0, e.pos.z),
 		"radius": radius,
 		"lines": _enemy_lines(e),
+		"anchor": _tip_anchor(focus, follow_mouse),
+	}
+
+
+func _soldier_tip(u: GameState.Soldier, follow_mouse: bool) -> Dictionary:
+	var info: Dictionary = Defs.SOLDIERS[u.kind]
+	var height := float(info["h"])
+	var focus := Vector3(u.pos.x, u.pos.y + height * 0.75, u.pos.z)
+	var radius := maxf(float(info["r"]) * 2.2, 1.2)
+	return {
+		"at": Vector3(u.pos.x, 0.0, u.pos.z),
+		"radius": radius,
+		"lines": _soldier_lines(u),
 		"anchor": _tip_anchor(focus, follow_mouse),
 	}
 
@@ -1491,6 +1527,20 @@ func _enemy_lines(e: GameState.Enemy) -> PackedStringArray:
 	lines.append(String(info["name"]))
 	lines.append("Здоровье %d / %d" % [maxi(int(ceil(e.hp)), 0), maxi(int(ceil(e.max_hp)), 1)])
 	lines.append("Атака %d" % int(round(float(info["dmg"]))))
+	return lines
+
+
+func _soldier_lines(u: GameState.Soldier) -> PackedStringArray:
+	var info: Dictionary = Defs.SOLDIERS[u.kind]
+	var lines := PackedStringArray()
+	lines.append(String(info["name"]))
+	lines.append("Здоровье %d / %d" % [maxi(int(ceil(u.hp)), 0), maxi(int(ceil(u.max_hp)), 1)])
+	# У стрелков урон в выстреле, у работяги и доктора атаки нет вовсе — строки не будет.
+	var dmg := float(info.get("dmg", 0.0))
+	if dmg <= 0.0 and info.has("shot"):
+		dmg = float(info["shot"])
+	if dmg > 0.0:
+		lines.append("Атака %d" % int(round(dmg)))
 	return lines
 
 
@@ -1568,6 +1618,12 @@ func _ray_enemy(origin: Vector3, dir: Vector3, e: GameState.Enemy) -> float:
 	var y0 := e.pos.y + e.lift
 	var y1 := y0 + float(info["h"])
 	return _ray_cylinder(origin, dir, e.pos.x, e.pos.z, radius, y0, y1)
+
+
+func _ray_soldier(origin: Vector3, dir: Vector3, u: GameState.Soldier) -> float:
+	var info: Dictionary = Defs.SOLDIERS[u.kind]
+	var radius := maxf(float(info["r"]) + 0.35, 0.7)
+	return _ray_cylinder(origin, dir, u.pos.x, u.pos.z, radius, u.pos.y, u.pos.y + float(info["h"]))
 
 
 func _ray_cylinder(origin: Vector3, dir: Vector3, cx: float, cz: float, radius: float, y0: float, y1: float) -> float:
