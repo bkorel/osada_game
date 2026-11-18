@@ -10,6 +10,72 @@ const DIM := Color(0.74, 0.7, 0.62)
 var st: GameState
 var my_id := 1
 var minimap: Minimap
+var _wave_arrows: WaveArrows
+
+
+class WaveArrows:
+	extends Control
+	## Красные выпуклые стрелки у границы экрана: направление на каждого живого
+	## врага волны, когда их осталось меньше пяти и враг вне кадра. Слой чисто
+	## визуальный: читает GameState, ничего не меняет.
+	var st: GameState
+	var t := 0.0
+
+	func _ready() -> void:
+		set_anchors_preset(Control.PRESET_FULL_RECT)
+		mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+	func _process(dt: float) -> void:
+		t += dt
+		queue_redraw()
+
+	func _draw() -> void:
+		if st == null or not st.is_night() or st.wave_left < 1 or st.wave_left >= 5:
+			return
+		var cam := get_viewport().get_camera_3d()
+		if cam == null:
+			return
+		var center := size * 0.5
+		var margin := 60.0
+		var pulse := 1.0 + 0.18 * sin(t * 5.0)
+		for item in st.enemies.values():
+			var foe: GameState.Enemy = item
+			if not foe.alive:
+				continue
+			var dir := Vector2.ZERO
+			if cam.is_position_behind(foe.pos):
+				var cp: Vector3 = cam.global_transform.affine_inverse() * foe.pos
+				dir = -Vector2(cp.x, -cp.y)
+			else:
+				var sp: Vector2 = cam.unproject_position(foe.pos)
+				if sp.x > margin and sp.x < size.x - margin and sp.y > margin and sp.y < size.y - margin:
+					continue
+				dir = sp - center
+			if dir.length() < 1.0:
+				dir = Vector2(0.0, -1.0)
+			dir = dir.normalized()
+			# точка на границе экрана по лучу из центра
+			var kx := ((size.x * 0.5 - margin) / absf(dir.x)) if absf(dir.x) > 0.001 else INF
+			var ky := ((size.y * 0.5 - margin) / absf(dir.y)) if absf(dir.y) > 0.001 else INF
+			_draw_arrow(center + dir * minf(kx, ky), dir.angle(), pulse)
+
+	func _draw_arrow(at: Vector2, angle: float, pulse: float) -> void:
+		# выпуклая стрелка, кончик в +X: контур темнее, брюшко светлее
+		# выпуклая стрелка с вырезом в хвосте: контур темнее, брюшко светлее
+		var shape: PackedVector2Array = [
+			Vector2(-26, -4), Vector2(-12, -10), Vector2(0, -13), Vector2(8, -10),
+			Vector2(30, 0),
+			Vector2(8, 10), Vector2(0, 13), Vector2(-12, 10),
+			Vector2(-26, 4), Vector2(-17, 0)]
+		var fill: PackedVector2Array = [
+			Vector2(-20, -3), Vector2(-10, -7), Vector2(-1, -9), Vector2(7, -7),
+			Vector2(22, 0),
+			Vector2(7, 7), Vector2(-1, 9), Vector2(-10, 7),
+			Vector2(-20, 3), Vector2(-13, 0)]
+		draw_set_transform(at, angle, Vector2.ONE * pulse)
+		draw_colored_polygon(shape, Color(0.45, 0.02, 0.02, 0.92))
+		draw_colored_polygon(fill, Color(0.95, 0.16, 0.1, 0.9))
+		draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
 var _res_labels := {}
 var _carry: Label
@@ -49,6 +115,11 @@ func setup(p_state: GameState, p_fog: FogView, p_id: int) -> void:
 	_hurt.color = Color(0.7, 0.05, 0.02, 0.0)
 	_hurt.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.add_child(_hurt)
+
+	# стрелки направления на остаток волны — под панелями, над миром
+	_wave_arrows = WaveArrows.new()
+	_wave_arrows.st = st
+	root.add_child(_wave_arrows)
 
 	# ресурсы — слева сверху
 	var res_panel := _panel()
