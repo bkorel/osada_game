@@ -65,6 +65,8 @@ var _field_wait := 0.0
 var _nodes_dirty := false
 var _nodes_ready := 0.0          # раньше этого времени поле из-за залежей не пересобираем
 var _queue: Array = []
+var _retreated: Array = []  # виды ушедших по пределу ночи; вернутся в следующую волну
+var _field_out := PackedInt32Array()  # шаги до ворот для отступающих; пусто до первого предела
 var _plant_wait := Defs.PLANT_EVERY
 var _planted_today := 0
 var _next_id := 1
@@ -928,7 +930,13 @@ func _tick_phase(dt: float) -> void:
 		if e.alive and e.camp < 0:
 			alive += 1
 	st.wave_left = alive + _queue.size()
-	if st.wave_left == 0 and st.night_time >= Defs.NIGHT_MIN:
+	# Предел ночи: волна не добита за NIGHT_MAX — остаток уходит на базу и вернётся
+	# в следующую ночь. Иначе застрявший одиночка (стрелок у стены, некромант без
+	# строя) держит рассвет бесконечно.
+	var over := st.wave_left > 0 and st.night_time >= Defs.NIGHT_MAX
+	if over:
+		_wave_retreat()
+	if (st.wave_left == 0 and st.night_time >= Defs.NIGHT_MIN) or over:
 		if st.day >= Defs.NIGHTS:
 			_emit(["over", "victory"])
 			return
@@ -940,6 +948,24 @@ func _tick_phase(dt: float) -> void:
 			if h.alive:
 				h.hp = Defs.HERO_HP
 		_fx("dawn", Vector3.ZERO)
+
+
+## Предел ночи: живые штурмовики разворачиваются к своим базам, не вышедшие из
+## очереди возвращаются сразу. Кто добежал до ворот — запоминается в _retreated.
+func _wave_retreat() -> void:
+	_field_out_build()
+	for e: GameState.Enemy in st.enemies.values():
+		if not e.alive or e.camp >= 0:
+			continue
+		e.retreat = true
+		e.attack_t = -1.0
+		e.target_hero = -1
+		e.target_soldier = -1
+		e.target_struct = -1
+		e.moving = true
+	for item in _queue:
+		_retreated.append(String(item["kind"]))
+	_queue.clear()
 
 
 ## Лесник куплен и жив, и хотя бы один его работяга ещё жив.
@@ -1155,8 +1181,14 @@ func _start_night() -> void:
 	for i in units.size():
 		var from: Vector3 = _base_gate(int(dirs[slot_of[i]]))
 		_queue.append({"t": 3.0 + span * i / maxf(units.size(), 1.0), "kind": units[i], "pos": from + Vector3(rng.randf_range(-5, 5), 0, rng.randf_range(-5, 5)), "lane": dirs[slot_of[i]]})
+	# Отступившие в предел прошлой ночи выходят первыми, из ворот этой ночи.
+	var back := _retreated.size()
+	for kind in _retreated:
+		var lane_i: int = int(dirs[rng.randi() % dirs.size()])
+		_queue.push_front({"t": 3.0, "kind": String(kind), "pos": _base_gate(lane_i) + Vector3(rng.randf_range(-5, 5), 0, rng.randf_range(-5, 5)), "lane": lane_i})
+	_retreated.clear()
 	_emit(["phase", "night", st.day, 0.0])
-	_emit(["wave", plan["faction"], dirs, units.size()])
+	_emit(["wave", plan["faction"], dirs, units.size() + back])
 	_fx("dusk", Vector3.ZERO)
 
 
@@ -1802,6 +1834,10 @@ func _note_step(e: GameState.Enemy, x0: float, z0: float) -> void:
 
 ## Ход врага: куда идти и бить. Про высоту не знает — её считает _tick_enemy после возврата.
 func _move_enemy(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
+	# Отступающий по пределу ночи не дерётся и не слушает роль: бежит к воротам.
+	if e.retreat:
+		_retreat_step(e, d, dt)
+		return
 	# Носильщик не бьёт и не идёт по полю к замку: свой ход, склад и укрытие.
 	if String(d["role"]) == "hauler":
 		_haul_step(e, d, dt)
@@ -3174,6 +3210,76 @@ func _follow(e: GameState.Enemy, d: Dictionary, dt: float, reach: float = -1.0) 
 			_begin(e, -1, s.id)
 			return
 	_steer(e, d, WorldMap.cell_center(next), dt, 0.5 if (climb and on_wall) else 1.0)
+
+
+## Отступление по пределу ночи: к воротам своей базы, без драки. Добежал — ушёл,
+## его вид запоминаем: вернётся в следующую волну. Путь — подъём по полю волны:
+## оно считалось от замка, так что рост цены ведёт обратно туда, откуда пришли.
+func _retreat_step(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
+	if e.lane < 0:
+		e.lane = _lane_of(e.pos)
+	var gate := _base_gate(e.lane)
+	if _xz(e.pos, gate) < 4.0:
+		_retreated.append(e.kind)
+		_forget_enemy(e)
+		return
+	# Летуну клетки не нужны: прямо к воротам.
+	if _flies(e):
+		_steer(e, d, gate, dt, 1.2)
+		return
+	var cell := WorldMap.cell_of(e.pos.x, e.pos.z)
+	var next := -1
+	if cell >= 0 and cell < _field_out.size() and _field_out[cell] < INF:
+		next = _best_neighbor(_field_out, cell)
+	# Вне обратного поля (заперт, выход застроен) — бежим напрямик: день наступил, разберутся.
+	if next < 0:
+		_steer(e, d, gate, dt, 1.2)
+		return
+	_steer(e, d, WorldMap.cell_center(next), dt, 1.2)
+
+
+## Обратное поле: шаги до ближайших ворот баз по тем же правилам проходимости,
+## что и поле штурма. Строится разово при отступлении: прямое поле ведёт к замку,
+## а отступающим нужна дорога наружу — подъём по прямому полю вдоль стены упирается
+## в локальный максимум и не выводит.
+func _field_out_build() -> void:
+	_field_out.clear()
+	_field_out.resize(Defs.GRID * Defs.GRID)
+	_field_out.fill(INF)
+	var queue: Array[int] = []
+	for i in Defs.BASES.size():
+		var spot := _open_spot(_base_gate(i))
+		var cell := WorldMap.cell_of(spot.x, spot.z)
+		if _enemy_can_enter(cell, false) and _field_out[cell] >= INF:
+			_field_out[cell] = 0
+			queue.append(cell)
+	var g := Defs.GRID
+	var head := 0
+	while head < queue.size():
+		var cell: int = queue[head]
+		head += 1
+		var cx := cell % g
+		var cz := cell / g
+		var cost: int = _field_out[cell] + 10
+		for dz in [-1, 0, 1]:
+			for dx in [-1, 0, 1]:
+				if dx == 0 and dz == 0:
+					continue
+				var nx: int = cx + dx
+				var nz: int = cz + dz
+				if nx < 0 or nz < 0 or nx >= g or nz >= g:
+					continue
+				var n := nz * g + nx
+				if _field_out[n] <= cost or not _enemy_can_enter(n, false):
+					continue
+				# Угол не режем сквозь целую преграду, как и в прямом поле.
+				if dx != 0 and dz != 0:
+					if _solid(cz * g + nx) or _solid(nz * g + cx):
+						continue
+					if not _enemy_can_enter(cz * g + nx, false) or not _enemy_can_enter(nz * g + cx, false):
+						continue
+				_field_out[n] = cost
+				queue.append(n)
 
 
 ## Стыковка и высадка. Пока башня жива, невысаженные не существуют: гибель обрывает очередь.

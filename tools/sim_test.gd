@@ -206,6 +206,7 @@ func _initialize() -> void:
 	ok = _pass("resource_blocks", _resource_blocks()) and ok
 	ok = _pass("torch_columns", _torch_columns()) and ok
 	ok = _pass("necro_raisers", _necro_raisers()) and ok
+	ok = _pass("night_limit", _night_limit()) and ok
 	ok = _pass("fire_burn", _fire_burn()) and ok
 	ok = _pass("fire_nostack", _fire_nostack()) and ok
 	ok = _pass("fire_stone", _fire_stone()) and ok
@@ -572,6 +573,44 @@ func _night_end(day: int) -> String:
 	if st.over == "" and st.phase == "day" and st.day == day + 1:
 		return "day"
 	return "%s/%s/%d" % [st.over, st.phase, st.day]
+
+
+## Предел ночи: враг, которого не убили за NIGHT_MAX, отступает к воротам, а ночь
+## всё равно сменяется днём. Добежавший до ворот возвращается в очередь следующей ночи.
+func _night_limit() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	st.phase = "night"
+	st.day = 1
+	st.phase_left = 0.0
+	st.night_time = 0.0
+	# Снаружи стен, иначе отступление упирается в целые ворота: из двора выхода нет.
+	var e := sim.spawn_enemy("zombie", st.sanctuary.pos + Vector3(30, 0, 30))
+	var dawn_at := -1.0
+	var gone_at := -1.0
+	var flagged := false
+	var returned := false
+	for tick in 30 * 720:
+		sim.tick(Defs.TICK)
+		sim.events.clear()
+		for s in st.structs:
+			s.hp = s.max_hp
+		if st.enemies.has(e.id):
+			e.hp = 1.0e9
+			e.max_hp = 1.0e9
+		elif gone_at < 0.0:
+			gone_at = st.time
+		if st.phase == "day" and dawn_at < 0.0:
+			dawn_at = st.time
+			flagged = e.retreat
+		if st.phase == "night" and st.day >= 2 and not returned:
+			for item in sim._queue:
+				if String(item["kind"]) == "zombie":
+					returned = true
+					break
+	var ok := dawn_at >= 0.0 and dawn_at <= Defs.NIGHT_MAX + 2.0 and flagged and gone_at >= 0.0 and returned
+	print("  предел ночи: рассвет на %.0f с (отступление %s), ушёл с поля на %.0f с, вернулся в волну %s" % [dawn_at, flagged, gone_at, returned])
+	return ok
 
 
 ## Ночи осаждающих и ночь всех сил: в каждом направлении волны есть факелоносец.
