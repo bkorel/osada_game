@@ -1385,8 +1385,16 @@ func _widen_hut(s: Struct) -> void:
 		return
 	var g := Defs.GRID
 	var owned := {}
+	var cols := {}
 	for raw in s.cells:
 		owned[int(raw)] = true
+		cols[int(raw) % g] = true
+	# Событие обновления строения приходит снова при каждом E (переключение добычи),
+	# при починке и т.п., а клетки обе стороны достраивают из яруса — расширять можно
+	# только один раз. У нетронутой хижины участок в две колонки, у выросшей в три:
+	# третья колонка и есть признак того, что западный столбец уже добавлен.
+	if cols.size() > 2:
+		return
 	var add: Array[int] = []
 	for raw in s.cells:
 		var c := int(raw)

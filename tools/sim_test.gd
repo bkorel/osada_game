@@ -288,6 +288,7 @@ func _initialize() -> void:
 	ok = _pass("hut_fix", _hut_fix()) and ok
 	ok = _pass("hut_day6", _hut_day6()) and ok
 	ok = _pass("hut_wide", _hut_wide()) and ok
+	ok = _pass("hut_stay", _hut_stay()) and ok
 	ok = _pass("forester", _forester()) and ok
 	ok = _pass("knife_buy", _knife_buy()) and ok
 	ok = _pass("knife_hit", _knife_hit()) and ok
@@ -5850,6 +5851,36 @@ func _hut_wide() -> bool:
 	var margin := after_w - 5.55
 	print("  хижина, участок: до %.0f м, после %.0f м (модель 5.55, запас %.2f), восток %.0f, север %.0f, ось %d, проход %d, клиент %.0f" % [before_w, after_w, margin, float(after["hi_x"]), float(after["lo_z"]), 1 if axis else 0, 1 if passage else 0, echo_w])
 	return is_equal_approx(before_w, 4.0) and is_equal_approx(after_w, 6.0) and covered and depth_same and east_same and passage and axis and echo_ok
+
+
+## E на улучшенной хижине только переключает добычу: событие обновления строения
+## не должно снова расширять участок — центр и клетки остаются на месте.
+func _hut_stay() -> bool:
+	var pack := _worker_world()
+	var hut: GameState.Struct = pack["hut"]
+	if hut == null:
+		print("  хижина, на месте: нет хижины")
+		return false
+	var st: GameState = pack["st"]
+	var sim: Sim = pack["sim"]
+	var hero: GameState.Hero = pack["hero"]
+	st.stock = {"wood": 400, "stone": 200, "iron": 40, "crystal": 0}
+	hero.pos = hut.pos
+	hero.pos.y = st.ground(hero.pos.x, hero.pos.z)
+	sim.command(1, ["use"])
+	_hut_place(hero, st, hut)
+	sim.command(1, ["upgrade"])
+	var x0 := hut.pos.x
+	var n0 := hut.cells.size()
+	var b0 := _hut_bounds(hut)
+	var mode0 := hut.mode
+	sim.command(1, ["use"])
+	sim.command(1, ["use"])
+	var b1 := _hut_bounds(hut)
+	var same_box := is_equal_approx(float(b0["lo_x"]), float(b1["lo_x"])) and is_equal_approx(float(b0["hi_x"]), float(b1["hi_x"]))
+	var toggled := hut.mode != mode0
+	print("  хижина, на месте: клеток %d→%d, центр %.2f→%.2f, режим %d→%d" % [n0, hut.cells.size(), x0, hut.pos.x, mode0, hut.mode])
+	return hut.cells.size() == n0 and is_equal_approx(hut.pos.x, x0) and same_box and toggled
 
 
 # ---------- ножи работягам ----------
