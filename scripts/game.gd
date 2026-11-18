@@ -48,6 +48,11 @@ var _clock := 0.0
 var _shot_done := false
 var _free_cam := false
 var _kb_aim := false            # прицел с клавиатуры: включается клавишами P и O, выключается движением мыши
+var _look := false              # обзор: Z зажата, мышь двигает камеру, курсор захвачен
+var _look_back := 0.0           # секунд до возврата камеры к герою после отпускания Z; 0 — следим
+var _look_mouse := Vector2.ZERO # где был курсор до захвата, туда вернём при отпускании
+var _cam_yaw := 0.0             # поворот обзора по X/C, сам сходит на нет
+var _yaw_back := 0.0            # секунд до плавного сброса поворота
 var _aim_mark: MeshInstance3D
 var _hover_ring: MeshInstance3D
 var _shadow_tick := 0.0
@@ -244,6 +249,10 @@ func _build_view() -> void:
 		_free_cam = true
 		_cam_at = Vector3(float(parts[0]), 0, float(parts[1]))
 		_zoom = float(parts[2]) if parts.size() > 2 else 30.0
+	if args.has("yaw"):
+		# Проверка поворота обзора (X/C) кадром: yaw=45 — как после одного нажатия.
+		_cam_yaw = deg_to_rad(float(args["yaw"]))
+		_yaw_back = 1000.0
 	apply_gfx()
 
 
@@ -460,7 +469,7 @@ func _input_frame(dt: float) -> void:
 		return
 	if _key(KEY_P) or _key(KEY_O):
 		_kb_aim = true
-	if not _kb_aim:
+	if not _kb_aim and not _look:
 		var mouse := get_viewport().get_mouse_position()
 		var hit: Variant = terrain.pick(cam.project_ray_origin(mouse), cam.project_ray_normal(mouse))
 		if hit != null:
@@ -543,6 +552,22 @@ func _input_frame(dt: float) -> void:
 func _input(event: InputEvent) -> void:
 	if event is InputEventMouseMotion or event is InputEventMouseButton:
 		_kb_aim = false
+	# Обзор: зажатая Z — движение мыши таскает камеру по земле, курсор захвачен в центре.
+	if _look and event is InputEventMouseMotion:
+		var sens := 0.0035 * _zoom
+		var fwd := Vector3(-sin(_cam_yaw), 0, -cos(_cam_yaw))
+		var right := Vector3(-fwd.z, 0, fwd.x)
+		_cam_at += (right * event.relative.x + fwd * -event.relative.y) * sens
+		_cam_at.x = clampf(_cam_at.x, -200.0, 200.0)
+		_cam_at.z = clampf(_cam_at.z, -200.0, 200.0)
+
+
+## Сброс обзора извне (меню паузы, выход из партии): курсор нельзя оставлять захваченным.
+func drop_look() -> void:
+	if _look or Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
+		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	_look = false
+	_look_back = 0.0
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -553,8 +578,34 @@ func _unhandled_input(event: InputEvent) -> void:
 			_zoom = maxf(_zoom - 2.5, 16.0)
 		elif event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
 			_zoom = minf(_zoom + 2.5, 52.0)
+	if event is InputEventKey and not event.echo:
+		match event.physical_keycode:
+			KEY_Z:
+				# Обзор: зажал — мышь таскает камеру; отпустил — через 10 с камера сама
+				# вернётся к герою, а если герой пошёл — сразу.
+				if event.pressed and not _look:
+					_look = true
+					_look_back = 0.0
+					_look_mouse = get_viewport().get_mouse_position()
+					Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+				elif not event.pressed and _look:
+					_look = false
+					_look_back = 10.0
+					Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+					get_viewport().warp_mouse(_look_mouse)
 	if event is InputEventKey and event.pressed and not event.echo:
 		match event.physical_keycode:
+			KEY_X:
+				# Поворот обзора на 45° влево; живёт только при зажатой Z.
+				if _look:
+					_cam_yaw -= PI / 4.0
+					_yaw_back = 10.0
+			KEY_C:
+				if _look:
+					_cam_yaw += PI / 4.0
+					_yaw_back = 10.0
+				else:
+					_cmd(["crew"])
 			KEY_E:
 				_cmd(["use"])
 			KEY_F:
@@ -565,8 +616,6 @@ func _unhandled_input(event: InputEvent) -> void:
 				_cmd(["weapon", "catapult"])
 			KEY_Q:
 				_cmd(["horn"])
-			KEY_C:
-				_cmd(["crew"])
 			KEY_MINUS:
 				_zoom = minf(_zoom + 2.5, 52.0)
 			KEY_EQUAL:
@@ -1182,7 +1231,7 @@ func _update_camera(dt: float) -> void:
 		var weapon: String = st.structs[h.mount].weapon
 		var spread := float(Defs.WEAPONS[weapon].get("radius", 1.2)) if weapon != "" else 1.2
 		_draw_aim_mark(_aim, spread)        # размер метки = радиус поражения
-	if h != null and not _free_cam:
+	if h != null and not _free_cam and not _look and _look_back <= 0.0:
 		var focus := h.pos
 		if mounted:
 			var tower := st.structs[h.mount]
@@ -1190,10 +1239,23 @@ func _update_camera(dt: float) -> void:
 		var lead := Vector3(_aim.x - focus.x, 0, _aim.z - focus.z)
 		lead = lead.limit_length(26.0 if mounted else 7.0) * (0.42 if mounted else 0.14)
 		_cam_at = _cam_at.lerp(focus + lead, minf(dt * 6.0, 1.0))
+	# Возврат из обзора: 10 с после отпускания Z; если герой пошёл — сразу.
+	if not _look and _look_back > 0.0:
+		if h != null and h.moving:
+			_look_back = 0.0
+		else:
+			_look_back = maxf(_look_back - dt, 0.0)
+	# Поворот обзора: 10 с держится, потом плавно сходит на нет.
+	if _yaw_back > 0.0:
+		_yaw_back = maxf(_yaw_back - dt, 0.0)
+	elif _cam_yaw != 0.0:
+		_cam_yaw = lerp_angle(_cam_yaw, 0.0, minf(dt * 4.0, 1.0))
+		if absf(_cam_yaw) < 0.01:
+			_cam_yaw = 0.0
 	var dist := _zoom * (1.8 if mounted else 1.0)
 	var pitch := deg_to_rad(60.0 if mounted else 56.0)
 	var shake := Vector3(randf_range(-1, 1), randf_range(-1, 1), randf_range(-1, 1)) * fx.shake * 0.6
-	cam.position = _cam_at + Vector3(0, sin(pitch), cos(pitch)) * dist + shake
+	cam.position = _cam_at + Vector3(sin(_cam_yaw) * cos(pitch), sin(pitch), cos(_cam_yaw) * cos(pitch)) * dist + shake
 	# у южного края камера висит уже над горами за полем — не даём ей уйти в склон
 	cam.position.y = maxf(cam.position.y, map.height_any(cam.position.x, cam.position.z) + 3.0)
 	cam.look_at(_cam_at + shake * 0.5, Vector3.UP)

@@ -21,6 +21,7 @@ extends Node
 ## settings (в главном меню сразу панель графики; вместе с menu, shot= и at= снимает кадр и выходит).
 ## gfx=low|med|high (уровень графики на этот запуск, в настройках не запоминается).
 ## tip=gate (подсказка южных ворот без мыши), tip=enemy (вместе с night — подсказка первого живого врага в обзоре).
+## yaw=45 (камера повёрнута, как после нажатия X/C в обзоре: проверка вида поворота кадром).
 
 const _TitleScene := preload("res://scripts/view/title_scene.gd")
 const _VictoryScene := preload("res://scripts/view/victory_scene.gd")
@@ -212,6 +213,8 @@ func _open_pause() -> void:
 	box.add_child(_button("Настройки", func() -> void: _open_settings(hold, panel)))
 	box.add_child(_button("Заново", _replay))
 	box.add_child(_button("В главное меню", _to_menu))
+	# Обзор (зажатый Z) держит курсор захваченным — меню мышью нужен видимый курсор.
+	_game.drop_look()
 	get_tree().paused = true
 
 
