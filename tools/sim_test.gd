@@ -272,6 +272,7 @@ func _initialize() -> void:
 	ok = _pass("worker_wood", _worker_wood()) and ok
 	ok = _pass("worker_stone", _worker_stone()) and ok
 	ok = _pass("worker_even", _worker_even()) and ok
+	ok = _pass("worker_all", _worker_all()) and ok
 	ok = _pass("worker_mode", _worker_mode()) and ok
 	ok = _pass("worker_camp", _worker_camp()) and ok
 	ok = _pass("worker_night", _worker_night()) and ok
@@ -4954,7 +4955,77 @@ func _worker_even() -> bool:
 	return hut.mode == 2 and stone_n == _worker_list(st).size() and wood_n == 0 and none == 0
 
 
-## Три нажатия E у хижины проходят круг. Режим виден в событии и в полном снимке.
+## Режим «все ресурсы»: каждого на складе больше 50 — работяги делятся между деревом
+## и камнем поровну. Дерева меньше 50 — все уходят за деревом, пока нехватка не закрыта.
+func _worker_all() -> bool:
+	var pack := _worker_world()
+	var hut: GameState.Struct = pack["hut"]
+	if hut == null:
+		return _worker_fail("  работяги, все ресурсы: нет хижины")
+	var st: GameState = pack["st"]
+	var sim: Sim = pack["sim"]
+	var hero: GameState.Hero = pack["hero"]
+	sim.fill_hut()
+	st.phase_left = 100000.0
+	hero.pos = hut.pos + Vector3(0, 0, 4)
+	for _i in 3:
+		sim.command(1, ["use"])
+	if hut.mode != 3:
+		return _worker_fail("  работяги, все ресурсы: режим %d вместо 3" % int(hut.mode))
+	st.stock["wood"] = 200
+	st.stock["stone"] = 200
+	_army_ticks(sim, 4.0)
+	var even := _worker_res_count(st)
+	# Нехватка дерева: следующие выходы все за ним. Сначала ждём, пока доработают цели,
+	# взятые до смены склада (путь до дальней залежи длинный), потом мерим окно:
+	# каждый обязан побывать за деревом, за камнем — никто.
+	# Нехватку держим принудительно: иначе сданные носилки закроют её и режим сравняется.
+	st.stock["wood"] = 10
+	var settle := 0.0
+	while settle < 60.0:
+		_army_ticks(sim, 1.0)
+		st.stock["wood"] = 10
+		settle += 1.0
+		if _worker_res_count(st).y == 0:
+			break
+	var seen_wood := {}
+	var seen_stone := {}
+	for _i in 30:
+		_army_ticks(sim, 0.5)
+		st.stock["wood"] = 10
+		for u in _worker_list(st):
+			var id := int(u.node_id)
+			if id < 0 or id >= st.nodes.size():
+				continue
+			var res := String(Defs.NODES[st.nodes[id].kind]["res"])
+			if res == "wood":
+				seen_wood[int(u.id)] = true
+			elif res == "stone":
+				seen_stone[int(u.id)] = true
+	var crew := _worker_list(st).size()
+	print("  работяги, все ресурсы: поровну %d/%d, при нехватке за деревом %d/%d, за камнем %d" % [even.x, even.y, seen_wood.size(), crew, seen_stone.size()])
+	var even_ok := even.x >= 1 and even.y >= 1
+	return hut.mode == 3 and even_ok and seen_wood.size() == crew and crew > 0 and seen_stone.is_empty()
+
+
+## Кто за каким ресурсом: x — за деревом, y — за камнем.
+func _worker_res_count(st: GameState) -> Vector2i:
+	var wood_n := 0
+	var stone_n := 0
+	for u in _worker_list(st):
+		var id := int(u.node_id)
+		if id < 0 or id >= st.nodes.size():
+			continue
+		var res := String(Defs.NODES[st.nodes[id].kind]["res"])
+		if res == "wood":
+			wood_n += 1
+		elif res == "stone":
+			stone_n += 1
+	return Vector2i(wood_n, stone_n)
+
+
+## Четыре нажатия E у хижины проходят круг: дерево, камень, камень и дерево, все ресурсы.
+## Режим виден в событии и в полном снимке.
 func _worker_mode() -> bool:
 	var pack := _worker_world()
 	var hut: GameState.Struct = pack["hut"]
@@ -4969,7 +5040,7 @@ func _worker_mode() -> bool:
 	hero.pos = hut.pos + Vector3(0, 0, 4)
 	var seq := ""
 	var ev_mode := -1
-	for _i in 3:
+	for _i in 4:
 		sim.events.clear()
 		sim.command(1, ["use"])
 		seq += str(int(hut.mode))
@@ -4988,7 +5059,7 @@ func _worker_mode() -> bool:
 	var hinted := 1 if text.find("дерево") >= 0 and text.find("работяг") >= 0 else 0
 	print("  работяги, режим: %s, событие %d, полный %d, подсказка %d" % [seq, ev_mode, full_mode, hinted])
 	var paths := _worker_paths(sim)
-	return hut.built and seq == "120" and ev_mode == 0 and full_mode == 0 and hinted == 1 and paths
+	return hut.built and seq == "1230" and ev_mode == 0 and full_mode == 0 and hinted == 1 and paths
 
 
 ## С хижиной и северными воротами к камню души по-прежнему есть дорога.
@@ -7532,7 +7603,7 @@ func _quarry_hint() -> bool:
 		if int(hut.mode) != nxt:
 			ok_all = false
 	print("  каменоломня, подсказка: «%s» ряд %s" % [shown, seq])
-	return ok_all and seq == "120"
+	return ok_all and seq == "1230"
 
 
 # ---------- шахта ----------
@@ -7692,7 +7763,7 @@ func _mine_foes() -> bool:
 	return same and aimed.is_empty() and m.built and m.hp == m.max_hp and not m.blocks
 
 
-## Без шахты круг из трёх. С шахтой — из четырёх, и текст называет следующий.
+## Без шахты круг из четырёх. С шахтой — из пяти, «железо» после «камня», и текст называет следующий.
 func _mine_modes() -> bool:
 	var pack := _worker_world()
 	var hut: GameState.Struct = pack["hut"]
@@ -7727,7 +7798,7 @@ func _mine_modes() -> bool:
 		h.pos.y = st.ground(h.pos.x, h.pos.z)
 		hut.mode = 0
 		seq4 = ""
-		for _i in 4:
+		for _i in 5:
 			var opt4: Dictionary = st.options_for(h).get("use", {})
 			var text4 := String(opt4.get("text", ""))
 			if text4 != st.hut_line(hut):
@@ -7740,7 +7811,7 @@ func _mine_modes() -> bool:
 			if before == 2 and int(hut.mode) != 3:
 				clean = false
 	print("  шахта, режим: без неё %s, с ней %s, железо %d" % [seq3, seq4, 1 if saw else 0])
-	return clean and seq3 == "120" and seq4 == "1230" and saw
+	return clean and seq3 == "1230" and seq4 == "12340" and saw
 
 
 ## Режим «железо»: за 200 с дня на складе прибавляется железо, залежи iron не тронуты.
@@ -7755,7 +7826,7 @@ func _mine_dig() -> bool:
 	var sim: Sim = pack["sim"]
 	sim.fill_hut()
 	_mine_raise(sim, m)
-	hut.mode = 3
+	hut.mode = 2
 	# Носильщики врага днём законно выбирают дальние залежи, здесь мерим только своих работяг.
 	var drop: Array[int] = []
 	for e in st.enemies.values():
@@ -7790,7 +7861,7 @@ func _mine_cut() -> bool:
 	var sim: Sim = pack["sim"]
 	sim.fill_hut()
 	_mine_raise(sim, m)
-	hut.mode = 3
+	hut.mode = 2
 	for s in st.structs:
 		if s.kind == "bridge":
 			s.hp = 0.0

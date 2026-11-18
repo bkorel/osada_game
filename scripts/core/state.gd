@@ -23,7 +23,7 @@ class Struct:
 	var post := 0                  # порядок назначения расчёта; 0 — поста нет
 	var crew := -1                 # id лучника на этом посту; −1 — поста нет или он ещё не вышел
 	var train := 0.0               # секунды к следующему; клиенту приходит долей в снимке, не событием
-	var mode := 0                  # хижина: 0 дерево, 1 камень, 2 поровну
+	var mode := 0                  # хижина: номер режима в hut_mode_names() (состав зависит от шахты)
 	var model := "?"
 	var model_at := Vector3.ZERO
 
@@ -775,11 +775,11 @@ func camp_near(at: Vector3, dist: float) -> bool:
 	return false
 
 
-## Круг режимов хижины. «Железо» входит, только когда шахта уже стоит.
+## Круг режимов хижины. «Железо» входит после «камня», только когда шахта уже стоит.
 func hut_mode_names() -> Array:
 	var names: Array = Defs.HUT_MODE.duplicate()
 	if built_pit("mine") != null:
-		names.append(Defs.HUT_IRON)
+		names.insert(2, Defs.HUT_IRON)
 	return names
 
 

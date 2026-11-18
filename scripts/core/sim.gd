@@ -6029,14 +6029,73 @@ func _worker_hit(u: GameState.Soldier, n: GameState.ResNode) -> void:
 	_fx("chop", n.pos, n.id, gain)
 
 
-func _worker_res(s: GameState.Struct) -> String:
-	if s.mode == 3 and st.built_pit("mine") != null:
-		return "iron"
-	if s.mode == 1:
-		return "stone"
-	if s.mode == 2 and int(st.stock.get("stone", 0)) < int(st.stock.get("wood", 0)):
-		return "stone"
+## Ресурс выхода работяги по режиму хижины. Режим смотрим по имени, а не по номеру:
+## «железо» встаёт в середину круга, когда построена шахта, и номера плывут.
+func _worker_res(s: GameState.Struct, u: GameState.Soldier = null) -> String:
+	var names := st.hut_mode_names()
+	var label := String(names[clampi(s.mode, 0, names.size() - 1)])
+	match label:
+		"камень":
+			return "stone"
+		"железо":
+			return "iron" if st.built_pit("mine") != null else "wood"
+		"камень и дерево":
+			return "stone" if int(st.stock.get("stone", 0)) < int(st.stock.get("wood", 0)) else "wood"
+		"все ресурсы":
+			return _worker_res_all(s, u)
 	return "wood"
+
+
+## Режим «все ресурсы»: каждого на складе больше 50 — работяги делятся поровну,
+## чего-то не хватает — делятся пропорционально нехватке до 50 каждого.
+## Место отдаём ресурсу, чья доля среди уже занятых сильнее всего отстаёт от веса.
+func _worker_res_all(s: GameState.Struct, u: GameState.Soldier) -> String:
+	var kinds: Array = ["wood", "stone"]
+	if st.built_pit("mine") != null:
+		kinds.append("iron")
+	var weights := {}
+	var total := 0.0
+	for res in kinds:
+		var lack := maxf(50.0 - float(int(st.stock.get(res, 0))), 0.0)
+		weights[res] = lack
+		total += lack
+	if total <= 0.0:
+		for res in kinds:
+			weights[res] = 1.0
+	var busy := {}
+	for res in kinds:
+		busy[res] = 0
+	for o in st.soldiers.values():
+		var other: GameState.Soldier = o
+		if other == u or not other.alive or other.kind != "worker" or other.home != s.id:
+			continue
+		var held := _worker_node_res(other)
+		if held != "" and busy.has(held):
+			busy[held] = int(busy[held]) + 1
+	var best := String(kinds[0])
+	var best_score := -1.0
+	for res in kinds:
+		var score := float(weights[res]) / float(int(busy[res]) + 1)
+		if score > best_score:
+			best_score = score
+			best = String(res)
+	return best
+
+
+## Что работяга сейчас добывает по его цели. Пусто — идёт без цели или несёт домой.
+func _worker_node_res(u: GameState.Soldier) -> String:
+	if u.job != "go" and u.job != "chop":
+		return ""
+	if u.node_id == QUARRY_NODE:
+		return "stone"
+	if u.node_id == MINE_NODE:
+		return "iron"
+	if u.node_id >= 0 and u.node_id < st.nodes.size():
+		var n: GameState.ResNode = st.nodes[u.node_id]
+		if n.left > 0:
+			var info: Dictionary = Defs.NODES[n.kind]
+			return String(info["res"])
+	return ""
 
 
 func _worker_wants(n: GameState.ResNode, res: String) -> bool:
@@ -6076,7 +6135,7 @@ func _pit_node(kind: String) -> int:
 func _worker_claim(u: GameState.Soldier) -> void:
 	if _heavy:
 		return
-	var res := _worker_res(st.structs[u.home])
+	var res := _worker_res(st.structs[u.home], u)
 	var reserved := {}
 	for o in st.soldiers.values():
 		var other: GameState.Soldier = o
