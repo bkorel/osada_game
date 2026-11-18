@@ -962,6 +962,9 @@ func _sync_soldiers(dt: float) -> void:
 		# Проба гроковской модели лучника: если не зайдёт, вернуть "archer".
 		if u.kind == "archer":
 			model_name = "archer_grok"
+		# Проба гроковского колдуна: если не зайдёт, вернуть "dark_mage".
+		if u.kind == "dark_mage":
+			model_name = "warlock"
 		var replaced := false
 		var held_seq := 0
 		if view != null and String(view.get_meta("model", "")) != model_name and not view.is_dead():
