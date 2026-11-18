@@ -474,7 +474,12 @@ func gather_target(h: Hero, dir: Vector3) -> Dictionary:
 	if node == null:
 		return {}
 	var info: Dictionary = Defs.NODES[node.kind]
-	return {"what": "node", "node": node, "res": String(info["res"]), "gain": int(info["gain"]), "pos": node.pos}
+	var got := {"what": "node", "node": node, "res": String(info["res"]), "gain": int(info["gain"]), "pos": node.pos}
+	# Второй ресурс залежи (домики хутора дают и дерево, и камень) — необязательные ключи Defs.NODES.
+	if info.has("res2"):
+		got["res2"] = String(info["res2"])
+		got["gain2"] = int(info["gain2"])
+	return got
 
 
 ## Залежь или дерево, по которым попадёт удар героя в сторону dir. Одно правило для сервера и подсказки.

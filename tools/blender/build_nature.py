@@ -132,6 +132,11 @@ def tree_pine_b():
     return pine(8, 8.2, 1.75, 6, lean=(-0.35, 0.2), bare=2.3, slim=0.85)
 
 
+@model("tree_pine_c", 2500)
+def tree_pine_c():
+    return pine(17, 11.2, 3.0, 8, lean=(0.4, 0.1), bare=1.2, slim=1.15)
+
+
 # ---------- лиственные ----------
 
 def oak(seed, height, width, lean=(0.0, 0.0), n_ring=5, n_top=6):
@@ -181,6 +186,11 @@ def tree_oak_a():
 @model("tree_oak_b", 2500)
 def tree_oak_b():
     return oak(11, 6.3, 5.9, lean=(0.5, 0.25), n_ring=4, n_top=8)
+
+
+@model("tree_oak_c", 2500)
+def tree_oak_c():
+    return oak(23, 8.6, 6.6, lean=(-0.3, 0.15), n_ring=5, n_top=5)
 
 
 @model("tree_birch", 2500)
@@ -689,8 +699,8 @@ def mushroom():
 
 
 SHEETS = [
-    ("nat_conifers", ["tree_pine_a", "tree_pine_b", "tree_birch", "tree_dead"], dict(gap=1.2)),
-    ("nat_oaks", ["tree_oak_a", "tree_oak_b", "bush_a", "bush_b"], dict(gap=1.0)),
+    ("nat_conifers", ["tree_pine_a", "tree_pine_b", "tree_pine_c", "tree_birch", "tree_dead"], dict(gap=1.2)),
+    ("nat_oaks", ["tree_oak_a", "tree_oak_b", "tree_oak_c", "bush_a", "bush_b"], dict(gap=1.0)),
     ("nat_wood", ["tree_stump", "tree_log", "rock_a", "rock_b"], dict(gap=0.6)),
     ("nat_rocks", ["rock_c", "cliff_a"], dict(gap=1.2)),
     ("nat_nodes", ["stone_node", "iron_node", "crystal_node"], dict(gap=0.7)),

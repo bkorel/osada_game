@@ -111,6 +111,7 @@ func _outer_color(x: float, z: float, h: float, slope: float) -> Color:
 	var t := _tone.get_noise_2d(x, z) * 0.5 + 0.5
 	var c := Color("#4d7333").lerp(Color("#6f9443"), t)
 	c = c.lerp(Color("#96774f"), WorldMap.road_mask(x, z) * 0.92)
+	c = c.lerp(Color("#8a6d48"), WorldMap.trail_mask(x, z) * 0.75)
 	var dr := absf(z - WorldMap.river_z(x))
 	if dr < 14.0:
 		c = c.lerp(Color("#b9a878"), 1.0 - smoothstep(-0.55, 0.25, h))
@@ -180,6 +181,7 @@ func _color(x: float, z: float, h: float, slope: float, scorch: float) -> Color:
 	c = c.lerp(Color("#a09f55"), dry * 0.6)
 	var alpha := 1.0
 	c = c.lerp(Color("#96774f"), WorldMap.road_mask(x, z) * 0.92)
+	c = c.lerp(Color("#8a6d48"), WorldMap.trail_mask(x, z) * 0.75)
 	var dr := absf(z - WorldMap.river_z(x))
 	if dr < 14.0:
 		c = c.lerp(Color("#b9a878"), 1.0 - smoothstep(-0.55, 0.25, h))
@@ -225,6 +227,8 @@ func _grass_ok(x: float, z: float, lo: float, hi: float) -> bool:
 	if far < lo or far > hi:
 		return false
 	if WorldMap.road_mask(x, z) > 0.15:
+		return false
+	if WorldMap.trail_mask(x, z) > 0.3:
 		return false
 	var h := map.height(x, z)
 	if h < -0.15:

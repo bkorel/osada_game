@@ -21,10 +21,10 @@ const ROADS := [
 	[Vector2(42, 44), Vector2(48, 0), Vector2(38, -40), Vector2(36, -52), Vector2(36, -72), Vector2(40, -90)],
 ]
 const FORESTS := [
-	{"at": Vector2(-50, 62), "r": 24.0, "n": 70, "kinds": ["tree_oak_a", "tree_oak_b", "tree_birch"]},
-	{"at": Vector2(54, 66), "r": 18.0, "n": 44, "kinds": ["tree_oak_a", "tree_birch", "tree_oak_b"]},
-	{"at": Vector2(-72, -22), "r": 21.0, "n": 60, "kinds": ["tree_pine_a", "tree_pine_b"]},
-	{"at": Vector2(72, -22), "r": 18.0, "n": 46, "kinds": ["tree_pine_a", "tree_oak_a", "tree_pine_b"]},
+	{"at": Vector2(-50, 62), "r": 24.0, "n": 70, "kinds": ["tree_oak_a", "tree_oak_b", "tree_birch", "tree_oak_c"]},
+	{"at": Vector2(54, 66), "r": 18.0, "n": 44, "kinds": ["tree_oak_a", "tree_birch", "tree_oak_b", "tree_oak_c"]},
+	{"at": Vector2(-72, -22), "r": 21.0, "n": 60, "kinds": ["tree_pine_a", "tree_pine_b", "tree_pine_c"]},
+	{"at": Vector2(72, -22), "r": 18.0, "n": 46, "kinds": ["tree_pine_a", "tree_oak_a", "tree_pine_b", "tree_pine_c"]},
 	{"at": Vector2(-6, -82), "r": 22.0, "n": 64, "kinds": ["tree_pine_a", "tree_pine_b"]},
 	{"at": Vector2(-70, -68), "r": 14.0, "n": 22, "kinds": ["tree_dead", "tree_pine_b"]},
 	{"at": Vector2(74, 58), "r": 14.0, "n": 20, "kinds": ["tree_dead", "tree_oak_b"]},
@@ -48,14 +48,14 @@ const BELT_LANE := 10.0        # полоса от ворот базы к зам
 const BELT_BASE := 24.0        # у палаток, склада и укрытия базы пусто
 const BELT_LOOSE := {"tree": 230, "rock": 300, "bush": 500}
 const BELT_FORESTS := [
-	{"at": Vector2(-125, -60), "r": 22.0, "n": 60, "kinds": ["tree_pine_a", "tree_pine_b"]},
-	{"at": Vector2(105, -100), "r": 20.0, "n": 50, "kinds": ["tree_pine_a", "tree_pine_b", "tree_oak_a"]},
-	{"at": Vector2(-105, 100), "r": 22.0, "n": 60, "kinds": ["tree_oak_a", "tree_oak_b", "tree_birch"]},
-	{"at": Vector2(130, 25), "r": 18.0, "n": 44, "kinds": ["tree_oak_a", "tree_birch", "tree_oak_b"]},
-	{"at": Vector2(15, 125), "r": 16.0, "n": 36, "kinds": ["tree_oak_b", "tree_birch"]},
-	{"at": Vector2(-160, -135), "r": 16.0, "n": 36, "kinds": ["tree_pine_b", "tree_dead"]},
-	{"at": Vector2(150, -140), "r": 18.0, "n": 44, "kinds": ["tree_pine_a", "tree_pine_b"]},
-	{"at": Vector2(-60, -130), "r": 18.0, "n": 44, "kinds": ["tree_dead", "tree_pine_b"]},
+	{"at": Vector2(-125, -60), "r": 22.0, "n": 60, "kinds": ["tree_pine_a", "tree_pine_b", "tree_pine_c"]},
+	{"at": Vector2(105, -100), "r": 20.0, "n": 50, "kinds": ["tree_pine_a", "tree_pine_b", "tree_oak_a", "tree_pine_c"]},
+	{"at": Vector2(-105, 100), "r": 22.0, "n": 60, "kinds": ["tree_oak_a", "tree_oak_b", "tree_birch", "tree_oak_c"]},
+	{"at": Vector2(130, 25), "r": 18.0, "n": 44, "kinds": ["tree_oak_a", "tree_birch", "tree_oak_b", "tree_oak_c"]},
+	{"at": Vector2(15, 125), "r": 16.0, "n": 36, "kinds": ["tree_oak_b", "tree_birch", "tree_oak_c"]},
+	{"at": Vector2(-160, -135), "r": 16.0, "n": 36, "kinds": ["tree_pine_b", "tree_dead", "tree_pine_c"]},
+	{"at": Vector2(150, -140), "r": 18.0, "n": 44, "kinds": ["tree_pine_a", "tree_pine_b", "tree_pine_c"]},
+	{"at": Vector2(-60, -130), "r": 18.0, "n": 44, "kinds": ["tree_dead", "tree_pine_b", "tree_pine_c"]},
 ]
 const BELT_SITES := [
 	{"at": Vector2(-115, -115), "n": 5, "kind": "stone"},
@@ -69,6 +69,28 @@ const BELT_SITES := [
 	{"at": Vector2(-125, -155), "n": 3, "kind": "crystal"},
 	{"at": Vector2(140, 150), "n": 3, "kind": "crystal"},
 ]
+# Хутора дальнего пояса: двор с двумя-тремя домиками и утварью. Домики — укрытия,
+# герой разбирает их на дерево и камень. Ставятся последними в поясе, чтобы не
+# сдвинуть залежи и рощи; место им выбирает тот же генератор, что мелочи пояса.
+const HOMESTEADS := 4
+# Овраги пояса: вытянутые понижения с плавными берегами. Константные, как дороги:
+# у сервера и клиента совпадают без зерна. Места выбраны вдали от дорог, полос
+# от ворот баз, реки и стоянок; проходимость клеток от высот не зависит.
+const RAVINES := [
+	{"a": Vector2(120, 95), "b": Vector2(150, 60), "w": 7.0, "depth": 3.0},
+	{"a": Vector2(-160, -40), "b": Vector2(-115, -85), "w": 7.0, "depth": 3.0},
+	{"a": Vector2(100, -120), "b": Vector2(150, -150), "w": 7.0, "depth": 3.0},
+]
+# Мягкая добавка холмов в поясе, м. Свой шум _n3: общий остаётся как был,
+# старое поле и расстановка в нём не меняются.
+const BELT_RISE := 1.2
+# Тропинки в поясе: только окраска земли, на проходимость и расстановку не влияют
+# (расстановка их просто обходит, как дороги). Константные, как ROADS.
+const TRAILS := [
+	[Vector2(0, 100), Vector2(25, 115), Vector2(55, 110), Vector2(85, 95), Vector2(100, 70)],
+	[Vector2(-90, 20), Vector2(-110, 40), Vector2(-135, 55), Vector2(-150, 90)],
+	[Vector2(-20, -95), Vector2(-45, -110), Vector2(-80, -115), Vector2(-105, -105)],
+]
 
 var seed_value := 1
 var heights := PackedFloat32Array()
@@ -81,6 +103,7 @@ var decor: Array = []
 
 var _n1 := FastNoiseLite.new()
 var _n2 := FastNoiseLite.new()
+var _n3 := FastNoiseLite.new()
 var _rng := RandomNumberGenerator.new()
 var _taken: Array[Vector3] = []     # занятые круги: x, z, радиус
 # Те же круги по квадратам 8 м. Перебор всего _taken на тысячу узлов пояса растянул бы постройку карты.
@@ -97,6 +120,9 @@ func _init(p_seed: int = 1) -> void:
 	_n2.seed = p_seed + 7
 	_n2.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
 	_n2.frequency = 0.009
+	_n3.seed = p_seed + 13
+	_n3.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
+	_n3.frequency = 0.02
 	_build_heights()
 	_build_cells()
 	_build_castle()
@@ -124,6 +150,49 @@ static func road_mask(x: float, z: float) -> float:
 	return 1.0 - smoothstep(1.8, 4.6, best)
 
 
+## Тропинка уже дороги: узкая протоптанная полоса. Только для окраски земли
+## и обхода при расстановке: рельеф и проходимость она не меняет.
+static func trail_mask(x: float, z: float) -> float:
+	var p := Vector2(x, z)
+	var best := 1e9
+	for trail in TRAILS:
+		for i in range(trail.size() - 1):
+			var a: Vector2 = trail[i]
+			var b: Vector2 = trail[i + 1]
+			var t := clampf((p - a).dot(b - a) / (b - a).length_squared(), 0.0, 1.0)
+			best = minf(best, p.distance_to(a + (b - a) * t))
+	return 1.0 - smoothstep(0.7, 2.0, best)
+
+
+## Расстояние до ближайшей прямой от ворот базы к замку. Для мягких масок рельефа:
+## bool-версии (on_base_lane) хватает расстановке, а холмам нужен плавный край.
+static func _lane_dist(x: float, z: float) -> float:
+	var p := Vector2(x, z)
+	var best := 1e9
+	for raw in Defs.BASES:
+		var base: Dictionary = raw
+		var gate: Vector3 = base["gate"]
+		var a := Vector2(gate.x, gate.z)
+		var t := clampf(p.dot(a) / a.length_squared(), 0.0, 1.0)
+		best = minf(best, p.distance_to(a * t))
+	return best
+
+
+## Глубина оврагов в точке: максимум по константным вытянутым понижениям с плавными берегами.
+static func _ravine(x: float, z: float) -> float:
+	var p := Vector2(x, z)
+	var deep := 0.0
+	for raw in RAVINES:
+		var r: Dictionary = raw
+		var a: Vector2 = r["a"]
+		var b: Vector2 = r["b"]
+		var t := clampf((p - a).dot(b - a) / (b - a).length_squared(), 0.0, 1.0)
+		var d := p.distance_to(a + (b - a) * t)
+		var w := float(r["w"])
+		deep = maxf(deep, float(r["depth"]) * (1.0 - smoothstep(w * 0.35, w, d)))
+	return deep
+
+
 func _raw_height(x: float, z: float) -> float:
 	var h := _n1.get_noise_2d(x, z) * 2.0 + _n2.get_noise_2d(x, z) * 5.5
 	var r := Vector2(x, z).length()
@@ -143,6 +212,18 @@ func _raw_height(x: float, z: float) -> float:
 	var ford := (1.0 - smoothstep(3.5, 7.0, absf(x - FORD_X))) * (1.0 - smoothstep(6.0, 12.0, dr))
 	if ford > 0.0:
 		h = lerpf(h, -0.62 + 0.25 * smoothstep(3.0, 9.0, dr), ford)
+	# Дальний пояс холмится заметнее старого поля и изрезан оврагами. Добавка гаснет
+	# у дорог, полос от ворот баз и берегов реки: пути волн и работяг не ломаются.
+	# К горам сходит на нет, чтобы не спорить с их гребнем.
+	var far := maxf(absf(x), absf(z))
+	var belt := smoothstep(BELT_FROM, BELT_FROM + 16.0, far) * (1.0 - smoothstep(Defs.HALF - 22.0, Defs.HALF - 11.0, far))
+	if belt > 0.0:
+		var open := (1.0 - road) * smoothstep(4.0, 10.0, _lane_dist(x, z)) * smoothstep(8.0, 16.0, dr)
+		# На дне оврага общий шум приглушён: иначе случайный холм заливал бы ложе,
+		# и овраг читался бы только на ровных зёрнах.
+		var rav := _ravine(x, z)
+		var calm := 1.0 - 0.7 * clampf(rav / 3.0, 0.0, 1.0)
+		h += (_n3.get_noise_2d(x, z) * BELT_RISE * calm - rav) * belt * open
 	# Горы по северному, западному и восточному краю. Тот же зазор, что был у 85…96 м
 	# при половине 96 м: начинаются за 11 м до края и доходят до него.
 	var far_side := maxf(absf(x), -z)
@@ -459,7 +540,7 @@ func _build_forests() -> void:
 	# одиночные деревья по всей карте
 	var loose := 0
 	var guard := 0
-	var all := ["tree_oak_a", "tree_oak_b", "tree_birch", "tree_pine_a", "tree_pine_b"]
+	var all := ["tree_oak_a", "tree_oak_b", "tree_birch", "tree_pine_a", "tree_pine_b", "tree_oak_c", "tree_pine_c"]
 	while loose < 70 and guard < 2000:
 		guard += 1
 		var x := _rng.randf_range(-84, 84)
@@ -545,7 +626,7 @@ func _build_decor() -> void:
 		t += step
 	# Лес за краем проходимого поля, на горах севера, запада и востока.
 	# Раньше пояс был 100…150 м при половине 96 м: от 4 м за краем и на 50 м вглубь задника.
-	var outer := ["tree_pine_a", "tree_pine_b", "tree_pine_a", "tree_oak_a"]
+	var outer := ["tree_pine_a", "tree_pine_b", "tree_pine_c", "tree_oak_a"]
 	var outer_reach := Defs.HALF + 54.0
 	var outer_from := Defs.HALF + 4.0
 	count = 0
@@ -934,7 +1015,7 @@ func _build_belt() -> void:
 			_node("tree", kinds[_rng.randi() % kinds.size()], x, z, _rng.randf_range(0.85, 1.25))
 			placed += 1
 	var reach := Defs.HALF - BELT_EDGE
-	var trees := ["tree_oak_a", "tree_oak_b", "tree_birch", "tree_pine_a", "tree_pine_b"]
+	var trees := ["tree_oak_a", "tree_oak_b", "tree_birch", "tree_pine_a", "tree_pine_b", "tree_oak_c", "tree_pine_c"]
 	var rocks := ["rock_a", "rock_a", "rock_b", "rock_b", "rock_c"]
 	var count := 0
 	var guard := 0
@@ -966,8 +1047,68 @@ func _build_belt() -> void:
 			continue
 		_deco("bush_a" if _rng.randf() < 0.6 else "bush_b", x, z, _rng.randf() * TAU, _rng.randf_range(0.8, 1.5), 0.0)
 		count += 1
+	# Хутора последними в поясе: новые вызовы генератора ничего уже стоящее не сдвигают,
+	# а место домикам и утвари резервирует та же сетка занятых кругов.
+	_build_homesteads()
 	_belt_on = false
 	_belt_grid.clear()
+
+
+## Хутор: двор с двумя-тремя домиками и утварью вокруг. Домики — залежи-укрытия
+## (виды izba, shed, barn в Defs.NODES), утварь — декор без преграды. Центру двора
+## хватает общей проверки места, каждому дому и каждой вещи — своей: где тесно, там
+## просто пусто. Целый двор считается за хутор, пустой пропуск не тратит попытку.
+func _build_homesteads() -> void:
+	var kinds := ["izba", "shed", "barn"]
+	var props := ["fence_jug", "haystack", "sack_pile", "trash_heap", "fence_jug", "barrel", "crate"]
+	var reach := Defs.HALF - BELT_EDGE - 10.0
+	var placed := 0
+	var guard := 0
+	while placed < HOMESTEADS and guard < 200:
+		guard += 1
+		var ax := _rng.randf_range(-reach, reach)
+		var az := _rng.randf_range(-reach, reach)
+		# Двор широкий, но проверять его целиком слишком строго: свободных кругов
+		# по 8 м в поясе почти нет. Центру хватает места дома, остальное расходится
+		# по своим проверкам: где тесно, там просто пусто.
+		if not _belt_spot(ax, az, 3.0, true):
+			continue
+		var houses := 2 + _rng.randi() % 2
+		var base_a := _rng.randf() * TAU
+		# Сначала план двора: места домов проверяются и друг против друга. Двор с одним
+		# домиком — не хутор: не ставим ничего, иначе пояс зарастал бы одиночными сараями.
+		var spots: Array[Vector2] = []
+		for i in houses:
+			var a := base_a + TAU * i / houses + _rng.randf_range(-0.4, 0.4)
+			var d := _rng.randf_range(4.0, 7.0)
+			var x := ax + cos(a) * d
+			var z := az + sin(a) * d
+			if not _belt_spot(x, z, 2.8, true):
+				continue
+			var clash := false
+			for s2 in spots:
+				if Vector2(x - s2.x, z - s2.y).length() < 5.6:
+					clash = true
+					break
+			if not clash:
+				spots.append(Vector2(x, z))
+		if spots.size() < 2:
+			continue
+		for i in spots.size():
+			# Виды по кругу, а не жребий: иначе на малом зерне весь пояс выходил в один вид.
+			var kind: String = kinds[(placed + i) % kinds.size()]
+			_node(kind, kind, spots[i].x, spots[i].y, 1.0)
+		for model in props:
+			for _try in 4:
+				var a := _rng.randf() * TAU
+				var d := _rng.randf_range(2.5, 9.5)
+				var x := ax + cos(a) * d
+				var z := az + sin(a) * d
+				if not _belt_spot(x, z, 1.2):
+					continue
+				_deco(model, x, z, _rng.randf() * TAU, _rng.randf_range(0.9, 1.1), 0.7)
+				break
+		placed += 1
 
 
 ## Ближайшее к задуманному годное место: кольца по 6 м, без случайности.
@@ -982,11 +1123,13 @@ func _belt_anchor(want: Vector2, radius: float) -> Vector2:
 	return Vector2(INF, INF)
 
 
-func _belt_spot(x: float, z: float, radius: float) -> bool:
+func _belt_spot(x: float, z: float, radius: float, off_trail := false) -> bool:
 	var far := maxf(absf(x), absf(z))
 	if far <= BELT_FROM or far > Defs.HALF - BELT_EDGE:
 		return false
-	if absf(z - river_z(x)) < 9.0 or road_mask(x, z) > 0.05 or on_base_lane(x, z, BELT_LANE):
+	# Тропинки в расчёт берут только хутора: выбраковка диких деревьев и камней
+	# меняет преграды пояса, а с ними траектории волн (поймано на night_flow(5)).
+	if absf(z - river_z(x)) < 9.0 or road_mask(x, z) > 0.05 or (off_trail and trail_mask(x, z) > 0.05) or on_base_lane(x, z, BELT_LANE):
 		return false
 	var p := Vector2(x, z)
 	for raw in Defs.BASES:

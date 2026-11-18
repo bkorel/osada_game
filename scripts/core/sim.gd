@@ -1805,6 +1805,12 @@ func _sword_hit(h: GameState.Hero) -> void:
 		var res := String(got["res"])
 		var gain := mini(int(got["gain"]), room)
 		h.carry[res] = int(h.carry[res]) + gain
+		# Второй ресурс залежи (домики хутора): сначала основной, на остаток места — второй.
+		if got.has("res2"):
+			var room2 := st.carry_cap() - h.carried()
+			if room2 > 0:
+				var res2 := String(got["res2"])
+				h.carry[res2] = int(h.carry[res2]) + mini(int(got["gain2"]), room2)
 		if String(got["what"]) == "node":
 			var best: GameState.ResNode = got["node"]
 			_emit(["node", best.id, best.left - 1])

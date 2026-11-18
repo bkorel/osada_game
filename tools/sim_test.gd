@@ -405,6 +405,9 @@ func _initialize() -> void:
 	ok = _pass("map_belt", _map_belt()) and ok
 	ok = _pass("map_mills", _map_mills()) and ok
 	ok = _pass("node_block_local", _node_block_local()) and ok
+	ok = _pass("map_homesteads", _map_homesteads()) and ok
+	ok = _pass("house_dismantle", _house_dismantle()) and ok
+	ok = _pass("belt_heights", _belt_heights()) and ok
 	_say_fails()
 	print("SIM %s" % ("ok" if ok else "FAIL"))
 	quit(0 if ok else 1)
@@ -1434,8 +1437,12 @@ func _wood_slow() -> bool:
 	var built := false
 	for _i in int(round(20.0 / Defs.TICK)):
 		_step_sim(sim)
-		# Поле пересобирается по кругу: готовность ловим в момент публикации, а не в конце прогона.
-		if sim._wood_job == 0 and sim._wood_next.size() == Defs.GRID * Defs.GRID:
+		# Поле пересобирается по кругу: готовность ловим по самой публикации, а не по
+		# тихому тику. Лучник перезапускает обход в тот же тик, что и публикация,
+		# поэтому job == 0 на границе тика можно не увидеть вовсе — зависит от фазы,
+		# а фаза плывёт от любого изменения преград на карте. Полный _wood_next
+		# появляется только публикацией: его наличие и есть «поле построено».
+		if sim._wood_next.size() == Defs.GRID * Defs.GRID:
 			built = true
 	var ms := float(_tick_worst_us) / 1000.0
 	var found := false
@@ -11360,3 +11367,154 @@ func _node_block_local() -> bool:
 			diff_fit += 1
 	print("  маска залежей: изменено %d, расхождений с полной пересборкой %d, по плечу %d" % [changed, diff, diff_fit])
 	return changed > 100 and diff == 0 and diff_fit == 0
+
+
+## Хутора в дальнем поясе: домики-укрытия всех видов, утварь двора рядом, полосы баз
+## свободны, пути от ворот открыты, зерно даёт те же хутора.
+func _map_homesteads() -> bool:
+	var ok := true
+	var bits: Array[String] = []
+	for seed in [7, 11, 13]:
+		var map := WorldMap.new(seed)
+		var houses := 0
+		var kinds := {}
+		var on_lane := 0
+		var outside := 0
+		var first := Vector3.ZERO
+		for raw in map.nodes:
+			var n: Dictionary = raw
+			var kind := String(n["kind"])
+			if kind != "izba" and kind != "shed" and kind != "barn":
+				continue
+			var p: Vector3 = n["pos"]
+			if houses == 0:
+				first = p
+			houses += 1
+			kinds[kind] = true
+			if maxf(absf(p.x), absf(p.z)) <= 86.0:
+				outside += 1
+			if _near_base_lane(p, 8.0):
+				on_lane += 1
+		var props := 0
+		for raw in map.decor:
+			var d: Dictionary = raw
+			var p: Vector3 = d["pos"]
+			var model := String(d["model"])
+			if (model == "fence_jug" or model == "sack_pile" or model == "trash_heap") and maxf(absf(p.x), absf(p.z)) > 86.0:
+				props += 1
+		var st := GameState.new(map)
+		var sim := Sim.new(st, seed)
+		var paths := 0
+		for raw_b in Defs.BASES:
+			var base: Dictionary = raw_b
+			var gate: Vector3 = base["gate"]
+			if sim._field[WorldMap.cell_of(gate.x, gate.z)] < Sim.INF:
+				paths += 1
+		var again := WorldMap.new(seed)
+		var same := again.nodes.size() == map.nodes.size()
+		for i in mini(again.nodes.size(), map.nodes.size()):
+			var a: Vector3 = map.nodes[i]["pos"]
+			var b: Vector3 = again.nodes[i]["pos"]
+			if a.distance_to(b) > 0.01:
+				same = false
+				break
+		bits.append("зерно %d: домиков %d видов %d утварь %d, вне пояса %d на полосе %d, пути %d/4, то же %s, первый (%.0f, %.0f)" % [seed, houses, kinds.size(), props, outside, on_lane, paths, same, first.x, first.z])
+		ok = ok and houses >= 5 and kinds.size() >= 2 and props >= 8 and outside == 0 and on_lane == 0 and paths == 4 and same
+	print("  хутора: %s" % " | ".join(bits))
+	return ok
+
+
+## Домик хутора разбирается мечом: каждый удар даёт и дерево, и камень, остаток
+## падает до нуля, клетка освобождается.
+func _house_dismantle() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var node: GameState.ResNode = null
+	for n in st.nodes:
+		if n.kind == "izba" or n.kind == "shed" or n.kind == "barn":
+			node = n
+			break
+	if node == null:
+		print("  разбор домика: домик не найден")
+		return false
+	# Чтобы удар не выбрал соседнюю залежь, прочие вокруг считаем выбранными.
+	for n in st.nodes:
+		if n != node and n.pos.distance_to(node.pos) < 8.0:
+			n.left = 0
+	st._rebuild_node_block()
+	var info: Dictionary = Defs.NODES[node.kind]
+	var hits := int(info["hits"])
+	var h: GameState.Hero = sim.add_hero(1)
+	var side := node.pos + Vector3(float(info["r"]) + 1.0, 0, 0)
+	h.pos = Vector3(side.x, st.ground(side.x, side.z), side.z)
+	var face := Vector3(node.pos.x - h.pos.x, 0.0, node.pos.z - h.pos.z)
+	var cell := WorldMap.cell_of(node.pos.x, node.pos.z)
+	var blocked_before := st.node_blocks(cell)
+	var swings := 0
+	while node.left > 0 and swings < hits + 4:
+		swings += 1
+		h.attack_cd = 0.0
+		sim.command(1, ["atk", face])
+		for _i in 20:
+			_step_sim(sim)
+	var wood := int(h.carry.get("wood", 0))
+	var stone := int(h.carry.get("stone", 0))
+	var want_wood := hits * int(info["gain"])
+	var want_stone := hits * int(info["gain2"])
+	print("  разбор домика: %s, ударов %d/%d, дерево %d/%d камень %d/%d, клетка %s → %s" % [node.kind, swings, hits, wood, want_wood, stone, want_stone, blocked_before, st.node_blocks(cell)])
+	return node.left == 0 and wood == want_wood and stone == want_stone and blocked_before and not st.node_blocks(cell)
+
+
+## Рельеф пояса: есть мягкий перепад высот, овраг ниже плеч, а пути от ворот баз
+## и от входов волн открыты — высоты проходимость не меняют.
+func _belt_heights() -> bool:
+	var ok := true
+	var bits: Array[String] = []
+	for seed in [7, 11, 13]:
+		var map := WorldMap.new(seed)
+		var lo := 1.0e9
+		var hi := -1.0e9
+		for gx in range(-160, 161, 8):
+			for gz in range(-160, 161, 8):
+				var x := float(gx)
+				var z := float(gz)
+				if maxf(absf(x), absf(z)) < 100.0:
+					continue
+				if WorldMap.road_mask(x, z) > 0.05 or absf(z - WorldMap.river_z(x)) < 12.0:
+					continue
+				var v := map.height(x, z)
+				lo = minf(lo, v)
+				hi = maxf(hi, v)
+		var spread := hi - lo
+		# Точки первого оврага WorldMap.RAVINES продублированы: так проверка собирается
+		# и на старом коде (где оврагов нет) и честно падает, а не ломает компиляцию.
+		var a := Vector2(120, 95)
+		var b := Vector2(150, 60)
+		var mid := (a + b) * 0.5
+		var w := 7.0
+		var side := Vector2(-(b - a).y, (b - a).x).normalized() * (w + 6.0)
+		# Плечи: по обе стороны в середине и в четвертях ложа. Среднее по плечам,
+		# не минимум: один случайный холм шума не должен решать проверку.
+		var floor_h := map.height(mid.x, mid.y)
+		var rims := 0.0
+		for t: float in [-0.25, 0.0, 0.25]:
+			var c: Vector2 = mid + (b - a) * t
+			rims += map.height(c.x + side.x, c.y + side.y)
+			rims += map.height(c.x - side.x, c.y - side.y)
+		var dip := rims / 6.0 - floor_h
+		var st := GameState.new(map)
+		var sim := Sim.new(st, seed)
+		var paths := 0
+		for raw_b in Defs.BASES:
+			var base: Dictionary = raw_b
+			var gate: Vector3 = base["gate"]
+			if sim._field[WorldMap.cell_of(gate.x, gate.z)] < Sim.INF:
+				paths += 1
+		for raw_s in Defs.SPAWNS:
+			var sp: Vector3 = raw_s
+			if sim._field[WorldMap.cell_of(sp.x, sp.z)] < Sim.INF:
+				paths += 1
+		bits.append("зерно %d: разброс %.1f м, овраг %.1f м ниже плеч, пути %d/9" % [seed, spread, dip, paths])
+		ok = ok and spread > 2.0 and dip > 1.5 and paths == 9
+	print("  высоты пояса: %s" % " | ".join(bits))
+	return ok

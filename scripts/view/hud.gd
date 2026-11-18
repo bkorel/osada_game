@@ -463,6 +463,11 @@ func _update_prompts(h: GameState.Hero) -> void:
 		if not got.is_empty():
 			var res := String(got["res"])
 			var what := "Рубить дерево" if res == "wood" else "Добывать: %s" % String(Defs.RES_NAME[res]).to_lower()
+			# Залежь с именем в Defs.NODES (домик хутора) — не добыча, а разбор на ресурсы.
+			if String(got["what"]) == "node":
+				var node_info: Dictionary = Defs.NODES[(got["node"] as GameState.ResNode).kind]
+				if node_info.has("name"):
+					what = "Разобрать: %s" % String(node_info["name"]).to_lower()
 			lines.append(["ЛКМ / P", "%s (+%d за удар)" % [what, int(got["gain"])], h.carried() < st.carry_cap()])
 	if opts.has("repair"):
 		var s: GameState.Struct = opts["repair"]

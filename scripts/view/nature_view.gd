@@ -12,6 +12,7 @@ var _lights: Array = []
 var _veins := {}        # id залежи кристаллов -> запись [свет, яркость, фаза]
 var _shoots := {}       # id посаженного дерева -> фигура; меньше взрослого, пока саженец
 var _wheels: Array = []     # колёса мельниц: единственный декор с движением, в общий MultiMesh не идёт
+var _flies: Array = []      # мухи над кучами мусора: кружат в _process, куча сама в общем MultiMesh
 
 # Течение неспешное, колесо еле ворочает.
 const WHEEL_SPEED := 0.6
@@ -37,6 +38,8 @@ func build(p_state: GameState, p_fx: Fx) -> void:
 		if model == "mill":
 			_spawn_mill(d)
 			continue
+		if model == "trash_heap":
+			_spawn_flies(d["pos"])
 		if not lists.has(model):
 			lists[model] = []
 		lists[model].append(Transform3D(Basis(Vector3.UP, d["yaw"]).scaled(Vector3.ONE * float(d["scale"])), d["pos"]))
@@ -234,11 +237,37 @@ func _spawn_mill(d: Dictionary) -> void:
 		_wheels.append(wheel)
 
 
+## Мухи над кучей мусора: несколько тёмных точек, каждая кружит со своей фазой.
+## Как у колёс мельницы: отдельные фигуры, кадр двигает _process.
+func _spawn_flies(pos: Vector3) -> void:
+	var swarm := Node3D.new()
+	swarm.position = pos + Vector3(0, 0.75, 0)
+	add_child(swarm)
+	var mesh := SphereMesh.new()
+	mesh.radius = 0.035
+	mesh.height = 0.07
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color(0.1, 0.09, 0.08)
+	mesh.material = mat
+	for i in 5:
+		var m := MeshInstance3D.new()
+		m.mesh = mesh
+		swarm.add_child(m)
+	_flies.append(swarm)
+
+
 ## Саженцы появляются по ходу партии, поэтому их нет в общем MultiMesh.
 ## Событие посадки игра не разбирает: фигура читает состояние сама.
 func _process(dt: float) -> void:
 	for w in _wheels:
 		(w as Node3D).rotation.z -= dt * WHEEL_SPEED
+	if not _flies.is_empty():
+		var t := Time.get_ticks_msec() * 0.001
+		for raw_s in _flies:
+			var swarm := raw_s as Node3D
+			for i in swarm.get_child_count():
+				var a := t * (1.6 + 0.3 * i) + i * 2.1
+				(swarm.get_child(i) as Node3D).position = Vector3(cos(a) * (0.3 + 0.1 * i), 0.12 * sin(t * 2.3 + i * 1.7) + 0.08 * i, sin(a) * (0.3 + 0.1 * i))
 	if st == null:
 		return
 	if st.nodes.size() == st.map.nodes.size() and _shoots.is_empty():
