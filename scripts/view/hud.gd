@@ -40,7 +40,8 @@ class WaveArrows:
 		var pulse := 1.0 + 0.18 * sin(t * 5.0)
 		for item in st.enemies.values():
 			var foe: GameState.Enemy = item
-			if not foe.alive:
+			# стрелки — только на волну: лесные хищники (camp >= 0) не считаются
+			if not foe.alive or foe.camp >= 0:
 				continue
 			var dir := Vector2.ZERO
 			if cam.is_position_behind(foe.pos):
