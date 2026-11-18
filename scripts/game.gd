@@ -1608,8 +1608,11 @@ func _update_light(dt: float) -> void:
 	var dusk := _dusk
 	var day_col := Color(1.0, 0.96, 0.88).lerp(Color(1.0, 0.62, 0.36), dusk)
 	sun.light_color = day_col.lerp(Color(0.5, 0.63, 1.0), n)
-	sun.light_energy = lerpf(lerpf(1.08, 0.85, dusk), 0.5, n)
-	sun.rotation_degrees = Vector3(lerpf(lerpf(-54.0, -30.0, dusk), -58.0, n), lerpf(lerpf(-34.0, -62.0, dusk), 38.0, n), 0)
+	# Ночь — продолжение заката, а не новый свет: солнце докатывается к горизонту
+	# (тени вытягиваются ещё) и гаснет. Иначе направление (-58°, 38°) перескакивало
+	# на другую сторону, и в начале ночи тени бежали обратно по полю.
+	sun.light_energy = lerpf(lerpf(1.08, 0.85, dusk), 0.38, n)
+	sun.rotation_degrees = Vector3(lerpf(lerpf(-54.0, -30.0, dusk), -18.0, n), lerpf(lerpf(-34.0, -62.0, dusk), -78.0, n), 0)
 	env.ambient_light_energy = lerpf(0.42, 0.5, n)
 	env.background_energy_multiplier = lerpf(1.0, 0.55, n)
 	sky_mat.sky_top_color = Color(0.22, 0.42, 0.74).lerp(Color(0.1, 0.14, 0.3), n)
