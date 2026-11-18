@@ -851,6 +851,9 @@ func _queue_rise(id: int) -> void:
 
 ## Вид в файле не равен виду в правилах. Мышь и волк — та же запись, другая модель.
 func _enemy_model(e: GameState.Enemy) -> String:
+	# Проба зомби от Meshy (adapt_ai.py): если не зайдёт, убрать эти две строки.
+	if e.kind == "zombie":
+		return "zombie_meshy"
 	if e.kind == "skel_archer":
 		return "skeleton_archer"
 	if e.kind == "ghoul":
