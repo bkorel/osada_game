@@ -212,6 +212,7 @@ func _initialize() -> void:
 	ok = _pass("fire_stone", _fire_stone()) and ok
 	ok = _pass("fire_douse", _fire_douse()) and ok
 	ok = _pass("fire_bridge", _fire_bridge()) and ok
+	ok = _pass("wood_slow", _wood_slow()) and ok
 	ok = _pass("tower_docks", _tower_docks()) and ok
 	ok = _pass("wave_fill", _wave_fill()) and ok
 	ok = _pass("tower_pose", _tower_pose()) and ok
@@ -1303,6 +1304,31 @@ func _mage_lane() -> bool:
 	var loss := door0 - door.hp
 	print("  маг в проходе: отход %.2f м, до врат %.1f → %.1f, урон %.0f, стены %.0f" % [off, dist0, _xy(archer.pos, door.pos), loss, walls0 - walls1])
 	return dist0 > limit and off >= 1.0 and loss > 0.0 and is_equal_approx(walls0, walls1)
+
+
+## Поле огненных лучников строится ломтиками: ни один тик не длиннее обычного,
+## и поле всё же достраивается целиком — лучник находит, куда идти.
+func _wood_slow() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var gate := _of_kind(st, "gate")
+	var e := sim.spawn_enemy("fire_archer", gate.pos + Vector3(0, 0, 60))
+	e.cd = 0.0
+	_tick_worst_us = 0
+	var built := false
+	for _i in int(round(20.0 / Defs.TICK)):
+		_step_sim(sim)
+		# Поле пересобирается по кругу: готовность ловим в момент публикации, а не в конце прогона.
+		if sim._wood_job == 0 and sim._wood_next.size() == Defs.GRID * Defs.GRID:
+			built = true
+	var ms := float(_tick_worst_us) / 1000.0
+	var found := false
+	for c in sim._wood_next:
+		if c >= 0:
+			found = true
+			break
+	print("  поле лучников: долгий тик %.2f мс, построено %s" % [ms, "да" if built and found else "нет"])
+	return built and found and ms <= 12.0
 
 
 func _xy(a: Vector3, b: Vector3) -> float:

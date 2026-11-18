@@ -79,6 +79,14 @@ var _mend_dry := {}    # шаман: сколько секунд рядом не
 var _lane_hold := {}   # маг уже ушёл с линии идущего сзади и не возвращается, пока тот рядом
 var _wood_next := PackedInt32Array()  # клетка → шаг к ближайшему дереву для incendiary; -1 — пути нет
 var _wood_wait := 0.0                  # поле общее на всех лучников, чаще 0.5 с его не пересобираем
+var _wood_job := 0                     # 1 — посев целей, 2 — обход; 0 — поле готово
+var _wood_seed := 0                    # индекс строения в посеве
+var _wood_queue: Array[int] = []       # очередь обхода строящегося поля
+var _wood_head := 0                    # голова очереди
+var _wood_turn := false                # чья очередь тяжёлого ломтика, когда ждут оба поля
+var _wood_draft := PackedInt32Array()  # строящееся поле; публикуется в _wood_next целиком
+var _wood_last_cells := 0              # клеток прошёл последний ломтик (замер)
+var _wood_last_seeds := 0              # строений посеял последний ломтик (замер)
 var _drop := {}        # осадная башня и цеппелин: стыковка и очередь высадки
 var _drake := {}       # дракон: заход и посадка. Высота и так уходит снимком
 var _lich_at := {}     # лич: куда летит облако
@@ -135,6 +143,7 @@ var _belt_ihi := 0
 var _belt_olo := 0
 var _belt_ohi := 0
 var _us_path := 0                # самый долгий поиск пути своих, мкс
+var _us_wood := 0                # самый долгий пересчёт поля огненных лучников, мкс
 var fell_arrow := 0              # чем добит враг; проверка ночи читает, на правила не влияет
 var fell_bolt := 0
 var fell_boulder := 0
@@ -445,6 +454,28 @@ func fill_mine() -> void:
 		s.built = true
 		s.blocks = false
 		s.hp = s.max_hp
+
+
+## Ключ запуска siege: на угловых башнях катапульты, на всех орудиях расчёт наверху.
+## Нужен, чтобы замерять кадр с работающими орудиями, а не собирать их руками.
+func fill_siege() -> void:
+	for s: GameState.Struct in st.structs:
+		if s.kind == "tower" and bool(s.slot) and s.weapon == "":
+			s.weapon = "catapult"
+	for s: GameState.Struct in st.structs:
+		if (s.kind != "tower" and s.kind != "gatetower") or s.weapon == "":
+			continue
+		_assign_post(s)
+		var u := st.crew_man(s)
+		if u == null:
+			continue
+		u.pos = _crew_perch(s, false)
+		u.moving = false
+		var fwd := GameState.struct_forward(s)
+		u.yaw = atan2(-fwd.x, -fwd.z)
+	st.stock["wood"] = maxi(int(st.stock.get("wood", 0)), 80)
+	st.stock["stone"] = maxi(int(st.stock.get("stone", 0)), 80)
+	st.stock["iron"] = maxi(int(st.stock.get("iron", 0)), 40)
 
 
 func _spawn_point(slot: int) -> Vector3:
@@ -858,12 +889,14 @@ func tick(dt: float) -> void:
 	_wood_wait -= dt
 	# Поле врагов и путь отряда — оба тяжёлые. За тик гоняем не больше одного,
 	# и само поле режем по числу клеток: на любой машине оно готово на том же тике.
+	# Когда ждут оба поля (врагов и лучников), тики чередуются: иначе в бою
+	# поле врагов пересобирается чаще и лучники ждут вечно.
 	_heavy = false
 	_tick_fields = 0
 	var due := _field_job != 0 or (_dirty and _field_wait <= 0.0)
 	if _nodes_dirty and st.time >= _nodes_ready:
 		due = true
-	if due:
+	if due and (_wood_job == 0 or not _wood_turn):
 		var t_field := Time.get_ticks_usec()
 		var lag := _field_lag_msec
 		_field_lag_msec = 0
@@ -874,8 +907,16 @@ func tick(dt: float) -> void:
 		_field_slice(Defs.FIELD_CELLS)
 		_tick_fields = Time.get_ticks_usec() - t_field
 		_heavy = true
+		_wood_turn = true
 	else:
 		_field_lag_msec = 0
+	# Поле огненных лучников — тот же лимит: один тяжёлый пересчёт за тик.
+	if _wood_job != 0 and not _heavy:
+		var t_wood := Time.get_ticks_usec()
+		_wood_slice(Defs.WOOD_CELLS)
+		_us_wood = maxi(_us_wood, Time.get_ticks_usec() - t_wood)
+		_heavy = true
+		_wood_turn = false
 	_hash.clear()
 	for e: GameState.Enemy in st.enemies.values():
 		if e.alive:
@@ -3039,8 +3080,9 @@ func _aim_in(e: GameState.Enemy, limit: float, strict: bool) -> bool:
 
 
 func _incendiary(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
-	if _wood_wait <= 0.0:
-		_rebuild_wood()
+	# Поле строится ломтиками в общем тике; пока строится, ходим по предыдущему.
+	if _wood_job == 0 and _wood_wait <= 0.0:
+		_wood_start()
 	var reach := float(d["range"])
 	var wood := _nearest_wood(e.pos, reach)
 	if wood != null:
@@ -3134,20 +3176,46 @@ func _loose_blob(e: GameState.Enemy, d: Dictionary) -> void:
 
 
 ## Общее поле: шаг к клетке, чей центр уже в range от живого дерева.
-## Один обход на всех лучников. Свой обход на каждого не укладывается в проверку ночи.
-func _rebuild_wood() -> void:
+## Один обход на всех лучников. Целиком за тик он не укладывается (больше 120 мс
+## на полной сетке), поэтому строится ломтиками, как поле врагов: пока строится,
+## лучники ходят по предыдущему полю.
+func _wood_start() -> void:
 	_wood_wait = 0.5
+	var n := Defs.GRID * Defs.GRID
+	if _wood_draft.size() != n:
+		_wood_draft.resize(n)
+	_wood_draft.fill(-1)
+	_wood_queue.clear()
+	_wood_head = 0
+	_wood_seed = 0
+	_wood_job = 1
+
+
+## Ломтик строительства поля лучников: сначала посев клеток у деревянных строений,
+## потом обход. Бюджет в клетках, как у поля врагов, — от часов машины ход не зависит.
+func _wood_slice(budget_cells: int) -> void:
+	var left := budget_cells
+	_wood_last_cells = 0
+	_wood_last_seeds = 0
 	var g := Defs.GRID
-	var n := g * g
-	if _wood_next.size() != n:
-		_wood_next.resize(n)
-	_wood_next.fill(-1)
 	var reach := float(Defs.ENEMIES["fire_archer"]["range"])
 	var span := int(reach / Defs.CELL) + 2
-	var queue: Array[int] = []
-	for s: GameState.Struct in st.structs:
+	while _wood_job == 1:
+		if _wood_seed >= st.structs.size():
+			_wood_job = 2
+			break
+		var s: GameState.Struct = st.structs[_wood_seed]
 		if not _wood_target(s):
+			_wood_seed += 1
 			continue
+		# Строение сеем целиком или не трогаем вовсе: половинчатый посев потерял бы цели.
+		# Хотя бы одно за ломтик сеем всегда: широкий радиус в бюджет не влезает вовсе.
+		var span_sq := (2 * span + 1) * (2 * span + 1)
+		if left < span_sq and _wood_last_seeds > 0:
+			return
+		_wood_seed += 1
+		_wood_last_seeds += 1
+		left -= span_sq
 		var sc := WorldMap.cell_of(s.pos.x, s.pos.z)
 		var sx := sc % g
 		var sz := sc / g
@@ -3160,34 +3228,39 @@ func _rebuild_wood() -> void:
 				if nx < 0 or nx >= g:
 					continue
 				var c := nz * g + nx
-				if _wood_next[c] >= 0 or not _enemy_can_enter(c, false):
+				if _wood_draft[c] >= 0 or not _enemy_can_enter(c, false):
 					continue
 				if _xz(WorldMap.cell_center(c), s.pos) > reach:
 					continue
-				_wood_next[c] = c
-				queue.append(c)
-	var head := 0
-	while head < queue.size():
-		var c: int = queue[head]
-		head += 1
+				_wood_draft[c] = c
+				_wood_queue.append(c)
+	while _wood_job == 2 and left > 0 and _wood_head < _wood_queue.size():
+		var c: int = _wood_queue[_wood_head]
+		_wood_head += 1
+		left -= 1
+		_wood_last_cells += 1
 		var cx := c % g
 		var cz := c / g
-		for dz in [-1, 0, 1]:
-			for dx in [-1, 0, 1]:
-				if dx == 0 and dz == 0:
+		for i in 8:
+			var dx: int = STEP_X[i]
+			var dz: int = STEP_Z[i]
+			var nx: int = cx + dx
+			var nz: int = cz + dz
+			if nx < 0 or nz < 0 or nx >= g or nz >= g:
+				continue
+			var nb := nz * g + nx
+			if _wood_draft[nb] >= 0 or not _enemy_can_enter(nb, false):
+				continue
+			if i >= 4:
+				# Диагональ: не даём просочиться через угол между двумя закрытыми клетками.
+				if not _enemy_can_enter(cz * g + nx, false) or not _enemy_can_enter(nz * g + cx, false):
 					continue
-				var nx: int = cx + dx
-				var nz: int = cz + dz
-				if nx < 0 or nz < 0 or nx >= g or nz >= g:
-					continue
-				var nb := nz * g + nx
-				if _wood_next[nb] >= 0 or not _enemy_can_enter(nb, false):
-					continue
-				if dx != 0 and dz != 0:
-					if not _enemy_can_enter(cz * g + nx, false) or not _enemy_can_enter(nz * g + cx, false):
-						continue
-				_wood_next[nb] = c
-				queue.append(nb)
+			_wood_draft[nb] = c
+			_wood_queue.append(nb)
+	if _wood_job == 2 and _wood_head >= _wood_queue.size():
+		_wood_next = _wood_draft
+		_wood_queue.clear()
+		_wood_job = 0
 
 
 func _follow(e: GameState.Enemy, d: Dictionary, dt: float, reach: float = -1.0) -> void:

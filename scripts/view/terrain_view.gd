@@ -295,7 +295,8 @@ func _scatter(model: String, fallback: Mesh, total: int, mat: Material, s0: floa
 			mmi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_SELF
 		add_child(mmi)
 		if track:
-			_grass.append({"mm": mm, "pos": pts})
+			# Ключ куска храним: воронке нужны только пучки задетых кусков, а не вся трава поля.
+			_grass.append({"mm": mm, "pos": pts, "key": key})
 
 
 ## Доля видимых пучков от настроек графики. Точки в куске разбросаны случайно,
@@ -349,7 +350,12 @@ func crater(x: float, z: float, radius: float, depth: float = 1.0) -> void:
 		for cx in range((x0 - 1) / CHUNK, (x1 + 1) / CHUNK + 1):
 			if _chunks.has(Vector2i(cx, cz)):
 				_build_chunk(cx, cz)
+	var k0 := Vector2i(int(floor((x - r + Defs.HALF) / GRASS_CHUNK)), int(floor((z - r + Defs.HALF) / GRASS_CHUNK)))
+	var k1 := Vector2i(int(floor((x + r + Defs.HALF) / GRASS_CHUNK)), int(floor((z + r + Defs.HALF) / GRASS_CHUNK)))
 	for item in _grass:
+		var key: Vector2i = item["key"]
+		if key.x < k0.x or key.x > k1.x or key.y < k0.y or key.y > k1.y:
+			continue
 		var pts: PackedVector3Array = item["pos"]
 		var mm: MultiMesh = item["mm"]
 		for i in pts.size():

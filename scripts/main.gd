@@ -22,6 +22,7 @@ extends Node
 ## gfx=low|med|high (уровень графики на этот запуск, в настройках не запоминается).
 ## tip=gate (подсказка южных ворот без мыши), tip=enemy (вместе с night — подсказка первого живого врага в обзоре).
 ## yaw=45 (камера повёрнута, как после нажатия X/C в обзоре: проверка вида поворота кадром).
+## perf (раз в секунду статистика длины кадра, кадры длиннее 33 мс — строкой сразу).
 
 const _TitleScene := preload("res://scripts/view/title_scene.gd")
 const _VictoryScene := preload("res://scripts/view/victory_scene.gd")

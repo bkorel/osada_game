@@ -57,6 +57,11 @@ var _yaw_back := 0.0            # секунд до плавного сброс�
 var _aim_mark: MeshInstance3D
 var _hover_ring: MeshInstance3D
 var _shadow_tick := 0.0
+var _perf_frames: Array[float] = [] # мс кадров текущей секунды (ключ запуска perf)
+var _perf_sec := 0.0
+var _warm: Array[String] = []   # модели врагов, которые ещё не прогреты; по одной за кадр
+var _perf_sim := 0.0              # суммарные мс симуляции за секунду
+var _perf_sim_max := 0.0          # худший тик симуляции за секунду
 var _victory_wait := -1.0
 var _victory_cut := false
 var _victory_veil: ColorRect
@@ -82,6 +87,8 @@ func start(p_mode: String, seed_value: int) -> void:
 		sim.fill_knives()
 	if args.has("crew"):
 		sim.fill_crew()
+	if args.has("siege"):
+		sim.fill_siege()
 	if args.has("train"):
 		for s: GameState.Struct in st.structs:
 			var info: Dictionary = Defs.STRUCT.get(s.kind, {})
@@ -256,6 +263,13 @@ func _build_view() -> void:
 		_cam_yaw_goal = _cam_yaw
 		_yaw_back = 1000.0
 	apply_gfx()
+	# Прогрев моделей врагов: по одной за кадр в _process, иначе первый выход
+	# нового вида в ночной волне встаёт кадром на загрузку glb.
+	for kind in Defs.ENEMIES:
+		_warm.append(kind)
+	_warm.append("skeleton_archer")
+	_warm.append("vurdalak_wolf")
+	_warm.append("vampire_bat")
 
 
 ## Поле уже на экране, а симуляция ещё не шагнула.
@@ -289,10 +303,41 @@ static func save_shot(from: Node, path: String, tail: String = "") -> void:
 	from.get_tree().quit()
 
 
+## Ключ запуска perf: раз в секунду печатает статистику длины кадра,
+## а кадры длиннее 33 мс — сразу отдельной строкой, чтобы поймать всплески.
+func _perf(dt: float) -> void:
+	var ms := dt * 1000.0
+	if ms > 33.0:
+		print("ВСПЛЕСК t=%.1f кадр=%.0f мс врагов=%d фаза=%s" % [_clock, ms, st.enemies.size(), st.phase])
+	_perf_frames.append(ms)
+	_perf_sec += dt
+	if _perf_sec >= 1.0:
+		_perf_frames.sort()
+		var avg := 0.0
+		for f in _perf_frames:
+			avg += f
+		avg /= _perf_frames.size()
+		var p95: float = _perf_frames[mini(int(_perf_frames.size() * 0.95), _perf_frames.size() - 1)]
+		var wood_ms := 0.0
+		if sim != null:
+			wood_ms = sim._us_wood / 1000.0
+			sim._us_wood = 0
+		print("PERF t=%.0f кадров=%d ср=%.1f п95=%.1f худший=%.1f сим_ср=%.1f сим_худший=%.1f лес=%.1f врагов=%d фаза=%s" % [_clock, _perf_frames.size(), avg, p95, _perf_frames[-1], _perf_sim / _perf_frames.size(), _perf_sim_max, wood_ms, st.enemies.size(), st.phase])
+		_perf_frames.clear()
+		_perf_sec = 0.0
+		_perf_sim = 0.0
+		_perf_sim_max = 0.0
+
+
 func _process(dt: float) -> void:
 	if st == null:
 		return
 	_clock += dt
+	if not _warm.is_empty():
+		Models.scene(_warm[0])
+		_warm.remove_at(0)
+	if args.has("perf"):
+		_perf(dt)
 	if mode == "server":
 		if st.heroes.size() > 0:
 			_tick_sim(dt)
@@ -301,7 +346,10 @@ func _process(dt: float) -> void:
 	if args.has("auto"):
 		_auto()
 	if sim != null:
+		var sim_t0 := Time.get_ticks_usec()
 		_tick_sim(dt)
+		_perf_sim += (Time.get_ticks_usec() - sim_t0) / 1000.0
+		_perf_sim_max = maxf(_perf_sim_max, (Time.get_ticks_usec() - sim_t0) / 1000.0)
 	_sync_heroes(dt)
 	_sync_enemies(dt)
 	_sync_soldiers(dt)
