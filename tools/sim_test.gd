@@ -127,7 +127,8 @@ func _initialize() -> void:
 	var h2 := sim2.add_hero(1)
 	st2.stock = {"wood": 999, "stone": 999, "iron": 999, "crystal": 999}
 	for s in st2.structs:
-		if s.built or s.kind == "bridge":
+		# Площадки баз строит сама база: герою там нечего нажимать.
+		if s.built or s.kind == "bridge" or s.camp >= 0:
 			continue
 		h2.pos = s.pos
 		sim2.command(1, ["use"])
@@ -396,6 +397,11 @@ func _initialize() -> void:
 	ok = _pass("map_wide", _map_wide()) and ok
 	ok = _pass("cliff_far", _cliff_far()) and ok
 	ok = _pass("haul_camps", _haul_camps()) and ok
+	ok = _pass("camp_slots", _camp_slots()) and ok
+	ok = _pass("camp_builds", _camp_builds()) and ok
+	ok = _pass("camp_wave", _camp_wave()) and ok
+	ok = _pass("camp_raid", _camp_raid()) and ok
+	ok = _pass("camp_rebuild", _camp_rebuild()) and ok
 	ok = _pass("map_belt", _map_belt()) and ok
 	ok = _pass("map_mills", _map_mills()) and ok
 	ok = _pass("node_block_local", _node_block_local()) and ok
@@ -10835,7 +10841,8 @@ func _haul_camps() -> bool:
 		st.sanctuary.hp = st.sanctuary.max_hp
 		dawn_n += 1
 	var morn := _haul_rows(st)
-	var same := _haul_same(dusk, morn)
+	# Ночью склад не растёт, а на рассвете база может списать цену одной постройки.
+	var same := _haul_dawn(dusk, morn)
 	var mirror := GameState.new(WorldMap.new(7))
 	mirror.unpack_full(st.pack_full())
 	var mirrored := _haul_same(morn, _haul_rows(mirror))
@@ -10872,6 +10879,33 @@ func _haul_same(a: Array, b: Array) -> bool:
 		var left: Array = a[i]
 		var right: Array = b[i]
 		if int(left[0]) != int(right[0]) or int(left[1]) != int(right[1]) or int(left[2]) != int(right[2]):
+			return false
+	return true
+
+
+## Ночь → рассвет: склад не растёт (ночью носильщики не работают), а спад — только
+## на цену ровно одной постройки базы, которую та поставила на рассвете.
+func _haul_dawn(dusk: Array, morn: Array) -> bool:
+	if dusk.size() != morn.size():
+		return false
+	for i in dusk.size():
+		var left: Array = dusk[i]
+		var right: Array = morn[i]
+		var spent := {"wood": int(left[0]) - int(right[0]), "stone": int(left[1]) - int(right[1]), "iron": int(left[2]) - int(right[2])}
+		if int(spent["wood"]) < 0 or int(spent["stone"]) < 0 or int(spent["iron"]) < 0:
+			return false
+		if int(spent["wood"]) + int(spent["stone"]) + int(spent["iron"]) == 0:
+			continue
+		var paid := false
+		for kind in ["camp_barracks", "camp_workshop", "camp_palisade"]:
+			var cost: Dictionary = Defs.STRUCT[kind]["cost"]
+			var match_all := true
+			for res in spent:
+				if int(spent[res]) != int(cost.get(res, 0)):
+					match_all = false
+			if match_all:
+				paid = true
+		if not paid:
 			return false
 	return true
 
@@ -10959,6 +10993,241 @@ func _haul_edge(st: GameState) -> String:
 				iron = dist
 		parts.append("%s д%.0f к%.0f ж%.0f" % [String(base["faction"]), wood, stone, iron])
 	return ", ".join(parts)
+
+
+## Первая постройка базы нужного вида, иначе null.
+func _camp_of(st: GameState, base_i: int, kind: String) -> GameState.Struct:
+	for s: GameState.Struct in st.structs:
+		if s.camp == base_i and s.kind == kind:
+			return s
+	return null
+
+
+## Строение «построено»: как делают ключи запуска, без склада и событий.
+func _camp_up(s: GameState.Struct) -> void:
+	s.built = true
+	s.blocks = true
+	s.hp = s.max_hp
+
+
+## Сколько живых построек у каждой базы.
+func _camp_alive_rows(st: GameState) -> Array:
+	var rows := [0, 0, 0, 0]
+	for s: GameState.Struct in st.structs:
+		if s.camp >= 0 and s.camp < Defs.BASES.size() and s.built and s.alive():
+			rows[s.camp] += 1
+	return rows
+
+
+## Площадки баз на карте: у каждой базы казарма, мастерская и восемь сегментов частокола.
+## Все не построены и не преграждают, створ у ворот свободен, чужих ломаемых строений
+## у ворот, склада и укрытия нет: палатки и склад базы неубиваемы.
+func _camp_slots() -> bool:
+	var map := WorldMap.new(7)
+	var st := GameState.new(map)
+	var spots := 0
+	var counts := [0, 0, 0, 0]
+	var good := true
+	for s: GameState.Struct in st.structs:
+		if s.camp < 0:
+			continue
+		spots += 1
+		if s.camp >= Defs.BASES.size() or not ["camp_barracks", "camp_workshop", "camp_palisade"].has(s.kind):
+			good = false
+			continue
+		counts[s.camp] += 1
+		if s.built or s.blocks or not s.breakable() or s.cells.is_empty():
+			good = false
+		var base: Dictionary = Defs.BASES[s.camp]
+		var gate: Vector3 = base["gate"]
+		if _xy(s.pos, gate) < 8.0 or _xy(s.pos, gate) > 26.0:
+			good = false
+		if _xy(s.pos, base["stock"]) < 4.0 or _xy(s.pos, base["shelter"]) < 4.0:
+			good = false
+		for c in s.cells:
+			if map.cells[int(c)] != WorldMap.OPEN:
+				good = false
+	for s: GameState.Struct in st.structs:
+		if s.camp >= 0 or not s.breakable():
+			continue
+		for raw_b in Defs.BASES:
+			var base2: Dictionary = raw_b
+			for key in ["gate", "stock", "shelter"]:
+				var at: Vector3 = base2[key]
+				if _xy(s.pos, at) < 24.0:
+					good = false
+	var per_base := true
+	for n in counts:
+		if n != 10:
+			per_base = false
+	if not per_base:
+		for s: GameState.Struct in st.structs:
+			if s.camp >= 0 and s.camp < counts.size() and counts[s.camp] != 10:
+				print("    база %d %s %s клетки %s" % [s.camp, s.kind, str(s.pos), str(Array(s.cells))])
+	print("  слоты баз: всего %d, по базам %s, места %s" % [spots, str(counts), "чистые" if good else "плохие"])
+	return good and per_base and spots == 40
+
+
+## Стройка базы: один вызов — одна постройка, склад списывает цену, дешёвый слот
+## не ждёт дорогой, а без ресурсов не строится ничего.
+func _camp_builds() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	st.base_stock[0] = {"wood": 100, "stone": 100, "iron": 100}
+	sim.events.clear()
+	sim._camp_build(0)
+	var bar := _camp_of(st, 0, "camp_barracks")
+	var bag: Dictionary = st.base_stock[0]
+	var first := bar != null and bar.built and bar.alive() and bar.hp == bar.max_hp and bar.blocks
+	first = first and int(bag["wood"]) == 60 and int(bag["stone"]) == 75 and int(bag["iron"]) == 100
+	var ev_stock := false
+	var ev_struct := false
+	for ev in sim.events:
+		var row: Array = ev
+		if row[0] == "base_stock" and int(row[1]) == 0:
+			ev_stock = true
+		if row[0] == "struct" and bar != null and int(row[1]) == bar.id:
+			ev_struct = true
+	sim._camp_build(0)
+	var shop := _camp_of(st, 0, "camp_workshop")
+	var second := shop != null and shop.built and shop.alive()
+	# Дешёвый слот не ждёт дорогой: только на частокол и хватило.
+	st.base_stock[1] = {"wood": 20, "stone": 0, "iron": 0}
+	sim._camp_build(1)
+	var cheap := _camp_of(st, 1, "camp_palisade") != null and _camp_of(st, 1, "camp_palisade").alive() and not _camp_of(st, 1, "camp_barracks").built
+	# Не хватает и на частокол — не строится ничего, склад цел.
+	st.base_stock[2] = {"wood": 19, "stone": 0, "iron": 0}
+	sim._camp_build(2)
+	var poor: bool = _camp_alive_rows(st)[2] == 0 and int(st.base_stock[2]["wood"]) == 19
+	# Один рассвет — одна постройка на базу.
+	for i in Defs.BASES.size():
+		st.base_stock[i] = {"wood": 100, "stone": 100, "iron": 100}
+	sim._camp_build_all()
+	var rows := _camp_alive_rows(st)
+	var dawn := rows == [3, 2, 1, 1]
+	print("  стройка баз: первая %s, вторая %s, дешёвая %s, пустая %s, рассвет %s, события %s/%s" % [str(first), str(second), str(cheap), str(poor), str(rows), str(ev_stock), str(ev_struct)])
+	return first and second and cheap and poor and dawn and ev_stock and ev_struct
+
+
+## Виды и направления очереди ночи day при одном зерне.
+func _camp_wave_kinds(sim: Sim, st: GameState, day: int) -> Dictionary:
+	sim.rng.seed = 11
+	st.day = day
+	st.over = ""
+	sim._start_night()
+	var kinds := {}
+	var lanes := {}
+	for item in sim._queue:
+		var rec: Dictionary = item
+		var kind := String(rec["kind"])
+		kinds[kind] = int(kinds.get(kind, 0)) + 1
+		lanes[kind] = int(rec["lane"])
+	sim._queue.clear()
+	return {"kinds": kinds, "lanes": lanes}
+
+
+## Живые казарма и мастерская базы добавляют волне своей фракции бойцов сверх плана,
+## сломанная постройка прибавки не даёт, а на ранней ночи прибавку режет её потолок.
+func _camp_wave() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	# Ночь 11 (орда, бюджет 180): прибавка 13 целиком ниже потолка 18.
+	var plain: Dictionary = _camp_wave_kinds(sim, st, 11)
+	_camp_up(_camp_of(st, 0, "camp_barracks"))
+	_camp_up(_camp_of(st, 0, "camp_workshop"))
+	var rich: Dictionary = _camp_wave_kinds(sim, st, 11)
+	var pk: Dictionary = plain["kinds"]
+	var rk: Dictionary = rich["kinds"]
+	var lanes: Dictionary = rich["lanes"]
+	var orc_ok := int(rk.get("orc", 0)) == int(pk.get("orc", 0)) + 2
+	var troll_ok := int(rk.get("troll", 0)) == int(pk.get("troll", 0)) + 1
+	var rest_ok := true
+	for kind in rk:
+		if kind == "orc" or kind == "troll":
+			continue
+		if int(rk[kind]) != int(pk.get(kind, 0)):
+			rest_ok = false
+	for kind in pk:
+		if not rk.has(kind):
+			rest_ok = false
+	var lane_ok := int(lanes.get("orc", -1)) == 0 and int(lanes.get("troll", -1)) == 0
+	# Сломанная казарма прибавки не даёт, живая мастерская — даёт.
+	var bar := _camp_of(st, 0, "camp_barracks")
+	bar.hp = 0.0
+	var broke: Dictionary = _camp_wave_kinds(sim, st, 11)
+	var bk: Dictionary = broke["kinds"]
+	var dead_ok := int(bk.get("orc", 0)) == int(pk.get("orc", 0)) and int(bk.get("troll", 0)) == int(pk.get("troll", 0)) + 1
+	# Ночь 1 (бюджет 22): потолок прибавки 2.2, орк стоит 2.5 — прибавки нет вовсе.
+	bar.hp = bar.max_hp
+	var lean: Dictionary = _camp_wave_kinds(sim, st, 1)
+	var plain1: Dictionary = _camp_wave_kinds(sim, st, 1)
+	var lk: Dictionary = lean["kinds"]
+	var p1: Dictionary = plain1["kinds"]
+	var cap_ok := int(lk.get("orc", 0)) == int(p1.get("orc", 0)) and int(lk.get("troll", 0)) == int(p1.get("troll", 0))
+	print("  прибавка волне: орк %d→%d, тролль %d→%d, слоты %s, сломана %s, первая ночь %s" % [int(pk.get("orc", 0)), int(rk.get("orc", 0)), int(pk.get("troll", 0)), int(rk.get("troll", 0)), str(lanes), str(bk), str(lk)])
+	return orc_ok and troll_ok and rest_ok and lane_ok and dead_ok and cap_ok
+
+
+## Герой ломает постройку базы мечом, чужих подсказок построить или починить её нет,
+## свои замковые строения меч не трогает.
+func _camp_raid() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var s := _camp_of(st, 1, "camp_barracks")
+	var h := sim.add_hero(1)
+	h.pos = Vector3(s.pos.x + 2.0, st.ground(s.pos.x + 2.0, s.pos.z), s.pos.z)
+	var opts: Dictionary = st.options_for(h)
+	var quiet := not opts.has("use") and not opts.has("train") and not opts.has("weapons")
+	_camp_up(s)
+	var swings := 0
+	while s.alive() and swings < 40:
+		h.swing_dir = Vector3(-1, 0, 0)
+		sim._sword_hit(h)
+		swings += 1
+		sim.events.clear()
+	var broken := not s.alive()
+	var wall: GameState.Struct = null
+	for w: GameState.Struct in st.structs:
+		if w.kind == "wall":
+			wall = w
+			break
+	h.pos = Vector3(wall.pos.x, st.ground(wall.pos.x, wall.pos.z - 3.0), wall.pos.z - 3.0)
+	h.swing_dir = Vector3(0, 0, 1)
+	var hp0 := wall.hp
+	sim._sword_hit(h)
+	var safe := wall.hp == hp0
+	print("  рейд на базу: ударов %d, сломана %s, подсказки %s, стена цела %s" % [swings, str(broken), "нет" if quiet else "ЕСТЬ", str(safe)])
+	return quiet and broken and safe
+
+
+## На рассвете база отстраивает разрушенное за склад: одну постройку за рассвет,
+## первый по счёту слот, прочность полная.
+func _camp_rebuild() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var bar := _camp_of(st, 0, "camp_barracks")
+	var shop := _camp_of(st, 0, "camp_workshop")
+	var pal := _camp_of(st, 0, "camp_palisade")
+	_camp_up(bar)
+	_camp_up(shop)
+	_camp_up(pal)
+	sim._damage_struct(bar, bar.max_hp + 1.0, bar.pos)
+	sim._damage_struct(pal, pal.max_hp + 1.0, pal.pos)
+	st.base_stock[0] = {"wood": 100, "stone": 100, "iron": 100}
+	sim._camp_build(0)
+	var bag: Dictionary = st.base_stock[0]
+	var first := bar.alive() and bar.hp == bar.max_hp and not pal.alive()
+	var paid := int(bag["wood"]) == 60 and int(bag["stone"]) == 75
+	# Вторая постройка — следующим утром, настоящим тиком рассвета.
+	st.phase = "night"
+	st.day = 1
+	st.night_time = Defs.NIGHT_MIN
+	sim.tick(Defs.TICK)
+	var bag2: Dictionary = st.base_stock[0]
+	var second := pal.alive() and pal.hp == pal.max_hp
+	var paid2 := int(bag2["wood"]) == 40 and int(bag2["stone"]) == 75
+	print("  отстройка базы: казарма %s (%s), частокол утром %s (%s)" % [str(bar.alive()), str(bag), str(pal.alive()), str(bag2)])
+	return first and paid and second and paid2
 
 
 ## Дальний пояс поля не пустой: деревья, валуны, кусты и залежи всех трёх видов.

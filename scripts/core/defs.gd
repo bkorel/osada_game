@@ -150,6 +150,12 @@ const STRUCT := {
 	"quarry": {"name": "Каменоломня", "hp": 0.0, "cost": {"wood": 40}, "hint": "камень не кончается, работяги носят его на склад"},
 	# Как каменоломня: hp 0 и blocks false — враги не целятся и путь к камню души не меняется.
 	"mine": {"name": "Шахта", "hp": 0.0, "cost": {"wood": 50}, "hint": "железо не кончается, работяги носят его на склад"},
+	# Постройки баз фракций. Их ставит сама база на рассвете за свой склад (base_stock),
+	# герой может только сломать мечом. Поэтому repair и hint нет: чинить их некому,
+	# а без repair: "wood" поджигатели и драконы не видят в них деревянную цель.
+	"camp_barracks": {"name": "Казарма лагеря", "hp": 400.0, "cost": {"wood": 40, "stone": 25}, "top": 3.2},
+	"camp_workshop": {"name": "Мастерская лагеря", "hp": 350.0, "cost": {"wood": 30, "stone": 20, "iron": 15}, "top": 3.0},
+	"camp_palisade": {"name": "Частокол", "hp": 250.0, "cost": {"wood": 20}, "top": 2.6},
 }
 const WALL2_COST := {"stone": 12, "wood": 6, "iron": 4}
 const WALL2_HP := 2000.0
@@ -453,6 +459,16 @@ const NIGHT_PLAN := [
 	{"faction": "necropolis", "budget": 540.0, "mix": {"zombie": 3, "vampire": 3, "ghoul": 4, "lich": 2, "ice_dragon": 1}, "sure": {"necromancer": 3}, "dirs": 4},
 	{"faction": "all", "budget": 760.0, "mix": {"ogre": 16, "troll": 2, "shaman": 1, "wyvern": 3, "ram": 4, "torchbearer": 1, "fire_archer": 1, "zombie": 2, "vampire": 2, "ghoul": 2, "lich": 1, "ice_dragon": 0.35}, "sure": {"necromancer": 1}, "dirs": 4},
 ]
+
+# Прибавка волне от живых построек базы: сверх бюджета NIGHT_PLAN, в общий потолок 110.
+# Постройка → фракция → [вид, сколько]. Казарма даёт пару бойцов, мастерская одну
+# машину или тяжёлую тварь. Цена всей прибавки урезается долей CAMP_BONUS_SHARE
+# от бюджета ночи: на ранних ночах тяжёлая единица просто не влезает.
+const CAMP_BONUS := {
+	"camp_barracks": {"horde": ["orc", 2], "beasts": ["spider", 2], "humans": ["knight", 2], "necropolis": ["zombie", 2]},
+	"camp_workshop": {"horde": ["troll", 1], "beasts": ["wyvern", 1], "humans": ["ram", 1], "necropolis": ["lich", 1]},
+}
+const CAMP_BONUS_SHARE := 0.10
 
 const SPAWNS := [Vector3(0, 0, 84), Vector3(-84, 0, 10), Vector3(84, 0, 24), Vector3(-28, 0, -84), Vector3(40, 0, -84)]
 const SPAWN_NAME := ["с юга", "с запада", "с востока", "с северо-запада", "с северо-востока"]

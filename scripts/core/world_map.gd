@@ -776,8 +776,8 @@ func _mine_pad_ok(x: float, z: float, busy: Dictionary) -> bool:
 
 ## Лагерь у ворот базы: палатки и костёр сбоку, створ к замку пустой. Стены не ставим.
 func _place_bases() -> void:
-	for raw in Defs.BASES:
-		var base: Dictionary = raw
+	for i in Defs.BASES.size():
+		var base: Dictionary = Defs.BASES[i]
 		var gate: Vector3 = base["gate"]
 		var away := Vector2(gate.x, gate.z)
 		if away.length_squared() < 1.0:
@@ -792,6 +792,105 @@ func _place_bases() -> void:
 		var shelter: Vector3 = base["shelter"]
 		var fire := Vector2(shelter.x, shelter.z) + side * 3.5
 		decor.append({"model": "campfire", "pos": Vector3(fire.x, height_any(fire.x, fire.y), fire.y), "yaw": 0.0, "scale": 1.0})
+		_camp_layout(i, Vector2(gate.x, gate.z), away, side, yaw)
+
+
+## Площадки построек базы: казарма и мастерская по бокам створа, частокол крыльями
+## вдоль створа и двумя сегментами в тылу. Ставит их сама база на рассвете за свой склад.
+## Середина створа свободна: волна выходит из ворот, не задевая постройки.
+## Своего генератора нет: места считаются от ворот, дальний пояс сюда не заходит (BELT_BASE).
+func _camp_layout(base_i: int, gate: Vector2, away: Vector2, side: Vector2, yaw: float) -> void:
+	var busy := {}
+	for raw_s in structs:
+		var s: Dictionary = raw_s
+		var owned: PackedInt32Array = s["cells"]
+		for c in owned:
+			busy[int(c)] = true
+	_camp_plot("camp_barracks", gate + side * 9.0 + away * 8.0, yaw, base_i, busy, "tent")
+	_camp_plot("camp_workshop", gate - side * 9.0 + away * 8.0, yaw, base_i, busy, "cart")
+	# Крылья вынесены на 15 м: пролёт идёт по клеткам прямо, а база стоит по диагонали,
+	# поэтому дальний конец крыла съезжает к створу на пару метров — и он не должен войти в него.
+	for lat in [-15.0, 15.0]:
+		_camp_wing(gate + side * lat - away * 3.0, away, base_i, busy)
+	for lat in [-11.0, 11.0]:
+		_camp_palisade(gate + side * lat + away * 18.0, side, base_i, busy)
+
+
+## Постройка 2×2 клетки со снапом к сетке: центр — середина четырёх центров.
+## Место не годится (не поле или занято) — слот просто не появляется.
+func _camp_plot(kind: String, at: Vector2, yaw: float, base_i: int, busy: Dictionary, model: String) -> void:
+	var g := Defs.GRID
+	var c00 := cell_of(at.x - 1.0, at.y - 1.0)
+	# Край сетки: клетки через +1/+g заворачиваются на другой ряд.
+	if c00 % g >= g - 1 or c00 / g >= g - 1:
+		return
+	var list := PackedInt32Array([c00, c00 + 1, c00 + g, c00 + g + 1])
+	if not _camp_cells_free(list, busy):
+		return
+	var pos := Vector3.ZERO
+	for c in list:
+		pos += cell_center(int(c))
+	pos /= 4.0
+	pos.y = height(pos.x, pos.z)
+	_add(kind, pos, yaw, list, {"built": false, "blocks": false, "camp": base_i, "model": model})
+	for c in list:
+		busy[int(c)] = true
+
+
+## Крыло частокола: три сегмента подряд вдоль главной оси направления span, от клетки
+## точки at. Сегмент — две клетки, центр между ними; шаг два, чтобы стена была сплошной.
+func _camp_wing(at: Vector2, span: Vector2, base_i: int, busy: Dictionary) -> void:
+	var g := Defs.GRID
+	var along_x := absf(span.x) > absf(span.y)
+	var step := 1 if along_x else g
+	var c0 := cell_of(at.x, at.y)
+	var yaw := atan2(-span.y, span.x)
+	for k in 3:
+		var first := c0 + step * 2 * k
+		if (along_x and first % g >= g - 1) or (not along_x and first / g >= g - 1):
+			continue
+		var list := PackedInt32Array([first, first + step])
+		if not _camp_cells_free(list, busy):
+			continue
+		var a := cell_center(first)
+		var b := cell_center(first + step)
+		var pos := Vector3((a.x + b.x) * 0.5, 0.0, (a.z + b.z) * 0.5)
+		pos.y = height(pos.x, pos.z)
+		_add("camp_palisade", pos, yaw, list, {"built": false, "blocks": false, "camp": base_i, "model": "fence"})
+		for c in list:
+			busy[int(c)] = true
+
+
+## Сегмент частокола: две соседние клетки вдоль оси span, центр — между их центрами.
+func _camp_palisade(at: Vector2, span: Vector2, base_i: int, busy: Dictionary) -> void:
+	var g := Defs.GRID
+	var c0 := cell_of(at.x, at.y)
+	var along_x := absf(span.x) > absf(span.y)
+	if along_x and c0 % g >= g - 1:
+		return
+	if not along_x and c0 / g >= g - 1:
+		return
+	var c1 := c0 + 1 if along_x else c0 + g
+	var list := PackedInt32Array([c0, c1])
+	if not _camp_cells_free(list, busy):
+		return
+	var a := cell_center(c0)
+	var b := cell_center(c1)
+	var pos := Vector3((a.x + b.x) * 0.5, 0.0, (a.z + b.z) * 0.5)
+	pos.y = height(pos.x, pos.z)
+	# Пролёт модели смотрит вдоль оси, как сегмент стены вдоль своей стороны.
+	var yaw := atan2(-span.y, span.x)
+	_add("camp_palisade", pos, yaw, list, {"built": false, "blocks": false, "camp": base_i, "model": "fence"})
+	for c in list:
+		busy[int(c)] = true
+
+
+## Клетки площадки — открытое поле и не заняты другим строением.
+func _camp_cells_free(list: PackedInt32Array, busy: Dictionary) -> bool:
+	for c in list:
+		if cells[int(c)] != OPEN or busy.has(int(c)):
+			return false
+	return true
 
 
 ## Дальний пояс: залежи, рощи, одиночные деревья, валуны и кусты той же густоты, что в старом поле.

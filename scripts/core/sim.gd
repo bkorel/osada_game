@@ -1021,6 +1021,7 @@ func _tick_phase(dt: float) -> void:
 			return
 		_emit(["phase", "day", st.day + 1, Defs.DAY_LEN])
 		_haul_fill_all()
+		_camp_build_all()
 		_planted_today = 0
 		_grow_saplings()
 		for h: GameState.Hero in st.heroes.values():
@@ -1255,6 +1256,27 @@ func _start_night() -> void:
 			if placed < dirs.size():
 				slot_of[i] = placed
 				placed += 1
+	# Живые постройки баз этой ночи добавляют своих бойцов сверх бюджета, но не дороже
+	# доли CAMP_BONUS_SHARE от бюджета ночи: прибавка остаётся прибавкой. Слот бонусных —
+	# их база, в конец очереди: подкрепление выходит после основной волны.
+	var bonus_left := float(plan["budget"]) * Defs.CAMP_BONUS_SHARE
+	for slot_i in dirs.size():
+		var bi: int = dirs[slot_i]
+		var faction := String(Defs.BASES[bi]["faction"])
+		for s: GameState.Struct in st.structs:
+			if s.camp != bi or not s.alive():
+				continue
+			var bonus: Dictionary = Defs.CAMP_BONUS.get(s.kind, {})
+			var pair: Array = bonus.get(faction, [])
+			if pair.is_empty():
+				continue
+			var price := float(Defs.ENEMIES[String(pair[0])]["cost"])
+			for _n in int(pair[1]):
+				if units.size() >= 110 or price > bonus_left:
+					break
+				bonus_left -= price
+				units.append(String(pair[0]))
+				slot_of.append(slot_i)
 	_queue.clear()
 	var span := minf(50.0, units.size() * 0.9)
 	for i in units.size():
@@ -1351,6 +1373,41 @@ func _haul_fill_all() -> void:
 	for i in Defs.BASES.size():
 		_haul_fill(i)
 	rng.state = saved
+
+
+## Рассвет: база ставит одну постройку за ресурсы своего склада. Герой их не строит,
+## поэтому событие постройки отсюда, а не из команды. Генератор не трогаем: выбор слота
+## детерминирован, ночной набор не сдвигается.
+func _camp_build_all() -> void:
+	for i in Defs.BASES.size():
+		_camp_build(i)
+
+
+## Первый по счёту пустой или разрушенный слот базы, на который хватает склада.
+## Не хватает — слот пропускаем: дешёвый частокол не ждёт, пока копят на казарму.
+func _camp_build(base_i: int) -> void:
+	var bag: Dictionary = st.base_stock[base_i]
+	for s: GameState.Struct in st.structs:
+		if s.camp != base_i or (s.built and s.alive()):
+			continue
+		var info: Dictionary = Defs.STRUCT[s.kind]
+		var cost: Dictionary = info["cost"]
+		if not Defs.can_pay(bag, cost):
+			continue
+		var next := bag.duplicate()
+		for key in cost:
+			next[key] = int(next[key]) - int(cost[key])
+		_emit(["base_stock", base_i, next])
+		s.built = true
+		# Преградой становится только то, что можно сломать: одно правило с постройкой героя.
+		s.blocks = s.breakable()
+		s.hp = s.max_hp
+		s.burn = 0.0
+		_dirty = true
+		_struct_changed(s)
+		_eject()
+		_fx("built", s.pos, s.id)
+		return
 
 
 func _haul_fill(base_i: int) -> void:
@@ -1728,6 +1785,17 @@ func _sword_hit(h: GameState.Hero) -> void:
 		if d > 0.7 and to.dot(dir) / d < Defs.SWORD_ARC:
 			continue
 		_damage_enemy(e, dmg, "sword")
+	# Постройки вражеских баз ломаются мечом по тем же правилам дуги, что и враги.
+	for s: GameState.Struct in st.structs:
+		if s.camp < 0 or not s.breakable() or not s.alive():
+			continue
+		if _dist_to_cells(h.pos, s.cells) > Defs.SWORD_RANGE:
+			continue
+		var to_s := Vector3(s.pos.x - h.pos.x, 0, s.pos.z - h.pos.z)
+		var d_s := to_s.length()
+		if d_s > 0.7 and to_s.dot(dir) / d_s < Defs.SWORD_ARC:
+			continue
+		_damage_struct(s, dmg, (h.pos + s.pos) * 0.5 + Vector3(0, 1.2, 0))
 	var got: Dictionary = st.gather_target(h, dir)
 	if not got.is_empty():
 		var room := st.carry_cap() - h.carried()
@@ -2515,7 +2583,7 @@ func _mage_swing(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
 	var best: GameState.Struct = null
 	var best_d := limit
 	for s: GameState.Struct in st.structs:
-		if s.kind == "sanctuary" or not s.blocks or not s.alive() or not s.breakable():
+		if s.kind == "sanctuary" or s.camp >= 0 or not s.blocks or not s.alive() or not s.breakable():
 			continue
 		var dist := _xz(e.pos, s.pos)
 		if dist > best_d:
@@ -2671,7 +2739,7 @@ func _strike(e: GameState.Enemy, d: Dictionary) -> void:
 ## Взрыв вражеского снаряда или бочки: бьёт строения и героев.
 func _blast(at: Vector3, radius: float, hero_dmg: float, struct_dmg: float, main_id: int, aloft: bool = false) -> void:
 	for s in st.structs:
-		if not s.breakable() or not s.alive() or s.kind == "sanctuary" and s.id != main_id:
+		if not s.breakable() or not s.alive() or s.camp >= 0 or s.kind == "sanctuary" and s.id != main_id:
 			continue
 		if s.id == main_id:
 			_damage_struct(s, struct_dmg, at)
@@ -3021,7 +3089,7 @@ func _drake_breath(_e: GameState.Enemy, d: Dictionary, job: Dictionary) -> void:
 	var amount := float(d["struct"])
 	var body := float(d["dmg"])
 	for s: GameState.Struct in st.structs:
-		if not s.breakable() or not s.alive() or s.kind == "bridge":
+		if not s.breakable() or not s.alive() or s.camp >= 0 or s.kind == "bridge":
 			continue
 		if _xz(s.pos, at) > radius:
 			continue
@@ -3043,7 +3111,7 @@ func _drake_bite(e: GameState.Enemy, d: Dictionary, job: Dictionary) -> void:
 	var bite_id := int(job["bite"])
 	if bite_id >= 0 and bite_id < st.structs.size():
 		var s := st.structs[bite_id]
-		if s.breakable() and s.alive() and _dist_struct(e.pos, s) <= reach:
+		if s.breakable() and s.alive() and s.camp < 0 and _dist_struct(e.pos, s) <= reach:
 			var hit_at := (e.pos + s.pos) * 0.5 + Vector3(0, 1.2, 0)
 			_damage_struct(s, float(d["struct"]), hit_at)
 	var body := float(d["dmg"])
@@ -3312,7 +3380,7 @@ func _follow(e: GameState.Enemy, d: Dictionary, dt: float, reach: float = -1.0) 
 	var s := st.struct_at(next)
 	var here := st.struct_at(cell)
 	var on_wall := here != null and here.blocks and here.alive()
-	if s != null and s.blocks and s.alive() and not (climb and WALLISH.has(s.kind)):
+	if s != null and s.camp < 0 and s.blocks and s.alive() and not (climb and WALLISH.has(s.kind)):
 		var c := WorldMap.cell_center(next)
 		var near := Vector3(clampf(e.pos.x, c.x - 1.0, c.x + 1.0), 0, clampf(e.pos.z, c.z - 1.0, c.z + 1.0))
 		var arm := float(d["reach"]) if reach < 0.0 else reach
@@ -4022,7 +4090,7 @@ func _lob_melee(e: GameState.Enemy, d: Dictionary) -> GameState.Struct:
 	var best: GameState.Struct = null
 	var best_d := reach
 	for s: GameState.Struct in st.structs:
-		if not s.blocks or not s.alive() or not s.breakable():
+		if not s.blocks or not s.alive() or not s.breakable() or s.camp >= 0:
 			continue
 		var dist := _dist_to_cells(e.pos, s.cells)
 		if dist > best_d:
@@ -4140,7 +4208,7 @@ func _siege_target(e: GameState.Enemy, d: Dictionary) -> int:
 		if next < 0:
 			return -1
 		var s := st.struct_at(next)
-		if s != null and s.blocks and s.alive() and s.breakable():
+		if s != null and s.camp < 0 and s.blocks and s.alive() and s.breakable():
 			return s.id if _xz(e.pos, s.pos) <= reach else -1
 		cell = next
 	return -1
@@ -4420,7 +4488,7 @@ func _frost_breath(_e: GameState.Enemy, d: Dictionary, job: Dictionary) -> void:
 	var amount := float(d["struct"])
 	var body := float(d["dmg"])
 	for s: GameState.Struct in st.structs:
-		if not s.breakable() or not s.alive() or s.kind == "bridge":
+		if not s.breakable() or not s.alive() or s.camp >= 0 or s.kind == "bridge":
 			continue
 		if _xz(s.pos, at) > radius:
 			continue
@@ -4718,7 +4786,7 @@ func _near_wall_shot(e: GameState.Enemy, d: Dictionary, dt: float) -> bool:
 	var best: GameState.Struct = null
 	var best_d := reach
 	for s: GameState.Struct in st.structs:
-		if not s.blocks or not s.alive() or not s.breakable():
+		if not s.blocks or not s.alive() or not s.breakable() or s.camp >= 0:
 			continue
 		var dist := _dist_struct(e.pos, s)
 		if dist > best_d:

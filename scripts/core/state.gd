@@ -24,6 +24,7 @@ class Struct:
 	var crew := -1                 # id лучника на этом посту; −1 — поста нет или он ещё не вышел
 	var train := 0.0               # секунды к следующему; клиенту приходит долей в снимке, не событием
 	var mode := 0                  # хижина: номер режима в hut_mode_names() (состав зависит от шахты)
+	var camp := -1                 # база фракции 0..3, чья это постройка; −1 — строение замка
 	var model := "?"
 	var model_at := Vector3.ZERO
 
@@ -246,6 +247,8 @@ func _init(p_map: WorldMap) -> void:
 		s.slot = d["slot"]
 		s.top = d["top"]
 		s.weapon = d["weapon"]
+		# Поле из карты, не из события: обе стороны строят её из одного зерна.
+		s.camp = int(d.get("camp", -1))
 		s.model = d.get("model", "?")
 		s.model_at = d.get("model_at", s.pos)
 		structs.append(s)
@@ -1176,6 +1179,9 @@ func options_for(h: Hero) -> Dictionary:
 	var best_crew := 1e9
 	var crew_s: Struct = null
 	for s in structs:
+		# Постройки вражеских баз герою не подсказываем: их ставит и чинит сама база.
+		if s.camp >= 0:
+			continue
 		var d := Vector2(s.pos.x - h.pos.x, s.pos.z - h.pos.z).length()
 		var reach := _use_reach(s)
 		if d > reach:
