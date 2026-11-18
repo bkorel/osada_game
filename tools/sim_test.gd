@@ -205,6 +205,7 @@ func _initialize() -> void:
 	ok = _pass("mage_lane", _mage_lane()) and ok
 	ok = _pass("resource_blocks", _resource_blocks()) and ok
 	ok = _pass("rock_edge", _rock_edge()) and ok
+	ok = _pass("build_eject", _build_eject()) and ok
 	ok = _pass("torch_columns", _torch_columns()) and ok
 	ok = _pass("necro_raisers", _necro_raisers()) and ok
 	ok = _pass("night_limit", _night_limit()) and ok
@@ -959,6 +960,37 @@ func _rock_edge() -> bool:
 	var far_open := sim._friend_open_cell(c1 - g)
 	print("  край валуна: клетка у валуна закрыта %s, северная открыта %s" % [closed, far_open])
 	return closed and far_open
+
+
+## Постройку заказали на клетке, где стоял боец: строение стало преградой — боец
+## выносится наружу, как герой. На старом коде он оставался в текстурах навсегда.
+func _build_eject() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	sim.add_hero(1)
+	var pad: GameState.Struct = null
+	var hut: GameState.Struct = null
+	for s: GameState.Struct in st.structs:
+		if not s.built and s.max_hp > 0.0 and pad == null:
+			pad = s
+		if s.kind == "hut":
+			hut = s
+	if pad == null or hut == null:
+		print("  вынос из постройки: недостроенной площадки или хижины нет")
+		return false
+	var u := sim._spawn_soldier(hut, "worker")
+	var at := WorldMap.cell_center(pad.cells[0]) if not pad.cells.is_empty() else pad.pos
+	u.pos = Vector3(at.x, st.ground(at.x, at.z), at.z)
+	# Строение достроили: та же ветка, что в команде build, — преграда и вынос.
+	pad.built = true
+	pad.blocks = true
+	pad.hp = pad.max_hp
+	var inside := not st.hero_fits(u.pos.x, u.pos.z)
+	sim._eject()
+	var out := st.hero_fits(u.pos.x, u.pos.z)
+	var moved := Vector2(u.pos.x - at.x, u.pos.z - at.z).length()
+	print("  вынос из постройки: внутри до %s, помещается после %s, сдвиг %.1f м" % [inside, out, moved])
+	return inside and out and moved > 0.1
 
 
 ## Дерево на открытой земле: и центр, и точка в полутора метрах проходимы по клетке,

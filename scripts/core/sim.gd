@@ -622,27 +622,39 @@ func _use(h: GameState.Hero) -> void:
 			_say(h.id, "Засыпьте воронку!")
 
 
-## Строение стало преградой (построили, подняли из руин): героев, оказавшихся внутри, ставим рядом снаружи.
+## Строение стало преградой (построили, подняли из руин): героев и бойцов, оказавшихся
+## внутри, ставим рядом снаружи. Бойца без выноса постройка съедала: он оставался
+## в текстурах и не мог выйти. Положение бойца клиентам уносит снимок, события не надо.
 func _eject() -> void:
 	for h: GameState.Hero in st.heroes.values():
 		if not h.alive or h.mount >= 0 or st.hero_fits(h.pos.x, h.pos.z):
 			continue
-		var found := false
-		for ring in range(1, 25):
-			var r := ring * 0.4
-			for k in 16:
-				var a := TAU * k / 16.0
-				var x := h.pos.x + cos(a) * r
-				var z := h.pos.z + sin(a) * r
-				if st.hero_fits(x, z):
-					h.pos = Vector3(x, st.ground(x, z), z)
-					found = true
-					break
-			if found:
-				break
-		if found:
-			h.mark = h.pos
-			events.append(["warp", h.id, h.pos])
+		var spot := _eject_spot(h.pos)
+		if spot.y < -100.0:
+			continue
+		h.pos = spot
+		h.mark = h.pos
+		events.append(["warp", h.id, h.pos])
+	for u: GameState.Soldier in st.soldiers.values():
+		if not u.alive or u.hidden or st.hero_fits(u.pos.x, u.pos.z):
+			continue
+		var spot := _eject_spot(u.pos)
+		if spot.y < -100.0:
+			continue
+		u.pos = spot
+
+
+## Ближайшая по расширяющимся кольцам точка, куда герой помещается. Нет такой — y = -999.
+func _eject_spot(at: Vector3) -> Vector3:
+	for ring in range(1, 25):
+		var r := ring * 0.4
+		for k in 16:
+			var a := TAU * k / 16.0
+			var x := at.x + cos(a) * r
+			var z := at.z + sin(a) * r
+			if st.hero_fits(x, z):
+				return Vector3(x, st.ground(x, z), z)
+	return Vector3(0.0, -999.0, 0.0)
 
 
 func _build_weapon(h: GameState.Hero, kind: String) -> void:
