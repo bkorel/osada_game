@@ -567,6 +567,8 @@ func train_cap(s: Struct) -> int:
 			return 0
 		return sword_squads().size() * Defs.DOCTORS_PER_SQUAD
 	var info: Dictionary = Defs.STRUCT.get(s.kind, {})
+	if s.tier >= 3 and info.has("cap3"):
+		return int(info["cap3"])
 	if s.tier >= 2 and info.has("cap2"):
 		return int(info["cap2"])
 	return int(info.get("cap", 0))
@@ -1090,6 +1092,10 @@ func upgrade_offer(h: Hero) -> Dictionary:
 		elif s.kind == "hut" and s.built and s.alive() and s.tier == 2:
 			best_d = d
 			best = s
+			best_what = "hut2"
+		elif s.kind == "hut" and s.built and s.alive() and s.tier == 3:
+			best_d = d
+			best = s
 			best_what = "forester"
 		elif s.kind == "forge" and s.built and s.alive() and s.tier < 2:
 			best_d = d
@@ -1107,6 +1113,10 @@ func upgrade_offer(h: Hero) -> Dictionary:
 		var hut_info: Dictionary = Defs.STRUCT["hut"]
 		var hut_cost: Dictionary = hut_info["upgrade"]
 		return {"s": best, "what": "hut", "cost": hut_cost, "text": "Улучшить хижину: до %d работяг (%s)" % [int(hut_info["cap2"]), Defs.cost_text(hut_cost)]}
+	if best_what == "hut2":
+		var hut2_info: Dictionary = Defs.STRUCT["hut"]
+		var hut2_cost: Dictionary = hut2_info["upgrade2"]
+		return {"s": best, "what": "hut2", "cost": hut2_cost, "text": "Улучшить хижину: до %d работяг (%s)" % [int(hut2_info["cap3"]), Defs.cost_text(hut2_cost)]}
 	if best_what == "forester":
 		var forester_info: Dictionary = Defs.STRUCT["hut"]
 		var forester_cost: Dictionary = forester_info["forester"]

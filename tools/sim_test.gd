@@ -5286,8 +5286,8 @@ func _hut_place(h: GameState.Hero, st: GameState, hut: GameState.Struct) -> void
 	h.mount = -1
 
 
-## Первая покупка у хижины — больше работяг, вторая той же клавишей — лесник.
-## Третья ничего не списывает. Пустой склад не покупает даже первую. Ярус виден клиенту и не слетает с руин.
+## Покупки у хижины идут подряд той же клавишей: шесть работяг, девять работяг, лесник.
+## Четвёртая ничего не списывает. Пустой склад не покупает даже первую. Ярус виден клиенту и не слетает с руин.
 func _hut_buy() -> bool:
 	var pack := _worker_world()
 	var hut: GameState.Struct = pack["hut"]
@@ -5329,8 +5329,18 @@ func _hut_buy() -> bool:
 			ev = row2
 	var third_w := int(st.stock["wood"])
 	var third_s := int(st.stock["stone"])
+	sim.events.clear()
 	sim.command(1, ["upgrade"])
 	var third := absi(int(st.stock["wood"]) - third_w) + absi(int(st.stock["stone"]) - third_s)
+	var ev3: Array = []
+	for item3 in sim.events:
+		var row3: Array = item3
+		if String(row3[0]) == "struct" and int(row3[1]) == hut.id:
+			ev3 = row3
+	var fourth_w := int(st.stock["wood"])
+	var fourth_s := int(st.stock["stone"])
+	sim.command(1, ["upgrade"])
+	var fourth := absi(int(st.stock["wood"]) - fourth_w) + absi(int(st.stock["stone"]) - fourth_s)
 	var fresh := GameState.new(WorldMap.new(7))
 	if ev.size() > 4:
 		fresh.apply(ev)
@@ -5339,6 +5349,10 @@ func _hut_buy() -> bool:
 	if first_ev.size() > 4:
 		fresh_first.apply(first_ev)
 	var echoed_first := int(fresh_first.structs[hut.id].tier)
+	var fresh_third := GameState.new(WorldMap.new(7))
+	if ev3.size() > 4:
+		fresh_third.apply(ev3)
+	var echoed_third := int(fresh_third.structs[hut.id].tier)
 	hut.hp = 0.0
 	hut.hp = hut.max_hp
 	var ruins := int(hut.tier)
@@ -5346,6 +5360,9 @@ func _hut_buy() -> bool:
 	var price: Dictionary = info.get("upgrade", {})
 	var want_w := int(price.get("wood", -1))
 	var want_s := int(price.get("stone", -1))
+	var price2: Dictionary = info.get("upgrade2", {})
+	var want2_w := int(price2.get("wood", -1))
+	var want2_s := int(price2.get("stone", -1))
 	var forester_price: Dictionary = info.get("forester", {})
 	var fore_w := int(forester_price.get("wood", -1))
 	var fore_s := int(forester_price.get("stone", -1))
@@ -5362,11 +5379,11 @@ func _hut_buy() -> bool:
 	_hut_place(h0, st0, hut0)
 	sim0.command(1, ["upgrade"])
 	var drained := int(st0.stock["wood"]) + int(st0.stock["stone"])
-	print("  хижина, покупка: ярус %d, дерево −%d (ждали %d), камень −%d (ждали %d), повторно %d (ждали %d), третий %d, пустой %d/%d, событие %d/%d, руины %d, подсказка %d" % [hut.tier, wood, want_w, stone, want_s, again, fore_w + fore_s, third, hut0.tier, drained, echoed_first, echoed, ruins, named])
-	return hut.built and hut.tier == 3 and wood == want_w and stone == want_s and again == fore_w + fore_s and third == 0 and hut0.tier == 1 and drained == 0 and echoed_first == 2 and echoed == 3 and ruins == 3 and named == 1
+	print("  хижина, покупка: ярус %d, дерево −%d (ждали %d), камень −%d (ждали %d), вторая %d (ждали %d), третья %d (ждали %d), четвёртая %d, пустой %d/%d, событие %d/%d/%d, руины %d, подсказка %d" % [hut.tier, wood, want_w, stone, want_s, again, want2_w + want2_s, third, fore_w + fore_s, fourth, hut0.tier, drained, echoed_first, echoed, echoed_third, ruins, named])
+	return hut.built and hut.tier == 4 and wood == want_w and stone == want_s and again == want2_w + want2_s and third == fore_w + fore_s and fourth == 0 and hut0.tier == 1 and drained == 0 and echoed_first == 2 and echoed == 3 and echoed_third == 4 and ruins == 4 and named == 1
 
 
-## До покупки трое, после — шестеро, каждый за свою цену, седьмого нет.
+## До покупки трое, после — шестеро, после второй — девять, каждый за свою цену, десятого нет.
 func _hut_cap() -> bool:
 	var pack := _worker_world()
 	var hut: GameState.Struct = pack["hut"]
@@ -5403,8 +5420,16 @@ func _hut_cap() -> bool:
 	_army_ticks(sim, every + 0.4)
 	var later := _worker_list(st).size()
 	var cap2 := int(Defs.STRUCT["hut"].get("cap2", cap))
-	print("  хижина, набор: до %d (ждали %d), после %d (ждали %d), ещё %d, дерево −%d/−%d (ждали %d), камень %d" % [before, cap, after, cap2, later, spent1, spent2, cost * cap, stone1])
-	return before == cap and after == cap2 and later == after and cap2 == cap * 2 and spent1 == cost * cap and spent2 == cost * cap and stone1 == 0
+	var cap3 := int(Defs.STRUCT["hut"].get("cap3", cap2))
+	sim.command(1, ["upgrade"])
+	var wood2 := int(st.stock["wood"])
+	_army_ticks(sim, every * float(cap3 - cap2) + 0.4)
+	var third := _worker_list(st).size()
+	var spent3 := wood2 - int(st.stock["wood"])
+	_army_ticks(sim, every + 0.4)
+	var last := _worker_list(st).size()
+	print("  хижина, набор: до %d (ждали %d), после %d (ждали %d), ещё %d, третий ярус %d (ждали %d), конец %d, дерево −%d/−%d/−%d (ждали %d), камень %d" % [before, cap, after, cap2, later, third, cap3, last, spent1, spent2, spent3, cost * cap, stone1])
+	return before == cap and after == cap2 and later == after and third == cap3 and last == third and cap2 == cap * 2 and cap3 == cap * 3 and spent1 == cost * cap and spent2 == cost * cap and spent3 == cost * (cap3 - cap2) and stone1 == 0
 
 
 func _hut_far_wall(st: GameState) -> GameState.Struct:
@@ -9893,7 +9918,7 @@ func _forester() -> bool:
 	var st: GameState = pack["st"]
 	var sim: Sim = pack["sim"]
 	var hero: GameState.Hero = pack["hero"]
-	sim.fill_hut6()
+	sim.fill_hut9()
 	st.stock = {"wood": 400, "stone": 200, "iron": 40, "crystal": 0}
 	var before := st.nodes.size()
 	_forester_secs(sim, Defs.PLANT_EVERY)
@@ -9907,7 +9932,7 @@ func _forester() -> bool:
 	var wood0 := int(st.stock["wood"])
 	var stone0 := int(st.stock["stone"])
 	sim.command(1, ["upgrade"])
-	var paid := wood0 - int(st.stock["wood"]) == want_w and stone0 - int(st.stock["stone"]) == want_s and hut.tier == 3
+	var paid := wood0 - int(st.stock["wood"]) == want_w and stone0 - int(st.stock["stone"]) == want_s and hut.tier == 4
 	var named := hint.find("Лесник") >= 0
 	var guard := 0
 	while _forester_young(st) == null and guard < 4:

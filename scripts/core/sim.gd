@@ -405,6 +405,27 @@ func fill_hut6() -> void:
 	st.stock["stone"] = maxi(int(st.stock.get("stone", 0)), 40)
 
 
+## Хижина стоит и дважды улучшена, девять работяг готовы. Для проверок и отладки.
+func fill_hut9() -> void:
+	for s in st.structs:
+		if s.kind != "hut":
+			continue
+		s.built = true
+		s.blocks = true
+		s.hp = s.max_hp
+		s.tier = 3
+		s.mode = 0
+		st._widen_hut(s)
+		for _i in 12:
+			var kind := st.recruit_kind(s)
+			if kind == "":
+				break
+			_spawn_soldier(s, kind)
+		_dirty = true
+	st.stock["wood"] = maxi(int(st.stock.get("wood", 0)), 80)
+	st.stock["stone"] = maxi(int(st.stock.get("stone", 0)), 40)
+
+
 ## Ключ запуска crew: казарма лучников полна, на обеих надвратных башнях расчёт уже наверху.
 func fill_crew() -> void:
 	for s: GameState.Struct in st.structs:
@@ -690,6 +711,11 @@ func _upgrade(h: GameState.Hero) -> void:
 		return
 	if _pay(h.id, cost):
 		if String(offer["what"]) == "forester":
+			s.tier = 4
+			_struct_changed(s)
+			_fx("built", s.pos, s.id)
+			return
+		if String(offer["what"]) == "hut2":
 			s.tier = 3
 			_struct_changed(s)
 			_fx("built", s.pos, s.id)
@@ -1024,7 +1050,7 @@ func _wave_retreat() -> void:
 ## Лесник куплен и жив, и хотя бы один его работяга ещё жив.
 func _forester_hut() -> GameState.Struct:
 	for s in st.structs:
-		if s.kind == "hut" and s.tier >= 3 and s.built and s.alive():
+		if s.kind == "hut" and s.tier >= 4 and s.built and s.alive():
 			return s
 	return null
 
