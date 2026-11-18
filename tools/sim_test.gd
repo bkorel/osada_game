@@ -207,6 +207,7 @@ func _initialize() -> void:
 	ok = _pass("torch_columns", _torch_columns()) and ok
 	ok = _pass("necro_raisers", _necro_raisers()) and ok
 	ok = _pass("night_limit", _night_limit()) and ok
+	ok = _pass("wave_end", _wave_end()) and ok
 	ok = _pass("fire_burn", _fire_burn()) and ok
 	ok = _pass("fire_nostack", _fire_nostack()) and ok
 	ok = _pass("fire_stone", _fire_stone()) and ok
@@ -611,6 +612,38 @@ func _night_limit() -> bool:
 					break
 	var ok := dawn_at >= 0.0 and dawn_at <= Defs.NIGHT_MAX + 2.0 and flagged and gone_at >= 0.0 and returned
 	print("  предел ночи: рассвет на %.0f с (отступление %s), ушёл с поля на %.0f с, вернулся в волну %s" % [dawn_at, flagged, gone_at, returned])
+	return ok
+
+
+## Ночь 5 с «крепкой обороной»: всё дошедшее до замка гибнет, включая поднятое.
+## Кто не дошёл — обязан идти: стрелок без ломающих не плюётся в стену вечно,
+## некромант без строя не стоит в темноте. На старом коде ночь висла до предела.
+func _wave_end() -> bool:
+	var ok := true
+	for seed in [7, 11, 1]:
+		var st := GameState.new(WorldMap.new(seed))
+		var sim := Sim.new(st, seed)
+		st.day = 5
+		st.phase_left = 0.1
+		var dawn_at := -1.0
+		for tick in 30 * 250:
+			sim.tick(Defs.TICK)
+			sim.events.clear()
+			if st.phase == "night" and st.night_time > 40.0:
+				for e: GameState.Enemy in st.enemies.values():
+					if e.alive and e.camp < 0:
+						var gap: float = Vector2(e.pos.x - st.sanctuary.pos.x, e.pos.z - st.sanctuary.pos.z).length()
+						if gap < 55.0:
+							sim._damage_enemy(e, 1.0e9, "sword")
+			# День наступил: у первичного дня st.day ещё 5, после рассвета — 6.
+			if st.phase != "night" and st.day > 5:
+				dawn_at = st.night_time
+				break
+		if dawn_at < 0.0:
+			print("  конец волны: зерно %d — ночь не кончилась за 250 с (осталось %d)" % [seed, st.wave_left])
+			ok = false
+		else:
+			print("  конец волны: зерно %d — рассвет на %.0f с ночи" % [seed, dawn_at])
 	return ok
 
 

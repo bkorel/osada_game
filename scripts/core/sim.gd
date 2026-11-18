@@ -4654,10 +4654,24 @@ func _back_shot(e: GameState.Enemy, d: Dictionary, dt: float) -> bool:
 	var id := _siege_target(e, d)
 	if id < 0:
 		return false
+	# Стрела стену не берёт: обстрел — картинка, пока впереди есть кому ломать.
+	# Без ломающих стрелок идёт дальше, иначе одиночка держал ночь до предела.
+	if not _wave_has_breaker(e):
+		return false
 	var s := st.structs[id]
 	_face(e, s.pos, dt)
 	_begin(e, -1, id)
 	return true
+
+
+## Есть ли в волне живой, кто может ломать строения (не стрелок).
+func _wave_has_breaker(e: GameState.Enemy) -> bool:
+	for o: GameState.Enemy in st.enemies.values():
+		if o == e or not o.alive or o.camp >= 0:
+			continue
+		if String(Defs.ENEMIES[o.kind]["role"]) != "shooter":
+			return true
+	return false
 
 
 ## Путь уже в дыре, а целая стена сбоку. Стрела без урона, как по преграде на пути.
@@ -4712,18 +4726,16 @@ func _hold_walk(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
 	var away := Vector3(0, 0, 1)
 	var home := e.pos
 	if best == null:
-		if _hold.has(e.id):
-			var saved: Vector3 = _hold[e.id]
-			home = saved
-		else:
-			_hold[e.id] = e.pos
-	else:
-		away = best.pos - st.sanctuary.pos
-		if away.length() < 0.2:
-			away = Vector3(0, 0, 1)
-		away = away.normalized()
-		home = best.pos + away * gap
-		_hold[e.id] = home
+		# Строя больше нет — прикрывать некого. Идём на замок как все: иначе
+		# последний некромант стоял бы в темноте и держал ночь до предела.
+		_follow(e, d, dt)
+		return
+	away = best.pos - st.sanctuary.pos
+	if away.length() < 0.2:
+		away = Vector3(0, 0, 1)
+	away = away.normalized()
+	home = best.pos + away * gap
+	_hold[e.id] = home
 	var side := Vector3(-away.z, 0.0, away.x)
 	var wob := sin(st.time * 0.9 + float(e.id) * 0.7) * 2.2
 	var dest := home + side * wob
