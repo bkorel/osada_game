@@ -2,6 +2,16 @@
 
 Новые записи сверху. Каждая запись — отдельный коммит, откат: `git revert <хеш>` или `git checkout <хеш> -- <файл>`.
 
+## 20.11.2026 — рестайлинг красного и ледяного драконов
+
+- Было: сборные `dragon.glb` / `ice_dragon.glb` из Blender — низкополигональные заготовки.
+- Стало: Meshy по согласованным концептам → `assets/models/restyle_necro/dragon_meshy.glb` (~9,4 тыс. тр.) и `ice_dragon_meshy.glb` (~9,8 тыс. тр.). Красный злее (клыки, шрамы), ледяной некро (рёбра, дырявые крылья, кристальные шипы).
+- Источники: `meshy_output/restyle_necro/dragon_concept.png` / `ice_dragon_concept.png` (nano-banana), raw GLB; task_id картинок `01a1f82f-a7c5-7083-ab3e-b2b20891a1cd` / `01a1f82f-b734-740c-bf66-4b1ef071fe3e`, 3D `01a1f84a-3cba-77e1-b4c6-9a55a1d249d2` / `01a1f84a-41ce-761f-9ed4-97c4b2e7b18f` (meshy-t2.5 + meshy-n1, 10k, по 15 кр.).
+- Адаптер `tools/blender/adapt_dragon.py`: цвет в вершинах, кости root/wing_l/wing_r, клипы idle/walk/attack/death/land. Attack 42 кадра, удар на 20-м (`alen`/`hit` в Defs).
+- Подключено в `scripts/game.gd` (`_enemy_model` + прогрев). Старые `dragon.glb` / `ice_dragon.glb` не тронуты — откат: убрать блок в `_enemy_model`.
+- Проверено: кадры Blender (idle/attack/top) обоих; треугольники в бюджете крупных; импорт Godot. Правила не менялись.
+- Не проверено: вид в ночи в окне, сеть, дыхание пламени/вьюги на новой пасти.
+
 ## 20.11.2026 — грифон бьёт пролётом, не зависает
 
 - Было: на всём замахе `_move_griffin` ставил `moving = false` и останавливался над целью — выглядело как зависание в воздухе.

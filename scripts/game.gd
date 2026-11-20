@@ -275,6 +275,8 @@ func _build_view() -> void:
 		_warm.append("restyle_necro/" + kind + "_meshy")
 	_warm.append("restyle_necro/vampire_bat_meshy")
 	_warm.append("restyle_necro/griffin_meshy")
+	_warm.append("restyle_necro/dragon_meshy")
+	_warm.append("restyle_necro/ice_dragon_meshy")
 
 
 ## Поле уже на экране, а симуляция ещё не шагнула.
@@ -870,6 +872,11 @@ func _enemy_model(e: GameState.Enemy) -> String:
 		return "restyle_necro/vampire_bat_meshy" if e.air else "restyle_necro/vampire_meshy"
 	if e.kind == "ghoul":
 		return "vurdalak_wolf" if e.form else "vurdalak"
+	# Рестайлинг драконов от Meshy: если не зайдёт, убрать этот блок.
+	if e.kind == "dragon":
+		return "restyle_necro/dragon_meshy"
+	if e.kind == "ice_dragon":
+		return "restyle_necro/ice_dragon_meshy"
 	return e.kind
 
 
