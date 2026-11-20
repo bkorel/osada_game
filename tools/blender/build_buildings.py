@@ -1,7 +1,7 @@
 """Постройки замкового двора: кузница, осадная мастерская, лазарет, склад, стройплощадка,
 казарма мечников, казарма лучников, казарма мушкетёров, хижина работяг и её выросший вид,
-каменоломня, башня магов.
-Каждая вписана в участок 6 x 6 м, вход со стороны +Y.
+каменоломня, башня магов; плюс постройки баз врагов — казарма, мастерская и сегмент частокола.
+Дворовые дома вписаны в участок 6 x 6 м, лагерные — в 4 x 4 м (2×2 клетки), вход со стороны +Y.
 Руины любого такого дома — ruins_yard на тот же участок; упавшая дозорная вышка — ruins_small.
 Blender -b --factory-startup -P tools/blender/build_buildings.py [-- preview only=a,b]"""
 
@@ -1725,6 +1725,224 @@ def quarry():
     return fit_plot(join(parts, "quarry"), 2.9)
 
 
+# ---------- базы врагов: казарма, мастерская, частокол ----------
+
+def camp_log_walls(w, d, h, col, seed, r=0.11):
+	"""Грубый сруб на участок 2×2: венцы с торцами наружу и тёмное ядро в щелях."""
+	R = random.Random(seed)
+	parts = [slab((w - 0.2, d - 0.2, h), at=(0, 0, 0), col=mix(P.black, col, 0.22), base=True)]
+	n = max(4, int(round(h / 0.28)))
+	lh = h / n
+	for i in range(n):
+		z = lh * (i + 0.5)
+		tone = mix(col, R.choice((P.wood_dark, P.bark, P.thatch, P.wood_light)), R.uniform(0.0, 0.28))
+		if i % 2 == 0:
+			for sy in (-1, 1):
+				parts.append(log((-w / 2 - 0.14, sy * d / 2, z), (w / 2 + 0.14, sy * d / 2, z), r * R.uniform(0.9, 1.1), col=tone, seg=6, end=C.cut))
+		else:
+			for sx in (-1, 1):
+				parts.append(log((sx * w / 2, -d / 2 - 0.14, z), (sx * w / 2, d / 2 + 0.14, z), r * R.uniform(0.9, 1.1), col=tone, seg=6, end=C.cut))
+	return parts
+
+
+def camp_hide_roof(w, d, z, rise, seed=0):
+	"""Шкуры на жердях: рваный двускат, конёк вдоль X — сверху сплошной прямоугольник."""
+	R = random.Random(seed)
+	parts = []
+	hx, hy = w / 2, d / 2
+	# коньковая жердь и стропила
+	parts.append(log((-hx - 0.1, 0, z + rise), (hx + 0.1, 0, z + rise), 0.06, col=P.wood_dark, seg=5))
+	for sy in (-1, 1):
+		for x in (-hx + 0.15, 0.0, hx - 0.15):
+			parts.append(log((x, sy * hy, z + 0.05), (x * 0.15, 0, z + rise - 0.02), 0.045, col=mix(P.wood, P.bark, 0.4), seg=5))
+	# полотнища шкур по скатам
+	rows, cols = 4, 5
+	for sy in (-1, 1):
+		for j in range(rows):
+			for i in range(cols):
+				u0, u1 = i / cols, (i + 1) / cols
+				v0, v1 = j / rows, (j + 1) / rows
+				x0, x1 = -hx + u0 * w, -hx + u1 * w
+				y0 = sy * (hy - v0 * hy)
+				y1 = sy * (hy - v1 * hy)
+				z0 = z + v0 * rise + R.uniform(-0.03, 0.04)
+				z1 = z + v1 * rise + R.uniform(-0.03, 0.04)
+				tone = mix(C.hide, R.choice((C.hide_dark, P.leather, P.leather_dark, P.thatch)), R.uniform(0.05, 0.45))
+				pad = raw([(x0, y0, z0), (x1, y0, z0), (x1, y1, z1), (x0, y1, z1)], [(0, 1, 2, 3)], col=tone, smooth=20, recalc=True)
+				parts.append(pad)
+	return parts
+
+
+def camp_bone_totem(at, h=2.4, seed=0):
+	"""Шест с костями и черепом: злой знак лагеря, не двор замка."""
+	R = random.Random(seed)
+	x, y, z0 = at
+	parts = [log((x, y, z0), (x + R.uniform(-0.04, 0.04), y + R.uniform(-0.04, 0.04), z0 + h), 0.05, col=mix(P.wood_dark, P.bark, 0.35), seg=5)]
+	for k, zh in enumerate((0.55, 1.1, 1.65)):
+		a = R.uniform(0, math.tau)
+		parts.append(log((x + math.cos(a) * 0.08, y + math.sin(a) * 0.08, z0 + zh),
+			(x + math.cos(a + 0.9) * 0.35, y + math.sin(a + 0.9) * 0.2, z0 + zh + 0.15), 0.035, col=P.bone, seg=5, end=C.cut))
+	parts.append(sphere(0.12, at=(x, y, z0 + h + 0.08), col=P.bone, scale=(0.95, 1.05, 0.9), seg=7))
+	for sx in (-1, 1):
+		parts.append(slab((0.08, 0.04, 0.08), at=(x + sx * 0.07, y + 0.1, z0 + h + 0.1), col=P.black))
+	return parts
+
+
+def camp_stake(x, y, h, lean=(0, 0), col=None, seg=5):
+	"""Заострённый кол: низ толще, верх в остриё."""
+	col = col or mix(P.wood, P.wood_dark, 0.4)
+	lx, ly = lean
+	return tube([(x, y, -0.06), (x + lx * 0.4, y + ly * 0.4, h * 0.72), (x + lx, y + ly, h)],
+		[0.09, 0.07, 0.0], col=col, seg=seg, smooth=40)
+
+
+@model("camp_barracks", 6000)
+def camp_barracks():
+	"""Казарма лагеря на 2×2: сруб из брёвен, шкуры, костяные тотемы. Грубее дворцовой казармы."""
+	R = random.Random(401)
+	w, d, wall_h = 3.2, 2.85, 1.85
+	timber = mix(P.wood, P.bark, 0.42)
+	parts = camp_log_walls(w, d, wall_h, timber, 402, r=0.12)
+	parts += camp_hide_roof(w + 0.35, d + 0.45, wall_h - 0.05, 1.25, seed=403)
+	# сдвиг назад: двор перед входом +Y
+	off = (0.0, -0.55, 0.0)
+	for o in parts:
+		move(o, at=off)
+	fy = off[1] + d / 2
+	# тёмный проём и дощатая дверь
+	parts.append(slab((1.05, 0.08, 1.55), at=(0.1, fy + 0.01, 0.05), col=mix(P.black, P.wood_dark, 0.35), base=True))
+	for i in range(3):
+		parts.append(plank((0.28, 0.05, 1.45), at=(-0.28 + i * 0.3, fy + 0.05, 0.08), col=mix(P.wood_dark, P.bark, 0.2 + 0.1 * i), base=True, bevel=0.015))
+	parts.append(log((-0.55, fy + 0.06, 1.55), (0.75, fy + 0.06, 1.55), 0.05, col=P.wood_dark, seg=5))
+	# частокольные колья по углам фасада
+	for sx in (-1, 1):
+		parts.append(camp_stake(sx * (w / 2 - 0.05) + off[0], fy + 0.18, R.uniform(2.35, 2.55),
+			lean=(sx * R.uniform(0.02, 0.06), R.uniform(0.02, 0.05)), col=mix(P.wood_dark, P.bark, 0.3)))
+	# тотемы и череп над входом
+	parts += camp_bone_totem((-1.55, fy + 0.35, 0), h=2.55, seed=11)
+	parts += camp_bone_totem((1.6, -1.7, 0), h=2.2, seed=12)
+	parts.append(sphere(0.14, at=(0.1, fy + 0.12, 1.78), col=P.bone, scale=(1.0, 1.1, 0.95), seg=7))
+	# шкура-знамя
+	parts.append(log((1.35, off[1] + 0.2, wall_h + 0.9), (1.4, off[1] + 0.15, 3.15), 0.04, col=P.wood_dark, seg=5))
+	for j in range(3):
+		for i in range(2):
+			tone = mix(P.roof_red, P.black, 0.2 + 0.15 * j)
+			parts.append(raw([
+				(1.2 + i * 0.28, off[1] + 0.18, 3.05 - j * 0.28),
+				(1.48 + i * 0.28, off[1] + 0.18, 3.05 - j * 0.28),
+				(1.45 + i * 0.28, off[1] + 0.2, 2.78 - j * 0.28 - R.uniform(0, 0.08)),
+				(1.15 + i * 0.28, off[1] + 0.2, 2.78 - j * 0.28 - R.uniform(0, 0.08)),
+			], [(0, 1, 2, 3)], col=tone, smooth=10))
+	# штабель копий у стены
+	for k in range(4):
+		parts.append(log((-1.4 + k * 0.08, fy + 0.45, 0.05), (-1.35 + k * 0.08, fy + 0.55, 1.6 + 0.1 * (k % 2)), 0.03, col=mix(P.wood, P.wood_light, 0.2), seg=4))
+	return fit_plot(on_ground(join(parts, "camp_barracks")), half=2.0)
+
+
+@model("camp_workshop", 6000)
+def camp_workshop():
+	"""Открытая мастерская лагеря: навес-Г и кузня на воздухе. Сверху — не сплошной прямоугольник."""
+	R = random.Random(411)
+	parts = []
+	# Г-образный навес: длинное крыло вдоль X, короткое вдоль −Y; двор открыт на +Y/+X
+	posts = [(-1.55, -1.55), (1.55, -1.55), (-1.55, 0.85), (0.45, -1.55), (0.45, 0.85), (-1.55, -0.35)]
+	for i, (px, py) in enumerate(posts):
+		h = 2.85 if py < -0.5 else 2.55
+		parts.append(plank((0.14, 0.14, h), at=(px, py, 0), col=mix(P.wood_dark, P.bark, 0.25), base=True, bevel=0.02))
+		parts.append(block((0.28, 0.28, 0.12), at=(px, py, 0), col=mix(P.stone, P.dirt, 0.3), seed=20 + i, bevel=0.03))
+	# балки каркаса
+	zh = 2.75
+	for a, b in (((-1.55, -1.55), (1.55, -1.55)), ((-1.55, -1.55), (-1.55, 0.85)), ((0.45, -1.55), (0.45, 0.85)), ((-1.55, 0.85), (0.45, 0.85)), ((-1.55, -0.35), (0.45, -0.35))):
+		za = zh if a[1] < -0.8 else zh - 0.25
+		zb = zh if b[1] < -0.8 else zh - 0.25
+		parts.append(beam((a[0], a[1], za), (b[0], b[1], zb), 0.1, 0.12, col=DK))
+	# крыша из шкур: два ската Г-образно, конёк ~3 м
+	def hide_panel(p00, p10, p01, p11, seed):
+		Rr = random.Random(seed)
+		tone = mix(C.hide, Rr.choice((C.hide_dark, P.leather, P.thatch, P.wood_dark)), Rr.uniform(0.1, 0.4))
+		return raw([p00, p10, p11, p01], [(0, 1, 2, 3)], col=tone, smooth=15)
+
+	# заднее крыло (вдоль X, скат к −Y)
+	for i in range(4):
+		for j in range(3):
+			u0, u1 = i / 4, (i + 1) / 4
+			v0, v1 = j / 3, (j + 1) / 3
+			x0, x1 = lerp(-1.7, 1.7, u0), lerp(-1.7, 1.7, u1)
+			y0, y1 = lerp(-1.7, -0.05, v0), lerp(-1.7, -0.05, v1)
+			z0 = lerp(2.95, 2.45, v0) + R.uniform(-0.02, 0.03)
+			z1 = lerp(2.95, 2.45, v1) + R.uniform(-0.02, 0.03)
+			parts.append(hide_panel((x0, y0, z0), (x1, y0, z0), (x0, y1, z1), (x1, y1, z1), 50 + i * 5 + j))
+	# боковое крыло (вдоль Y у −X) — длиннее, чтобы сверху читалось Г
+	for i in range(2):
+		for j in range(4):
+			u0, u1 = i / 2, (i + 1) / 2
+			v0, v1 = j / 4, (j + 1) / 4
+			x0, x1 = lerp(-1.7, 0.0, u0), lerp(-1.7, 0.0, u1)
+			y0, y1 = lerp(-0.05, 1.0, v0), lerp(-0.05, 1.0, v1)
+			z0 = lerp(2.85, 2.4, u0) + R.uniform(-0.02, 0.03)
+			z1 = lerp(2.85, 2.4, u1) + R.uniform(-0.02, 0.03)
+			parts.append(hide_panel((x0, y0, z0), (x1, y0, z1), (x0, y1, z0), (x1, y1, z1), 80 + i * 5 + j))
+	# горн-очаг в открытом дворе (+Y/+X)
+	cx, cy = 1.15, 1.15
+	for k in range(7):
+		a = math.tau * k / 7 + 0.2
+		parts.append(block((0.28, 0.22, 0.35 + 0.08 * (k % 2)), at=(cx + math.cos(a) * 0.55, cy + math.sin(a) * 0.45, 0),
+			col=mix(P.stone, P.stone_dark, 0.2 * (k % 3)), seed=60 + k, bevel=0.03, rot=(0, 0, R.uniform(-20, 20))))
+	g = glow("camp_forge", C.ember, 2.5)
+	parts.append(lathe([(0.28, 0.0), (0.18, 0.08), (0.0, 0.12)], at=(cx, cy, 0.38), col=C.ember, seg=7, mat=g, smooth=0, cap=False))
+	parts.append(flames((cx, cy, 0.42), r=0.14, h=0.32, n=3, seed=7, name="camp_forge_fire", strength=5.0))
+	# наковальня и колода
+	parts.append(anvil((0.2, 1.45, 0), yaw=-25))
+	parts.append(plank((0.9, 0.45, 0.12), at=(-0.85, 1.35, 0.55), col=mix(P.wood, P.wood_dark, 0.3), bevel=0.02))
+	for sx in (-1, 1):
+		parts.append(plank((0.1, 0.1, 0.55), at=(-0.85 + sx * 0.32, 1.35 + sx * 0.08, 0), col=DK, base=True, bevel=0.015))
+	# инструменты и заготовки
+	parts.append(beam((-0.65, 1.5, 0.7), (-0.15, 1.65, 0.72), 0.03, 0.03, col=P.wood_light))
+	parts.append(slab((0.12, 0.08, 0.08), at=(-0.65, 1.5, 0.72), col=mix(P.iron, P.steel, 0.3), mat=METAL()))
+	for k in range(3):
+		parts.append(slab((0.05, 0.7, 0.05), at=(1.55 + 0.06 * k, 0.25 + 0.1 * k, 0.03), rot=(0, 0, 70 + 8 * k), col=mix(P.iron, P.black, 0.2), mat=METAL()))
+	parts.append(barrel(0.22, 0.55, at=(-1.15, 1.05, 0), seed=9))
+	# кол с костью у края навеса
+	parts += camp_bone_totem((-1.75, 1.15, 0), h=2.55, seed=19)
+	return fit_plot(on_ground(join(parts, "camp_workshop")), half=2.0)
+
+
+@model("camp_palisade", 3500)
+def camp_palisade():
+	"""Сегмент частокола на две клетки (~4 м по X, высота ~2.6). Плотный ряд заострённых брёвен —
+	читает и по оси, и под 45°, в отличие от тонкого двора fence."""
+	R = random.Random(421)
+	parts = []
+	# плотный строй кольев вдоль X; второй ряд даёт толщину под 45°
+	n = 16
+	xs = [lerp(-1.95, 1.95, i / (n - 1)) for i in range(n)]
+	for i, x in enumerate(xs):
+		h = 2.3 + R.uniform(0.0, 0.4)
+		lean = (R.uniform(-0.04, 0.04), R.uniform(-0.03, 0.08))
+		y = 0.1 if i % 2 else -0.06
+		tone = mix(P.wood, R.choice((P.wood_dark, P.bark, P.thatch)), R.uniform(0.15, 0.45))
+		p = camp_stake(x, y, h, lean=lean, col=tone, seg=6)
+		paint_grad(p, mix(tone, P.black, 0.35), mix(tone, P.wood_light, 0.25))
+		parts.append(p)
+		# задний ряд почти у каждого кола — сплошная лента, не «расчёска» под углом
+		if i % 2 == 0:
+			p2 = camp_stake(x + R.uniform(-0.04, 0.04), y - 0.28, h * R.uniform(0.82, 0.96),
+				lean=(R.uniform(-0.03, 0.03), R.uniform(-0.07, -0.01)), col=mix(tone, P.black, 0.18), seg=5)
+			parts.append(p2)
+	# поперечины-лаги
+	for z, yoff in ((0.7, 0.02), (1.45, -0.02), (2.0, 0.01)):
+		parts.append(log((-2.0, yoff, z + R.uniform(-0.04, 0.04)), (2.0, yoff, z + R.uniform(-0.04, 0.04)),
+			0.055, col=mix(P.wood_dark, P.bark, 0.25), seg=6, r2=0.045, end=C.cut))
+	# верёвочные обвязки
+	for x in (-1.2, 0.0, 1.2):
+		for z in (0.7, 1.45):
+			parts.append(coil((x, -0.05, z - 0.05), (x, 0.08, z + 0.05), 0.1, turns=2, col=P.rope, seg=5, thick=0.02))
+	# черепа на крайних кольях
+	parts.append(sphere(0.11, at=(-1.85, 0.05, 2.55), col=P.bone, scale=(1.0, 1.1, 0.9), seg=6))
+	parts.append(sphere(0.1, at=(1.9, -0.02, 2.48), col=mix(P.bone, P.thatch, 0.2), scale=(0.95, 1.05, 0.9), seg=6))
+	return on_ground(join(parts, "camp_palisade"))
+
+
 SHEETS = [
     ("bld_forge", ["forge"], dict(yaw=28)),
     ("bld_workshop", ["workshop"], dict(yaw=28)),
@@ -1740,6 +1958,8 @@ SHEETS = [
     ("bld_mage", ["mage_tower"], dict(yaw=28, pitches=(26, 64))),
     ("bld_mill", ["mill"], dict(yaw=32, pitches=(22, 52))),
     ("bld_ruins", ["ruins_yard", "ruins_small"], dict(yaw=28, pitches=(26, 56), gap=1.6)),
+    ("bld_camp", ["camp_barracks", "camp_workshop", "camp_palisade"], dict(yaw=28, pitches=(26, 55), gap=1.2)),
+    ("bld_camp_45", ["camp_palisade"], dict(yaw=45, pitches=(30, 55), gap=0.8)),
 ]
 
 run(SHEETS)

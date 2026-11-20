@@ -1,6 +1,14 @@
 # Журнал изменений
 
 Новые записи сверху. Каждая запись — отдельный коммит, откат: `git revert <хеш>` или `git checkout <хеш> -- <файл>`.
+Хеши смотреть через `git log --oneline`.
+
+## 20.11.2026 — модели построек базы
+
+- Было: казарма/мастерская/частокол базы рисовались заглушками `tent`/`cart`/`fence`.
+- Стало: `camp_barracks` (~1058 тр., h 3.22), `camp_workshop` (~1772, h 2.98), `camp_palisade` (~1084, h 2.72); в `world_map.gd` имена моделей подставлены.
+- Сборка: `tools/blender.sh build_buildings.py preview only=camp_barracks,camp_workshop,camp_palisade`. Исполнитель @camp-bld (auto).
+- Не проверено: кадр живой базы в партии; сеть.
 
 ## 20.11.2026 — рестайл магов и работяги (Meshy)
 

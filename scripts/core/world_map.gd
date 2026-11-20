@@ -887,8 +887,8 @@ func _camp_layout(base_i: int, gate: Vector2, away: Vector2, side: Vector2, yaw:
 		var owned: PackedInt32Array = s["cells"]
 		for c in owned:
 			busy[int(c)] = true
-	_camp_plot("camp_barracks", gate + side * 9.0 + away * 8.0, yaw, base_i, busy, "tent")
-	_camp_plot("camp_workshop", gate - side * 9.0 + away * 8.0, yaw, base_i, busy, "cart")
+	_camp_plot("camp_barracks", gate + side * 9.0 + away * 8.0, yaw, base_i, busy, "camp_barracks")
+	_camp_plot("camp_workshop", gate - side * 9.0 + away * 8.0, yaw, base_i, busy, "camp_workshop")
 	# Крылья вынесены на 15 м: пролёт идёт по клеткам прямо, а база стоит по диагонали,
 	# поэтому дальний конец крыла съезжает к створу на пару метров — и он не должен войти в него.
 	for lat in [-15.0, 15.0]:
@@ -937,7 +937,7 @@ func _camp_wing(at: Vector2, span: Vector2, base_i: int, busy: Dictionary) -> vo
 		var b := cell_center(first + step)
 		var pos := Vector3((a.x + b.x) * 0.5, 0.0, (a.z + b.z) * 0.5)
 		pos.y = height(pos.x, pos.z)
-		_add("camp_palisade", pos, yaw, list, {"built": false, "blocks": false, "camp": base_i, "model": "fence"})
+		_add("camp_palisade", pos, yaw, list, {"built": false, "blocks": false, "camp": base_i, "model": "camp_palisade"})
 		for c in list:
 			busy[int(c)] = true
 
@@ -961,7 +961,7 @@ func _camp_palisade(at: Vector2, span: Vector2, base_i: int, busy: Dictionary) -
 	pos.y = height(pos.x, pos.z)
 	# Пролёт модели смотрит вдоль оси, как сегмент стены вдоль своей стороны.
 	var yaw := atan2(-span.y, span.x)
-	_add("camp_palisade", pos, yaw, list, {"built": false, "blocks": false, "camp": base_i, "model": "fence"})
+	_add("camp_palisade", pos, yaw, list, {"built": false, "blocks": false, "camp": base_i, "model": "camp_palisade"})
 	for c in list:
 		busy[int(c)] = true
 
