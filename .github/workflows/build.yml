@@ -1,0 +1,106 @@
+# Сборка установщиков на раннерах GitHub. Локально не гоняется.
+name: Сборка
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  package:
+    name: ${{ matrix.label }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            label: Windows
+            editor_zip: Godot_v4.7.1-stable_win64.exe.zip
+            editor: Godot_v4.7.1-stable_win64.exe
+            preset: Windows Desktop
+            export: build/windows/Osada.exe
+          - os: macos-latest
+            label: macOS
+            editor_zip: Godot_v4.7.1-stable_macos.universal.zip
+            editor: Godot.app/Contents/MacOS/Godot
+            preset: macOS
+            export: build/macos/Osada.app
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Godot 4.7.1 и шаблоны экспорта
+        shell: bash
+        run: |
+          set -euo pipefail
+          VER=4.7.1
+          BASE="https://github.com/godotengine/godot-builds/releases/download/${VER}-stable"
+          ROOT="${RUNNER_TEMP}/godot"
+          mkdir -p "$ROOT"
+          cd "$ROOT"
+          curl -fsSL -o editor.zip "$BASE/${{ matrix.editor_zip }}"
+          curl -fsSL -o templates.tpz "$BASE/Godot_v${VER}-stable_export_templates.tpz"
+          unzip -q editor.zip
+          unzip -q templates.tpz -d tpl
+          if [[ "${{ runner.os }}" == "Windows" ]]; then
+            TPL="${APPDATA}/Godot/export_templates/${VER}.stable"
+          else
+            TPL="${HOME}/Library/Application Support/Godot/export_templates/${VER}.stable"
+          fi
+          mkdir -p "$TPL"
+          cp -R tpl/templates/. "$TPL/"
+          echo "GODOT_BIN=${ROOT}/${{ matrix.editor }}" >> "$GITHUB_ENV"
+
+      - name: Импорт проекта
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$GODOT_BIN" --headless --path . --import --quit
+
+      - name: Экспорт
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$(dirname "${{ matrix.export }}")"
+          "$GODOT_BIN" --headless --path . --export-release "${{ matrix.preset }}" "${{ matrix.export }}"
+          test -e "${{ matrix.export }}"
+
+      - name: Установщик Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install innosetup --no-progress -y
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" installer\osada.iss
+          if (-not (Test-Path build\installer\Osada-Setup.exe)) { throw "установщик не собрался" }
+
+      - name: Образ диска macOS
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          STAGE="${RUNNER_TEMP}/dmg"
+          rm -rf "$STAGE"
+          mkdir -p "$STAGE"
+          cp -R build/macos/Osada.app "$STAGE/Osada.app"
+          ln -s /Applications "$STAGE/Applications"
+          # Подписи разработчика нет: ad-hoc, чтобы бандл был целым. Gatekeeper скачанный файл всё равно спросит.
+          codesign --force --deep --sign - "$STAGE/Osada.app"
+          hdiutil create -volname "Осада" -srcfolder "$STAGE" -ov -format UDZO build/Osada-macOS.dmg
+          test -f build/Osada-macOS.dmg
+
+      - name: Артефакт Windows
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: osada-Windows
+          if-no-files-found: error
+          path: build/installer/Osada-Setup.exe
+
+      - name: Артефакт macOS
+        if: runner.os == 'macOS'
+        uses: actions/upload-artifact@v4
+        with:
+          name: osada-macOS
+          if-no-files-found: error
+          path: build/Osada-macOS.dmg

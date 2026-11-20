@@ -4,5 +4,7 @@
 .preview/
 .backup/
 .agent-tasks.md
+.kimi-code/
 tools/blender/__pycache__/
 meshy_output/
+build/
