@@ -1527,7 +1527,13 @@ func _pack_soldiers() -> PackedByteArray:
 		buf.put_u8(int(fposmod(u.yaw, TAU) / TAU * 255.0))
 		buf.put_u16(clampi(int(round(u.hp * 100.0)), 0, 65535))
 		# 8 — замах ножа: клиенту нужен только факт, таймер удара остаётся на хосте.
-		buf.put_u8((1 if u.alive else 0) | (2 if u.moving else 0) | (4 if u.working else 0) | (8 if u.attack_t >= 0.0 else 0))
+		# 16/32 — вид заклинания мага на замахе: клиент рисует сгусток в руках.
+		var flags := (1 if u.alive else 0) | (2 if u.moving else 0) | (4 if u.working else 0) | (8 if u.attack_t >= 0.0 else 0)
+		if u.spell == "ball":
+			flags |= 16
+		elif u.spell == "frost":
+			flags |= 32
+		buf.put_u8(flags)
 		buf.put_u8(u.act_seq & 0xff)
 		buf.put_u16(u.home & 0xffff)
 		buf.put_u8(u.squad & 0xff)
@@ -1577,6 +1583,12 @@ func _unpack_soldiers(raw: PackedByteArray) -> void:
 		u.hidden = false
 		u.act_seq = act
 		u.attack_t = 0.0 if (flags & 8) != 0 else -1.0
+		if (flags & 16) != 0:
+			u.spell = "ball"
+		elif (flags & 32) != 0:
+			u.spell = "frost"
+		elif u.kind == "mage":
+			u.spell = ""
 	for id in soldiers.keys():
 		if not seen.has(id):
 			soldiers.erase(id)

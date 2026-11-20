@@ -67,6 +67,8 @@ const SHOTS := {
 	"fireball": {"air": false},
 	"musket": {"air": true},
 	"blob": {"air": false},
+	# Импульс заморозки: видимый полёт, chill уже наложен в _loose_frost.
+	"frost": {"air": false},
 	# Облако лича висит и бьёт людей. Летуна в воздухе не задевает.
 	"cloud": {"air": false},
 }

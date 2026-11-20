@@ -57,6 +57,10 @@ var _breath_hz := 0.0
 var _breath_day := 0.0
 var _breath_night := 0.0
 var _xray := Color(1.0, 0.25, 0.2, 0.26)
+var _charge: Node3D                 # сгусток заклинания у кистей на замахе
+var _charge_kind := ""
+var _charge_grow := 0.0
+var _charge_hold: BoneAttachment3D
 
 # Общие на всех факелы: меш, материал, цвет по жизни. Создаются один раз.
 static var _flame_mesh: QuadMesh
@@ -745,6 +749,12 @@ func follow(pos: Vector3, yaw: float, moving: bool, dt: float) -> void:
 		_light.light_energy = lerpf(_light_day, _light_night, night) * maxf(flicker, 0.0)
 	_place_fires()
 	_tick_breath(dt)
+	if _charge != null and is_instance_valid(_charge):
+		_charge_grow = minf(_charge_grow + dt * 2.2, 1.0)
+		var s := lerpf(0.15, 1.0, _charge_grow)
+		_charge.scale = Vector3(s, s, s)
+		if _busy != "attack":
+			_charge_clear()
 	if _flash > 0.0:
 		_flash -= dt
 		if _flash <= 0.0:
@@ -770,6 +780,75 @@ func set_marks(on: bool) -> void:
 				mi.set_instance_shader_parameter("flash", 0.0)
 	if not _marks and _bar != null:
 		_bar.visible = false
+
+
+## Сгусток у рук на замахе: fire / frost / blob. Пустая строка — погасить.
+func charge_spell(kind: String) -> void:
+	if kind == "":
+		_charge_clear()
+		return
+	if kind == _charge_kind and _charge != null:
+		return
+	_charge_clear()
+	_charge_kind = kind
+	_charge_grow = 0.0
+	var col := Color(1.0, 0.45, 0.12)
+	var emit := Color(1.0, 0.35, 0.05)
+	match kind:
+		"frost":
+			col = Color(0.55, 0.85, 1.0)
+			emit = Color(0.35, 0.75, 1.0)
+		"blob":
+			col = Color(0.62, 0.22, 1.0)
+			emit = Color(0.55, 0.15, 1.0)
+	_charge = Node3D.new()
+	var ball := SphereMesh.new()
+	ball.radius = 0.18
+	ball.height = 0.36
+	var mi := MeshInstance3D.new()
+	mi.mesh = ball
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = col
+	mat.emission_enabled = true
+	mat.emission = emit
+	mat.emission_energy_multiplier = 3.8
+	mi.material_override = mat
+	_charge.add_child(mi)
+	var light := OmniLight3D.new()
+	light.light_color = col
+	light.omni_range = 3.2
+	light.omni_attenuation = 1.4
+	light.light_energy = 1.1
+	light.shadow_enabled = false
+	_charge.add_child(light)
+	_charge.scale = Vector3(0.15, 0.15, 0.15)
+	# На правой кисти; если кости нет — грудь.
+	var parent: Node3D = self
+	if model != null:
+		for item in model.find_children("*", "Skeleton3D", true, false):
+			var skeleton: Skeleton3D = item
+			if skeleton.find_bone("hand_r") >= 0:
+				var hold := BoneAttachment3D.new()
+				skeleton.add_child(hold)
+				hold.bone_name = "hand_r"
+				_charge_hold = hold
+				parent = hold
+				break
+	parent.add_child(_charge)
+	if parent == self:
+		_charge.position = Vector3(0.25, height * 0.72, -0.35)
+
+
+func _charge_clear() -> void:
+	_charge_kind = ""
+	_charge_grow = 0.0
+	if _charge != null and is_instance_valid(_charge):
+		_charge.queue_free()
+	_charge = null
+	if _charge_hold != null and is_instance_valid(_charge_hold):
+		_charge_hold.queue_free()
+	_charge_hold = null
 
 
 ## Разовая анимация. seconds > 0 растягивает её на заданное время.
@@ -852,6 +931,7 @@ func die(bury: bool = true, ground_y: float = NAN, settled: bool = false) -> voi
 	_bar.visible = false
 	_douse_fire()
 	_breath_stop()
+	_charge_clear()
 	if _light != null:
 		_light.shadow_enabled = false
 		if settled:

@@ -798,6 +798,10 @@ func _on_fx(kind: String, pos: Vector3, a: Variant, b: Variant) -> void:
 		"shovel":
 			if known:
 				fx.puff(pos, Color(0.45, 0.36, 0.26), 5, 1.1, 0.5)
+		"frost_hit":
+			if known:
+				fx.burst(pos, Color(0.55, 0.85, 1.0), 14, 4.5, 0.12, 0.55, 0.8, 160.0, false, 1.6)
+				fx.flash(pos, Color(0.45, 0.8, 1.0), 3.5, 8.0, 0.35)
 		"heal":
 			fx.burst(pos, Color(0.45, 0.9, 1.0), 26, 7.0, 0.16, 1.0, 1.0, 180.0, false, 2.2)
 			fx.flash(pos, Color(0.45, 0.9, 1.0), 6.0, 16.0, 0.6)
@@ -1045,11 +1049,15 @@ func _sync_enemies(dt: float) -> void:
 		view.set_hp(e.hp / e.max_hp, show_bar)
 		if e.act_seq != int(view.get_meta("seq")):
 			view.set_meta("seq", e.act_seq)
+			if e.kind == "dark_mage":
+				view.charge_spell("blob")
 			var d: Dictionary = Defs.ENEMIES[e.kind]
 			view.act(d.get("anim_attack", "attack"), float(d.get("alen", 0.7)))
 			# Сел — укус, та же анимация удара. Дыхание только в полёте, выше меча.
 			if (e.kind == "dragon" or e.kind == "ice_dragon") and e.lift > Defs.SWORD_LIFT:
 				view.breathe("frost" if e.kind == "ice_dragon" else "fire")
+		if e.kind == "dark_mage" and e.attack_t < 0.0:
+			view.charge_spell("")
 		view.set_pose(e.pose)
 		if want_rise:
 			view.play_rise()
@@ -1139,6 +1147,15 @@ func _sync_soldiers(dt: float) -> void:
 			view.set_meta("seq", u.act_seq)
 			var spec: Dictionary = Defs.SOLDIERS[u.kind]
 			view.act("attack", float(spec["alen"]))
+			if u.kind == "mage":
+				view.charge_spell("frost" if u.spell == "frost" else "ball")
+			elif u.kind == "dark_mage":
+				view.charge_spell("blob")
+		if u.kind == "mage" or u.kind == "dark_mage":
+			if u.attack_t < 0.0:
+				view.charge_spell("")
+			elif u.kind == "mage" and u.spell != "":
+				view.charge_spell("frost" if u.spell == "frost" else "ball")
 	for id in _soldiers.keys():
 		if st.soldiers.has(id):
 			continue
@@ -1174,9 +1191,11 @@ func _sync_shots(dt: float) -> void:
 
 
 func _make_shot(kind: String) -> Node3D:
-	# У горящей стрелы нет glb: огонь и след собираются ниже. has() на пустое имя пишет «Нет модели».
-	if kind != "fire_arrow" and Models.has(kind):
+	# У горящей стрелы и сгустков нет glb: собираются ниже. has() на пустое имя пишет «Нет модели».
+	if kind != "fire_arrow" and kind != "fireball" and kind != "blob" and Models.has(kind):
 		return Models.make(kind)
+	if kind == "fireball" or kind == "blob" or kind == "frost":
+		return _make_spell_orb(kind)
 	var node := Node3D.new()
 	var mi := MeshInstance3D.new()
 	var mat := StandardMaterial3D.new()
@@ -1201,6 +1220,51 @@ func _make_shot(kind: String) -> Node3D:
 	node.add_child(mi)
 	if kind == "fire_arrow":
 		_dress_fire_arrow(node)
+	return node
+
+
+## Огненный шар, фиолетовый сгусток и морозный импульс: шар со свечением и OmniLight.
+func _make_spell_orb(kind: String) -> Node3D:
+	var node := Node3D.new()
+	var col := Color(1.0, 0.45, 0.12)
+	var emit := Color(1.0, 0.35, 0.05)
+	var radius := 0.38
+	var energy := 2.4
+	var reach := 7.5
+	match kind:
+		"blob":
+			col = Color(0.62, 0.22, 1.0)
+			emit = Color(0.55, 0.15, 1.0)
+			radius = 0.32
+			energy = 1.7
+			reach = 5.5
+		"frost":
+			col = Color(0.55, 0.85, 1.0)
+			emit = Color(0.35, 0.75, 1.0)
+			radius = 0.28
+			energy = 1.9
+			reach = 5.0
+	var ball := SphereMesh.new()
+	ball.radius = radius
+	ball.height = radius * 2.0
+	var mi := MeshInstance3D.new()
+	mi.mesh = ball
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = col
+	mat.emission_enabled = true
+	mat.emission = emit
+	mat.emission_energy_multiplier = 4.2
+	mat.roughness = 0.35
+	mi.material_override = mat
+	node.add_child(mi)
+	var light := OmniLight3D.new()
+	light.light_color = col
+	light.omni_range = reach
+	light.omni_attenuation = 1.35
+	light.light_energy = energy
+	light.shadow_enabled = false
+	node.add_child(light)
 	return node
 
 

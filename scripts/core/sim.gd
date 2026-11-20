@@ -5426,6 +5426,9 @@ func _land(s: GameState.Shot) -> void:
 	if s.kind == "fireball":
 		_land_fireball(s)
 		return
+	if s.kind == "frost":
+		_fx("frost_hit", s.to, 0.9)
+		return
 	var at := s.to
 	var on_struct := st.struct_at(WorldMap.cell_of(at.x, at.z)) != null
 	if s.foe:
@@ -8118,6 +8121,18 @@ func _loose_frost(u: GameState.Soldier, spec: Dictionary) -> void:
 	if not st.sight_at(foe.pos.x, foe.pos.z, night):
 		return
 	foe.slow = maxf(foe.slow, float(spec["slow_time"]))
+	# Видимый импульс: chill уже на цели, шар только для глаз (и сети через shots).
+	var origin := u.pos + Vector3(0.0, 1.55, 0.0)
+	var to := foe.pos + Vector3(0.0, 1.1, 0.0)
+	var shot := _shot("frost", origin)
+	shot.from = origin
+	shot.to = to
+	var flat := to - origin
+	shot.dir = flat.normalized() if flat.length() > 0.001 else Vector3(0.0, 0.0, -1.0)
+	var dist := _xz(origin, to)
+	shot.dur = 0.22 + dist / 55.0
+	shot.arc = 1.2 + dist * 0.02
+	shot.foe = false
 
 
 ## Снаружи — ближайшие к месту встречи. Враг уже во дворе важнее. С площадки мерим от неё.
