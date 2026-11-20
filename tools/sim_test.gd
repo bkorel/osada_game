@@ -9828,7 +9828,44 @@ func _griffin_rules() -> bool:
 	var sky := _griffin_sky()
 	var dive := _griffin_dive()
 	var one := _griffin_one()
-	return sky and dive and one
+	var flyby := _griffin_pass()
+	return sky and dive and one and flyby
+
+
+## На замахе не зависает: смещается вперёд и всё равно бьёт машину.
+func _griffin_pass() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var nest := _of_kind(st, "griffin_nest")
+	if nest == null or not Defs.SOLDIERS.has("griffin"):
+		print("  грифон, пролёт: нет гнезда")
+		return false
+	var g := sim._spawn_soldier(nest, "griffin")
+	var at := Vector3(0.0, 0.0, 50.0)
+	var ram := _plant(sim, "ram", at)
+	var gx := at.x - 6.0
+	g.pos = Vector3(gx, st.ground(gx, at.z) + float(Defs.SOLDIERS["griffin"]["talon"]), at.z)
+	g.yaw = atan2(-(at.x - gx), 0.0)
+	g.cd = 0.0
+	g.target = ram.id
+	var hp0 := ram.hp
+	var moved := 0.0
+	var saw_atk := false
+	var start := g.pos
+	var steps := int(round(6.0 / Defs.TICK))
+	for _i in steps:
+		_hold_enemy(st, ram, at)
+		sim.tick(Defs.TICK)
+		sim.events.clear()
+		if g.attack_t >= 0.0:
+			if not saw_atk:
+				saw_atk = true
+				start = g.pos
+			else:
+				moved = maxf(moved, _xy(g.pos, start))
+	var hurt := hp0 - ram.hp
+	print("  грифон, пролёт: таран −%.0f, сдвиг %.1f, замах %s" % [hurt, moved, saw_atk])
+	return saw_atk and moved >= 2.0 and hurt > 0.0
 
 
 ## В небе бьёт летуна и не задевает своего солдата в той же точке.

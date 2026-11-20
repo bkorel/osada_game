@@ -89,6 +89,7 @@ var _wood_last_cells := 0              # клеток прошёл послед�
 var _wood_last_seeds := 0              # строений посеял последний ломтик (замер)
 var _drop := {}        # осадная башня и цеппелин: стыковка и очередь высадки
 var _drake := {}       # дракон: заход и посадка. Высота и так уходит снимком
+var _griffin := {}     # пролёт грифона: точка за целью. Высота уходит снимком
 var _lich_at := {}     # лич: куда летит облако
 var _hold := {}        # лич и некромант: точка, вокруг которой ходят сзади строя
 var _jam := {}         # id → бок, которым выходим из толпы у пролома, и точка, откуда начали
@@ -1867,6 +1868,7 @@ func _damage_soldier(u: GameState.Soldier, amount: float) -> void:
 	u.carry_res = ""
 	u.cd = 0.6
 	u.died = st.time
+	_griffin.erase(u.id)
 	_release_crew(u)
 	_fx("soldier_down", u.pos, u.id)
 
@@ -5517,6 +5519,7 @@ func _tick_soldiers(dt: float) -> void:
 	for id in gone:
 		_yard_paths.erase(id)
 		_wpath.erase(id)
+		_griffin.erase(id)
 		st.soldiers.erase(id)
 
 
@@ -6688,19 +6691,66 @@ func _griffin_can_hit(u: GameState.Soldier, foe: GameState.Enemy, spec: Dictiona
 
 
 ## Удар только по врагу из цели. Солдат рядом тем же взмахом не задет.
+## На пролёте допуск чуть шире: иначе при старте у цели к кадру удара уже улетел мимо.
 func _griffin_hit(u: GameState.Soldier, spec: Dictionary) -> void:
 	var foe: GameState.Enemy = st.enemies.get(u.target)
-	if foe == null or not foe.alive or not _griffin_can_hit(u, foe, spec):
+	if foe == null or not foe.alive:
+		return
+	var reach := _griffin_reach(spec, foe) + 1.2
+	if _xz(u.pos, foe.pos) > reach:
+		return
+	if _flies(foe):
+		if absf(_griffin_lift(u) - foe.lift) > 2.4:
+			return
+	elif _griffin_lift(u) > Defs.SWORD_LIFT:
 		return
 	_damage_enemy(foe, float(spec["dmg"]), "claw")
 
 
+func _griffin_job(u: GameState.Soldier) -> Dictionary:
+	if not _griffin.has(u.id):
+		_griffin[u.id] = {"past": u.pos, "aim": -1}
+	return _griffin[u.id]
+
+
+## Заход: ещё не над целью, но уже на высоте удара — начинаем пролёт, а не зависание.
+func _griffin_ready_pass(u: GameState.Soldier, foe: GameState.Enemy, spec: Dictionary) -> bool:
+	var reach := _griffin_reach(spec, foe)
+	if _xz(u.pos, foe.pos) > reach + 5.0:
+		return false
+	if _flies(foe):
+		return absf(_griffin_lift(u) - foe.lift) <= 2.4
+	return _griffin_lift(u) <= Defs.SWORD_LIFT + 1.2
+
+
+func _griffin_start_pass(u: GameState.Soldier, foe: GameState.Enemy, job: Dictionary) -> void:
+	var to := Vector3(foe.pos.x - u.pos.x, 0.0, foe.pos.z - u.pos.z)
+	var dist := to.length()
+	var dir := Vector3(-sin(u.yaw), 0.0, -cos(u.yaw))
+	if dist > 0.08:
+		dir = to / dist
+	# Точка за целью: пролетаем сквозь и только потом разворачиваемся.
+	job["past"] = Vector3(foe.pos.x + dir.x * 10.0, 0.0, foe.pos.z + dir.z * 10.0)
+	job["aim"] = foe.id
+
+
+## Бьёт пролётом: подлетает, бьёт на замахе и летит дальше, не зависая над целью.
 func _move_griffin(u: GameState.Soldier, dt: float) -> void:
 	var spec: Dictionary = Defs.SOLDIERS["griffin"]
 	u.cd = maxf(u.cd - dt, 0.0)
+	var job := _griffin_job(u)
+	var foe := _griffin_prey(u)
+	var home := st.structs[u.home]
+	var dest := home.pos
+	var want := home.pos.y - st.ground(u.pos.x, u.pos.z)
 	if u.attack_t >= 0.0:
+		dest = job["past"]
+		if foe != null and _flies(foe):
+			want = foe.lift
+		else:
+			want = float(spec["talon"])
+		_griffin_fly(u, dest, clampf(want, 0.0, 24.0), float(spec["speed"]), float(spec["dive"]), dt)
 		u.attack_t += dt
-		u.moving = false
 		var alen := float(spec["alen"])
 		if not u.hit_done and u.attack_t >= alen * float(spec["hit"]):
 			u.hit_done = true
@@ -6709,20 +6759,17 @@ func _move_griffin(u: GameState.Soldier, dt: float) -> void:
 			u.attack_t = -1.0
 			u.cd = float(spec["cd"])
 		return
-	var foe := _griffin_prey(u)
-	var home := st.structs[u.home]
-	var dest := home.pos
-	var want := home.pos.y - st.ground(u.pos.x, u.pos.z)
 	if foe != null:
 		dest = foe.pos
 		if _flies(foe):
 			want = foe.lift
-		elif _xz(u.pos, foe.pos) <= _griffin_reach(spec, foe) + 6.0:
+		elif _xz(u.pos, foe.pos) <= _griffin_reach(spec, foe) + 8.0:
 			want = float(spec["talon"])
 		else:
 			want = float(spec["alt"])
 	_griffin_fly(u, dest, clampf(want, 0.0, 24.0), float(spec["speed"]), float(spec["dive"]), dt)
-	if foe != null and u.cd <= 0.0 and _griffin_can_hit(u, foe, spec):
+	if foe != null and u.cd <= 0.0 and _griffin_ready_pass(u, foe, spec):
+		_griffin_start_pass(u, foe, job)
 		_face_soldier(u, foe.pos, dt)
 		_begin_soldier(u)
 
