@@ -181,15 +181,15 @@ for f in (0, 5, 10, 15, 20):
     keys_walk.append((f, -math.sin(t) * 30, math.sin(t) * 30, 0, math.sin(t * 2) * 0.1))
 act_walk = make_act("walk", keys_walk)
 
-# attack: пике — наклон вперёд, крылья назад, потом резко вниз
+# attack: пике — наклон вперёд, крылья назад, потом резко вниз. 24 кадра = 0.8 с, удар на 12-м.
 keys_attack = [
     (0, 0, 0, 0, 0),
-    (5, -20, 20, 15, 0.2),
-    (10, -40, 40, 45, -0.5),
-    (15, -60, 60, 60, -1.0),
-    (20, 0, 0, 30, -1.2),
-    (25, -10, 10, 10, -0.5),
-    (30, 0, 0, 0, 0),
+    (4, -20, 20, 15, 0.2),
+    (8, -40, 40, 45, -0.5),
+    (12, -60, 60, 60, -1.0),
+    (16, 0, 0, 30, -1.2),
+    (20, -10, 10, 10, -0.5),
+    (24, 0, 0, 0, 0),
 ]
 act_attack = make_act("attack", keys_attack)
 
@@ -212,6 +212,8 @@ for act in (act_idle, act_walk, act_attack, act_death):
     t.name = act.name
     t.strips.new(act.name, 1, act)
     t.mute = True
+print("ACTIONS:", [a.name for a in bpy.data.actions])
+print("NLA:", [(t.name, len(t.strips)) for t in ad.nla_tracks])
 
 # разворачиваем в +Y (Meshy смотрит в -Y)
 arm.matrix_world = Matrix.Rotation(math.radians(180.0), 4, "Z") @ arm.matrix_world
