@@ -145,7 +145,7 @@ class Soldier:
 	var ring_row := 0              # 0 — на дистанции удара, 1 — второй ряд за спинами
 	var hidden := false            # работяга в хижине: нет на карте и не цель
 	var working := false           # рубит залежь или чинит — анимация work
-	var job := ""                  # go, chop, haul, fix, wait, home, crystal
+	var job := ""                  # go, chop, haul, fix, wait, home, crystal, torch
 	var node_id := -1              # залежь, выбранная на этот выход
 	var bag_id := -1               # россыпь, за которой идёт; хост, в снимок не входит
 	var fix_id := -1               # стена или ворота, которые чинит
@@ -211,6 +211,7 @@ var shots := {}
 var bags := {}
 var craters: Array = []
 var crater_orders: Array = []     # [x, z] воронок, которые герой велел засыпать
+var torch_lit := PackedByteArray() # ночные факелы замка: 1 — горит; длина = CASTLE_TORCHES
 var over := ""
 var wave_left := 0
 var wave_total := 0
@@ -277,6 +278,9 @@ func _init(p_map: WorldMap) -> void:
 		n.left = d["left"]
 		nodes.append(n)
 	_index_nodes()
+	torch_lit.resize(Defs.CASTLE_TORCHES.size())
+	for i in torch_lit.size():
+		torch_lit[i] = 0
 
 
 # ---------- вопросы к состоянию ----------
@@ -505,6 +509,27 @@ func node_in_reach(h: Hero, dir: Vector3) -> ResNode:
 
 func inside_walls(p: Vector3) -> bool:
 	return absf(p.x) < Defs.WALL - 1.0 and absf(p.z) < Defs.WALL - 1.0
+
+
+## Мировая точка слота факела: высота с земли, xz из Defs.
+func torch_pos(i: int) -> Vector3:
+	var p: Vector3 = Defs.CASTLE_TORCHES[i]
+	return Vector3(p.x, ground(p.x, p.z), p.z)
+
+
+func any_torch_lit() -> bool:
+	for i in torch_lit.size():
+		if torch_lit[i] != 0:
+			return true
+	return false
+
+
+func lit_torch_count() -> int:
+	var n := 0
+	for i in torch_lit.size():
+		if torch_lit[i] != 0:
+			n += 1
+	return n
 
 
 func has_building(kind: String) -> bool:
@@ -1476,6 +1501,14 @@ func apply(ev: Array) -> void:
 			forge_sword = clampi(int(ev[1]), 0, 2)
 			forge_bow = clampi(int(ev[2]), 0, 2)
 			forge_musket = clampi(int(ev[3]), 0, 2)
+		"torch":
+			var ti := int(ev[1])
+			if ti >= 0 and ti < torch_lit.size():
+				torch_lit[ti] = 1 if bool(ev[2]) else 0
+		"torches":
+			var raw: PackedByteArray = ev[1]
+			for i in mini(raw.size(), torch_lit.size()):
+				torch_lit[i] = raw[i]
 
 
 func forge_arms_event() -> Array:
@@ -1823,7 +1856,7 @@ func pack_full() -> Dictionary:
 		if String(bags[id].kind) != "":
 			row.append(bags[id].kind)
 		bs.append(row)
-	return {"seed": map.seed_value, "structs": ss, "nodes": ns, "plants": plants, "craters": craters, "orders": crater_orders.duplicate(), "stock": stock, "bases": base_stock.duplicate(true), "phase": ["phase", phase, day, phase_left], "wave": ["wave", wave_faction, wave_dirs, wave_total], "over": over, "bags": bs, "forge_arms": forge_arms_event()}
+	return {"seed": map.seed_value, "structs": ss, "nodes": ns, "plants": plants, "craters": craters, "orders": crater_orders.duplicate(), "stock": stock, "bases": base_stock.duplicate(true), "phase": ["phase", phase, day, phase_left], "wave": ["wave", wave_faction, wave_dirs, wave_total], "over": over, "bags": bs, "forge_arms": forge_arms_event(), "torches": ["torches", torch_lit.duplicate()]}
 
 
 func unpack_full(data: Dictionary) -> void:
@@ -1854,6 +1887,8 @@ func unpack_full(data: Dictionary) -> void:
 	apply(data["phase"])
 	apply(data["wave"])
 	over = data["over"]
+	if data.has("torches"):
+		apply(data["torches"])
 	for ev in data["bags"]:
 		apply(ev)
 	if data.has("forge_arms"):

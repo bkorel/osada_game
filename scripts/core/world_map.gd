@@ -578,8 +578,8 @@ func _build_decor() -> void:
 	_deco("haystack", -22.6, 14.0, 0.0, 1.0, 0.0)
 	_deco("haystack", 19.0, -5.0, 0.0, 1.0, 0.0)
 	for sx in [-1.0, 1.0]:
-		_deco("brazier", sx * 3.2, 21.6, 0.0, 1.0, 0.0)
-		_deco("brazier", sx * 3.2, 28.6, 0.0, 1.0, 0.0)
+		# У южных ворот слоты CASTLE_TORCHES (±3, 29): старые deco там нельзя —
+		# днём модель с выпеченным огнём горела бы сама, без lit.
 		_deco("brazier", sx * 2.8, 13.0, 0.0, 1.0, 0.0)
 		_deco("brazier", sx * 5.2, 6.0, 0.0, 1.0, 0.0)
 		_deco("banner_blue" if sx < 0 else "banner_red", sx * 5.0, 13.4, 0.0, 1.0, 0.0)

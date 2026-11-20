@@ -1127,6 +1127,7 @@ func tick(dt: float) -> void:
 	_tick_soldiers(dt)
 	_tick_shots(dt)
 	_tick_burn(dt)
+	_sync_castle_torches()
 	for s in st.structs:
 		if s.cd > 0.0:
 			s.cd = maxf(s.cd - dt, 0.0)
@@ -1155,6 +1156,7 @@ func _tick_phase(dt: float) -> void:
 		if st.day >= Defs.NIGHTS:
 			_emit(["over", "victory"])
 			return
+		_douse_castle_torches()
 		_emit(["phase", "day", st.day + 1, Defs.DAY_LEN])
 		_haul_fill_all()
 		_camp_build_all()
@@ -5763,8 +5765,18 @@ func _move_worker(u: GameState.Soldier, dt: float) -> void:
 		if not home.alive():
 			_worker_expose(u, home)
 		elif st.is_night():
-			u.moving = false
-			return
+			# Без угрозы и с непотушенным слотом — выходим зажечь; иначе сидим до рассвета.
+			if _castle_torch_threat() or not _has_unlit_torch():
+				u.moving = false
+				return
+			u.hidden = false
+			u.job = ""
+			u.node_id = -1
+			u.fix_id = -1
+			u.bag_id = -1
+			var out := _hut_door_for(home, u)
+			if st.hero_fits(out.x, out.z):
+				u.pos = out
 		else:
 			u.hidden = false
 			u.job = ""
@@ -5779,6 +5791,20 @@ func _move_worker(u: GameState.Soldier, dt: float) -> void:
 		if u.job == "haul":
 			u.job = ""
 	if st.is_night():
+		if _castle_torch_threat():
+			_worker_flee(u, home, dt)
+			return
+		if u.job == "torch":
+			_worker_do_torch(u, dt)
+			return
+		var slot := _worker_torch_slot(u)
+		if slot >= 0:
+			u.job = "torch"
+			u.node_id = slot
+			u.fix_acc = 0.0
+			_worker_do_torch(u, dt)
+			return
+		# Все факелы горят — в хижину до утра, как раньше прятались сразу.
 		_worker_flee(u, home, dt)
 		return
 	if u.job == "home":
@@ -5883,6 +5909,7 @@ func _worker_flee(u: GameState.Soldier, home: GameState.Struct, dt: float) -> vo
 	u.node_id = -1
 	u.fix_id = -1
 	u.bag_id = -1
+	u.fix_acc = 0.0
 	u.working = false
 	u.job = "home"
 	if not home.alive():
@@ -5894,6 +5921,104 @@ func _worker_flee(u: GameState.Soldier, home: GameState.Struct, dt: float) -> vo
 		u.moving = false
 		return
 	_worker_travel(u, door, dt)
+
+
+## Враг штурма у ворот или уже во дворе — факелы бросают. Стоянки баз не считаются.
+func _castle_torch_threat() -> bool:
+	var gate := Vector3(0.0, 0.0, Defs.WALL)
+	for e: GameState.Enemy in st.enemies.values():
+		if not e.alive or e.camp >= 0:
+			continue
+		if st.inside_walls(e.pos):
+			return true
+		if _xz(e.pos, gate) <= Defs.CASTLE_TORCH_THREAT:
+			return true
+	return false
+
+
+func _has_unlit_torch() -> bool:
+	for i in st.torch_lit.size():
+		if st.torch_lit[i] == 0:
+			return true
+	return false
+
+
+func _set_torch_lit(i: int, on: bool) -> void:
+	if i < 0 or i >= st.torch_lit.size():
+		return
+	var v := 1 if on else 0
+	if st.torch_lit[i] == v:
+		return
+	st.torch_lit[i] = v
+	_emit(["torch", i, on])
+
+
+func _douse_castle_torches() -> void:
+	if not st.any_torch_lit():
+		return
+	for i in st.torch_lit.size():
+		st.torch_lit[i] = 0
+	_emit(["torches", st.torch_lit.duplicate()])
+
+
+## Днём гасит остатки; ночью при угрозе гасит все горящие сразу.
+func _sync_castle_torches() -> void:
+	if not st.is_night():
+		_douse_castle_torches()
+		return
+	if _castle_torch_threat():
+		_douse_castle_torches()
+
+
+## Ближайший непотушенный слот, который ещё никто не взял.
+func _worker_torch_slot(u: GameState.Soldier) -> int:
+	var best := -1
+	var best_d := 1.0e9
+	for i in st.torch_lit.size():
+		if st.torch_lit[i] != 0:
+			continue
+		var taken := false
+		for o: GameState.Soldier in st.soldiers.values():
+			if o == u or not o.alive or o.kind != "worker":
+				continue
+			if o.job == "torch" and o.node_id == i:
+				taken = true
+				break
+		if taken:
+			continue
+		var d := _xz(u.pos, st.torch_pos(i))
+		if d < best_d:
+			best_d = d
+			best = i
+	return best
+
+
+func _worker_do_torch(u: GameState.Soldier, dt: float) -> void:
+	var slot := u.node_id
+	if slot < 0 or slot >= st.torch_lit.size() or st.torch_lit[slot] != 0 or _castle_torch_threat():
+		u.job = ""
+		u.node_id = -1
+		u.fix_acc = 0.0
+		u.working = false
+		return
+	var at := st.torch_pos(slot)
+	if _xz(u.pos, at) > Defs.CASTLE_TORCH_REACH:
+		u.working = false
+		u.fix_acc = 0.0
+		_worker_travel(u, at, dt)
+		return
+	u.moving = false
+	u.working = true
+	_face_soldier(u, at, dt)
+	u.fix_acc += dt
+	if u.fix_acc < Defs.CASTLE_TORCH_LIGHT_TIME:
+		return
+	u.fix_acc = 0.0
+	u.working = false
+	u.job = ""
+	u.node_id = -1
+	u.act_seq += 1
+	_set_torch_lit(slot, true)
 
 
 func _worker_expose(u: GameState.Soldier, home: GameState.Struct) -> void:

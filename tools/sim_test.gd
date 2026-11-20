@@ -415,6 +415,7 @@ func _initialize() -> void:
 	ok = _pass("map_homesteads", _map_homesteads()) and ok
 	ok = _pass("house_dismantle", _house_dismantle()) and ok
 	ok = _pass("belt_heights", _belt_heights()) and ok
+	ok = _pass("castle_torches", _castle_torches()) and ok
 	_say_fails()
 	print("SIM %s" % ("ok" if ok else "FAIL"))
 	quit(0 if ok else 1)
@@ -5444,7 +5445,9 @@ func _worker_night() -> bool:
 			drop.append(foe.id)
 	for id in drop:
 		st.enemies.erase(id)
-	_army_ticks(sim, 12.0)
+	# Очередь держит ночь: без врагов рассвет на NIGHT_MIN гасит факелы раньше срока.
+	sim._queue.append({"t": 99999.0, "kind": "goblin", "pos": Vector3(0.0, 0.0, 120.0), "lane": 0})
+	_army_ticks(sim, 55.0)
 	var alive := _worker_list(st)
 	var hidden := 0
 	var hp := 0.0
@@ -5452,6 +5455,7 @@ func _worker_night() -> bool:
 		hp += float(u.hp)
 		if bool(u.hidden):
 			hidden += 1
+	var lit := st.lit_torch_count()
 	var before := hp
 	sim.spawn_enemy("orc", hut.pos + Vector3(0, 0, 3.2))
 	_army_ticks(sim, 3.0)
@@ -5473,8 +5477,8 @@ func _worker_night() -> bool:
 		if bool(u.hidden):
 			still += 1
 	var hurt := before - hp
-	print("  работяги, ночь: спрятано %d из %d, урон %.1f, после рассвета спрятано %d" % [hidden, alive.size(), hurt, still])
-	return st.phase == "day" and alive.size() > 0 and hidden == alive.size() and hurt <= 0.0 and still == 0
+	print("  работяги, ночь: факелов %d, спрятано %d из %d, урон %.1f, после рассвета спрятано %d" % [lit, hidden, alive.size(), hurt, still])
+	return st.phase == "day" and alive.size() > 0 and lit > 0 and hidden == alive.size() and hurt <= 0.0 and still == 0
 
 
 ## Убитый в поле заменяется за ту же цену. Добычи в этот счёт нет.
@@ -6434,27 +6438,25 @@ func _knife_night() -> bool:
 			drop.append(foe.id)
 	for id in drop:
 		st.enemies.erase(id)
-	_army_ticks(sim, 12.0)
+	# Очередь держит ночь до подхода орка; без неё рассвет на NIGHT_MIN.
+	sim._queue.append({"t": 99999.0, "kind": "goblin", "pos": Vector3(0.0, 0.0, 120.0), "lane": 0})
+	_army_ticks(sim, 55.0)
 	var alive := _worker_list(st)
-	var hidden := 0
 	var hp := 0.0
 	for u in alive:
 		hp += float(u.hp)
-		if bool(u.hidden):
-			hidden += 1
 	var before := hp
 	sim.spawn_enemy("orc", hut.pos + Vector3(0.0, 0.0, 3.2))
 	_army_ticks(sim, 3.0)
 	hp = 0.0
+	var hidden := 0
 	for u in _worker_list(st):
 		hp += float(u.hp)
-	var hurt := before - hp
-	var still := 0
-	for u in _worker_list(st):
 		if bool(u.hidden):
-			still += 1
+			hidden += 1
+	var hurt := before - hp
 	print("  ножи, ночь: спрятано %d из %d, урон %.1f" % [hidden, alive.size(), hurt])
-	return alive.size() > 0 and hidden == alive.size() and hurt <= 0.0 and still == hidden
+	return alive.size() > 0 and hidden == alive.size() and hurt <= 0.0
 
 
 # ---------- оружие войска в кузнице ----------
@@ -6899,13 +6901,14 @@ func _crystal_night() -> bool:
 			went = 1
 	var pile := _crystal_near(st, at, 1)
 	var still := 0 if pile == null else int(pile.carry.get("crystal", 0))
-	var hidden := 0
+	var torching := 0
 	var alive := _worker_list(st)
 	for u in alive:
-		if bool(u.hidden):
-			hidden += 1
-	print("  кристаллы, ночь: шли %d, на земле %d, спрятано %d из %d" % [went, still, hidden, alive.size()])
-	return went == 0 and still == 1 and hidden == alive.size() and alive.size() > 0
+		if String(u.job) == "torch" or bool(u.hidden) or String(u.job) == "home":
+			torching += 1
+	print("  кристаллы, ночь: шли %d, на земле %d, факел/дом %d из %d" % [went, still, torching, alive.size()])
+	# Ночью россыпь не берут: либо зажигают факелы, либо уже прячутся. Без угрозы не все в хижине.
+	return went == 0 and still == 1 and torching == alive.size() and alive.size() > 0
 
 
 func _crystal_pair() -> bool:
@@ -12002,3 +12005,58 @@ func _belt_heights() -> bool:
 		ok = ok and spread > 2.0 and dip > 1.5 and paths == 9
 	print("  высоты пояса: %s" % " | ".join(bits))
 	return ok
+
+
+## Ночные факелы замка: ночью зажигаются, днём гаснут, у ворот при угрозе гаснут и работяги бегут.
+func _castle_torches() -> bool:
+	var pack := _worker_world()
+	var hut: GameState.Struct = pack["hut"]
+	if hut == null:
+		print("  факелы замка: нет хижины")
+		return false
+	var st: GameState = pack["st"]
+	var sim: Sim = pack["sim"]
+	sim.fill_hut()
+	# День: ничего не горит.
+	st.phase = "day"
+	st.phase_left = 1000.0
+	_army_ticks(sim, 2.0)
+	var day_lit := st.lit_torch_count()
+	# Ночь без штурма у ворот: работяги зажигают. Хвост очереди не даёт рассвету на NIGHT_MIN.
+	st.phase_left = 0.05
+	_army_ticks(sim, 0.2)
+	sim._queue.clear()
+	var drop: Array[int] = []
+	for e in st.enemies.values():
+		var foe: GameState.Enemy = e
+		if foe.camp < 0:
+			drop.append(foe.id)
+	for id in drop:
+		st.enemies.erase(id)
+	sim._queue.append({"t": 99999.0, "kind": "goblin", "pos": Vector3(0.0, 0.0, 120.0), "lane": 0})
+	_army_ticks(sim, 55.0)
+	var night_lit := st.lit_torch_count()
+	var alive := _worker_list(st)
+	# Угроза у ворот: гаснут, работяги прячутся.
+	sim.spawn_enemy("orc", Vector3(0.0, st.ground(0.0, Defs.WALL + 2.0), Defs.WALL + 2.0))
+	_army_ticks(sim, 20.0)
+	var threat_lit := st.lit_torch_count()
+	var hidden := 0
+	for u in _worker_list(st):
+		if bool(u.hidden) or String(u.job) == "home":
+			hidden += 1
+	alive = _worker_list(st)
+	# Рассвет: погашены.
+	sim._queue.clear()
+	drop = []
+	for e in st.enemies.values():
+		var foe2: GameState.Enemy = e
+		if foe2.camp < 0:
+			drop.append(foe2.id)
+	for id in drop:
+		st.enemies.erase(id)
+	st.night_time = Defs.NIGHT_MIN
+	_army_ticks(sim, 0.5)
+	var dawn_lit := st.lit_torch_count()
+	print("  факелы замка: день %d, ночь %d, угроза %d, рассвет %d, прячутся %d/%d" % [day_lit, night_lit, threat_lit, dawn_lit, hidden, alive.size()])
+	return day_lit == 0 and night_lit > 0 and threat_lit == 0 and dawn_lit == 0 and alive.size() > 0 and hidden == alive.size() and st.phase == "day"

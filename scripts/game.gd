@@ -17,6 +17,7 @@ var net: NetSession
 var terrain: TerrainView
 var nature: NatureView
 var critters: CrittersView
+var castle_torches: CastleTorchesView
 var fx: Fx
 var fog: FogView
 var hud: Hud
@@ -218,6 +219,9 @@ func _build_view() -> void:
 	critters = CrittersView.new()
 	add_child(critters)
 	critters.build(st)
+	castle_torches = CastleTorchesView.new()
+	add_child(castle_torches)
+	castle_torches.build(st)
 	for s in st.structs:
 		var view := StructView.new()
 		add_child(view)
@@ -753,6 +757,9 @@ func _on_event(ev: Array) -> void:
 		"phase":
 			if ev[1] == "day" and ev[3] > 10.0:
 				hud.banner("Рассвет. День %d" % int(ev[2]), "Чини стены и готовься к следующей ночи.", 5.0)
+		"torch", "torches":
+			if castle_torches != null:
+				castle_torches.sync()
 		"wave":
 			var names: Array[String] = []
 			for d in ev[2]:
