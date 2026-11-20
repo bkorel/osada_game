@@ -1,6 +1,7 @@
 .godot/
 .DS_Store
 *.tmp
+media-tmp/
 .preview/
 .backup/
 .agent-tasks.md
