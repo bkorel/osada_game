@@ -8237,13 +8237,7 @@ func _move_archer(u: GameState.Soldier, spec: Dictionary, dt: float) -> void:
 		post = _archer_spot(u, band)
 		anchor = band.post
 		from_pad = false
-	# Сняли с дозорной вышки — снаружи двора _step_inside не ведёт. Домой полем, как работяга.
-	# Уже у своей точки снаружи (проверка обзора) — не ездить по кругу, а стрелять.
-	elif not st.inside_walls(u.pos):
-		if _xz(u.pos, u.slot) > Defs.ARCHER_AT:
-			_worker_travel(u, u.slot, dt)
-			return
-	# На площадке высота берётся из позиции. Со стены во двор — сразу: по кладке никто не ходит.
+	# На площадке высота берётся из позиции. Со стены во двор — кромка; по кладке никто не ходит.
 	if _post_high(post):
 		if not _at_raised(u, post):
 			_approach_raised(u, post, float(spec["speed"]), dt)
@@ -8251,9 +8245,17 @@ func _move_archer(u: GameState.Soldier, spec: Dictionary, dt: float) -> void:
 		u.pos = post
 		u.moving = false
 	elif _feet_up(u):
-		u.pos = post
-		u.moving = false
+		# День / отряд дома: сначала вниз к кромке, потом к слоту. Не телепорт в слот и не шаг полем с высоты.
+		u.pos = _wall_foot(u.pos)
+		u.moving = true
 		return
+	elif not from_pad:
+		pass
+	elif not st.inside_walls(u.pos):
+		# Снаружи (за воротами после ночи). Закрытая клетка стены — на открытую кромку, иначе поле не шагает.
+		if _xz(u.pos, u.slot) > Defs.ARCHER_AT:
+			_archer_home_out(u, dt)
+			return
 	if u.kind == "mage":
 		_move_mage(u, spec, dt, post)
 		return
@@ -8271,6 +8273,24 @@ func _move_archer(u: GameState.Soldier, spec: Dictionary, dt: float) -> void:
 		return
 	var via := _yard_via(u, post)
 	_step_inside(u, via, float(spec["speed"]), dt)
+
+
+## Домой снаружи стен: с закрытой клетки стены — на кромку двора один раз, дальше поле через ворота.
+func _archer_home_out(u: GameState.Soldier, dt: float) -> void:
+	var cell := WorldMap.cell_of(u.pos.x, u.pos.z)
+	if not _friend_open_cell(cell):
+		var foot := _wall_foot(u.pos)
+		if _inside_stand(foot.x, foot.z):
+			u.pos = foot
+			u.moving = true
+			return
+		var hop := _friend_goal_cell(u.pos)
+		if hop >= 0 and _friend_open_cell(hop):
+			var ctr := WorldMap.cell_center(hop)
+			u.pos = Vector3(ctr.x, st.ground(ctr.x, ctr.z), ctr.z)
+			u.moving = true
+			return
+	_worker_travel(u, u.slot, dt)
 
 
 ## Ноги выше двора. Пока так, шаг по земле посадил бы фигуру в толщу стены.

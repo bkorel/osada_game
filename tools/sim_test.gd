@@ -390,6 +390,7 @@ func _initialize() -> void:
 	ok = _pass("griffin_rules", _griffin_rules()) and ok
 	ok = _pass("griffin_nest", _griffin_nest()) and ok
 	ok = _pass("wall2_posts", _wall2_posts()) and ok
+	ok = _pass("archer_day", _archer_day()) and ok
 	ok = _pass("wall2_pitch", _wall2_pitch()) and ok
 	ok = _pass("pitch_side", _pitch_side()) and ok
 	ok = _pass("crater_block", _crater_block()) and ok
@@ -10152,6 +10153,52 @@ func _wall2_foot(st: GameState, wall: GameState.Struct) -> Vector3:
 	var p := wall.pos + out * 2.2
 	p.y = st.ground(p.x, p.z)
 	return p
+
+
+## Днём без вылазки лучники сходят со стены и снаружи за воротами — к своим слотам у казармы.
+## Дозор на вышке за это время поста не бросает.
+func _archer_day() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var bow := _bow_arm(st)
+	var south := _struct_near(st, "wall", Vector3(0.0, 0.0, Defs.WALL))
+	var watch := _watch_build(st)
+	if bow == null or south == null or watch == null:
+		print("  день лучников: стена 0, снаружи 0, дозор 0")
+		return false
+	south.tier = 2
+	var pad := sim._spawn_soldier(bow, "archer")
+	var gate := sim._spawn_soldier(bow, "archer")
+	var look := sim._spawn_soldier(bow, "archer")
+	st.stock = {"wood": 0, "stone": 0, "iron": 0, "crystal": 0}
+	watch.post = 1
+	sim._bind_crew(watch, look)
+	_watch_put(sim, watch, look)
+	var top := Vector3(south.pos.x, st.ground(south.pos.x, south.pos.z) + Defs.WALL2_TOP, south.pos.z)
+	pad.pos = top
+	pad.moving = false
+	var out := Vector3(0.0, 0.0, Defs.WALL + Defs.SORTIE_MEET)
+	gate.pos = Vector3(out.x, st.ground(out.x, out.z), out.z)
+	gate.moving = false
+	st.phase = "day"
+	st.phase_left = 100000.0
+	st.enemies.clear()
+	st.wave_dirs = []
+	var near_pad := false
+	var near_gate := false
+	var watch_ok := false
+	var steps := int(round(18.0 / Defs.TICK))
+	for _i in steps:
+		st.phase = "day"
+		st.phase_left = 100000.0
+		_step_sim(sim)
+		near_pad = st.inside_walls(pad.pos) and _xy(pad.pos, pad.slot) <= 2.5 and absf(pad.pos.y - st.ground(pad.pos.x, pad.pos.z)) < 0.75
+		near_gate = st.inside_walls(gate.pos) and _xy(gate.pos, gate.slot) <= 2.5 and absf(gate.pos.y - st.ground(gate.pos.x, gate.pos.z)) < 0.75
+		watch_ok = look.alive and st.on_post(look) and _aloft(look, watch)
+		if near_pad and near_gate and watch_ok:
+			break
+	print("  день лучников: стена %d, снаружи %d, дозор %d" % [1 if near_pad else 0, 1 if near_gate else 0, 1 if watch_ok else 0])
+	return near_pad and near_gate and watch_ok
 
 
 ## Пока сегмент первого яруса, лучник во дворе. Два сегмента второго яруса — по стрелку:
