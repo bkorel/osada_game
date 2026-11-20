@@ -1875,6 +1875,8 @@ func apply_gfx() -> void:
 	cam.far = GfxSettings.cam_far()
 	sun.shadow_enabled = GfxSettings.sun_shadow()
 	terrain.set_grass_density(GfxSettings.grass_density())
+	if nature != null:
+		nature.set_life_density(GfxSettings.grass_density())
 
 
 ## Тени только у нескольких огоньков рядом с героем. Набор реже кадра: тень дорогая, а враги не прыгают.

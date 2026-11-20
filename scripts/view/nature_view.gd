@@ -13,9 +13,17 @@ var _veins := {}        # id залежи кристаллов -> запись [
 var _shoots := {}       # id посаженного дерева -> фигура; меньше взрослого, пока саженец
 var _wheels: Array = []     # колёса мельниц: единственный декор с движением, в общий MultiMesh не идёт
 var _flies: Array = []      # мухи над кучами мусора: кружат в _process, куча сама в общем MultiMesh
+var _life_mm: Array = []    # мелочь жизни мира: густота как у травы (настройки графики)
 
 # Течение неспешное, колесо еле ворочает.
 const WHEEL_SPEED := 0.6
+# Декор без преграды: обочины, лесная мелочь, вода. Деревья/домики сюда не входят.
+const LIFE_MODELS := {
+	"burdock": true, "grass_tall": true, "grass_short": true,
+	"pebble": true, "ground_crack": true,
+	"mushroom": true, "mushroom_brown": true, "berry_cluster": true,
+	"reed": true, "lily_pad": true, "lotus": true,
+}
 
 # Чуть слабее алтаря руин (1.6 и 9 м): жила читается ночью, но не спорит с алтарём.
 const VEIN_ENERGY := 1.4
@@ -69,12 +77,21 @@ func build(p_state: GameState, p_fx: Fx) -> void:
 		mmi.multimesh = mm
 		add_child(mmi)
 		_groups[model] = {"mm": mm, "xf": stored, "raw": items}
+		if LIFE_MODELS.has(model):
+			_life_mm.append(mm)
 	for n in st.nodes:
 		if n.left <= 0:
 			_hide(n, true)
 		elif n.kind == "crystal":
 			_add_vein(n)
 	_sync_planted()
+
+
+## Доля видимой мелочи жизни мира — тот же множитель, что у травы в настройках графики.
+func set_life_density(f: float) -> void:
+	for mm in _life_mm:
+		var m: MultiMesh = mm
+		m.visible_instance_count = int(m.instance_count * f)
 
 
 func _light_for(model: String, pos: Vector3) -> void:

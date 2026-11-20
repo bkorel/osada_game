@@ -241,9 +241,10 @@ func _build_grass() -> void:
 	mat.shader = load("res://shaders/grass.gdshader")
 	mat.set_shader_parameter("noise_tex", noise_tex)
 	_scatter("", _blade_mesh(), 34000, mat, 0.9, 1.9, true)
+	# Цветы и грибы тоже режет set_grass_density (track=true): густота от настроек графики.
 	for extra in [["flower_red", 900], ["flower_yellow", 900], ["mushroom", 250]]:
 		if Models.has(extra[0]):
-			_scatter(extra[0], null, int(extra[1]), mat, 0.8, 1.4, false)
+			_scatter(extra[0], null, int(extra[1]), mat, 0.8, 1.4, true)
 	# Дальний пояс той же густоты: попыток больше во столько раз, во сколько шире квадрат.
 	# После старого поля, чтобы трава в нём не сдвинулась.
 	var reach := Defs.HALF - WorldMap.BELT_EDGE
@@ -251,7 +252,7 @@ func _build_grass() -> void:
 	_scatter("", _blade_mesh(), int(34000 * more), mat, 0.9, 1.9, true, WorldMap.BELT_FROM, reach)
 	for extra in [["flower_red", 900], ["flower_yellow", 900], ["mushroom", 250]]:
 		if Models.has(extra[0]):
-			_scatter(extra[0], null, int(int(extra[1]) * more), mat, 0.8, 1.4, false, WorldMap.BELT_FROM, reach)
+			_scatter(extra[0], null, int(int(extra[1]) * more), mat, 0.8, 1.4, true, WorldMap.BELT_FROM, reach)
 
 
 ## lo и hi — квадратное кольцо от центра. Пояс за старым полем рисуется только вблизи камеры:

@@ -520,6 +520,51 @@ func _ruins(at: Vector2) -> void:
 	_deco("ruin_wall", at.x - 5, at.y + 8, 2.4, 1.0, 3.0)
 
 
+## Вид дерева по месту: север — хвоя, восток — листва, у базы некрополиса — сухостой.
+## Ровно один _rng.randi(), как раньше у kinds[randi % size]: иначе сдвинется весь декор после.
+## Долю региона считает хэш от координат и зерна — генератор карты не трогает.
+func _region_bias(x: float, z: float) -> float:
+	return fposmod(sin((x + float(seed_value) * 0.17) * 12.9898 + (z - float(seed_value) * 0.09) * 78.233) * 43758.5453, 1.0)
+
+
+func _pick_tree(x: float, z: float, pool: Array) -> String:
+	var roll := _rng.randi()
+	var bias := _region_bias(x, z)
+	var north := clampf((-z) / 140.0, 0.0, 1.0)
+	var east := clampf(x / 140.0, 0.0, 1.0)
+	var necro := clampf(1.0 - Vector2(x + 15.0, z + 150.0).length() / 55.0, 0.0, 1.0)
+	var pine: Array = ["tree_pine_a", "tree_pine_b", "tree_pine_c", "tree_pine_bent"]
+	var leaf: Array = ["tree_oak_a", "tree_oak_b", "tree_oak_c", "tree_birch", "tree_willow", "tree_apple"]
+	var dead: Array = ["tree_dead", "tree_pine_bent", "tree_pine_b"]
+	var prefer: Array = pool
+	if necro > 0.35 and bias < 0.25 + necro * 0.45:
+		prefer = dead
+	elif north > east and bias < 0.22 + north * 0.55:
+		prefer = pine
+	elif east >= north and bias < 0.22 + east * 0.55:
+		prefer = leaf
+	var pick: Array = []
+	for m in prefer:
+		pick.append(m)
+	if prefer == pool:
+		for extra in ["tree_willow", "tree_apple", "tree_pine_bent"]:
+			if not pick.has(extra):
+				pick.append(extra)
+	return String(pick[roll % pick.size()])
+
+
+func _pick_bush() -> String:
+	# Один randf, как «bush_a if randf < 0.6 else bush_b».
+	var roll := _rng.randf()
+	if roll < 0.45:
+		return "bush_a"
+	if roll < 0.7:
+		return "bush_b"
+	if roll < 0.85:
+		return "bush_raspberry"
+	return "bush_juniper"
+
+
 func _build_forests() -> void:
 	for forest in FORESTS:
 		var at: Vector2 = forest["at"]
@@ -534,20 +579,19 @@ func _build_forests() -> void:
 			var z := at.y + sin(a) * d
 			if not _free_spot(x, z, 1.7):
 				continue
-			var model: String = kinds[_rng.randi() % kinds.size()]
-			_node("tree", model, x, z, _rng.randf_range(0.85, 1.25))
+			_node("tree", _pick_tree(x, z, kinds), x, z, _rng.randf_range(0.85, 1.25))
 			placed += 1
 	# одиночные деревья по всей карте
 	var loose := 0
 	var guard := 0
-	var all := ["tree_oak_a", "tree_oak_b", "tree_birch", "tree_pine_a", "tree_pine_b", "tree_oak_c", "tree_pine_c"]
+	var all := ["tree_oak_a", "tree_oak_b", "tree_birch", "tree_pine_a", "tree_pine_b", "tree_oak_c", "tree_pine_c", "tree_willow", "tree_apple", "tree_pine_bent"]
 	while loose < 70 and guard < 2000:
 		guard += 1
 		var x := _rng.randf_range(-84, 84)
 		var z := _rng.randf_range(-84, 84)
 		if Vector2(x, z).length() < 44.0 or not _free_spot(x, z, 2.5):
 			continue
-		_node("tree", all[_rng.randi() % all.size()], x, z, _rng.randf_range(0.8, 1.3))
+		_node("tree", _pick_tree(x, z, all), x, z, _rng.randf_range(0.8, 1.3))
 		loose += 1
 
 
@@ -608,7 +652,7 @@ func _build_decor() -> void:
 		var z := _rng.randf_range(-86, 86)
 		if not _free_spot(x, z, 1.0):
 			continue
-		_deco("bush_a" if _rng.randf() < 0.6 else "bush_b", x, z, _rng.randf() * TAU, _rng.randf_range(0.8, 1.5), 0.0)
+		_deco(_pick_bush(), x, z, _rng.randf() * TAU, _rng.randf_range(0.8, 1.5), 0.0)
 		count += 1
 	# Скалы на гребне у края. При половине 96 м кольцо стояло на 93 м и шло от -91 до 91:
 	# в 3 м от края, не доходя 5 м до угла. С юга их нет — заслоняли бы героя от камеры.
@@ -652,6 +696,8 @@ func _build_decor() -> void:
 	_build_belt()
 	# Мельницы в самом конце и без генератора: ничего уже стоящее не сдвигается.
 	_place_mills()
+	# Жизнь мира после всего: новые вызовы _rng не сдвигают деревья, дороги и пути волн.
+	_place_world_life()
 
 
 ## Водяные мельницы на южном берегу: дом на сваях над водой, колёса крутит игра.
@@ -670,6 +716,93 @@ func _place_mills() -> void:
 		# дом держим параллельно берегу: у реки с большим уклоном угол не врежется в воду
 		var m := (river_z(x + 2.0) - river_z(x - 2.0)) / 4.0
 		decor.append({"model": "mill", "pos": Vector3(x, WATER_Y + 1.35, z), "yaw": -atan(m), "scale": 1.0})
+
+
+## Мелочь жизни мира: обочины дорог, грибы/ягоды в лесу, камыш и лилии на воде,
+## галька и трещины. Без преграды и не на броде/мостах. В конце _build_decor —
+## генератор до этого уже всё расставил.
+func _place_world_life() -> void:
+	var roadside := ["burdock", "grass_tall", "grass_short", "burdock", "grass_tall"]
+	var count := 0
+	var guard := 0
+	while count < 220 and guard < 8000:
+		guard += 1
+		var x := _rng.randf_range(-Defs.HALF + 8.0, Defs.HALF - 8.0)
+		var z := _rng.randf_range(-Defs.HALF + 8.0, Defs.HALF - 8.0)
+		var road := road_mask(x, z)
+		# Обочина: рядом с дорогой, но не центр полотна.
+		if road < 0.04 or road > 0.35:
+			continue
+		if absf(z - river_z(x)) < 6.0:
+			continue
+		_deco(roadside[_rng.randi() % roadside.size()], x, z, _rng.randf() * TAU, _rng.randf_range(0.85, 1.35), 0.0)
+		count += 1
+	count = 0
+	guard = 0
+	var forest_bits := ["mushroom", "mushroom_brown", "berry_cluster", "mushroom", "berry_cluster"]
+	while count < 180 and guard < 6000:
+		guard += 1
+		var x := _rng.randf_range(-Defs.HALF + 10.0, Defs.HALF - 10.0)
+		var z := _rng.randf_range(-Defs.HALF + 10.0, Defs.HALF - 10.0)
+		if road_mask(x, z) > 0.05 or absf(z - river_z(x)) < 10.0:
+			continue
+		if Vector2(x, z).length() < 40.0:
+			continue
+		# Только у деревьев: иначе россыпь на голом поле.
+		var near_tree := false
+		for raw in nodes:
+			var n: Dictionary = raw
+			if String(n["kind"]) != "tree":
+				continue
+			var p: Vector3 = n["pos"]
+			if Vector2(x - p.x, z - p.z).length() < 3.5:
+				near_tree = true
+				break
+		if not near_tree:
+			continue
+		_deco(forest_bits[_rng.randi() % forest_bits.size()], x, z, _rng.randf() * TAU, _rng.randf_range(0.8, 1.3), 0.0)
+		count += 1
+	count = 0
+	guard = 0
+	var water_bits := ["reed", "lily_pad", "lotus", "reed", "lily_pad"]
+	while count < 90 and guard < 5000:
+		guard += 1
+		var x := _rng.randf_range(-Defs.HALF + 12.0, Defs.HALF - 12.0)
+		var rz := river_z(x)
+		var z := rz + _rng.randf_range(-5.5, 5.5)
+		if absf(x - FORD_X) < 10.0:
+			continue
+		var on_bridge := false
+		for bx in BRIDGE_X:
+			if absf(x - bx) < 6.0 and absf(z - river_z(bx)) < 10.0:
+				on_bridge = true
+				break
+		if on_bridge:
+			continue
+		var cell := cell_of(x, z)
+		if int(cells[cell]) != WATER:
+			continue
+		# Декор на воде: чуть выше зеркала, без преграды.
+		decor.append({
+			"model": water_bits[_rng.randi() % water_bits.size()],
+			"pos": Vector3(x, WATER_Y + 0.04, z),
+			"yaw": _rng.randf() * TAU,
+			"scale": _rng.randf_range(0.85, 1.25),
+		})
+		count += 1
+	count = 0
+	guard = 0
+	var ground := ["pebble", "ground_crack", "pebble", "pebble"]
+	while count < 160 and guard < 5000:
+		guard += 1
+		var x := _rng.randf_range(-Defs.HALF + 10.0, Defs.HALF - 10.0)
+		var z := _rng.randf_range(-Defs.HALF + 10.0, Defs.HALF - 10.0)
+		if road_mask(x, z) > 0.2 or absf(z - river_z(x)) < 8.0:
+			continue
+		if Vector2(x, z).length() < 28.0:
+			continue
+		_deco(ground[_rng.randi() % ground.size()], x, z, _rng.randf() * TAU, _rng.randf_range(0.7, 1.4), 0.0)
+		count += 1
 
 
 ## Свободно ли место мельницы: мосты, брод и базы далеко, в радиусе 7 м пусто.
@@ -1012,10 +1145,10 @@ func _build_belt() -> void:
 			var z := at.y + sin(a) * d
 			if not _belt_spot(x, z, 1.7):
 				continue
-			_node("tree", kinds[_rng.randi() % kinds.size()], x, z, _rng.randf_range(0.85, 1.25))
+			_node("tree", _pick_tree(x, z, kinds), x, z, _rng.randf_range(0.85, 1.25))
 			placed += 1
 	var reach := Defs.HALF - BELT_EDGE
-	var trees := ["tree_oak_a", "tree_oak_b", "tree_birch", "tree_pine_a", "tree_pine_b", "tree_oak_c", "tree_pine_c"]
+	var trees := ["tree_oak_a", "tree_oak_b", "tree_birch", "tree_pine_a", "tree_pine_b", "tree_oak_c", "tree_pine_c", "tree_willow", "tree_apple", "tree_pine_bent"]
 	var rocks := ["rock_a", "rock_a", "rock_b", "rock_b", "rock_c"]
 	var count := 0
 	var guard := 0
@@ -1025,7 +1158,7 @@ func _build_belt() -> void:
 		var z := _rng.randf_range(-reach, reach)
 		if not _belt_spot(x, z, 2.5):
 			continue
-		_node("tree", trees[_rng.randi() % trees.size()], x, z, _rng.randf_range(0.8, 1.3))
+		_node("tree", _pick_tree(x, z, trees), x, z, _rng.randf_range(0.8, 1.3))
 		count += 1
 	count = 0
 	guard = 0
@@ -1045,7 +1178,7 @@ func _build_belt() -> void:
 		var z := _rng.randf_range(-reach, reach)
 		if not _belt_spot(x, z, 1.0):
 			continue
-		_deco("bush_a" if _rng.randf() < 0.6 else "bush_b", x, z, _rng.randf() * TAU, _rng.randf_range(0.8, 1.5), 0.0)
+		_deco(_pick_bush(), x, z, _rng.randf() * TAU, _rng.randf_range(0.8, 1.5), 0.0)
 		count += 1
 	# Хутора последними в поясе: новые вызовы генератора ничего уже стоящее не сдвигают,
 	# а место домикам и утвари резервирует та же сетка занятых кругов.
@@ -1055,11 +1188,12 @@ func _build_belt() -> void:
 
 
 ## Хутор: двор с двумя-тремя домиками и утварью вокруг. Домики — залежи-укрытия
-## (виды izba, shed, barn в Defs.NODES), утварь — декор без преграды. Центру двора
-## хватает общей проверки места, каждому дому и каждой вещи — своей: где тесно, там
-## просто пусто. Целый двор считается за хутор, пустой пропуск не тратит попытку.
+## (виды izba, shed, barn и новые cottage/smokehouse/granary в Defs.NODES), утварь —
+## декор без преграды. Центру двора хватает общей проверки места, каждому дому и
+## каждой вещи — своей: где тесно, там просто пусто. Целый двор считается за хутор,
+## пустой пропуск не тратит попытку.
 func _build_homesteads() -> void:
-	var kinds := ["izba", "shed", "barn"]
+	var kinds := ["izba", "shed", "barn", "cottage", "smokehouse", "granary"]
 	var props := ["fence_jug", "haystack", "sack_pile", "trash_heap", "fence_jug", "barrel", "crate"]
 	var reach := Defs.HALF - BELT_EDGE - 10.0
 	var placed := 0

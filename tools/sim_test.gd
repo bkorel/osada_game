@@ -414,6 +414,10 @@ func _initialize() -> void:
 	ok = _pass("node_block_local", _node_block_local()) and ok
 	ok = _pass("map_homesteads", _map_homesteads()) and ok
 	ok = _pass("house_dismantle", _house_dismantle()) and ok
+	ok = _pass("world_life_scatter", _world_life_scatter()) and ok
+	ok = _pass("world_life_water", _world_life_water()) and ok
+	ok = _pass("world_life_house", _world_life_house()) and ok
+	ok = _pass("world_life_mix", _world_life_mix()) and ok
 	ok = _pass("belt_heights", _belt_heights()) and ok
 	ok = _pass("castle_torches", _castle_torches()) and ok
 	_say_fails()
@@ -11871,7 +11875,7 @@ func _map_homesteads() -> bool:
 		for raw in map.nodes:
 			var n: Dictionary = raw
 			var kind := String(n["kind"])
-			if kind != "izba" and kind != "shed" and kind != "barn":
+			if not _is_homestead_kind(kind):
 				continue
 			var p: Vector3 = n["pos"]
 			if houses == 0:
@@ -11911,20 +11915,43 @@ func _map_homesteads() -> bool:
 	return ok
 
 
+func _is_homestead_kind(kind: String) -> bool:
+	return kind == "izba" or kind == "shed" or kind == "barn" or kind == "cottage" or kind == "smokehouse" or kind == "granary"
+
+
 ## Домик хутора разбирается мечом: каждый удар даёт и дерево, и камень, остаток
 ## падает до нуля, клетка освобождается.
 func _house_dismantle() -> bool:
+	return _dismantle_one_house(["izba", "shed", "barn"])
+
+
+## Новые домики хутора (cottage/smokehouse/granary) разбираются так же.
+func _world_life_house() -> bool:
+	return _dismantle_one_house(["cottage", "smokehouse", "granary"])
+
+
+func _dismantle_one_house(want: Array) -> bool:
 	var st := GameState.new(WorldMap.new(7))
 	var sim := Sim.new(st, 7)
 	var node: GameState.ResNode = null
 	for n in st.nodes:
-		if n.kind == "izba" or n.kind == "shed" or n.kind == "barn":
+		if String(n.kind) in want:
 			node = n
 			break
 	if node == null:
-		print("  разбор домика: домик не найден")
+		# На зерне 7 нового вида может не быть — перебираем несколько зёрен.
+		for seed in [11, 13, 17, 19, 23]:
+			st = GameState.new(WorldMap.new(seed))
+			sim = Sim.new(st, seed)
+			for n in st.nodes:
+				if String(n.kind) in want:
+					node = n
+					break
+			if node != null:
+				break
+	if node == null:
+		print("  разбор домика: вид из %s не найден" % str(want))
 		return false
-	# Чтобы удар не выбрал соседнюю залежь, прочие вокруг считаем выбранными.
 	for n in st.nodes:
 		if n != node and n.pos.distance_to(node.pos) < 8.0:
 			n.left = 0
@@ -11950,6 +11977,130 @@ func _house_dismantle() -> bool:
 	var want_stone := hits * int(info["gain2"])
 	print("  разбор домика: %s, ударов %d/%d, дерево %d/%d камень %d/%d, клетка %s → %s" % [node.kind, swings, hits, wood, want_wood, stone, want_stone, blocked_before, st.node_blocks(cell)])
 	return node.left == 0 and wood == want_wood and stone == want_stone and blocked_before and not st.node_blocks(cell)
+
+
+## Новые деревья/кусты/домики в россыпи пояса и не на дороге, броде, мосту.
+func _world_life_scatter() -> bool:
+	var new_trees := {"tree_willow": true, "tree_apple": true, "tree_pine_bent": true}
+	var new_bushes := {"bush_raspberry": true, "bush_juniper": true}
+	var new_houses := {"cottage": true, "smokehouse": true, "granary": true}
+	var ok := true
+	var bits: Array[String] = []
+	for seed in [7, 11, 13]:
+		var map := WorldMap.new(seed)
+		var trees := 0
+		var bushes := 0
+		var houses := 0
+		var bad := 0
+		for raw in map.nodes:
+			var n: Dictionary = raw
+			var model := String(n["model"])
+			var kind := String(n["kind"])
+			var p: Vector3 = n["pos"]
+			var hit := new_trees.has(model) or new_houses.has(kind)
+			if new_trees.has(model):
+				trees += 1
+			if new_houses.has(kind):
+				houses += 1
+			if hit and _on_road_ford_bridge(p.x, p.z):
+				bad += 1
+		for raw in map.decor:
+			var d: Dictionary = raw
+			var model := String(d["model"])
+			var p: Vector3 = d["pos"]
+			if new_bushes.has(model):
+				bushes += 1
+				if _on_road_ford_bridge(p.x, p.z):
+					bad += 1
+		bits.append("зерно %d: деревья %d кусты %d домики %d на дороге/броде/мосту %d" % [seed, trees, bushes, houses, bad])
+		ok = ok and trees >= 3 and bushes >= 3 and houses >= 1 and bad == 0
+	print("  россыпь жизни: %s" % " | ".join(bits))
+	return ok
+
+
+func _on_road_ford_bridge(x: float, z: float) -> bool:
+	if WorldMap.road_mask(x, z) > 0.05:
+		return true
+	# Брод и мосты — по константам карты, без новой сборки.
+	if absf(x - WorldMap.FORD_X) < 8.0 and absf(z - WorldMap.river_z(x)) < 10.0:
+		return true
+	for bx in WorldMap.BRIDGE_X:
+		if absf(x - bx) < 5.0 and absf(z - WorldMap.river_z(bx)) < 10.0:
+			return true
+	return false
+
+
+## Лилии/камыш/лотос на воде есть и клетку непроходимой не делают.
+func _world_life_water() -> bool:
+	var ok := true
+	var bits: Array[String] = []
+	for seed in [7, 11]:
+		var map := WorldMap.new(seed)
+		var st := GameState.new(map)
+		var plants := 0
+		var blocked := 0
+		var on_ford := 0
+		var on_bridge := 0
+		for raw in map.decor:
+			var d: Dictionary = raw
+			var model := String(d["model"])
+			if model != "reed" and model != "lily_pad" and model != "lotus":
+				continue
+			plants += 1
+			var p: Vector3 = d["pos"]
+			var cell := WorldMap.cell_of(p.x, p.z)
+			var kind := int(map.cells[cell])
+			if kind == WorldMap.FORD:
+				on_ford += 1
+			for bx in WorldMap.BRIDGE_X:
+				if absf(p.x - bx) < 6.0 and absf(p.z - map.river_z(bx)) < 10.0:
+					on_bridge += 1
+			# Декор воды не преграда: клетка WATER проходима по мосту, сама по себе —
+			# hero_can_enter ложь из‑за воды, но node_blocks должен быть ложь.
+			if st.node_blocks(cell):
+				blocked += 1
+		bits.append("зерно %d: растений %d, block %d, брод %d, мост %d" % [seed, plants, blocked, on_ford, on_bridge])
+		ok = ok and plants >= 20 and blocked == 0 and on_ford == 0 and on_bridge == 0
+	print("  вода жизнь: %s" % " | ".join(bits))
+	return ok
+
+
+## Смесь от зерна: на севере больше хвои, на востоке — листвы (счётчики видов).
+func _world_life_mix() -> bool:
+	var pine_names := {"tree_pine_a": true, "tree_pine_b": true, "tree_pine_c": true, "tree_pine_bent": true}
+	var leaf_names := {"tree_oak_a": true, "tree_oak_b": true, "tree_oak_c": true, "tree_birch": true, "tree_willow": true, "tree_apple": true}
+	var bits: Array[String] = []
+	var ok := true
+	for seed in [7, 19]:
+		var map := WorldMap.new(seed)
+		var north_pine := 0
+		var north_leaf := 0
+		var east_pine := 0
+		var east_leaf := 0
+		for raw in map.nodes:
+			var n: Dictionary = raw
+			if String(n["kind"]) != "tree":
+				continue
+			var model := String(n["model"])
+			var p: Vector3 = n["pos"]
+			var is_pine := pine_names.has(model)
+			var is_leaf := leaf_names.has(model)
+			if p.z < -60.0:
+				if is_pine:
+					north_pine += 1
+				if is_leaf:
+					north_leaf += 1
+			if p.x > 60.0:
+				if is_pine:
+					east_pine += 1
+				if is_leaf:
+					east_leaf += 1
+		var north_ok := north_pine > north_leaf
+		var east_ok := east_leaf > east_pine
+		bits.append("зерно %d: север хвоя/листва %d/%d %s, восток %d/%d %s" % [seed, north_pine, north_leaf, north_ok, east_leaf, east_pine, east_ok])
+		ok = ok and north_ok and east_ok and (north_pine + north_leaf) >= 10 and (east_pine + east_leaf) >= 10
+	print("  смесь леса: %s" % " | ".join(bits))
+	return ok
 
 
 ## Рельеф пояса: есть мягкий перепад высот, овраг ниже плеч, а пути от ворот баз

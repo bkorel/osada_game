@@ -22,6 +22,8 @@ MODELS = {
     "ram": "siege_ram",
     "siege_tower": "siege_tower",
     "bird": "beast_bird",
+    "bird_gull": "beast_bird_gull",
+    "bird_sparrow": "beast_bird_sparrow",
     "hare": "beast_hare",
 }
 

@@ -63,7 +63,7 @@ func _paint_base() -> void:
 			c = Color(0.85, 0.5, 0.3)
 		elif n.kind == "crystal":
 			c = Color(0.4, 0.95, 1.0)
-		elif n.kind == "izba" or n.kind == "shed" or n.kind == "barn":
+		elif n.kind == "izba" or n.kind == "shed" or n.kind == "barn" or n.kind == "cottage" or n.kind == "smokehouse" or n.kind == "granary":
 			c = Color(0.62, 0.48, 0.32)
 		_base[cell * 3] = int(c.r * 255)
 		_base[cell * 3 + 1] = int(c.g * 255)

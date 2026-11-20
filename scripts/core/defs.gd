@@ -222,6 +222,10 @@ const NODES := {
 	"izba": {"name": "Изба", "res": "wood", "gain": 2, "res2": "stone", "gain2": 1, "hits": 5, "r": 2.10},
 	"shed": {"name": "Сарай", "res": "wood", "gain": 2, "res2": "stone", "gain2": 1, "hits": 4, "r": 1.60},
 	"barn": {"name": "Амбар", "res": "wood", "gain": 2, "res2": "stone", "gain2": 1, "hits": 6, "r": 2.50},
+	# Новые домики хутора (Meshy): тот же разбор на дерево и камень.
+	"cottage": {"name": "Хата", "res": "wood", "gain": 2, "res2": "stone", "gain2": 1, "hits": 5, "r": 2.00},
+	"smokehouse": {"name": "Коптильня", "res": "wood", "gain": 2, "res2": "stone", "gain2": 1, "hits": 4, "r": 1.70},
+	"granary": {"name": "Житница", "res": "wood", "gain": 2, "res2": "stone", "gain2": 1, "hits": 6, "r": 2.30},
 }
 
 # Лесник. Два саженца в сутки и клетка пропуска между ними: взрослые стволы
@@ -235,7 +239,7 @@ const PLANT_NEAR := 26.5
 const PLANT_FAR := 38.0
 const PLANT_GATE := 8.0
 const PLANT_GAP := 3.6
-const PLANT_MODELS := ["tree_oak_a", "tree_oak_b", "tree_birch", "tree_pine_a", "tree_pine_b"]
+const PLANT_MODELS := ["tree_oak_a", "tree_oak_b", "tree_birch", "tree_pine_a", "tree_pine_b", "tree_willow", "tree_apple"]
 
 # Враги.
 #  move: ground — идёт по земле и ломает преграды; climb — перелезает стены; fly — летит.
