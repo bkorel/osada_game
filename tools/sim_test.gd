@@ -355,6 +355,10 @@ func _initialize() -> void:
 	ok = _pass("crew_death", _crew_death()) and ok
 	ok = _pass("crew_replace", _crew_replace()) and ok
 	ok = _pass("crew_net", _crew_net()) and ok
+	ok = _pass("watch_assign", _watch_assign()) and ok
+	ok = _pass("watch_shot", _watch_shot()) and ok
+	ok = _pass("watch_recall", _watch_recall()) and ok
+	ok = _pass("watch_replace", _watch_replace()) and ok
 	ok = _pass("fly_hero_bolt", _fly_hero_bolt()) and ok
 	ok = _pass("fly_crew_bolt", _fly_crew_bolt()) and ok
 	ok = _pass("fly_archers", _fly_archers()) and ok
@@ -4470,6 +4474,266 @@ func _crew_net() -> bool:
 			y = a.pos.y
 	print("  сеть расчёта: пост %d, высота %.2f из %.2f" % [post, y, tower.top])
 	return post > 0 and absf(y - tower.top) < 0.2
+
+
+# ---------- дозор на вышке ----------
+
+func _watch_tower(st: GameState) -> GameState.Struct:
+	return _struct_near(st, "watchtower", Vector3(1.0, 0.0, 59.0))
+
+
+func _watch_build(st: GameState) -> GameState.Struct:
+	var tower := _watch_tower(st)
+	if tower == null:
+		return null
+	tower.built = true
+	tower.blocks = true
+	tower.hp = tower.max_hp
+	return tower
+
+
+func _watch_hero_at(st: GameState, h: GameState.Hero, tower: GameState.Struct) -> void:
+	var p := Vector3(tower.pos.x, 0.0, tower.pos.z - 3.5)
+	h.mount = -1
+	h.alive = true
+	h.pos = Vector3(p.x, st.ground(p.x, p.z), p.z)
+
+
+func _watch_put(sim: Sim, tower: GameState.Struct, u: GameState.Soldier) -> void:
+	u.pos = sim._crew_perch(tower, false)
+	u.moving = false
+	u.cd = 0.0
+	u.attack_t = -1.0
+	u.hit_done = false
+	u.ball = 0.0
+	u.frost = 0.0
+
+
+func _mage_arm(st: GameState) -> GameState.Struct:
+	var s := _of_kind(st, "mage_tower")
+	if s == null:
+		return null
+	s.built = true
+	s.blocks = true
+	s.hp = s.max_hp
+	st.phase_left = 100000.0
+	return s
+
+
+func _mage_fill(sim: Sim, st: GameState) -> bool:
+	var yard := _mage_arm(st)
+	if yard == null or not Defs.SOLDIERS.has("mage"):
+		return false
+	var cap := int(Defs.STRUCT["mage_tower"]["cap"])
+	for _i in cap:
+		sim._spawn_soldier(yard, "mage")
+	return _living_kind(st, "mage").size() == cap
+
+
+## На вышку встают лучник и маг; мечник и мушкетёр — нет. Подсказка без казарм — need.
+func _watch_assign() -> bool:
+	var bare := GameState.new(WorldMap.new(7))
+	var bare_sim := Sim.new(bare, 7)
+	var bare_h := bare_sim.add_hero(1)
+	var bare_t := _watch_build(bare)
+	if bare_t == null:
+		print("  дозор: need 0, лучник 0, маг 0, чужие 0")
+		return false
+	_watch_hero_at(bare, bare_h, bare_t)
+	var need := _crew_opt(bare, bare_h)
+	var need_ok := String(need.get("what", "")) == "need" and String(need.get("key", "x")) == ""
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	var tower := _watch_build(st)
+	if tower == null or not _bow_fill(sim, st):
+		print("  дозор: need 0, лучник 0, маг 0, чужие 0")
+		return false
+	_watch_hero_at(st, h, tower)
+	var put := _crew_opt(st, h)
+	var put_ok := String(put.get("what", "")) == "assign" and String(put.get("key", "")) == "C"
+	sim.command(1, ["crew"])
+	var archer_ok := false
+	var man := st.crew_man(tower)
+	if man != null and man.kind == "archer" and st.on_post(man):
+		_watch_put(sim, tower, man)
+		archer_ok = _aloft(man, tower) and st.on_platform(man)
+	sim.command(1, ["crew"])
+	for u in _bow_archers(st):
+		var a: GameState.Soldier = u
+		a.alive = false
+		a.hp = 0.0
+		a.crew = -1
+	tower.post = 0
+	tower.crew = -1
+	tower.post_kind = ""
+	sim._struct_changed(tower)
+	if not _mage_fill(sim, st):
+		print("  дозор: need %d, лучник %d, маг 0, чужие 0" % [1 if need_ok else 0, 1 if archer_ok else 0])
+		return false
+	_watch_hero_at(st, h, tower)
+	sim.command(1, ["crew"])
+	var mage_ok := false
+	man = st.crew_man(tower)
+	if man != null and man.kind == "mage" and st.on_post(man):
+		_watch_put(sim, tower, man)
+		mage_ok = _aloft(man, tower)
+	sim.command(1, ["crew"])
+	var sword := _army_arm(st)
+	var musket := _of_kind(st, "barracks_musket")
+	var foreign := 0
+	if sword != null:
+		var sw := sim._spawn_soldier(sword, "swordsman")
+		sw.crew = -1
+	if musket != null:
+		musket.built = true
+		musket.blocks = true
+		musket.hp = musket.max_hp
+		var mu := sim._spawn_soldier(musket, "musketeer")
+		mu.crew = -1
+	for u2 in st.soldiers.values():
+		var s: GameState.Soldier = u2
+		if not s.alive:
+			continue
+		if (s.kind == "swordsman" or s.kind == "musketeer") and s.crew == tower.id:
+			foreign += 1
+	_watch_hero_at(st, h, tower)
+	# Свободных лучников и магов нет — пост пустой, чужие виды не берутся.
+	for u3 in st.soldiers.values():
+		var alive_u: GameState.Soldier = u3
+		if alive_u.alive and (alive_u.kind == "archer" or alive_u.kind == "mage"):
+			alive_u.alive = false
+			alive_u.hp = 0.0
+			alive_u.crew = -1
+	tower.post = 0
+	tower.crew = -1
+	tower.post_kind = ""
+	sim._struct_changed(tower)
+	sim.command(1, ["crew"])
+	var stray := 0
+	for u4 in st.soldiers.values():
+		var body: GameState.Soldier = u4
+		if body.alive and body.crew == tower.id and body.kind != "archer" and body.kind != "mage":
+			stray += 1
+	var empty_wait := _crew_ord(st, tower) > 0 and st.crew_man(tower) == null
+	print("  дозор: need %d, лучник %d, маг %d, чужие %d, пустой %d, подсказка %d" % [
+		1 if need_ok else 0, 1 if archer_ok else 0, 1 if mage_ok else 0, foreign + stray,
+		1 if empty_wait else 0, 1 if put_ok else 0
+	])
+	return need_ok and put_ok and archer_ok and mage_ok and foreign == 0 and stray == 0 and empty_wait
+
+
+## С площадки лучник выпускает стрелу по врагу в обзоре вышки.
+func _watch_shot() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	var tower := _watch_build(st)
+	if tower == null or not _bow_fill(sim, st):
+		print("  выстрел дозора: пост 0, урон −0, снарядов 0")
+		return false
+	_watch_hero_at(st, h, tower)
+	sim.command(1, ["crew"])
+	var man := st.crew_man(tower)
+	if man == null:
+		print("  выстрел дозора: пост 0, урон −0, снарядов 0")
+		return false
+	_watch_put(sim, tower, man)
+	st.phase = "night"
+	st.night_time = 1.0
+	var at := tower.pos + Vector3(0.0, 0.0, -14.0)
+	var orc := _plant(sim, "orc", at)
+	var full := orc.hp
+	var shots0 := st.shots.size()
+	for _i in int(round(6.0 / Defs.TICK)):
+		_hold_enemy(st, orc, at)
+		st.phase = "night"
+		st.night_time = 1.0
+		_step_sim(sim)
+	var hurt := full - orc.hp
+	var fired := st.shots.size() - shots0
+	for s in st.shots.values():
+		var shot: GameState.Shot = s
+		if shot.kind == "arrow" and not shot.foe:
+			fired = maxi(fired, 1)
+	print("  выстрел дозора: пост %d, урон −%.0f, снарядов %d" % [_crew_ord(st, tower), hurt, fired])
+	return _crew_ord(st, tower) > 0 and _aloft(man, tower) and hurt > 0.0 and fired > 0
+
+
+## Отзыв снимает пост, боец сходит с площадки.
+func _watch_recall() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	var tower := _watch_build(st)
+	if tower == null or not _bow_fill(sim, st):
+		print("  отзыв дозора: было 0, пост 0, наверху 0")
+		return false
+	_watch_hero_at(st, h, tower)
+	sim.command(1, ["crew"])
+	var man := st.crew_man(tower)
+	if man == null:
+		print("  отзыв дозора: было 0, пост 0, наверху 0")
+		return false
+	_watch_put(sim, tower, man)
+	var was := 1 if _aloft(man, tower) else 0
+	var back := _crew_opt(st, h)
+	var back_ok := String(back.get("what", "")) == "recall" and String(back.get("key", "")) == "C"
+	sim.command(1, ["crew"])
+	var post := _crew_ord(st, tower)
+	var top := 1 if _aloft(man, tower) else 0
+	var free := 1 if man.crew < 0 and not st.on_post(man) else 0
+	print("  отзыв дозора: было %d, пост %d, наверху %d, свободен %d, подсказка %d" % [was, post, top, free, 1 if back_ok else 0])
+	return was == 1 and post == 0 and top == 0 and free == 1 and back_ok
+
+
+## Гибель на посту: пост ждёт, казарма шлёт того же вида наверх.
+func _watch_replace() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	var tower := _watch_build(st)
+	if tower == null or not _bow_fill(sim, st):
+		print("  замена дозора: пост 0, вид —, наверху 0, ждёт 0")
+		return false
+	_watch_hero_at(st, h, tower)
+	sim.command(1, ["crew"])
+	var man := st.crew_man(tower)
+	if man == null:
+		print("  замена дозора: пост 0, вид —, наверху 0, ждёт 0")
+		return false
+	_watch_put(sim, tower, man)
+	var kind := man.kind
+	st.phase = "day"
+	st.phase_left = 100000.0
+	sim._damage_soldier(man, man.hp + 5.0)
+	var post := _crew_ord(st, tower)
+	_watch_hero_at(st, h, tower)
+	var wait := _crew_opt(st, h)
+	var wait_ok := String(wait.get("what", "")) == "wait" and String(wait.get("key", "")) == "C"
+	var yard := _bow_arm(st)
+	st.stock["wood"] = 40
+	st.stock["stone"] = 20
+	yard.train = float(Defs.STRUCT["barracks_bow"]["every"]) - 0.05
+	var born: GameState.Soldier = null
+	for _i in int(round(24.0 / Defs.TICK)):
+		st.phase = "day"
+		st.phase_left = 100000.0
+		_step_sim(sim)
+		for u in _bow_archers(st):
+			var a: GameState.Soldier = u
+			if a == man or not a.alive:
+				continue
+			if a.crew == tower.id:
+				_watch_put(sim, tower, a)
+				if _aloft(a, tower):
+					born = a
+		if born != null:
+			break
+	var same := 1 if born != null and born.kind == kind else 0
+	var up := 1 if born != null else 0
+	print("  замена дозора: пост %d, вид %s, наверху %d, ждёт %d, тот же %d" % [post, kind, up, 1 if wait_ok else 0, same])
+	return post > 0 and wait_ok and up == 1 and same == 1 and tower.post_kind == kind
 
 
 # ---------- обзор: автобой стреляет только по видимому ----------

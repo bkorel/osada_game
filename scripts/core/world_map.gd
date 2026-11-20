@@ -381,7 +381,7 @@ func _add(kind: String, pos: Vector3, yaw: float, cell_list: PackedInt32Array, e
 	var info: Dictionary = Defs.STRUCT.get(kind, {})
 	var item := {
 		"kind": kind, "pos": pos, "yaw": yaw, "cells": cell_list,
-		"hp": float(info.get("hp", 0.0)), "built": true, "weapon": "", "slot": false, "top": 0.0, "blocks": true,
+		"hp": float(info.get("hp", 0.0)), "built": true, "weapon": "", "slot": false, "top": float(info.get("top", 0.0)), "blocks": true,
 	}
 	item.merge(extra, true)
 	structs.append(item)

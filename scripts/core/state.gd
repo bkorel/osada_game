@@ -21,7 +21,8 @@ class Struct:
 	var cd := 0.0
 	var user := -1
 	var post := 0                  # порядок назначения расчёта; 0 — поста нет
-	var crew := -1                 # id лучника на этом посту; −1 — поста нет или он ещё не вышел
+	var crew := -1                 # id бойца на этом посту; −1 — поста нет или он ещё не вышел
+	var post_kind := ""            # кого ждёт пустой пост: archer / mage; пусто — поста нет
 	var train := 0.0               # секунды к следующему; клиенту приходит долей в снимке, не событием
 	var mode := 0                  # хижина: номер режима в hut_mode_names() (состав зависит от шахты)
 	var camp := -1                 # база фракции 0..3, чья это постройка; −1 — строение замка
@@ -512,12 +513,16 @@ func carry_cap() -> int:
 	return Defs.HERO_CARRY_STORE if has_building("storehouse") else Defs.HERO_CARRY
 
 
-## Лучник закреплён за живой башней с орудием. Пока так — он не в отряде, даже по пути наверх.
+## Боец закреплён за живой башней с орудием или за дозорной вышкой. Пока так — не в отряде, даже по пути наверх.
 func on_post(u: Soldier) -> bool:
 	if u == null or not u.alive or u.crew < 0 or u.crew >= structs.size():
 		return false
 	var tower := structs[u.crew]
-	return tower.post > 0 and tower.alive() and tower.weapon != "" and tower.crew == u.id
+	if tower.post <= 0 or not tower.alive() or tower.crew != u.id:
+		return false
+	if tower.weapon != "":
+		return true
+	return tower.kind == "watchtower" and tower.built
 
 
 ## Уже на площадке, а не на пути к ней. С земли её достают все, сверху — только стрелки и летуны.
@@ -527,7 +532,7 @@ func on_platform(u: Soldier) -> bool:
 	return u.pos.y >= structs[u.crew].top - 0.75
 
 
-## Живой лучник, числящийся за постом. Номер берётся из строения: снимок солдата может отстать.
+## Живой боец, числящийся за постом. Номер берётся из строения: снимок солдата может отстать.
 func crew_man(s: Struct) -> Soldier:
 	if s.crew < 0:
 		return null
@@ -539,8 +544,19 @@ func crew_man(s: Struct) -> Soldier:
 	return u
 
 
-## Подсказка у башни с орудием. Та же запись решает, что сделает команда crew.
+## Башня с орудием или целая дозорная вышка — у обеих один ключ C.
+func crew_tower(s: Struct) -> bool:
+	if not s.alive():
+		return false
+	if s.weapon != "":
+		return true
+	return s.kind == "watchtower" and s.built
+
+
+## Подсказка у башни с орудием или у дозорной вышки. Та же запись решает, что сделает команда crew.
 func crew_prompt(s: Struct) -> Dictionary:
+	if s.kind == "watchtower":
+		return _watch_crew_prompt(s)
 	if not has_building("barracks_bow"):
 		return {"what": "need", "s": s, "text": "Для расчёта нужна казарма лучников", "key": ""}
 	if s.post > 0:
@@ -549,6 +565,23 @@ func crew_prompt(s: Struct) -> Dictionary:
 		# Клавиша показана: команда crew такой пост снимает, и игрок должен это знать.
 		return {"what": "wait", "s": s, "text": "Расчёт ждёт лучника из казармы — отозвать", "key": "C"}
 	return {"what": "assign", "s": s, "text": "Поставить расчёт: лучник из казармы", "key": "C"}
+
+
+func _watch_crew_prompt(s: Struct) -> Dictionary:
+	var bow := has_building("barracks_bow")
+	var mage := has_building("mage_tower")
+	if not bow and not mage:
+		return {"what": "need", "s": s, "text": "Для дозора нужна казарма лучников или башня магов", "key": ""}
+	if s.post > 0:
+		if crew_man(s) != null:
+			return {"what": "recall", "s": s, "text": "Отозвать дозор", "key": "C"}
+		var who := "бойца"
+		if s.post_kind == "archer":
+			who = "лучника из казармы"
+		elif s.post_kind == "mage":
+			who = "мага из башни магов"
+		return {"what": "wait", "s": s, "text": "Дозор ждёт %s — отозвать" % who, "key": "C"}
+	return {"what": "assign", "s": s, "text": "Поставить дозор: лучник или маг", "key": "C"}
 
 
 func soldiers_alive(home: int) -> int:
@@ -1199,10 +1232,10 @@ func options_for(h: Hero) -> Dictionary:
 		if s.kind == "hut" and s.built and s.alive() and d < best_use:
 			best_use = d
 			out["use"] = {"what": "hut", "s": s, "text": hut_line(s)}
+		if crew_tower(s) and d < best_crew:
+			best_crew = d
+			crew_s = s
 		if s.slot:
-			if s.weapon != "" and s.alive() and d < best_crew:
-				best_crew = d
-				crew_s = s
 			if s.weapon != "" and s.user < 0 and d < best_use:
 				best_use = d
 				out["use"] = {"what": "mount", "s": s, "text": "Встать к орудию: %s" % String(Defs.WEAPONS[s.weapon]["name"]).to_lower()}
@@ -1307,6 +1340,8 @@ func apply(ev: Array) -> void:
 				s.post = int(ev[13])
 			if ev.size() > 14:
 				s.crew = int(ev[14])
+			if ev.size() > 15:
+				s.post_kind = String(ev[15])
 			# Клетки в событие не входят: и хост, и клиент достраивают их из яруса.
 			if s.kind == "hut" and s.tier >= 2:
 				_widen_hut(s)
@@ -1382,7 +1417,7 @@ func apply(ev: Array) -> void:
 
 
 func struct_event(s: Struct) -> Array:
-	return ["struct", s.id, s.hp, s.max_hp, s.tier, s.built, s.weapon, s.user, s.blocks, s.burn, s.kind, s.model, s.mode, s.post, s.crew]
+	return ["struct", s.id, s.hp, s.max_hp, s.tier, s.built, s.weapon, s.user, s.blocks, s.burn, s.kind, s.model, s.mode, s.post, s.crew, s.post_kind]
 
 
 ## Улучшенная хижина шире обычной: модель около 5.55 м, участок в 4 м её не закрывает.

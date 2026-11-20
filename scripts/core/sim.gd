@@ -427,6 +427,42 @@ func fill_hut9() -> void:
 	st.stock["stone"] = maxi(int(st.stock.get("stone", 0)), 40)
 
 
+## Ключ запуска watch: южная вышка цела, казарма лучников полна, лучник уже на площадке.
+func fill_watch() -> void:
+	for s: GameState.Struct in st.structs:
+		if s.kind != "barracks_bow":
+			continue
+		s.built = true
+		s.blocks = true
+		s.hp = s.max_hp
+		var info: Dictionary = Defs.STRUCT[s.kind]
+		var cap := int(info["cap"])
+		while st.soldiers_alive(s.id) < cap:
+			var kind := st.recruit_kind(s)
+			if kind == "":
+				break
+			_spawn_soldier(s, kind)
+		_dirty = true
+	var tower: GameState.Struct = null
+	for s: GameState.Struct in st.structs:
+		if s.kind != "watchtower":
+			continue
+		if tower == null or s.pos.z > tower.pos.z:
+			tower = s
+	if tower != null:
+		tower.built = true
+		tower.blocks = true
+		tower.hp = tower.max_hp
+		_assign_post(tower)
+		var u := st.crew_man(tower)
+		if u != null:
+			u.pos = _crew_perch(tower, false)
+			u.moving = false
+			u.yaw = atan2(-tower.pos.x, -tower.pos.z)
+	st.stock["wood"] = maxi(int(st.stock.get("wood", 0)), 80)
+	st.stock["stone"] = maxi(int(st.stock.get("stone", 0)), 40)
+
+
 ## Ключ запуска crew: казарма лучников полна, на обеих надвратных башнях расчёт уже наверху.
 func fill_crew() -> void:
 	for s: GameState.Struct in st.structs:
@@ -826,12 +862,28 @@ func _assign_post(tower: GameState.Struct) -> void:
 	if tower.post <= 0:
 		tower.post = _post_seq
 		_post_seq += 1
-	var man := _free_archer(tower.pos)
-	if man != null:
-		_bind_crew(tower, man)
-		return
-	tower.crew = -1
-	_struct_changed(tower)
+	var man: GameState.Soldier = null
+	if tower.kind == "watchtower":
+		man = _free_watcher(tower.pos)
+		if man == null:
+			tower.crew = -1
+			# Пустой пост ждёт того, кого ещё можно вырастить.
+			if st.has_building("barracks_bow"):
+				tower.post_kind = "archer"
+			elif st.has_building("mage_tower"):
+				tower.post_kind = "mage"
+			else:
+				tower.post_kind = "archer"
+			_struct_changed(tower)
+			return
+	else:
+		man = _free_crew_kind(tower.pos, "archer")
+		if man == null:
+			tower.crew = -1
+			tower.post_kind = "archer"
+			_struct_changed(tower)
+			return
+	_bind_crew(tower, man)
 
 
 func _bind_crew(tower: GameState.Struct, u: GameState.Soldier) -> void:
@@ -842,6 +894,7 @@ func _bind_crew(tower: GameState.Struct, u: GameState.Soldier) -> void:
 			_struct_changed(old)
 	u.crew = tower.id
 	tower.crew = u.id
+	tower.post_kind = u.kind
 	_struct_changed(tower)
 
 
@@ -849,6 +902,7 @@ func _recall_post(tower: GameState.Struct) -> void:
 	var man := st.crew_man(tower)
 	tower.post = 0
 	tower.crew = -1
+	tower.post_kind = ""
 	_struct_changed(tower)
 	if man == null:
 		return
@@ -859,11 +913,24 @@ func _recall_post(tower: GameState.Struct) -> void:
 		man.pos = _crew_foot(tower)
 
 
-func _free_archer(near: Vector3) -> GameState.Soldier:
+## Свободный лучник или маг у казармы/башни. Сначала лучник — их больше и дозор привычнее.
+func _free_watcher(near: Vector3) -> GameState.Soldier:
+	var archer := _free_crew_kind(near, "archer")
+	if archer != null:
+		return archer
+	return _free_crew_kind(near, "mage")
+
+
+func _free_crew_kind(near: Vector3, kind: String) -> GameState.Soldier:
+	_prepare_bands()
 	var best: GameState.Soldier = null
 	var best_d := 1.0e9
 	for u: GameState.Soldier in st.soldiers.values():
-		if not u.alive or u.kind != "archer" or u.crew >= 0:
+		if not u.alive or u.kind != kind or u.crew >= 0:
+			continue
+		# С вылазки не снимаем: отряд уже у стены или за воротами.
+		var band: Band = _bands.get(u.squad) as Band
+		if band != null and band.mode != "yard":
 			continue
 		var dist := _xz(u.pos, near)
 		if dist < best_d:
@@ -872,13 +939,22 @@ func _free_archer(near: Vector3) -> GameState.Soldier:
 	return best
 
 
-## Пустой пост с наименьшим номером. Живого расчёта нет — казарма пришлёт нового, из отряда не забираем.
-func _waiting_post() -> GameState.Struct:
+## Пустой пост, который ждёт именно этот вид. Орудие — только лучник; вышка — post_kind.
+func _waiting_post_for(kind: String) -> GameState.Struct:
 	var best: GameState.Struct = null
 	for s: GameState.Struct in st.structs:
-		if s.post <= 0 or s.weapon == "" or not s.alive():
+		if s.post <= 0 or not s.alive() or st.crew_man(s) != null:
 			continue
-		if st.crew_man(s) != null:
+		var want := s.post_kind
+		if want == "":
+			want = "archer"
+		if s.weapon != "":
+			if kind != "archer" or want != "archer":
+				continue
+		elif s.kind == "watchtower" and s.built:
+			if kind != want:
+				continue
+		else:
 			continue
 		if best == null or s.post < best.post:
 			best = s
@@ -893,6 +969,7 @@ func _release_crew(u: GameState.Soldier) -> void:
 	u.crew = -1
 	if tower.crew == u.id:
 		tower.crew = -1
+		# post_kind уже записан при назначении — казарма/башня магов шлёт того же вида.
 		_struct_changed(tower)
 
 
@@ -5573,8 +5650,8 @@ func _spawn_soldier(s: GameState.Struct, kind: String) -> GameState.Soldier:
 	var forward := GameState.struct_forward(s)
 	u.yaw = atan2(-forward.x, -forward.z)
 	st.soldiers[u.id] = u
-	if kind == "archer":
-		var tower := _waiting_post()
+	if kind == "archer" or kind == "mage":
+		var tower := _waiting_post_for(kind)
 		if tower != null:
 			_bind_crew(tower, u)
 	return u
@@ -7684,22 +7761,30 @@ func _land_archer(s: GameState.Shot) -> void:
 		_fx("stick", s.to, "arrow")
 
 
-## Пост: до подножия по двору, дальше площадка. К стене с отрядом не ходит.
+## Пост: до подножия, дальше площадка. Орудие — по двору; вышка — полем к основанию снаружи.
 func _move_crew(u: GameState.Soldier, spec: Dictionary, dt: float) -> void:
 	var tower := st.structs[u.crew]
-	var beside := tower.user >= 0
-	if beside and u.attack_t >= 0.0:
+	var watch := tower.kind == "watchtower"
+	var beside := (not watch) and tower.user >= 0
+	var shoot := watch or beside
+	if shoot and u.attack_t >= 0.0:
 		u.attack_t += dt
 		u.moving = false
 		var alen := float(spec["alen"])
 		if not u.hit_done and u.attack_t >= alen * float(spec["hit"]):
 			u.hit_done = true
-			_loose_archer(u, spec)
+			if u.kind == "mage":
+				_loose_mage(u, spec)
+			else:
+				_loose_archer(u, spec)
 		if u.attack_t >= alen:
 			u.attack_t = -1.0
 			u.hit_done = false
 			u.target = -1
-		u.pos = _crew_perch(tower, true)
+			# На вышке — обычная перезарядка лучника/мага. У орудия рядом с героем cd не ставим, как раньше.
+			if watch:
+				u.cd = float(spec["cd"])
+		u.pos = _crew_perch(tower, beside)
 		return
 	if u.attack_t >= 0.0:
 		u.attack_t = -1.0
@@ -7708,7 +7793,12 @@ func _move_crew(u: GameState.Soldier, spec: Dictionary, dt: float) -> void:
 	if _crew_reached(u, tower):
 		u.pos = _crew_perch(tower, beside)
 		u.moving = false
-		if beside:
+		if watch:
+			if u.kind == "mage":
+				_crew_mage(u, spec)
+			else:
+				_crew_bow(u, spec)
+		elif beside:
 			_crew_bow(u, spec)
 		else:
 			var fwd := GameState.struct_forward(tower)
@@ -7721,6 +7811,9 @@ func _move_crew(u: GameState.Soldier, spec: Dictionary, dt: float) -> void:
 	if _xz(u.pos, foot) <= float(spec["speed"]) * dt + 0.28:
 		u.pos = Vector3(foot.x, st.ground(foot.x, foot.z), foot.z)
 		return
+	if watch:
+		_worker_travel(u, foot, dt)
+		return
 	var via := _yard_via(u, foot)
 	_step_inside(u, via, float(spec["speed"]), dt)
 
@@ -7729,11 +7822,15 @@ func _crew_reached(u: GameState.Soldier, tower: GameState.Struct) -> bool:
 	if u.pos.y >= tower.top - 0.75 and _xz(u.pos, tower.pos) < 3.0:
 		return true
 	var foot := _crew_foot(tower)
+	if tower.kind == "watchtower":
+		return _xz(u.pos, foot) <= 2.2
 	return st.inside_walls(u.pos) and _xz(u.pos, foot) <= 2.2
 
 
-## Подножие с внутренней стороны. Наружу двора точка не выбирается.
+## Подножие: у орудия — с внутренней стороны двора; у вышки — рядом с основанием снаружи.
 func _crew_foot(tower: GameState.Struct) -> Vector3:
+	if tower.kind == "watchtower":
+		return _watch_foot(tower)
 	var inward := Vector3(-tower.pos.x, 0.0, -tower.pos.z)
 	if inward.length() < 0.1:
 		inward = Vector3(0.0, 0.0, -1.0)
@@ -7750,6 +7847,27 @@ func _crew_foot(tower: GameState.Struct) -> Vector3:
 			if _inside_stand(q.x, q.z):
 				return Vector3(q.x, st.ground(q.x, q.z), q.z)
 	return Vector3(0.0, st.ground(0.0, 0.0), 0.0)
+
+
+## Точка у ног вышки, куда дозорный подходит перед подъёмом.
+func _watch_foot(tower: GameState.Struct) -> Vector3:
+	var toward := Vector3(-tower.pos.x, 0.0, -tower.pos.z)
+	if toward.length() < 0.1:
+		toward = Vector3(0.0, 0.0, -1.0)
+	toward = toward.normalized()
+	var side := Vector3(-toward.z, 0.0, toward.x)
+	var dists: Array[float] = [3.2, 4.4, 2.4, 5.6]
+	for dist in dists:
+		var p := tower.pos + toward * dist
+		if st.hero_fits(p.x, p.z):
+			return Vector3(p.x, st.ground(p.x, p.z), p.z)
+		var signs: Array[float] = [-1.0, 1.0]
+		for sign in signs:
+			var q := p + side * 2.0 * sign
+			if st.hero_fits(q.x, q.z):
+				return Vector3(q.x, st.ground(q.x, q.z), q.z)
+	var fall := tower.pos + toward * 3.2
+	return Vector3(fall.x, st.ground(fall.x, fall.z), fall.z)
 
 
 ## Центр площадки. Когда герой встал к орудию — сдвиг вдоль стены, чтобы не встать в него.
@@ -7788,6 +7906,30 @@ func _crew_bow(u: GameState.Soldier, spec: Dictionary) -> void:
 	u.attack_t = 0.0
 	u.hit_done = false
 	_face_soldier(u, best.pos, 1.0)
+
+
+## Маг на вышке: шар по толпе, иначе заморозка по самому дорогому — как во дворе, без шага.
+func _crew_mage(u: GameState.Soldier, spec: Dictionary) -> void:
+	if u.cd > 0.0 or u.attack_t >= 0.0:
+		return
+	var crowd := _mage_crowd(u, spec)
+	var peril := _mage_peril(u, spec)
+	if crowd.x < 1.0e7:
+		_face_soldier(u, crowd, 1.0)
+	elif peril != null:
+		_face_soldier(u, peril.pos, 1.0)
+	if u.ball <= 0.0 and crowd.x < 1.0e7:
+		u.spell = "ball"
+		u.aim_pos = crowd
+		u.target = -1
+		u.attack_t = 0.0
+		u.hit_done = false
+		return
+	if u.frost <= 0.0 and peril != null:
+		u.spell = "frost"
+		u.target = peril.id
+		u.attack_t = 0.0
+		u.hit_done = false
 
 
 ## Ночью и только пока герой не у орудия. Цель уже с разбросом, стреляет тот же код, что у героя.
@@ -7912,6 +8054,12 @@ func _move_archer(u: GameState.Soldier, spec: Dictionary, dt: float) -> void:
 		post = _archer_spot(u, band)
 		anchor = band.post
 		from_pad = false
+	# Сняли с дозорной вышки — снаружи двора _step_inside не ведёт. Домой полем, как работяга.
+	# Уже у своей точки снаружи (проверка обзора) — не ездить по кругу, а стрелять.
+	elif not st.inside_walls(u.pos):
+		if _xz(u.pos, u.slot) > Defs.ARCHER_AT:
+			_worker_travel(u, u.slot, dt)
+			return
 	# На площадке высота берётся из позиции. Со стены во двор — сразу: по кладке никто не ходит.
 	if _post_high(post):
 		if not _at_raised(u, post):

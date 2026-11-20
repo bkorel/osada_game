@@ -87,6 +87,8 @@ func start(p_mode: String, seed_value: int) -> void:
 		sim.fill_knives()
 	if args.has("crew"):
 		sim.fill_crew()
+	if args.has("watch"):
+		sim.fill_watch()
 	if args.has("siege"):
 		sim.fill_siege()
 	if args.has("train"):
