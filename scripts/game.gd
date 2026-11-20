@@ -579,11 +579,21 @@ func _input_frame(dt: float) -> void:
 		_aim.y = st.ground(_aim.x, _aim.z)
 	var aim_dir := Vector3(_aim.x - h.pos.x, 0, _aim.z - h.pos.z)
 	aim_dir = aim_dir.normalized() if aim_dir.length() > 0.2 else Vector3(0, 0, -1)
+	# На клиенте холод тикает между снимками; хост подставит своё значение следующим пакетом.
+	if sim == null and h.slow > 0.0:
+		h.slow = maxf(h.slow - dt, 0.0)
 	if h.alive and h.mount < 0:
-		var move := dir * Defs.HERO_SPEED
+		var speed := Defs.HERO_SPEED
+		if h.slow > 0.0:
+			speed = Defs.HERO_SPEED * maxf(h.slow_mul, 0.05)
+		var move := dir * speed
 		if _dodge > 0.0:
 			_dodge -= dt
-			move = _dodge_dir * Defs.DODGE_SPEED
+			# Рывок тоже в потолок холода: иначе клиент ускачет, а хост оттянет.
+			var dodge_speed := Defs.DODGE_SPEED
+			if h.slow > 0.0:
+				dodge_speed = Defs.HERO_SPEED * maxf(h.slow_mul, 0.05)
+			move = _dodge_dir * dodge_speed
 		var pos := _slide(h.pos, move * dt)
 		h.pos = Vector3(pos.x, st.ground(pos.x, pos.z), pos.z)
 		h.moving = move.length() > 0.1

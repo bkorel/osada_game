@@ -420,6 +420,8 @@ func _initialize() -> void:
 	ok = _pass("world_life_mix", _world_life_mix()) and ok
 	ok = _pass("belt_heights", _belt_heights()) and ok
 	ok = _pass("castle_torches", _castle_torches()) and ok
+	ok = _pass("snap_parts", _snap_parts()) and ok
+	ok = _pass("hero_chill_net", _hero_chill_net()) and ok
 	_say_fails()
 	print("SIM %s" % ("ok" if ok else "FAIL"))
 	quit(0 if ok else 1)
@@ -2544,6 +2546,90 @@ func _army_gate() -> bool:
 			orc_in = true
 	print("  ворота: солдат z %.1f внутри %s, орк z %.1f внутри %s, ворота %.0f" % [man_z, man_in, orc_z, orc_in, gate_hp])
 	return man_in and not orc_in and gate_hp == _of_kind(st, "gate").max_hp
+
+
+## Больше 90 врагов: стирать можно только когда пришли все части номера снимка.
+## Обрывок последней части не должен сносить врагов потерянной первой.
+func _snap_parts() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	for i in 100:
+		var e := GameState.Enemy.new()
+		e.id = i + 1
+		e.kind = "orc"
+		e.alive = true
+		e.hp = 1.0
+		e.max_hp = 1.0
+		e.pos = Vector3(float(i % 10) * 2.0, 0.0, float(i / 10) * 2.0)
+		st.enemies[e.id] = e
+	var packets: Array = st.pack_dynamic()
+	if packets.size() < 2:
+		print("  части: пакетов %d, ждали ≥2" % packets.size())
+		return false
+	var client := GameState.new(WorldMap.new(7))
+	for packet in packets:
+		client.unpack_dynamic(packet, -1)
+	var both := client.enemies.size()
+	# Новый снимок: дошла только последняя часть — враги первой части остаются.
+	var packets2: Array = st.pack_dynamic()
+	client.unpack_dynamic(packets2[packets2.size() - 1], -1)
+	var kept := 0
+	for i in 90:
+		if client.enemies.has(i + 1):
+			kept += 1
+	# Полный снимок после того, как на хосте убрали половину первой части.
+	for i in 50:
+		st.enemies.erase(i + 1)
+	for packet in st.pack_dynamic():
+		client.unpack_dynamic(packet, -1)
+	var leftover := 0
+	for i in 50:
+		if client.enemies.has(i + 1):
+			leftover += 1
+	var match_n := client.enemies.size() == st.enemies.size()
+	print("  части: оба %d, обрывок держит %d/90, лишних после полного %d, число %s" % [
+		both, kept, leftover, "да" if match_n else "нет"])
+	return both == 100 and kept == 90 and leftover == 0 and match_n
+
+
+## Холод героя едет в снимке: своему пишется slow/slow_mul, позиция живого пешего не затирается.
+func _hero_chill_net() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h1 := sim.add_hero(1)
+	var h2 := sim.add_hero(2)
+	h1.slow = 2.5
+	h1.slow_mul = 0.4
+	h1.pos = Vector3(0.0, st.ground(0.0, 0.0), 0.0)
+	h1.mount = -1
+	h1.alive = true
+	h2.slow = 1.5
+	h2.slow_mul = 0.3
+	h2.pos = Vector3(10.0, st.ground(10.0, 0.0), 0.0)
+	h2.mount = -1
+	h2.alive = true
+	var client := GameState.new(WorldMap.new(7))
+	var own := GameState.Hero.new()
+	own.id = 1
+	own.alive = true
+	own.mount = -1
+	own.pos = Vector3(5.0, client.ground(5.0, 5.0), 5.0)
+	var keep := own.pos
+	client.heroes[1] = own
+	for packet in st.pack_dynamic():
+		client.unpack_dynamic(packet, 1)
+	var c1: GameState.Hero = client.heroes.get(1)
+	var c2: GameState.Hero = client.heroes.get(2)
+	if c1 == null or c2 == null:
+		print("  холод сети: героев нет")
+		return false
+	var own_chill := absf(c1.slow - 2.5) <= 0.001 and absf(c1.slow_mul - 0.4) <= 0.001
+	var own_pos := _xy(c1.pos, keep) <= 0.02
+	var other_chill := absf(c2.slow - 1.5) <= 0.001 and absf(c2.slow_mul - 0.3) <= 0.001
+	var other_pos := _xy(c2.pos, h2.pos) <= 0.02
+	print("  холод сети: свой %.2f×%.2f место %s, чужой %.2f×%.2f место %s" % [
+		c1.slow, c1.slow_mul, "своё" if own_pos else "сбито",
+		c2.slow, c2.slow_mul, "хоста" if other_pos else "мимо"])
+	return own_chill and own_pos and other_chill and other_pos
 
 
 ## Снимок подвижного уносит солдат в чистое состояние: число, вид, место, здоровье.

@@ -70,7 +70,7 @@ class Hero:
 	var repair_until := 0.0
 	var repair_acc := 0.0
 	var working := false
-	var slow := 0.0                # секунд холода; хост режет короткий шаг, в снимок не входит
+	var slow := 0.0                # секунд холода; в снимок едет, клиент режет свой шаг сам
 	var slow_mul := 1.0
 	var mark := Vector3.ZERO       # где стоял на прошлом тике, чтобы отличить шаг от переноса
 
@@ -1576,6 +1576,7 @@ const SNAP_ENEMIES := 90        # врагов в одном пакете, чт�
 
 var _snap_seq := 0
 var _snap_seen := {}
+var _snap_got := {}                 # какие части текущего номера уже пришли
 var _snap_cur := -1
 
 
@@ -1585,7 +1586,7 @@ func pack_dynamic() -> Array:
 	var hs := []
 	for id in heroes:
 		var h: Hero = heroes[id]
-		hs.append([h.id, h.slot, h.pos, h.yaw, h.moving, h.hp, h.alive, h.respawn, h.carry, h.mount, h.aim, h.act, h.act_seq, h.attack_cd, h.shoot_cd, h.dodge_cd, h.dodge_left, h.working])
+		hs.append([h.id, h.slot, h.pos, h.yaw, h.moving, h.hp, h.alive, h.respawn, h.carry, h.mount, h.aim, h.act, h.act_seq, h.attack_cd, h.shoot_cd, h.dodge_cd, h.dodge_left, h.working, h.slow, h.slow_mul])
 	var ss := []
 	for id in shots:
 		var s: Shot = shots[id]
@@ -1733,6 +1734,8 @@ func unpack_dynamic(data: Array, own_id: int) -> void:
 	if seq != _snap_cur:
 		_snap_cur = seq
 		_snap_seen = {}
+		_snap_got = {}
+	_snap_got[data[1]] = true
 	time = data[3]
 	phase_left = data[4]
 	wave_left = data[5]
@@ -1775,7 +1778,9 @@ func unpack_dynamic(data: Array, own_id: int) -> void:
 		e.form = (flags & 16) != 0
 		e.act_seq = act
 		e.lift = lift
-	if data[1] == data[2] - 1:
+	# Стирать только когда пришли все части этого номера: канал без гарантии,
+	# обрывок последней части иначе сотрёт врагов потерянной первой.
+	if _snap_got.size() == int(data[2]):
 		for id in enemies.keys():
 			if not _snap_seen.has(id):
 				enemies.erase(id)
@@ -1815,6 +1820,10 @@ func _unpack_heroes(list: Array, own_id: int) -> void:
 			h.dodge_cd = maxf(h.dodge_cd, a[15]) if a[15] > 0.0 else minf(h.dodge_cd, 0.12)
 		h.dodge_left = a[16]
 		h.working = a[17]
+		# Холод — и своему тоже: иначе клиент бежит полным шагом, а хост оттягивает.
+		if a.size() > 19:
+			h.slow = a[18]
+			h.slow_mul = a[19]
 	for id in heroes.keys():
 		if not seen.has(id):
 			heroes.erase(id)
