@@ -310,7 +310,7 @@ func _build_defenders() -> void:
 	var archer_at: Array[Vector3] = [Vector3(8.55, 0.0, 1.35), Vector3(9.05, 0.0, 2.85)]
 	for at in archer_at:
 		_ally("archer", at)
-	_ally("mage", Vector3(3.35, 0.0, -3.4))
+	_ally_model("mage", "restyle_necro/mage_meshy", Vector3(3.35, 0.0, -3.4))
 	# В воздухе слева, на той же высоте, где справа кружат нетопыри.
 	var griffin_at := Vector3(6.4, 4.6, -0.4)
 	var griffin_h := float(Defs.SOLDIERS["griffin"]["h"])
@@ -338,7 +338,7 @@ func _build_besiegers() -> void:
 	for i in 3:
 		_foe("knight", Vector3(-9.15, 0.0, z0 + float(i) * 1.4), false)
 	_foe("fire_archer", Vector3(-9.9, 0.0, z0 + 0.35), false)
-	_foe("dark_mage", Vector3(-10.15, 0.0, z0 + 4.55), false)
+	_foe_model("dark_mage", "restyle_necro/dark_mage_meshy", Vector3(-10.15, 0.0, z0 + 4.55), false)
 	_prop("banner_red", Vector3(-10.35, 0.0, 6.3), 0.45)
 	_keep(Vector2(-10.35, 6.3))
 	_foe("torchbearer", Vector3(-7.65, 0.0, 3.15), true)
@@ -552,12 +552,17 @@ func _keep(at: Vector2) -> void:
 # ---------- фигуры и огонь ----------
 
 func _ally(kind: String, at: Vector3, yaw: float = _FACE_DEF, jitter: bool = true) -> void:
+	_ally_model(kind, kind, at, yaw, jitter)
+
+
+## Имя файла не всегда совпадает с видом: рестайл Meshy лежит в restyle_necro/.
+func _ally_model(kind: String, model: String, at: Vector3, yaw: float = _FACE_DEF, jitter: bool = true) -> void:
 	var h := 1.9
 	if kind != "hero_blue" and kind != "hero_red":
 		var spec: Dictionary = Defs.SOLDIERS[kind]
 		h = float(spec["h"])
 	_keep(Vector2(at.x, at.z))
-	_actor(kind, at, yaw, h, "attack", {}, false, false, jitter)
+	_actor(model, at, yaw, h, "attack", {}, false, false, jitter)
 
 
 func _foe(kind: String, at: Vector3, shadow: bool, yaw: float = _FACE_FOE) -> void:

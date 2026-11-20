@@ -277,6 +277,9 @@ func _build_view() -> void:
 	_warm.append("restyle_necro/griffin_meshy")
 	_warm.append("restyle_necro/dragon_meshy")
 	_warm.append("restyle_necro/ice_dragon_meshy")
+	_warm.append("restyle_necro/worker_meshy")
+	_warm.append("restyle_necro/mage_meshy")
+	_warm.append("restyle_necro/dark_mage_meshy")
 
 
 ## Поле уже на экране, а симуляция ещё не шагнула.
@@ -1079,12 +1082,17 @@ func _sync_soldiers(dt: float) -> void:
 		var model_name := u.kind
 		if u.kind == "worker" and st.knives():
 			model_name = "worker_knife"
+		# Рестайл Meshy: если не зайдёт, убрать эти ветки.
+		elif u.kind == "worker":
+			model_name = "restyle_necro/worker_meshy"
+		if u.kind == "mage":
+			model_name = "restyle_necro/mage_meshy"
 		# Проба гроковской модели лучника: если не зайдёт, вернуть "archer".
 		if u.kind == "archer":
 			model_name = "archer_grok"
-		# Проба гроковского колдуна: если не зайдёт, вернуть "dark_mage".
+		# Рестайл тёмного мага Meshy (вместо пробы warlock).
 		if u.kind == "dark_mage":
-			model_name = "warlock"
+			model_name = "restyle_necro/dark_mage_meshy"
 		# Рестайлинг грифона от Meshy: если не зайдёт, убрать эти две строки.
 		if u.kind == "griffin":
 			model_name = "restyle_necro/griffin_meshy"
