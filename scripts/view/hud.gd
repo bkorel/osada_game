@@ -485,6 +485,16 @@ func _update_prompts(h: GameState.Hero) -> void:
 		if what != "wall" or st.has_building("forge"):
 			var cost: Dictionary = offer.get("cost", {})
 			lines.append(["F", String(offer.get("text", "")), Defs.can_pay(st.stock, cost)])
+	# Три ветки оружия войска у кузницы: те же тексты, что читает сервер.
+	if opts.has("forge_arms"):
+		var arms: Dictionary = opts["forge_arms"]
+		for branch: String in ["sword", "bow", "musket"]:
+			if not arms.has(branch):
+				continue
+			var arm: Dictionary = arms[branch]
+			var key := String(Defs.FORGE_ARMS_KEY[branch])
+			var ready := bool(arm.get("max", false)) or Defs.can_pay(st.stock, arm.get("cost", {}))
+			lines.append([key, String(arm.get("text", "")), ready])
 	while _prompts.get_child_count() < lines.size():
 		var label := _label(19, INK)
 		label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER

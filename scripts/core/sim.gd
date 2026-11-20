@@ -372,6 +372,23 @@ func fill_knives() -> void:
 	_raise_worker_hp()
 
 
+## Ключ запуска forge_arms: кузница стоит, ветки на заданных уровнях (по умолчанию все 1).
+func fill_forge_arms(sword: int = 1, bow: int = 1, musket: int = 1) -> void:
+	for s in st.structs:
+		if s.kind != "forge":
+			continue
+		s.built = true
+		s.blocks = true
+		s.hp = s.max_hp
+		_dirty = true
+	st.forge_sword = clampi(sword, 0, 2)
+	st.forge_bow = clampi(bow, 0, 2)
+	st.forge_musket = clampi(musket, 0, 2)
+	st.stock["wood"] = maxi(int(st.stock.get("wood", 0)), 120)
+	st.stock["stone"] = maxi(int(st.stock.get("stone", 0)), 80)
+	st.stock["iron"] = maxi(int(st.stock.get("iron", 0)), 80)
+
+
 ## Уже живым — новый предел и столько же к текущему. Мёртвых и тех, кто уже в фартуке, не трогаем.
 func _raise_worker_hp() -> void:
 	var cap := st.worker_max_hp()
@@ -587,6 +604,9 @@ func command(id: int, cmd: Array) -> void:
 			_build_weapon(h, cmd[1])
 		"upgrade":
 			_upgrade(h)
+		"forge_arms":
+			if cmd.size() > 1:
+				_forge_arms(h, String(cmd[1]))
 		"repair":
 			h.repair_until = st.time + 0.25
 		"fire":
@@ -606,6 +626,44 @@ func _flat(v: Vector3) -> Vector3:
 
 func _forge() -> float:
 	return Defs.FORGE_DMG_MUL if st.has_building("forge") else 1.0
+
+
+## Множитель урона солдата от ветки кузницы. Герой, маги и расчёт — 1.
+func _arms_mul(kind: String) -> float:
+	var branch := ""
+	if kind == "swordsman" or kind == "commander":
+		branch = "sword"
+	elif kind == "archer":
+		branch = "bow"
+	elif kind == "musketeer":
+		branch = "musket"
+	else:
+		return 1.0
+	var level := st.forge_arms_level(branch)
+	return float(Defs.FORGE_ARMS_MUL[clampi(level, 0, Defs.FORGE_ARMS_MUL.size() - 1)])
+
+
+## Покупка ступени ветки у кузницы. Правило и текст — GameState.forge_arms_offer.
+func _forge_arms(h: GameState.Hero, branch: String) -> void:
+	var offer: Dictionary = st.forge_arms_offer(h, branch)
+	if offer.is_empty():
+		return
+	if bool(offer.get("max", false)):
+		_say(h.id, String(offer["text"]))
+		return
+	var cost: Dictionary = offer["cost"]
+	if not _pay(h.id, cost):
+		return
+	match branch:
+		"sword":
+			st.forge_sword = mini(st.forge_sword + 1, 2)
+		"bow":
+			st.forge_bow = mini(st.forge_bow + 1, 2)
+		"musket":
+			st.forge_musket = mini(st.forge_musket + 1, 2)
+	_emit(st.forge_arms_event())
+	var forge: GameState.Struct = offer["s"]
+	_fx("built", forge.pos + Vector3(0, forge.top, 0), forge.id)
 
 
 func _use(h: GameState.Hero) -> void:
@@ -7275,7 +7333,7 @@ func _soldier_hit(u: GameState.Soldier, spec: Dictionary) -> void:
 		return
 	var reach := float(spec["reach"]) + float(Defs.ENEMIES[foe.kind]["r"]) + 0.45
 	if _xz(u.pos, foe.pos) <= reach:
-		_damage_enemy(foe, float(spec["dmg"]), "sword")
+		_damage_enemy(foe, float(spec["dmg"]) * _arms_mul(u.kind), "sword")
 
 
 ## Враг ближе aggro к якорю — цель. Уже взятого держат, пока он внутри leash. Стоянки сами не ищем.
@@ -7489,7 +7547,7 @@ func _loose_archer(u: GameState.Soldier, spec: Dictionary) -> void:
 	var dist := _xz(origin, aim)
 	shot.dur = Defs.ARCHER_FLIGHT + dist * Defs.ARCHER_FLIGHT_M
 	shot.arc = Defs.ARCHER_ARC + dist * Defs.ARCHER_ARC_M
-	shot.dmg = float(spec["shot"])
+	shot.dmg = float(spec["shot"]) * _arms_mul(u.kind)
 	shot.foe = false
 
 
@@ -7701,7 +7759,7 @@ func _loose_musket(u: GameState.Soldier, spec: Dictionary) -> void:
 	shot.dir = dir
 	shot.speed = Defs.MUSKET_SPEED
 	shot.dur = reach / Defs.MUSKET_SPEED
-	shot.dmg = float(spec["shot"])
+	shot.dmg = float(spec["shot"]) * _arms_mul(u.kind)
 	shot.pierce = int(spec["pierce"])
 	shot.foe = false
 	shot.from = origin

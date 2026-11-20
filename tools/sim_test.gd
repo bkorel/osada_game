@@ -296,6 +296,9 @@ func _initialize() -> void:
 	ok = _pass("knife_seek", _knife_seek()) and ok
 	ok = _pass("knife_hp", _knife_hp()) and ok
 	ok = _pass("knife_night", _knife_night()) and ok
+	ok = _pass("forge_arms_buy", _forge_arms_buy()) and ok
+	ok = _pass("forge_arms_dmg", _forge_arms_dmg()) and ok
+	ok = _pass("forge_arms_keep", _forge_arms_keep()) and ok
 	ok = _pass("crystal_drop", _crystal_drop()) and ok
 	ok = _pass("crystal_hero", _crystal_hero()) and ok
 	ok = _pass("crystal_stay", _crystal_stay()) and ok
@@ -6452,6 +6455,186 @@ func _knife_night() -> bool:
 			still += 1
 	print("  ножи, ночь: спрятано %d из %d, урон %.1f" % [hidden, alive.size(), hurt])
 	return alive.size() > 0 and hidden == alive.size() and hurt <= 0.0 and still == hidden
+
+
+# ---------- оружие войска в кузнице ----------
+
+func _forge_arms_world() -> Dictionary:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var hero := sim.add_hero(1)
+	var forge := _of_kind(st, "forge")
+	if forge != null:
+		forge.built = true
+		forge.blocks = true
+		forge.hp = forge.max_hp
+	st.stock = {"wood": 400, "stone": 200, "iron": 200, "crystal": 0}
+	st.phase_left = 100000.0
+	if forge != null:
+		hero.pos = forge.pos
+		hero.pos.y = st.ground(hero.pos.x, hero.pos.z)
+	hero.alive = true
+	hero.mount = -1
+	return {"st": st, "sim": sim, "hero": hero, "forge": forge}
+
+
+## Покупка G/H/J: цены ступеней, без прыжка на 2-й, ножи не нужны, F ножей жив.
+func _forge_arms_buy() -> bool:
+	var pack := _forge_arms_world()
+	var st: GameState = pack["st"]
+	var sim: Sim = pack["sim"]
+	var hero: GameState.Hero = pack["hero"]
+	var forge: GameState.Struct = pack["forge"]
+	if forge == null:
+		print("  оружие кузницы, покупка: нет кузницы")
+		return false
+	# Ножей нет — ветки всё равно покупаются.
+	if st.knives():
+		print("  оружие кузницы, покупка: ножи уже есть")
+		return false
+	var offer0: Dictionary = st.forge_arms_offer(hero, "sword")
+	var cost1: Dictionary = Defs.FORGE_ARMS["sword"][0]
+	var cost2: Dictionary = Defs.FORGE_ARMS["sword"][1]
+	var cost_ok := int(cost1.get("wood", 0)) > 0 and int(cost2.get("wood", 0)) + int(cost2.get("iron", 0)) > int(cost1.get("wood", 0)) + int(cost1.get("iron", 0))
+	var wood0 := int(st.stock["wood"])
+	var iron0 := int(st.stock["iron"])
+	sim.events.clear()
+	sim.command(1, ["forge_arms", "sword"])
+	var paid1_w := wood0 - int(st.stock["wood"])
+	var paid1_i := iron0 - int(st.stock["iron"])
+	var lvl1 := st.forge_sword
+	var wood1 := int(st.stock["wood"])
+	var iron1 := int(st.stock["iron"])
+	sim.command(1, ["forge_arms", "sword"])
+	var paid2_w := wood1 - int(st.stock["wood"])
+	var paid2_i := iron1 - int(st.stock["iron"])
+	var lvl2 := st.forge_sword
+	var stone2 := int(cost2.get("stone", 0))
+	# Без 1-го 2-й не купить: на чистой партии сразу второй шаг с пустым уровнем 0 идёт как первый.
+	# Проверка порядка — через цены: вторая покупка дороже первой.
+	var dearer := paid2_w + paid2_i + stone2 > paid1_w + paid1_i
+	var wood_max := int(st.stock["wood"])
+	sim.command(1, ["forge_arms", "sword"])
+	var at_max := st.forge_sword == 2 and int(st.stock["wood"]) == wood_max
+	# Лук и мушкет независимы, ножи не трогаем.
+	sim.command(1, ["forge_arms", "bow"])
+	sim.command(1, ["forge_arms", "musket"])
+	var branches := st.forge_bow == 1 and st.forge_musket == 1 and st.forge_sword == 2 and not st.knives()
+	# F по-прежнему ножи.
+	var knife_hint := _upgrade_text(st, hero)
+	sim.command(1, ["upgrade"])
+	var knives_ok := st.knives() and knife_hint.find("Ножи") >= 0
+	var named := 1 if String(offer0.get("text", "")).find("Мечи") >= 0 else 0
+	var ev_ok := false
+	for item in sim.events:
+		var row: Array = item
+		if String(row[0]) == "forge_arms" and int(row[1]) == 2:
+			ev_ok = true
+			break
+	print("  оружие кузницы, покупка: ур %d/%d/%d, −дерево %d→%d, −железо %d→%d, дороже %d, макс %d, ветки %d, ножи %d, подсказка %d, событие %d, цены %d" % [st.forge_sword, st.forge_bow, st.forge_musket, paid1_w, paid2_w, paid1_i, paid2_i, 1 if dearer else 0, 1 if at_max else 0, 1 if branches else 0, 1 if knives_ok else 0, named, 1 if ev_ok else 0, 1 if cost_ok else 0])
+	return lvl1 == 1 and lvl2 == 2 and paid1_w == int(cost1.get("wood", -1)) and paid1_i == int(cost1.get("iron", -1)) and paid2_w == int(cost2.get("wood", -1)) and paid2_i == int(cost2.get("iron", -1)) and dearer and at_max and branches and knives_ok and named == 1 and ev_ok and cost_ok
+
+
+## Урон роли растёт своей веткой; чужая роль и pierce мушкета не трогаются.
+func _forge_arms_dmg() -> bool:
+	var pack := _forge_arms_world()
+	var st: GameState = pack["st"]
+	var sim: Sim = pack["sim"]
+	if pack["forge"] == null:
+		print("  оружие кузницы, урон: нет кузницы")
+		return false
+	var sword := _of_kind(st, "barracks_sword")
+	var bow := _of_kind(st, "barracks_bow")
+	var musket := _of_kind(st, "barracks_musket")
+	if sword == null or bow == null or musket == null:
+		print("  оружие кузницы, урон: нет казарм")
+		return false
+	for yard: GameState.Struct in [sword, bow, musket]:
+		yard.built = true
+		yard.blocks = true
+		yard.hp = yard.max_hp
+	var man := sim._spawn_soldier(sword, "swordsman")
+	var chief := sim._spawn_soldier(sword, "commander")
+	var archer := sim._spawn_soldier(bow, "archer")
+	var shooter := sim._spawn_soldier(musket, "musketeer")
+	var spot := Vector3(0.0, 0.0, 14.0)
+	for u: GameState.Soldier in [man, chief, archer, shooter]:
+		u.pos = Vector3(spot.x, st.ground(spot.x, spot.z), spot.z)
+	var base_s := sim._arms_mul("swordsman")
+	var base_c := sim._arms_mul("commander")
+	var base_a := sim._arms_mul("archer")
+	var base_m := sim._arms_mul("musketeer")
+	var base_hero := sim._arms_mul("mage")
+	st.forge_sword = 1
+	var mid_s := sim._arms_mul("swordsman")
+	var mid_c := sim._arms_mul("commander")
+	var mid_a := sim._arms_mul("archer")
+	st.forge_sword = 2
+	var top_s := sim._arms_mul("swordsman")
+	st.forge_bow = 1
+	var mid_bow := sim._arms_mul("archer")
+	var still_s := sim._arms_mul("swordsman")
+	st.forge_musket = 1
+	var mid_musket := sim._arms_mul("musketeer")
+	var pierce := int(Defs.SOLDIERS["musketeer"]["pierce"])
+	# Живой удар мечника: без ветки и с ур.2.
+	st.forge_sword = 0
+	st.forge_bow = 0
+	st.forge_musket = 0
+	var orc := _plant(sim, "orc", man.pos + Vector3(1.2, 0.0, 0.0))
+	orc.max_hp = 500.0
+	orc.hp = orc.max_hp
+	man.target = orc.id
+	var hp0 := orc.hp
+	sim._soldier_hit(man, Defs.SOLDIERS["swordsman"])
+	var dmg0 := hp0 - orc.hp
+	orc.hp = orc.max_hp
+	st.forge_sword = 2
+	hp0 = orc.hp
+	sim._soldier_hit(man, Defs.SOLDIERS["swordsman"])
+	var dmg2 := hp0 - orc.hp
+	var want0 := float(Defs.SOLDIERS["swordsman"]["dmg"])
+	var want2 := want0 * float(Defs.FORGE_ARMS_MUL[2])
+	var hit_ok := is_equal_approx(dmg0, want0) and is_equal_approx(dmg2, want2)
+	var mul_ok := is_equal_approx(base_s, 1.0) and is_equal_approx(base_c, 1.0) and is_equal_approx(base_a, 1.0) and is_equal_approx(base_m, 1.0) and is_equal_approx(base_hero, 1.0)
+	mul_ok = mul_ok and is_equal_approx(mid_s, float(Defs.FORGE_ARMS_MUL[1])) and is_equal_approx(mid_c, float(Defs.FORGE_ARMS_MUL[1])) and is_equal_approx(mid_a, 1.0)
+	mul_ok = mul_ok and is_equal_approx(top_s, float(Defs.FORGE_ARMS_MUL[2])) and is_equal_approx(mid_bow, float(Defs.FORGE_ARMS_MUL[1])) and is_equal_approx(still_s, float(Defs.FORGE_ARMS_MUL[2]))
+	mul_ok = mul_ok and is_equal_approx(mid_musket, float(Defs.FORGE_ARMS_MUL[1])) and pierce == int(Defs.SOLDIERS["musketeer"]["pierce"])
+	# Стрелы и пули: множитель тот же, pierce мушкета без надбавки.
+	st.forge_bow = 2
+	st.forge_musket = 2
+	var arrow_want := float(Defs.SOLDIERS["archer"]["shot"]) * sim._arms_mul("archer")
+	var bullet_want := float(Defs.SOLDIERS["musketeer"]["shot"]) * sim._arms_mul("musketeer")
+	var ranged_ok := is_equal_approx(arrow_want, float(Defs.SOLDIERS["archer"]["shot"]) * float(Defs.FORGE_ARMS_MUL[2]))
+	ranged_ok = ranged_ok and is_equal_approx(bullet_want, float(Defs.SOLDIERS["musketeer"]["shot"]) * float(Defs.FORGE_ARMS_MUL[2]))
+	print("  оружие кузницы, урон: удар %.1f→%.1f, mul меч %.2f/%.2f, лук %.2f, мушкет %.2f, выстрел %.1f/%.1f pierce %d" % [dmg0, dmg2, mid_s, top_s, mid_bow, mid_musket, arrow_want, bullet_want, pierce])
+	return mul_ok and hit_ok and ranged_ok and chief.alive and archer.alive and shooter.alive
+
+
+## Уровни не сгорают с кузницей и приходят в полном снимке.
+func _forge_arms_keep() -> bool:
+	var pack := _forge_arms_world()
+	var st: GameState = pack["st"]
+	var sim: Sim = pack["sim"]
+	var forge: GameState.Struct = pack["forge"]
+	if forge == null:
+		print("  оружие кузницы, руины: нет кузницы")
+		return false
+	st.forge_sword = 2
+	st.forge_bow = 1
+	st.forge_musket = 2
+	forge.hp = 0.0
+	var ruined := not forge.alive() and st.forge_sword == 2 and st.forge_bow == 1 and st.forge_musket == 2
+	forge.hp = forge.max_hp
+	var rebuilt := forge.alive() and st.forge_sword == 2 and st.forge_bow == 1 and st.forge_musket == 2 and forge.tier < 2
+	var blob: Dictionary = st.pack_full()
+	var fresh := GameState.new(WorldMap.new(7))
+	fresh.unpack_full(blob)
+	var packed := fresh.forge_sword == 2 and fresh.forge_bow == 1 and fresh.forge_musket == 2
+	# Узлы вымпелов: уровни в состоянии — то, что читает вид.
+	var flags := st.forge_arms_level("sword") == 2 and st.forge_arms_level("bow") == 1 and st.forge_arms_level("musket") == 2
+	print("  оружие кузницы, руины: разрушена %d, восстановлена %d, снимок %d, флаги %d" % [1 if ruined else 0, 1 if rebuilt else 0, 1 if packed else 0, 1 if flags else 0])
+	return ruined and rebuilt and packed and flags and sim != null
 
 
 # ---------- кристаллы с крупных врагов ----------

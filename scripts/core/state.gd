@@ -216,6 +216,11 @@ var wave_left := 0
 var wave_total := 0
 var wave_dirs: Array = []
 var wave_faction := ""
+# Оружие войска из кузницы: 0..2. Не на ярусе кузницы — ножи (tier) не ломаем.
+# Руины кузницы уровни не снимают: лежат в состоянии партии.
+var forge_sword := 0
+var forge_bow := 0
+var forge_musket := 0
 
 var block := PackedInt32Array()    # клетка -> id строения + 1, если оно стоит на клетке
 var bridge_at := PackedInt32Array()
@@ -1183,6 +1188,53 @@ func knives() -> bool:
 	return false
 
 
+## Уровень ветки оружия войска: 0..2. Ветки независимы и не требуют ножей.
+func forge_arms_level(branch: String) -> int:
+	match branch:
+		"sword":
+			return forge_sword
+		"bow":
+			return forge_bow
+		"musket":
+			return forge_musket
+	return 0
+
+
+## Ближайшая целая кузница в зоне reach героя. Без неё ветки не покупают.
+func forge_in_reach(h: Hero) -> Struct:
+	if not h.alive or h.mount >= 0:
+		return null
+	var best: Struct = null
+	var best_d := 1.0e9
+	for s in structs:
+		if s.kind != "forge" or not s.built or not s.alive():
+			continue
+		var d := Vector2(s.pos.x - h.pos.x, s.pos.z - h.pos.z).length()
+		if d > _use_reach(s) or d >= best_d:
+			continue
+		best_d = d
+		best = s
+	return best
+
+
+## Подсказка и покупка ветки у кузницы — одна функция. Пустой словарь — не у кузницы.
+## При максимуме cost пуст и max=true: сервер не списывает, подсказка пишет «максимум».
+func forge_arms_offer(h: Hero, branch: String) -> Dictionary:
+	if not Defs.FORGE_ARMS.has(branch):
+		return {}
+	var forge := forge_in_reach(h)
+	if forge == null:
+		return {}
+	var level := forge_arms_level(branch)
+	var title := String(Defs.FORGE_ARMS_NAME[branch])
+	if level >= 2:
+		return {"s": forge, "what": branch, "cost": {}, "max": true, "level": level, "text": "%s войска: максимум" % title}
+	var steps: Array = Defs.FORGE_ARMS[branch]
+	var cost: Dictionary = steps[level]
+	var next := level + 1
+	return {"s": forge, "what": branch, "cost": cost, "max": false, "level": level, "text": "%s войска, ур.%d (%s)" % [title, next, Defs.cost_text(cost)]}
+
+
 ## Предел работяги: с ножами кожаный фартук, без них — как в таблице солдат.
 func worker_max_hp() -> float:
 	if knives():
@@ -1280,6 +1332,12 @@ func options_for(h: Hero) -> Dictionary:
 	var up := upgrade_offer(h)
 	if not up.is_empty():
 		out["upgrade"] = up
+	# Три ветки у кузницы: G/H/J. Текст и цена — те же, что сервер читает в forge_arms_offer.
+	if forge_in_reach(h) != null:
+		var arms := {}
+		for branch: String in ["sword", "bow", "musket"]:
+			arms[branch] = forge_arms_offer(h, branch)
+		out["forge_arms"] = arms
 	return out
 
 
@@ -1414,6 +1472,14 @@ func apply(ev: Array) -> void:
 				if ev.size() > 4 and ev[4] != null:
 					b.kind = String(ev[4])
 				bags[b.id] = b
+		"forge_arms":
+			forge_sword = clampi(int(ev[1]), 0, 2)
+			forge_bow = clampi(int(ev[2]), 0, 2)
+			forge_musket = clampi(int(ev[3]), 0, 2)
+
+
+func forge_arms_event() -> Array:
+	return ["forge_arms", forge_sword, forge_bow, forge_musket]
 
 
 func struct_event(s: Struct) -> Array:
@@ -1757,7 +1823,7 @@ func pack_full() -> Dictionary:
 		if String(bags[id].kind) != "":
 			row.append(bags[id].kind)
 		bs.append(row)
-	return {"seed": map.seed_value, "structs": ss, "nodes": ns, "plants": plants, "craters": craters, "orders": crater_orders.duplicate(), "stock": stock, "bases": base_stock.duplicate(true), "phase": ["phase", phase, day, phase_left], "wave": ["wave", wave_faction, wave_dirs, wave_total], "over": over, "bags": bs}
+	return {"seed": map.seed_value, "structs": ss, "nodes": ns, "plants": plants, "craters": craters, "orders": crater_orders.duplicate(), "stock": stock, "bases": base_stock.duplicate(true), "phase": ["phase", phase, day, phase_left], "wave": ["wave", wave_faction, wave_dirs, wave_total], "over": over, "bags": bs, "forge_arms": forge_arms_event()}
 
 
 func unpack_full(data: Dictionary) -> void:
@@ -1790,3 +1856,5 @@ func unpack_full(data: Dictionary) -> void:
 	over = data["over"]
 	for ev in data["bags"]:
 		apply(ev)
+	if data.has("forge_arms"):
+		apply(data["forge_arms"])

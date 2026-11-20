@@ -224,6 +224,42 @@ def pennant(x, y, z, h=1.0, col=P.cloth_white, mark=None, yaw=0.0):
     return parts
 
 
+def forge_arms_mast(branch, x, y, z, col, mark, yaw=0.0):
+    """Флагшток ветки кузницы: шест всегда, flag_*_1 — ур.1, flag_*_2 — гребень ур.2.
+    Имена узлов читает StructView._sync_forge_arms."""
+    h = 1.05
+    root = empty("arms_%s" % branch)
+    pole = named(join([
+        log((x, y, z - 0.15), (x, y, z + h), 0.028, col=P.wood_dark, seg=5),
+        sphere(0.045, at=(x, y, z + h + 0.03), col=P.gold, seg=6, mat=METAL()),
+    ], "pole_%s" % branch), "pole_%s" % branch)
+    d = Vector((math.cos(yaw), math.sin(yaw), 0))
+    tip = Vector((x, y, z + h))
+    cloth_verts = [
+        tip + d * 0.03, tip + d * 0.03 - Z * 0.4,
+        tip + d * 0.36 - Z * 0.02 + Vector((0, 0.03, 0)), tip + d * 0.36 - Z * 0.38 + Vector((0, 0.03, 0)),
+        tip + d * 0.7 - Z * 0.08, tip + d * 0.58 - Z * 0.2, tip + d * 0.7 - Z * 0.34,
+    ]
+    flag1 = named(join([
+        raw(cloth_verts, [(0, 1, 3, 2), (2, 3, 5), (2, 5, 4), (3, 6, 5)], col=col, smooth=0, recalc=False),
+        beam(tip + d * 0.22 - Z * 0.2 - d * 0.1, tip + d * 0.22 - Z * 0.2 + d * 0.1, 0.06, 0.025, col=mark, up=(-d.y, d.x, 0)),
+        beam(tip + d * 0.22 - Z * 0.2 - Z * 0.12, tip + d * 0.22 - Z * 0.2 + Z * 0.12, 0.06, 0.025, col=mark, up=(-d.y, d.x, 0)),
+    ], "flag_%s_1" % branch), "flag_%s_1" % branch)
+    # Второй уровень — короткий вымпел выше и чуть в сторону, читается с камеры как гребень.
+    crest_z = tip + Z * 0.12 + d * 0.02
+    crest = [
+        crest_z, crest_z - Z * 0.22,
+        crest_z + d * 0.28 - Z * 0.02, crest_z + d * 0.28 - Z * 0.2,
+        crest_z + d * 0.48 - Z * 0.08,
+    ]
+    flag2 = named(join([
+        raw(crest, [(0, 1, 3, 2), (2, 3, 4)], col=mix(col, P.gold, 0.25), smooth=0, recalc=False),
+    ], "flag_%s_2" % branch), "flag_%s_2" % branch)
+    for o in (pole, flag1, flag2):
+        o.parent = root
+    return root
+
+
 # ---------- кузница ----------
 
 def anvil(at=(0, 0, 0), yaw=0.0):
@@ -361,7 +397,36 @@ def forge():
     parts.append(barrel(0.27, 0.7, at=(0.55, 0.95, 0), seed=4))
     for k in range(3):
         parts.append(slab((0.05, 0.9, 0.05), at=(1.45 + 0.05 * k, 2.55 + 0.09 * k, 0.03), rot=(0, 0, 84 + 6 * k), col=mix(P.iron, P.steel, 0.3 * k / 2), mat=METAL()))
-    return fit_plot(join(parts, "forge"))
+    # Три флагштока на коньке дома (не на трубе): мечи / луки / мушкеты.
+    ridge_x = off[0]
+    ridge_y = off[1]
+    ridge_z = hs["ridge"]
+    # Цвета с игровой камеры: синий — мечи, зелёный — луки, бронза — мушкеты.
+    masts = [
+        forge_arms_mast("sword", ridge_x - 0.85, ridge_y + 0.05, ridge_z, P.cloth_blue, P.steel, yaw=math.radians(-18)),
+        forge_arms_mast("bow", ridge_x + 0.05, ridge_y - 0.02, ridge_z, P.leaf, P.gold, yaw=math.radians(12)),
+        forge_arms_mast("musket", ridge_x + 0.95, ridge_y + 0.04, ridge_z, mix(P.brass, P.leather_dark, 0.35), P.gold, yaw=math.radians(28)),
+    ]
+    body = join(parts, "body")
+    # Сдвиг участка — и дому, и штокам одинаково, иначе флаги уедут с крыши.
+    lo, hi, _ = measure(body)
+    half = 3.0
+    dx = dy = 0.0
+    if hi.x > half or lo.x < -half:
+        dx = -(lo.x + hi.x) / 2
+    if hi.y > half or lo.y < -half:
+        dy = -(lo.y + hi.y) / 2 if (hi.y - lo.y) > 2 * half - 0.3 else (half - 0.02 - hi.y if hi.y > half else -half + 0.02 - lo.y)
+    if dx or dy:
+        move(body, at=(dx, dy, 0))
+        for mast in masts:
+            for o in mast.children_recursive:
+                if o.type == "MESH":
+                    move(o, at=(dx, dy, 0))
+    root = empty("forge")
+    body.parent = root
+    for mast in masts:
+        mast.parent = root
+    return root
 
 
 # ---------- осадная мастерская ----------

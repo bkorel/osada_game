@@ -140,7 +140,20 @@ func refresh() -> void:
 		_make_weapon()
 	_sync_burn()
 	_sync_pitch(0.0)
+	_sync_forge_arms()
 	set_process(_wants_process())
+
+
+## Вымпелы на крыше кузницы: ур.1 — нижний, ур.2 — гребень. Штоки всегда видны у целой кузницы.
+func _sync_forge_arms() -> void:
+	if s.kind != "forge" or _static == null or _form != "house":
+		return
+	for branch: String in ["sword", "bow", "musket"]:
+		var level := st.forge_arms_level(branch)
+		for step in range(1, 3):
+			var node: Node3D = _static.find_child("flag_%s_%d" % [branch, step], true, false) as Node3D
+			if node != null:
+				node.visible = level >= step
 
 
 ## Площадка, которую ставят сами: у неё есть цена. Стены, ворота и мост сюда не входят.

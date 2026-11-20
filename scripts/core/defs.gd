@@ -46,6 +46,34 @@ const HERO_REGEN := 4.0           # в замке, ед/с
 const INFIRMARY_REGEN_MUL := 3.0  # лазарет: множитель лечения в замке
 const SWORD_DMG := 26.0
 const FORGE_DMG_MUL := 1.4        # кузница: множитель урона героя (меч и арбалет)
+# Оружие войска в кузнице: три ветки × 2 уровня, независимы от ножей.
+# Индекс 0 — без покупки; 1 и 2 — купленные ступени. Растёт только урон роли.
+# Pierce мушкета и урон героя / магов / расчёта не трогаем.
+const FORGE_ARMS_MUL := [1.0, 1.25, 1.5]
+const FORGE_ARMS := {
+	"sword": [
+		{"wood": 25, "iron": 15},
+		{"wood": 40, "stone": 20, "iron": 25},
+	],
+	"bow": [
+		{"wood": 20, "iron": 12},
+		{"wood": 35, "stone": 15, "iron": 20},
+	],
+	"musket": [
+		{"wood": 15, "iron": 18},
+		{"wood": 25, "stone": 10, "iron": 30},
+	],
+}
+const FORGE_ARMS_NAME := {
+	"sword": "Мечи",
+	"bow": "Луки",
+	"musket": "Мушкеты",
+}
+const FORGE_ARMS_KEY := {
+	"sword": "G",
+	"bow": "H",
+	"musket": "J",
+}
 const SWORD_RANGE := 2.9
 const SWORD_ARC := 0.25           # косинус половины дуги удара
 const SWORD_CD := 0.42

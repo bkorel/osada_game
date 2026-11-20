@@ -85,6 +85,16 @@ func start(p_mode: String, seed_value: int) -> void:
 		sim.fill_hut()
 	if args.has("knives"):
 		sim.fill_knives()
+	if args.has("forge_arms"):
+		var raw := String(args["forge_arms"])
+		if raw == "1" or raw == "":
+			sim.fill_forge_arms()
+		else:
+			var parts: PackedStringArray = raw.split(",")
+			var sw := int(parts[0]) if parts.size() > 0 else 1
+			var bw := int(parts[1]) if parts.size() > 1 else 1
+			var mk := int(parts[2]) if parts.size() > 2 else 1
+			sim.fill_forge_arms(sw, bw, mk)
 	if args.has("crew"):
 		sim.fill_crew()
 	if args.has("watch"):
@@ -676,6 +686,12 @@ func _unhandled_input(event: InputEvent) -> void:
 				_cmd(["use"])
 			KEY_F:
 				_cmd(["upgrade"])
+			KEY_G:
+				_cmd(["forge_arms", "sword"])
+			KEY_H:
+				_cmd(["forge_arms", "bow"])
+			KEY_J:
+				_cmd(["forge_arms", "musket"])
 			KEY_1:
 				_cmd(["weapon", "ballista"])
 			KEY_2:
@@ -748,6 +764,11 @@ func _on_event(ev: Array) -> void:
 			_queue_rise(int(ev[1]))
 		"fx":
 			_on_fx(ev[1], ev[2], ev[3], ev[4])
+		"forge_arms":
+			# Уровни уже в состоянии через apply; вид кузницы включает вымпелы.
+			for view: StructView in _structs:
+				if view != null and view.s.kind == "forge":
+					view.refresh()
 
 
 func _on_fx(kind: String, pos: Vector3, a: Variant, b: Variant) -> void:
