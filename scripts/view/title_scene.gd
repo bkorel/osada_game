@@ -310,7 +310,7 @@ func _build_defenders() -> void:
 	var archer_at: Array[Vector3] = [Vector3(8.55, 0.0, 1.35), Vector3(9.05, 0.0, 2.85)]
 	for at in archer_at:
 		_ally("archer", at)
-	_ally_model("mage", "restyle_necro/mage_meshy", Vector3(3.35, 0.0, -3.4))
+	_ally("mage", Vector3(3.35, 0.0, -3.4))
 	# В воздухе слева, на той же высоте, где справа кружат нетопыри.
 	var griffin_at := Vector3(6.4, 4.6, -0.4)
 	var griffin_h := float(Defs.SOLDIERS["griffin"]["h"])
@@ -338,7 +338,7 @@ func _build_besiegers() -> void:
 	for i in 3:
 		_foe("knight", Vector3(-9.15, 0.0, z0 + float(i) * 1.4), false)
 	_foe("fire_archer", Vector3(-9.9, 0.0, z0 + 0.35), false)
-	_foe_model("dark_mage", "restyle_necro/dark_mage_meshy", Vector3(-10.15, 0.0, z0 + 4.55), false)
+	_foe("dark_mage", Vector3(-10.15, 0.0, z0 + 4.55), false)
 	_prop("banner_red", Vector3(-10.35, 0.0, 6.3), 0.45)
 	_keep(Vector2(-10.35, 6.3))
 	_foe("torchbearer", Vector3(-7.65, 0.0, 3.15), true)
