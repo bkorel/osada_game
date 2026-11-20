@@ -44,6 +44,8 @@ var _time := 0.0
 var _shadows := 0
 var _figures: Array[UnitView] = []
 var _acts: Array = []
+var _bolts: Array = []
+var _bolt_wait: Array = []
 var _air: Array = []
 var _lamps: Array[OmniLight3D] = []
 var _lamp_energy: Array[float] = []
@@ -99,6 +101,8 @@ func _process(dt: float) -> void:
 	_time += dt
 	_drift_camera()
 	_tick_acts(dt)
+	_tick_bolt_wait(dt)
+	_tick_bolts(dt)
 	for v in _figures:
 		if bool(v.get_meta("air", false)):
 			continue
@@ -315,7 +319,7 @@ func _build_defenders() -> void:
 	var griffin_at := Vector3(6.4, 4.6, -0.4)
 	var griffin_h := float(Defs.SOLDIERS["griffin"]["h"])
 	_keep(Vector2(griffin_at.x, griffin_at.z))
-	_actor("griffin", griffin_at, _FACE_DEF, griffin_h, "attack", {}, false, true, false)
+	_actor("restyle_necro/griffin_meshy", griffin_at, _FACE_DEF, griffin_h, "attack", {}, false, true, false)
 
 
 func _build_horde() -> void:
@@ -327,10 +331,10 @@ func _build_horde() -> void:
 		_foe("orc", Vector3(-6.9, 0.0, z), false)
 	# Огр выше строя, но не у самого края: вплотную к камере его срезало рамкой.
 	# Циклоп ещё выше — стоит глубже, иначе рамка срезает голову.
-	_foe("ogre", Vector3(-7.2, 0.0, 4.7), false, _FACE_FOE + 0.5)
+	_foe_model("ogre", "restyle_necro/ogre_meshy", Vector3(-7.2, 0.0, 4.7), false, _FACE_FOE + 0.5)
 	_foe("troll", Vector3(-7.15, 0.0, 3.35), false)
 	_foe("shaman", Vector3(-7.7, 0.0, 6.5), false)
-	_foe("cyclops", Vector3(-6.15, 0.0, 6.15), false)
+	_foe_model("cyclops", "restyle_necro/cyclops_meshy", Vector3(-6.15, 0.0, 6.15), false)
 
 
 func _build_besiegers() -> void:
@@ -369,11 +373,11 @@ func _build_besiegers() -> void:
 ## Некрополис дальше осаждающих: читается отдельной группой, не толпой в первом ряду.
 func _build_necropolis() -> void:
 	# Нижний правый план, перед гоблинами: вдали их закрывали башня и панель.
-	_foe("skeleton", Vector3(-7.7, 0.0, -1.7), false)
-	_foe("skeleton", Vector3(-8.55, 0.0, -0.45), false)
-	_foe_model("skel_archer", "skeleton_archer", Vector3(-7.35, 0.0, 0.35), false)
-	_foe("zombie", Vector3(-8.85, 0.0, 1.05), false)
-	_foe("vampire", Vector3(-7.55, 0.0, 1.7), false)
+	_foe_model("skeleton", "restyle_necro/skeleton_meshy", Vector3(-7.7, 0.0, -1.7), false)
+	_foe_model("skeleton", "restyle_necro/skeleton_meshy", Vector3(-8.55, 0.0, -0.45), false)
+	_foe_model("skel_archer", "restyle_necro/skel_archer_meshy", Vector3(-7.35, 0.0, 0.35), false)
+	_foe_model("zombie", "zombie_meshy", Vector3(-8.85, 0.0, 1.05), false)
+	_foe_model("vampire", "restyle_necro/vampire_meshy", Vector3(-7.55, 0.0, 1.7), false)
 	_foe("lich", Vector3(-8.7, 0.0, 2.45), false)
 
 
@@ -562,7 +566,14 @@ func _ally_model(kind: String, model: String, at: Vector3, yaw: float = _FACE_DE
 		var spec: Dictionary = Defs.SOLDIERS[kind]
 		h = float(spec["h"])
 	_keep(Vector2(at.x, at.z))
-	_actor(model, at, yaw, h, "attack", {}, false, false, jitter)
+	var view := _actor(model, at, yaw, h, "attack", {}, false, false, jitter)
+	# Наш маг на заставке кидает видимый шар в момент hit клипа.
+	if kind == "mage":
+		view.set_meta("title_spell", "fireball")
+		view.set_meta("title_alen", float(Defs.SOLDIERS["mage"]["alen"]))
+		view.set_meta("title_hit", float(Defs.SOLDIERS["mage"]["hit"]))
+		# Первый выстрел раньше случайного окна — чтобы снимок at≈2 ловил шар.
+		_hastening_title_cast(view, 1.15)
 
 
 func _foe(kind: String, at: Vector3, shadow: bool, yaw: float = _FACE_FOE) -> void:
@@ -579,7 +590,20 @@ func _foe_model(kind: String, model: String, at: Vector3, shadow: bool, yaw: flo
 	if spec.has("anim_attack"):
 		attack = String(spec["anim_attack"])
 	_keep(Vector2(at.x, at.z))
-	_actor(model, at, yaw, float(spec["h"]), attack, light, shadow, false, true)
+	var view := _actor(model, at, yaw, float(spec["h"]), attack, light, shadow, false, true)
+	if kind == "dark_mage":
+		view.set_meta("title_spell", "blob")
+		view.set_meta("title_alen", float(spec["alen"]))
+		view.set_meta("title_hit", float(spec["hit"]))
+		_hastening_title_cast(view, 1.55)
+
+
+func _hastening_title_cast(view: UnitView, when: float) -> void:
+	for i in range(_acts.size() - 1, -1, -1):
+		var rec: Dictionary = _acts[i]
+		if rec.get("view") == view:
+			rec["t"] = when
+			return
 
 
 func _bat(center: Vector3, radius: float, speed: float) -> void:
@@ -767,7 +791,126 @@ func _tick_acts(dt: float) -> void:
 		var view: UnitView = rec["view"]
 		if not view.busy():
 			view.act(String(rec["anim"]))
+			_maybe_cast_title(view)
 		rec["t"] = _rng.randf_range(7.5, 15.0)
+
+
+## Замах сгустком у кисти и отложенный вылет шара в долю hit.
+func _maybe_cast_title(view: UnitView) -> void:
+	if not view.has_meta("title_spell"):
+		return
+	var kind := String(view.get_meta("title_spell"))
+	var charge := "blob" if kind == "blob" else "ball"
+	view.charge_spell(charge)
+	var alen := float(view.get_meta("title_alen"))
+	var hit := float(view.get_meta("title_hit"))
+	_bolt_wait.append({
+		"view": view,
+		"kind": kind,
+		"left": maxf(alen * hit, 0.05),
+	})
+
+
+func _tick_bolt_wait(dt: float) -> void:
+	var keep: Array = []
+	for item in _bolt_wait:
+		var rec: Dictionary = item
+		rec["left"] = float(rec["left"]) - dt
+		if float(rec["left"]) > 0.0:
+			keep.append(rec)
+			continue
+		var view: UnitView = rec["view"]
+		if is_instance_valid(view):
+			view.charge_spell("")
+			_launch_title_bolt(view, String(rec["kind"]))
+	_bolt_wait = keep
+
+
+func _launch_title_bolt(view: UnitView, kind: String) -> void:
+	var start := view.global_position + Vector3(0.0, view.height * 0.72, 0.0)
+	# Правая кисть, если кость есть — иначе грудь.
+	if view.model != null:
+		for item in view.model.find_children("*", "Skeleton3D", true, false):
+			var skeleton: Skeleton3D = item
+			var bi := skeleton.find_bone("hand_r")
+			if bi >= 0:
+				start = skeleton.to_global(skeleton.get_bone_global_pose(bi).origin)
+				break
+	var forward := -view.global_transform.basis.z
+	forward.y = 0.0
+	if forward.length() < 0.01:
+		forward = Vector3(0, 0, 1)
+	else:
+		forward = forward.normalized()
+	var dist := _rng.randf_range(8.0, 12.0)
+	var flight := _rng.randf_range(0.6, 0.9)
+	var node := _make_title_orb(kind)
+	add_child(node)
+	node.global_position = start
+	_bolts.append({
+		"node": node,
+		"from": start,
+		"to": start + forward * dist + Vector3(0, 0.4, 0),
+		"t": 0.0,
+		"dur": flight,
+	})
+
+
+func _tick_bolts(dt: float) -> void:
+	var keep: Array = []
+	for item in _bolts:
+		var rec: Dictionary = item
+		var node: Node3D = rec["node"]
+		if not is_instance_valid(node):
+			continue
+		rec["t"] = float(rec["t"]) + dt
+		var u := clampf(float(rec["t"]) / float(rec["dur"]), 0.0, 1.0)
+		node.global_position = (rec["from"] as Vector3).lerp(rec["to"] as Vector3, u)
+		if u < 1.0:
+			keep.append(rec)
+		else:
+			node.queue_free()
+	_bolts = keep
+
+
+## Тот же вид, что Game._make_spell_orb: шар + emission + OmniLight.
+func _make_title_orb(kind: String) -> Node3D:
+	var node := Node3D.new()
+	var col := Color(1.0, 0.45, 0.12)
+	var emit := Color(1.0, 0.35, 0.05)
+	var radius := 0.48
+	var energy := 3.0
+	var reach := 9.0
+	var glow := 5.0
+	if kind == "blob":
+		col = Color(0.62, 0.22, 1.0)
+		emit = Color(0.55, 0.15, 1.0)
+		radius = 0.38
+		energy = 2.2
+		reach = 6.5
+		glow = 4.5
+	var ball := SphereMesh.new()
+	ball.radius = radius
+	ball.height = radius * 2.0
+	var mi := MeshInstance3D.new()
+	mi.mesh = ball
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = col
+	mat.emission_enabled = true
+	mat.emission = emit
+	mat.emission_energy_multiplier = glow
+	mat.roughness = 0.35
+	mi.material_override = mat
+	node.add_child(mi)
+	var light := OmniLight3D.new()
+	light.light_color = col
+	light.omni_range = reach
+	light.omni_attenuation = 1.35
+	light.light_energy = energy
+	light.shadow_enabled = false
+	node.add_child(light)
+	return node
 
 
 func _tick_air(dt: float) -> void:

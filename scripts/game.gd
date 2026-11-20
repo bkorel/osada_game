@@ -99,6 +99,8 @@ func start(p_mode: String, seed_value: int) -> void:
 			s.hp = s.max_hp
 		st.stock["wood"] = maxi(int(st.stock.get("wood", 0)), 80)
 		st.stock["stone"] = maxi(int(st.stock.get("stone", 0)), 80)
+		# Кристаллы — чтобы башня магов реально готовила мага на снимках/проверках.
+		st.stock["crystal"] = maxi(int(st.stock.get("crystal", 0)), 12)
 	if args.has("quarry"):
 		sim.fill_quarry()
 	if (args.has("workers") or args.has("workers6")) and args.has("quarry"):
@@ -280,6 +282,8 @@ func _build_view() -> void:
 	_warm.append("restyle_necro/mage_meshy")
 	_warm.append("restyle_necro/dark_mage_meshy")
 	_warm.append("restyle_necro/worker_meshy")
+	_warm.append("restyle_necro/ogre_meshy")
+	_warm.append("restyle_necro/cyclops_meshy")
 
 ## Поле уже на экране, а симуляция ещё не шагнула.
 ## Ключ pause ставит дерево на паузу сразу после сборки, и _process не придёт:
@@ -883,6 +887,11 @@ func _enemy_model(e: GameState.Enemy) -> String:
 		return "restyle_necro/dragon_meshy"
 	if e.kind == "ice_dragon":
 		return "restyle_necro/ice_dragon_meshy"
+	# Рестайл огра и циклопа от Meshy: если не зайдёт, убрать этот блок.
+	if e.kind == "ogre":
+		return "restyle_necro/ogre_meshy"
+	if e.kind == "cyclops":
+		return "restyle_necro/cyclops_meshy"
 	return e.kind
 
 
@@ -1224,11 +1233,13 @@ func _make_shot(kind: String) -> Node3D:
 ## Огненный шар, фиолетовый сгусток и морозный импульс: шар со свечением и OmniLight.
 func _make_spell_orb(kind: String) -> Node3D:
 	var node := Node3D.new()
+	# Огненный шар чуть крупнее и ярче blob/frost: с игровой камеры иначе теряется.
 	var col := Color(1.0, 0.45, 0.12)
 	var emit := Color(1.0, 0.35, 0.05)
-	var radius := 0.38
-	var energy := 2.4
-	var reach := 7.5
+	var radius := 0.48
+	var energy := 3.0
+	var reach := 9.0
+	var glow := 5.0
 	match kind:
 		"blob":
 			col = Color(0.62, 0.22, 1.0)
@@ -1236,12 +1247,14 @@ func _make_spell_orb(kind: String) -> Node3D:
 			radius = 0.32
 			energy = 1.7
 			reach = 5.5
+			glow = 4.2
 		"frost":
 			col = Color(0.55, 0.85, 1.0)
 			emit = Color(0.35, 0.75, 1.0)
 			radius = 0.28
 			energy = 1.9
 			reach = 5.0
+			glow = 4.2
 	var ball := SphereMesh.new()
 	ball.radius = radius
 	ball.height = radius * 2.0
@@ -1252,7 +1265,7 @@ func _make_spell_orb(kind: String) -> Node3D:
 	mat.albedo_color = col
 	mat.emission_enabled = true
 	mat.emission = emit
-	mat.emission_energy_multiplier = 4.2
+	mat.emission_energy_multiplier = glow
 	mat.roughness = 0.35
 	mi.material_override = mat
 	node.add_child(mi)
