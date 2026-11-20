@@ -27,6 +27,7 @@ common/physics_ticks_per_second=30
 [rendering]
 
 renderer/rendering_method="forward_plus"
+textures/vram_compression/import_etc2_astc=true
 environment/defaults/default_clear_color=Color(0.07, 0.08, 0.1, 1)
 anti_aliasing/quality/msaa_3d=2
 lights_and_shadows/directional_shadow/size=4096
