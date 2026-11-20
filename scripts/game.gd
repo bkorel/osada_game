@@ -274,6 +274,7 @@ func _build_view() -> void:
 	for kind in ["skeleton", "skel_archer", "necromancer", "vampire"]:
 		_warm.append("restyle_necro/" + kind + "_meshy")
 	_warm.append("restyle_necro/vampire_bat_meshy")
+	_warm.append("restyle_necro/griffin_meshy")
 
 
 ## Поле уже на экране, а симуляция ещё не шагнула.
@@ -1077,6 +1078,9 @@ func _sync_soldiers(dt: float) -> void:
 		# Проба гроковского колдуна: если не зайдёт, вернуть "dark_mage".
 		if u.kind == "dark_mage":
 			model_name = "warlock"
+		# Рестайлинг грифона от Meshy: если не зайдёт, убрать эти две строки.
+		if u.kind == "griffin":
+			model_name = "restyle_necro/griffin_meshy"
 		var replaced := false
 		var held_seq := 0
 		if view != null and String(view.get_meta("model", "")) != model_name and not view.is_dead():
