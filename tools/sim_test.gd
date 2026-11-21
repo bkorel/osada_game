@@ -381,6 +381,7 @@ func _initialize() -> void:
 	ok = _pass("lead_wall", _lead_wall()) and ok
 	ok = _pass("sword_flyer", _sword_flyer()) and ok
 	ok = _pass("dragon_breath", _dragon_breath()) and ok
+	ok = _pass("flyer_wall", _flyer_wall()) and ok
 	ok = _pass("lead_night3", _lead_night3()) and ok
 	ok = _pass("mage_produce", _mage_produce()) and ok
 	ok = _pass("mage_gate", _mage_gate()) and ok
@@ -9606,6 +9607,100 @@ func _dragon_breath() -> bool:
 	var low := dragon.lift
 	print("  дракон: огонь %s горение %.1f людям −%.0f, в воздухе меч −%.0f высота %.1f; сел %s меч −%.0f мечник −%.0f взмах %d→%d" % [burned, yard.burn, people, probe, min_lift, sat, hero_loss, man_loss, seq0, man.act_seq])
 	return burned and people > 0.0 and probe <= 0.05 and min_lift > Defs.SWORD_LIFT and sat and man_loss > 0.05 and man.act_seq > seq0 and hero_loss > 0.05 and low <= Defs.SWORD_LIFT
+
+
+## Южный сегмент, солдат сразу за ним: летун бьёт и не сидит в кладке ниже верха стены.
+func _flyer_wall() -> bool:
+	var wy := _flyer_wall_kind("wyvern")
+	var bat := _flyer_wall_kind("bat")
+	var drake := _flyer_wall_dragon()
+	return wy and bat and drake
+
+
+func _flyer_wall_south(st: GameState) -> GameState.Struct:
+	for s: GameState.Struct in st.structs:
+		if s.kind != "wall" or not s.blocks or not s.alive():
+			continue
+		if s.pos.z < Defs.WALL - 0.5:
+			continue
+		if absf(s.pos.x) < 8.0 or absf(s.pos.x) > 16.0:
+			continue
+		return s
+	return null
+
+
+## kind — виверна или нетопырь: снаружи до удара, внутри сегмента ниже верха — не дольше тика.
+func _flyer_wall_kind(kind: String) -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var wall := _flyer_wall_south(st)
+	if wall == null:
+		print("  летун в стене (%s): южный сегмент не найден" % kind)
+		return false
+	var yard := _army_arm(st)
+	if yard == null:
+		print("  летун в стене (%s): нет казармы" % kind)
+		return false
+	var man := sim._spawn_soldier(yard, "swordsman")
+	var inward := Vector3(st.sanctuary.pos.x - wall.pos.x, 0.0, st.sanctuary.pos.z - wall.pos.z)
+	if inward.length() < 0.2:
+		inward = Vector3(0.0, 0.0, -1.0)
+	inward = inward.normalized()
+	var stand := wall.pos + inward * 2.6
+	stand.y = st.ground(stand.x, stand.z)
+	man.pos = stand
+	man.slot = stand
+	man.hp = 8000.0
+	man.max_hp = 8000.0
+	var from := wall.pos - inward * 14.0
+	from.y = st.ground(from.x, from.z)
+	var e := _plant(sim, kind, from)
+	e.lift = float(Defs.ENEMIES[kind].get("alt", 7.0))
+	var hp0 := man.hp
+	var streak := 0
+	var worst := 0
+	var hit := false
+	var top := sim._wall_top(wall)
+	for _i in int(round(22.0 / Defs.TICK)):
+		man.pos = stand
+		man.slot = stand
+		man.cd = 40.0
+		man.attack_t = -1.0
+		_step_sim(sim)
+		if man.hp < hp0 - 0.05:
+			hit = true
+		if _in_live_wall(st, e.pos) and e.lift < top - 0.05:
+			streak += 1
+			if streak > worst:
+				worst = streak
+		else:
+			streak = 0
+	print("  летун в стене (%s): урон %s, в кладке подряд %d тик(ов), высота %.2f у (%.1f, %.1f)" % [kind, hit, worst, e.lift, e.pos.x, e.pos.z])
+	return hit and worst <= 1
+
+
+## Посадка дракона на стену: точка снаружи сегмента, брюхо ниже меча, не в кладке.
+func _flyer_wall_dragon() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var wall := _flyer_wall_south(st)
+	if wall == null:
+		print("  дракон на стене: южный сегмент не найден")
+		return false
+	var e := _plant(sim, "dragon", wall.pos + Vector3(0.0, 0.0, 12.0))
+	e.lift = float(Defs.ENEMIES["dragon"]["alt"])
+	var job := sim._drake_job(e)
+	job["lands"] = 1
+	job["aim"] = -1
+	sim._drake_land(e, Defs.ENEMIES["dragon"], job)
+	var spot: Vector3 = job["spot"]
+	var lift := float(job["lift"])
+	var in_wall := _in_live_wall(st, spot)
+	var top := sim._wall_top(wall)
+	var reach := float(Defs.ENEMIES["dragon"]["reach"])
+	var bite := sim._dist_struct(spot, wall) <= reach
+	print("  дракон на стене: в кладке %s, высота %.2f (верх %.2f), зубы %s, у (%.1f, %.1f)" % [in_wall, lift, top, bite, spot.x, spot.z])
+	return not in_wall and lift <= Defs.SWORD_LIFT and lift < top and bite
 
 
 ## Ночь 3, зерно 7, казармы и расчёты, герой у точки рождения, не у стены.

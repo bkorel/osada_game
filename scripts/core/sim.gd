@@ -2177,6 +2177,9 @@ func _move_enemy(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
 		# Стая кружит и в замахе: иначе круг замирает, а места на нём съезжаются.
 		if float(d.get("swarm", 0.0)) <= 0.0 or d["move"] != "fly" or e.camp >= 0:
 			e.moving = false
+			# Замер не должен оставлять брюхо внутри живой кладки.
+			if d["move"] == "fly":
+				_flyer_above_wall(e)
 			return
 	# Раньше выбора героя: иначе лучник бросит ворота и пойдёт стрелять в людей.
 	if d["role"] == "incendiary":
@@ -2976,12 +2979,14 @@ func _fly(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
 			e.pos += step * minf(float(d["speed"]) * _slow_mul(e) * dt, dist)
 			e.pos.y = st.ground(e.pos.x, e.pos.z)
 			e.moving = true
+		_flyer_above_wall(e)
 		return
 	var dir := Vector3(aim.x - e.pos.x, 0, aim.z - e.pos.z) / dist
 	e.pos += dir * float(d["speed"]) * _slow_mul(e) * dt
 	e.pos.y = st.ground(e.pos.x, e.pos.z)
 	e.yaw = lerp_angle(e.yaw, atan2(-dir.x, -dir.z), minf(6.0 * dt, 1.0))
 	e.moving = true
+	_flyer_above_wall(e)
 
 
 ## Дракон не пикирует, как виверна: над замком держит alt и дышит.
@@ -3125,6 +3130,7 @@ func _drake_goto(e: GameState.Enemy, d: Dictionary, at: Vector3, dt: float) -> v
 	var dist := _xz(e.pos, at)
 	if dist < 0.05:
 		e.moving = false
+		_flyer_above_wall(e)
 		return
 	var dir := Vector3(at.x - e.pos.x, 0.0, at.z - e.pos.z) / dist
 	var step := minf(float(d["speed"]) * dt, dist)
@@ -3132,11 +3138,12 @@ func _drake_goto(e: GameState.Enemy, d: Dictionary, at: Vector3, dt: float) -> v
 	e.pos.y = st.ground(e.pos.x, e.pos.z)
 	e.yaw = lerp_angle(e.yaw, atan2(-dir.x, -dir.z), minf(6.0 * dt, 1.0))
 	e.moving = true
+	_flyer_above_wall(e)
 
 
-## Чётная посадка — двор у дерева, нечётная — на ближайшую наружную стену.
-## На стене брюхо держим ниже меча: иначе «сел» и «меч не берёт» спорят друг с другом.
-func _drake_land(e: GameState.Enemy, _d: Dictionary, job: Dictionary) -> void:
+## Чётная посадка — двор у дерева, нечётная — к наружной стене снаружи сегмента.
+## Брюхо ниже меча, но не внутри кладки: иначе модель торчит из стены.
+func _drake_land(e: GameState.Enemy, d: Dictionary, job: Dictionary) -> void:
 	var yard := int(job["lands"]) % 2 == 0
 	job["lands"] = int(job["lands"]) + 1
 	var bite: GameState.Struct = null
@@ -3155,7 +3162,7 @@ func _drake_land(e: GameState.Enemy, _d: Dictionary, job: Dictionary) -> void:
 			around = bite.pos
 		spot = _drake_yard(around)
 	else:
-		spot = bite.pos
+		spot = _drake_wall_perch(bite, float(d["reach"]))
 		lift = minf(_wall_top(bite) - 0.2, Defs.SWORD_LIFT - 0.25)
 		if lift < 0.0:
 			lift = 0.0
@@ -3177,6 +3184,24 @@ func _drake_wall(e: GameState.Enemy) -> GameState.Struct:
 		best_d = dist
 		best = s
 	return best
+
+
+## Снаружи сегмента: зубы ещё достают стену, клетка под брюхом — не кладка.
+func _drake_wall_perch(wall: GameState.Struct, reach: float) -> Vector3:
+	var out := Vector3(wall.pos.x - st.sanctuary.pos.x, 0.0, wall.pos.z - st.sanctuary.pos.z)
+	if out.length_squared() < 0.04:
+		out = Vector3(0.0, 0.0, 1.0 if wall.pos.z >= 0.0 else -1.0)
+	out = out.normalized()
+	var meters: Array[float] = [3.2, 2.6, 3.8, 4.4, 2.0, 5.0]
+	for i in meters.size():
+		var p := wall.pos + out * meters[i]
+		if _masonry_under(p) != null:
+			continue
+		if _dist_struct(p, wall) > reach:
+			continue
+		return Vector3(p.x, st.ground(p.x, p.z), p.z)
+	var fallback := wall.pos + out * 3.2
+	return Vector3(fallback.x, st.ground(fallback.x, fallback.z), fallback.z)
 
 
 func _drake_yard(around: Vector3) -> Vector3:
@@ -3214,6 +3239,7 @@ func _drake_perch(e: GameState.Enemy, d: Dictionary, dt: float, job: Dictionary)
 	if mode == "up":
 		e.lift = move_toward(e.lift, float(d["alt"]), dive * dt)
 		e.moving = false
+		_flyer_above_wall(e)
 		if e.lift >= float(d["alt"]) - 0.35 and e.attack_t < 0.0:
 			job["mode"] = "out"
 			job["from"] = e.pos
@@ -3224,12 +3250,14 @@ func _drake_perch(e: GameState.Enemy, d: Dictionary, dt: float, job: Dictionary)
 			_drake_goto(e, d, spot, dt)
 			return
 		e.moving = false
+		_flyer_above_wall(e)
 		if absf(e.lift - want) <= 0.2:
 			job["mode"] = "sit"
 			job["until"] = st.time + float(d["sit"])
 		return
 	e.lift = move_toward(e.lift, want, dive * dt)
 	e.moving = false
+	_flyer_above_wall(e)
 	var bite_id := int(job["bite"])
 	if bite_id >= 0 and bite_id < st.structs.size():
 		_face(e, st.structs[bite_id].pos, dt)
@@ -4178,6 +4206,24 @@ func _living_wall(cell: int) -> GameState.Struct:
 	return null
 
 
+## Живая кладка стены или цитадели под точкой — без ворот и двери.
+func _masonry_under(at: Vector3) -> GameState.Struct:
+	var s := st.struct_at(WorldMap.cell_of(at.x, at.z))
+	if s != null and s.blocks and s.alive() and (s.kind == "wall" or s.kind == "cwall"):
+		return s
+	return null
+
+
+## Над живой кладкой брюхо не ниже верха: иначе летун торчит из стены.
+func _flyer_above_wall(e: GameState.Enemy) -> void:
+	var wall := _masonry_under(e.pos)
+	if wall == null:
+		return
+	var top := _wall_top(wall)
+	if e.lift < top:
+		e.lift = top
+
+
 ## После хода: упёрся в стену или стоит на ней — к её верху, иначе на землю.
 func _climb_lift(e: GameState.Enemy, dt: float) -> void:
 	var wall := _wall_bump
@@ -4866,13 +4912,16 @@ func _glide(e: GameState.Enemy, dest: Vector3, pace: float, dt: float) -> void:
 	var dist := to.length()
 	if dist < 0.08:
 		e.moving = false
+		_flyer_above_wall(e)
 		e.pos.y = st.ground(e.pos.x, e.pos.z) + e.lift
 		return
 	var dir := to / dist
 	var step := minf(pace * dt, dist)
 	var x := e.pos.x + dir.x * step
 	var z := e.pos.z + dir.z * step
-	e.pos = Vector3(x, st.ground(x, z) + e.lift, z)
+	e.pos = Vector3(x, st.ground(x, z), z)
+	_flyer_above_wall(e)
+	e.pos.y = st.ground(e.pos.x, e.pos.z) + e.lift
 	e.yaw = lerp_angle(e.yaw, atan2(-dir.x, -dir.z), minf(10.0 * dt, 1.0))
 	e.moving = true
 
