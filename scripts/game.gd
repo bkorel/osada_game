@@ -19,6 +19,7 @@ var nature: NatureView
 var critters: CrittersView
 var castle_torches: CastleTorchesView
 var fx: Fx
+var sfx: Sfx
 var fog: FogView
 var hud: Hud
 var cam: Camera3D
@@ -300,6 +301,8 @@ func _build_view() -> void:
 	_warm.append("restyle_necro/worker_meshy")
 	_warm.append("restyle_necro/ogre_meshy")
 	_warm.append("restyle_necro/cyclops_meshy")
+	sfx = Sfx.new()
+	add_child(sfx)
 
 ## Поле уже на экране, а симуляция ещё не шагнула.
 ## Ключ pause ставит дерево на паузу сразу после сборки, и _process не придёт:
@@ -764,9 +767,13 @@ func _on_event(ev: Array) -> void:
 				_structs[ev[1]].aim_at(ev[2])
 			_structs[ev[1]].fire()
 			fx.shake = maxf(fx.shake, 0.12)
+			if sfx != null:
+				sfx.on_fire(String(st.structs[ev[1]].weapon))
 		"phase":
 			if ev[1] == "day" and ev[3] > 10.0:
 				hud.banner("Рассвет. День %d" % int(ev[2]), "Чини стены и готовься к следующей ночи.", 5.0)
+			if sfx != null:
+				sfx.on_phase(String(ev[1]), ev[2], ev[3])
 		"torch", "torches":
 			if castle_torches != null:
 				castle_torches.sync()
@@ -789,6 +796,8 @@ func _on_event(ev: Array) -> void:
 
 
 func _on_fx(kind: String, pos: Vector3, a: Variant, b: Variant) -> void:
+	if sfx != null:
+		sfx.on_fx(kind, pos, a, b)
 	var known := fog.known(pos.x, pos.z)
 	var seen := fog.seen(pos.x, pos.z)
 	match kind:
