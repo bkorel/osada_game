@@ -282,6 +282,7 @@ func _initialize() -> void:
 	ok = _pass("worker_busy", _worker_busy()) and ok
 	ok = _pass("worker_day", _worker_day()) and ok
 	ok = _pass("worker_rock", _worker_rock()) and ok
+	ok = _pass("worker_dawn", _worker_dawn()) and ok
 	ok = _pass("hut_buy", _hut_buy()) and ok
 	ok = _pass("hut_cap", _hut_cap()) and ok
 	ok = _pass("hut_wall", _hut_wall()) and ok
@@ -5845,6 +5846,51 @@ func _worker_day() -> bool:
 	var stone := int(st.stock["stone"]) - stone0
 	print("  работяги, день: дерево +%d, камень +%d, в руках %d/%d, кадр %.0f,%.0f цель %.0f,%.0f" % [wood, stone, hands_w, hands_s, spot.x, spot.z, aim.x, aim.z])
 	return wood > 0 and stone > 0
+
+
+## После ночи job=torch не залипает днём: стоявший у слота берёт дело; спрятанный выходит и тоже.
+func _worker_dawn() -> bool:
+	var pack := _worker_world()
+	var hut: GameState.Struct = pack["hut"]
+	if hut == null:
+		return _worker_fail("  работяги, рассвет: нет хижины")
+	var st: GameState = pack["st"]
+	var sim: Sim = pack["sim"]
+	sim.fill_hut()
+	var list := _worker_list(st)
+	if list.is_empty():
+		return _worker_fail("  работяги, рассвет: нет живых")
+	# День, целая хижина: работяга у слота факела с ночным job=torch.
+	st.phase = "day"
+	st.phase_left = 1000.0
+	var slot := 0
+	var at := st.torch_pos(slot)
+	var stuck: GameState.Soldier = list[0]
+	stuck.hidden = false
+	stuck.job = "torch"
+	stuck.node_id = slot
+	stuck.fix_acc = 0.5
+	stuck.working = false
+	stuck.pos = at
+	stuck.carry_n = 0
+	stuck.carry_res = ""
+	_army_ticks(sim, 6.0)
+	var after_torch := String(stuck.job)
+	var moved := _xy(stuck.pos, at) > 0.2 or bool(stuck.working) or stuck.carry_n > 0
+	var day_ok := after_torch != "torch" and after_torch != "" and after_torch != "home" and moved
+	# Спрятанный на рассвете выходит и получает дело, не зависает с пустым шагом.
+	stuck.hidden = true
+	stuck.job = "home"
+	stuck.node_id = -1
+	stuck.fix_acc = 0.0
+	stuck.pos = hut.pos
+	stuck.carry_n = 0
+	stuck.carry_res = ""
+	_army_ticks(sim, 8.0)
+	var after_hide := String(stuck.job)
+	var hide_ok := not bool(stuck.hidden) and after_hide != "" and after_hide != "home" and after_hide != "torch"
+	print("  работяги, рассвет: torch→%s сдвиг=%d, прятки→%s спрятан=%d" % [after_torch, 1 if moved else 0, after_hide, 1 if stuck.hidden else 0])
+	return day_ok and hide_ok
 
 
 ## Текст подсказки F. Пока улучшение — стена, в словаре его нет, строка пустая.

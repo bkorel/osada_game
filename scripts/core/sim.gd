@@ -6029,6 +6029,11 @@ func _move_worker(u: GameState.Soldier, dt: float) -> void:
 		return
 	if u.job == "home":
 		u.job = ""
+	# Ночной факел не переживает рассвет: иначе дневные ветки его не берут и работяга стоит.
+	if u.job == "torch":
+		u.job = ""
+		u.node_id = -1
+		u.fix_acc = 0.0
 	if u.job == "haul":
 		if u.carry_n <= 0:
 			u.job = ""
