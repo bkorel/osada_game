@@ -775,14 +775,24 @@ func _on_event(ev: Array) -> void:
 			if sfx != null:
 				sfx.on_fire(String(st.structs[ev[1]].weapon))
 		"phase":
-			if ev[1] == "day" and ev[3] > 10.0:
-				hud.banner("Рассвет. День %d" % int(ev[2]), "Чини стены и готовься к следующей ночи.", 5.0)
+			if ev[1] == "day":
+				if hud.minimap != null:
+					hud.minimap.scout_dirs = []
+				if ev[3] > 10.0:
+					hud.banner("Рассвет. День %d" % int(ev[2]), "Чини стены и готовься к следующей ночи.", 5.0)
 			if sfx != null:
 				sfx.on_phase(String(ev[1]), ev[2], ev[3])
 		"torch", "torches":
 			if castle_torches != null:
 				castle_torches.sync()
+		"scout":
+			# Текст уже собрала Sim.scout_report — одна функция на сервер и знамя.
+			hud.banner(String(ev[4]), String(ev[5]), 6.0)
+			if hud.minimap != null:
+				hud.minimap.scout_dirs = ev[2]
 		"wave":
+			if hud.minimap != null:
+				hud.minimap.scout_dirs = []
 			var names: Array[String] = []
 			for d in ev[2]:
 				names.append(Defs.SPAWN_NAME[int(d)])

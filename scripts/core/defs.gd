@@ -26,6 +26,7 @@ const START_STOCK := {"wood": 30, "stone": 20, "iron": 0, "crystal": 0}
 # Сутки
 const FIRST_DAY := 100.0
 const DAY_LEN := 130.0
+const SCOUT_REPORT := 28.0     # доклад дозора: когда до конца дня осталось столько секунд
 const NIGHT_MIN := 25.0
 const NIGHT_MAX := 300.0       # предел ночи: неубитые отступают на базу и вернутся завтра
 const NIGHTS := 20

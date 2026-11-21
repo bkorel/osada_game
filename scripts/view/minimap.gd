@@ -5,6 +5,8 @@ extends Control
 var st: GameState
 var fog: FogView
 var my_id := 1
+## Стороны из доклада дозора (день). Клиент получает их событием scout, не из sim.
+var scout_dirs: Array = []
 
 var _base := PackedByteArray()
 var _data := PackedByteArray()
@@ -92,16 +94,35 @@ func _to_map(p: Vector3) -> Vector2:
 	return Vector2((p.x + Defs.HALF) / (Defs.HALF * 2.0), (p.z + Defs.HALF) / (Defs.HALF * 2.0)) * size
 
 
+func _draw_dir_arrow(at: Vector2, outward: Vector2, pulse: float) -> void:
+	var dir := outward
+	if dir.length() < 0.01:
+		dir = Vector2(0.0, -1.0)
+	dir = dir.normalized()
+	var shape: PackedVector2Array = [
+		Vector2(-7, -3), Vector2(2, -3), Vector2(2, -6), Vector2(9, 0),
+		Vector2(2, 6), Vector2(2, 3), Vector2(-7, 3)]
+	draw_set_transform(at, dir.angle(), Vector2.ONE * pulse)
+	draw_colored_polygon(shape, Color(1.0, 0.22, 0.14, 0.9))
+	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+
+
 func _draw() -> void:
 	if _tex == null:
 		return
 	draw_rect(Rect2(Vector2(-3, -3), size + Vector2(6, 6)), Color(0.07, 0.06, 0.05, 0.9))
 	draw_texture_rect(_tex, Rect2(Vector2.ZERO, size), false)
 	var t := Time.get_ticks_msec() * 0.001
+	var pulse := 1.0 + 0.12 * sin(t * 5.0)
 	if st.is_night():
 		for d in st.wave_dirs:
 			var p := _to_map(Defs.SPAWNS[int(d)])
 			draw_circle(p, 6.0 + 3.0 * sin(t * 5.0), Color(1.0, 0.2, 0.15, 0.85))
+	elif not scout_dirs.is_empty():
+		var mid := size * 0.5
+		for d in scout_dirs:
+			var p := _to_map(Defs.SPAWNS[int(d)])
+			_draw_dir_arrow(p, p - mid, pulse)
 	for s in st.structs:
 		if s.kind == "watchtower" and s.built:
 			draw_circle(_to_map(s.pos), 3.0, Color(0.95, 0.85, 0.4))

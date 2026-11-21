@@ -69,6 +69,7 @@ var _retreated: Array = []  # виды ушедших по пределу ноч
 var _field_out := PackedInt32Array()  # шаги до ворот для отступающих; пусто до первого предела
 var _plant_wait := Defs.PLANT_EVERY
 var _planted_today := 0
+var _scout_done := false  # доклад дозора уже был сегодня
 var _next_id := 1
 var _hash := {}
 var _sent_hp := {}
@@ -1157,6 +1158,7 @@ func tick(dt: float) -> void:
 func _tick_phase(dt: float) -> void:
 	if st.phase == "day":
 		st.phase_left -= dt
+		_scout_report_tick()
 		if st.phase_left <= 0.0:
 			_start_night()
 		return
@@ -1178,6 +1180,7 @@ func _tick_phase(dt: float) -> void:
 			return
 		_douse_castle_torches()
 		_emit(["phase", "day", st.day + 1, Defs.DAY_LEN])
+		_scout_done = false
 		_haul_fill_all()
 		_camp_build_all()
 		_planted_today = 0
@@ -1186,6 +1189,70 @@ func _tick_phase(dt: float) -> void:
 			if h.alive:
 				h.hp = Defs.HERO_HP
 		_fx("dawn", Vector3.ZERO)
+
+
+## Под вечер, один раз за день: доклад дозора. Без rng — иначе сдвинется набор ночи.
+func _scout_report_tick() -> void:
+	if _scout_done or st.phase_left > Defs.SCOUT_REPORT:
+		return
+	_scout_done = true
+	var rep: Dictionary = scout_report()
+	# Как say/fx: в состояние не кладём, клиент читает событие.
+	events.append(["scout", rep["faction"], rep["dirs"], rep["omen"], rep["title"], rep["sub"]])
+
+
+## Живой дозорный на дозорной вышке (не расчёт на башне с орудием).
+func _watch_scout_alive() -> bool:
+	for u: GameState.Soldier in st.soldiers.values():
+		if not st.on_post(u):
+			continue
+		var tower: GameState.Struct = st.structs[u.crew]
+		if tower.kind == "watchtower" and tower.weapon == "":
+			return true
+	return false
+
+
+## Примета: ключ из sure плана, иначе вид с наибольшим весом в mix. Без rng.
+func _scout_omen(plan: Dictionary) -> String:
+	var sure: Dictionary = plan.get("sure", {})
+	if not sure.is_empty():
+		for kind in sure:
+			return String(kind)
+	var mix: Dictionary = plan["mix"]
+	var best := ""
+	var best_w := -1.0
+	for kind in mix:
+		var w := float(mix[kind])
+		if w > best_w:
+			best_w = w
+			best = String(kind)
+	return best
+
+
+## Доклад дозора: стороны/фракция/примета и текст знамени. Одна функция — и событие, и подсказка.
+func scout_report() -> Dictionary:
+	var plan: Dictionary = Defs.NIGHT_PLAN[clampi(st.day - 1, 0, Defs.NIGHT_PLAN.size() - 1)]
+	var faction := String(plan["faction"])
+	var dirs: Array = []
+	var omen := ""
+	if _watch_scout_alive():
+		# Те же стороны, что уйдут в wave: план и _night_bases, без набора отряда.
+		dirs = _night_bases(faction)
+		omen = _scout_omen(plan)
+	var fac_name := String(Defs.FACTION_NAME.get(faction, faction))
+	var title := "Доклад дозора"
+	var sub := fac_name
+	if dirs.is_empty():
+		title = "Закат"
+		sub = "К ночи: %s." % fac_name
+	else:
+		var names: Array[String] = []
+		for d in dirs:
+			names.append(Defs.SPAWN_NAME[int(d)])
+		sub = "%s. Враг идёт %s." % [fac_name, " и ".join(names)]
+		if omen != "" and Defs.ENEMIES.has(omen):
+			sub += " Примета: %s." % String(Defs.ENEMIES[omen]["name"]).to_lower()
+	return {"faction": faction, "dirs": dirs, "omen": omen, "title": title, "sub": sub}
 
 
 ## Предел ночи: живые штурмовики разворачиваются к своим базам, не вышедшие из

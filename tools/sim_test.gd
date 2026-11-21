@@ -364,6 +364,7 @@ func _initialize() -> void:
 	ok = _pass("watch_shot", _watch_shot()) and ok
 	ok = _pass("watch_recall", _watch_recall()) and ok
 	ok = _pass("watch_replace", _watch_replace()) and ok
+	ok = _pass("scout_report", _scout_report()) and ok
 	ok = _pass("fly_hero_bolt", _fly_hero_bolt()) and ok
 	ok = _pass("fly_crew_bolt", _fly_crew_bolt()) and ok
 	ok = _pass("fly_archers", _fly_archers()) and ok
@@ -4963,6 +4964,88 @@ func _watch_replace() -> bool:
 	var up := 1 if born != null else 0
 	print("  замена дозора: пост %d, вид %s, наверху %d, ждёт %d, тот же %d" % [post, kind, up, 1 if wait_ok else 0, same])
 	return post > 0 and wait_ok and up == 1 and same == 1 and tower.post_kind == kind
+
+
+## Под вечер доклад: с дозорным — стороны и фракция как у wave; без дозора — только фракция.
+func _scout_report() -> bool:
+	var with_ok := _scout_report_case(true)
+	var bare_ok := _scout_report_case(false)
+	print("  доклад дозора: с постом %d, без поста %d" % [1 if with_ok else 0, 1 if bare_ok else 0])
+	return with_ok and bare_ok
+
+
+func _scout_report_case(with_post: bool) -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	sim.add_hero(1)
+	st.day = 1
+	st.phase = "day"
+	sim._scout_done = false
+	if with_post:
+		var tower := _watch_build(st)
+		if tower == null or not _bow_fill(sim, st):
+			return false
+		var man: GameState.Soldier = null
+		for u in _bow_archers(st):
+			man = u
+			break
+		if man == null:
+			return false
+		tower.post = 1
+		sim._bind_crew(tower, man)
+		_watch_put(sim, tower, man)
+		if not st.on_post(man):
+			return false
+	st.phase_left = Defs.SCOUT_REPORT + Defs.TICK
+	sim.events.clear()
+	var scout: Array = []
+	for _i in 8:
+		sim.tick(Defs.TICK)
+		for ev in sim.events:
+			if ev[0] == "scout":
+				scout = ev
+		sim.events.clear()
+		if not scout.is_empty():
+			break
+	if scout.is_empty():
+		return false
+	var faction := String(scout[1])
+	var dirs: Array = scout[2]
+	var omen := String(scout[3])
+	var plan: Dictionary = Defs.NIGHT_PLAN[0]
+	var want_fac := String(plan["faction"])
+	if faction != want_fac:
+		return false
+	if with_post:
+		var want_dirs: Array = sim._night_bases(want_fac)
+		if dirs.size() != want_dirs.size():
+			return false
+		for i in dirs.size():
+			if int(dirs[i]) != int(want_dirs[i]):
+				return false
+		if omen == "":
+			return false
+		# Ночь с тем же rng-состоянием: стороны и фракция совпадут с докладом.
+		sim.events.clear()
+		sim._start_night()
+		var wave: Array = []
+		for ev in sim.events:
+			if ev[0] == "wave":
+				wave = ev
+		if wave.is_empty():
+			return false
+		if String(wave[1]) != faction:
+			return false
+		var wdirs: Array = wave[2]
+		if wdirs.size() != dirs.size():
+			return false
+		for i in dirs.size():
+			if int(wdirs[i]) != int(dirs[i]):
+				return false
+	else:
+		if not dirs.is_empty() or omen != "":
+			return false
+	return true
 
 
 # ---------- обзор: автобой стреляет только по видимому ----------
