@@ -1,7 +1,7 @@
 class_name GfxSettings
 extends RefCounted
-## Три уровня графики из CONCEPT: густота травы, тени, дальность прорисовки,
-## сглаживание и масштаб картинки. Выбор запоминается в user://settings.cfg.
+## Три уровня графики из CONCEPT: густота травы и деревьев, тени, дальность,
+## сглаживание, масштаб, SSAO/glow и ночные огни. Выбор — в user://settings.cfg.
 ## «Высокий» — ровно то, что было до настроек.
 ## Громкость музыки — отдельный ключ, не связана с уровнем графики.
 
@@ -11,18 +11,43 @@ const LOW := 0
 const MED := 1
 const HIGH := 2
 
+## Дистанция тени солнца на низком: короче прежних 120 м, тень у героя ещё читается.
+const LOW_SUN_SHADOW_DIST := 70.0
+const HIGH_SHADOW_SIZE := 4096
+const LOW_SHADOW_SIZE := 2048
+
 ## Действует сразу после смены, до конца запуска.
 static var level := HIGH
 
 ## Линейная громкость музыки 0…1; ноль — тишина.
 static var music_volume := 0.55
 
-## grass — доля видимых пучков; far — дальность камеры; scale — масштаб картинки;
-## enemy_shadow — тени огоньков врагов, самые дорогие.
+## grass/trees — доля видимых пучков и деревьев; far — дальность камеры;
+## scale — масштаб картинки; enemy_shadow — тени огоньков врагов;
+## night_lights — сколько огоньков врагов горят сразу (−1 = без потолка);
+## fire_mul — множитель числа искр и языков у факела.
 const LEVELS := {
-	LOW: {"grass": 0.35, "sun_shadow": false, "enemy_shadow": false, "far": 300.0, "msaa": Viewport.MSAA_DISABLED, "scale": 0.75},
-	MED: {"grass": 0.7, "sun_shadow": true, "enemy_shadow": false, "far": 360.0, "msaa": Viewport.MSAA_2X, "scale": 0.85},
-	HIGH: {"grass": 1.0, "sun_shadow": true, "enemy_shadow": true, "far": 420.0, "msaa": Viewport.MSAA_2X, "scale": 1.0},
+	LOW: {
+		"grass": 0.35, "trees": 0.45, "sun_shadow": false, "enemy_shadow": false,
+		"far": 300.0, "msaa": Viewport.MSAA_DISABLED, "scale": 0.75,
+		"ssao": false, "glow": false, "soft_shadows": false,
+		"shadow_size": LOW_SHADOW_SIZE, "sun_shadow_dist": LOW_SUN_SHADOW_DIST,
+		"night_lights": 6, "fire_mul": 0.4,
+	},
+	MED: {
+		"grass": 0.7, "trees": 1.0, "sun_shadow": true, "enemy_shadow": false,
+		"far": 360.0, "msaa": Viewport.MSAA_2X, "scale": 0.85,
+		"ssao": true, "glow": true, "soft_shadows": true,
+		"shadow_size": HIGH_SHADOW_SIZE, "sun_shadow_dist": 120.0,
+		"night_lights": -1, "fire_mul": 1.0,
+	},
+	HIGH: {
+		"grass": 1.0, "trees": 1.0, "sun_shadow": true, "enemy_shadow": true,
+		"far": 420.0, "msaa": Viewport.MSAA_2X, "scale": 1.0,
+		"ssao": true, "glow": true, "soft_shadows": true,
+		"shadow_size": HIGH_SHADOW_SIZE, "sun_shadow_dist": 120.0,
+		"night_lights": -1, "fire_mul": 1.0,
+	},
 }
 
 
@@ -76,8 +101,55 @@ static func apply_viewport(vp: Viewport) -> void:
 		vp.scaling_3d_scale = scale
 
 
+## Теневая карта и мягкость — настройки рендера, не узла света.
+## На низком 2048 и жёсткий край; на среднем/высоком — как в project.godot (4096, soft medium).
+static func apply_render() -> void:
+	var cfg: Dictionary = LEVELS[level]
+	var size: int = int(cfg["shadow_size"])
+	RenderingServer.directional_shadow_atlas_set_size(size, true)
+	var quality: int = (
+		RenderingServer.SHADOW_QUALITY_HARD
+		if not bool(cfg["soft_shadows"])
+		else RenderingServer.SHADOW_QUALITY_SOFT_MEDIUM
+	)
+	RenderingServer.directional_soft_shadow_filter_set_quality(quality)
+
+
+## SSAO и bloom/glow окружения: на низком выключены и в партии, и на заставке.
+static func apply_environment(env: Environment) -> void:
+	if env == null:
+		return
+	var cfg: Dictionary = LEVELS[level]
+	var ssao := bool(cfg["ssao"])
+	env.ssao_enabled = ssao
+	if ssao:
+		env.ssao_radius = 1.6
+		env.ssao_intensity = 2.2
+	var glow := bool(cfg["glow"])
+	env.glow_enabled = glow
+	if glow:
+		# Числа те же, что раньше в game.gd / title_scene.gd; вызывающий может переписать.
+		if env.glow_intensity <= 0.0:
+			env.glow_intensity = 0.4
+		if env.glow_bloom <= 0.0:
+			env.glow_bloom = 0.04
+
+
+## Мягкость и дальность тени солнца на самом источнике.
+static func apply_sun(sun: DirectionalLight3D) -> void:
+	if sun == null:
+		return
+	var cfg: Dictionary = LEVELS[level]
+	sun.directional_shadow_max_distance = float(cfg["sun_shadow_dist"])
+	sun.shadow_blur = 1.4 if bool(cfg["soft_shadows"]) else 0.0
+
+
 static func grass_density() -> float:
 	return LEVELS[level]["grass"]
+
+
+static func tree_density() -> float:
+	return LEVELS[level]["trees"]
 
 
 static func sun_shadow() -> bool:
@@ -90,3 +162,12 @@ static func enemy_shadow() -> bool:
 
 static func cam_far() -> float:
 	return LEVELS[level]["far"]
+
+
+## Сколько огоньков врагов одновременно (−1 = все).
+static func night_lights() -> int:
+	return int(LEVELS[level]["night_lights"])
+
+
+static func fire_mul() -> float:
+	return float(LEVELS[level]["fire_mul"])

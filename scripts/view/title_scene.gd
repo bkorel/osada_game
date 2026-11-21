@@ -40,6 +40,8 @@ const _SHADOW_CAP := 4
 
 var _rng := RandomNumberGenerator.new()
 var _cam: Camera3D
+var _env: Environment
+var _sun: DirectionalLight3D
 var _time := 0.0
 var _shadows := 0
 var _figures: Array[UnitView] = []
@@ -137,13 +139,10 @@ func _build_atmosphere() -> void:
 	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
 	env.tonemap_mode = Environment.TONE_MAPPER_ACES
 	env.tonemap_white = 6.0
-	env.ssao_enabled = true
-	env.ssao_radius = 1.6
-	env.ssao_intensity = 2.2
-	env.glow_enabled = true
 	env.glow_intensity = 0.45
 	env.glow_bloom = 0.05
 	env.glow_hdr_threshold = 1.2
+	GfxSettings.apply_environment(env)
 	env.adjustment_enabled = true
 	env.adjustment_saturation = 1.2
 	env.adjustment_contrast = 1.08
@@ -171,18 +170,33 @@ func _build_atmosphere() -> void:
 	var world := WorldEnvironment.new()
 	world.environment = env
 	add_child(world)
+	_env = env
 	var sun := DirectionalLight3D.new()
 	sun.light_color = day_col.lerp(Color(0.5, 0.63, 1.0), n)
 	sun.light_energy = lerpf(lerpf(1.08, 0.82, dusk), 0.5, n) * _SUN_MUL
 	# Низко со стороны лагеря: тёплый бок у орды, холодная тень на стене.
 	sun.rotation_degrees = _SUN_ROT
 	sun.shadow_enabled = true
+	# На среднем/высоком заставка короче партии (90 м); на низком — общий потолок GfxSettings.
 	sun.directional_shadow_max_distance = 90.0
 	sun.directional_shadow_split_1 = 0.12
 	sun.directional_shadow_split_2 = 0.32
 	sun.directional_shadow_split_3 = 0.6
-	sun.shadow_blur = 1.4
+	GfxSettings.apply_render()
+	GfxSettings.apply_sun(sun)
+	if GfxSettings.level != GfxSettings.LOW:
+		sun.directional_shadow_max_distance = 90.0
 	add_child(sun)
+	_sun = sun
+
+
+## Смена уровня в меню: те же SSAO/glow/мягкость, что у партии.
+func apply_gfx() -> void:
+	GfxSettings.apply_render()
+	GfxSettings.apply_environment(_env)
+	GfxSettings.apply_sun(_sun)
+	if _sun != null and GfxSettings.level != GfxSettings.LOW:
+		_sun.directional_shadow_max_distance = 90.0
 
 
 func _build_ground(menu_road: bool = true) -> void:

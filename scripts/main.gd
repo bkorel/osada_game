@@ -51,6 +51,7 @@ func _ready() -> void:
 	if _args.has("gfx"):
 		GfxSettings.set_level_key(String(_args["gfx"]))
 	GfxSettings.apply_viewport(get_viewport())
+	GfxSettings.apply_render()
 	if _args.has("victory"):
 		_open_victory(false)
 	elif _args.has("menu"):
@@ -422,6 +423,10 @@ func _pick_gfx(lvl: int, host: Control, panel: Control, back_to: Control) -> voi
 	GfxSettings.apply_viewport(get_viewport())
 	if _game != null:
 		_game.apply_gfx()
+	elif _menu != null:
+		var title := _menu.get_node_or_null("TitleScene")
+		if title != null and title.has_method("apply_gfx"):
+			title.apply_gfx()
 	# Пересобираем панель: галочка переезжает на выбранный уровень.
 	panel.queue_free()
 	_open_settings(host, back_to)

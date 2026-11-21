@@ -37,6 +37,7 @@ var _light_hold: Node3D
 var _light_phase := 0.0
 var _light_off := Vector3.ZERO
 var _light_shadow := true
+var _light_active := true
 var _light_day := 0.0
 var _light_night := 0.0
 var _flick_hz := 0.0
@@ -255,7 +256,8 @@ static func _emitter_flame() -> CPUParticles3D:
 	# За жизнь язык поднимается примерно на полметра. Хвост не гасим рано:
 	# иначе видна только жёлтая пятка у факела, а отставшая часть уже прозрачна.
 	# У бегущего гоблина видимый хвост около метра, у стоящего огонь идёт вверх.
-	p.amount = 14
+	# На низком меньше языков сразу: множитель из настроек графики.
+	p.amount = maxi(2, int(round(14.0 * GfxSettings.fire_mul())))
 	p.lifetime = 0.28
 	p.lifetime_randomness = 0.18
 	p.randomness = 0.3
@@ -283,9 +285,10 @@ static func _emitter_sparks(fuse: bool) -> CPUParticles3D:
 	var p := _emitter(_spark_mesh, _spark_mat, (_fuse_ramp if fuse else _spark_ramp), _spark_curve)
 	p.local_coords = true
 	p.emission_shape = CPUParticles3D.EMISSION_SHAPE_SPHERE
+	var fire_mul := GfxSettings.fire_mul()
 	if fuse:
 		# Фитиль: мельче и чаще, красно-оранжевые, взлетают на треть метра, не на полтора.
-		p.amount = 10
+		p.amount = maxi(2, int(round(10.0 * fire_mul)))
 		p.lifetime = 0.34
 		p.lifetime_randomness = 0.3
 		p.randomness = 0.55
@@ -302,7 +305,7 @@ static func _emitter_sparks(fuse: bool) -> CPUParticles3D:
 		p.hue_variation_max = 0.04
 	else:
 		# 6 искр сразу, живут ~0.9 с и за это время набирают 1.2–1.5 м.
-		p.amount = 6
+		p.amount = maxi(1, int(round(6.0 * fire_mul)))
 		p.lifetime = 0.9
 		p.lifetime_randomness = 0.12
 		p.randomness = 0.28
@@ -341,7 +344,8 @@ static func _emitter(mesh: Mesh, mat: Material, ramp: Gradient, curve: Curve) ->
 func _place_fires() -> void:
 	if _fires.is_empty() or _dead:
 		return
-	var on := is_visible_in_tree()
+	# На низком дальние огни гасятся вместе со светом: искры тоже не считаем.
+	var on := is_visible_in_tree() and _light_active
 	if on or _fire_lit:
 		var origin := global_position
 		if _light_hold != null:
@@ -712,9 +716,27 @@ func can_shadow() -> bool:
 	return _light != null and _light_shadow
 
 
+func has_light() -> bool:
+	return _light != null
+
+
 func set_light_shadow(on: bool) -> void:
 	if _light != null and _light.shadow_enabled != on:
 		_light.shadow_enabled = on
+
+
+## Потолок ночных огней: дальние гаснут, искры с ними.
+func set_light_active(on: bool) -> void:
+	if _light_active == on:
+		return
+	_light_active = on
+	if _light != null and not on:
+		_light.light_energy = 0.0
+		_light.shadow_enabled = false
+	# Сразу выключить/включить частицы, не ждать следующего follow.
+	if not _fires.is_empty():
+		_fire_lit = not on
+		_place_fires()
 
 
 func place(pos: Vector3, yaw: float) -> void:
@@ -744,9 +766,12 @@ func follow(pos: Vector3, yaw: float, moving: bool, dt: float) -> void:
 		if _light_hold != null:
 			# Смещение едет вместе с фигурой: у машины факелы на носу, и при развороте свет должен идти за ними.
 			_light.global_position = _light_hold.global_position + Basis(Vector3.UP, rotation.y) * _light_off
-		_light_phase += dt * _flick_hz
-		var flicker := _flick_base + _flick_a * sin(_light_phase) + _flick_b * sin(_light_phase * _flick_k)
-		_light.light_energy = lerpf(_light_day, _light_night, night) * maxf(flicker, 0.0)
+		if _light_active:
+			_light_phase += dt * _flick_hz
+			var flicker := _flick_base + _flick_a * sin(_light_phase) + _flick_b * sin(_light_phase * _flick_k)
+			_light.light_energy = lerpf(_light_day, _light_night, night) * maxf(flicker, 0.0)
+		else:
+			_light.light_energy = 0.0
 	_place_fires()
 	_tick_breath(dt)
 	if _charge != null and is_instance_valid(_charge):

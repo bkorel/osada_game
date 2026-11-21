@@ -14,6 +14,7 @@ var _shoots := {}       # id посаженного дерева -> фигура
 var _wheels: Array = []     # колёса мельниц: единственный декор с движением, в общий MultiMesh не идёт
 var _flies: Array = []      # мухи над кучами мусора: кружат в _process, куча сама в общем MultiMesh
 var _life_mm: Array = []    # мелочь жизни мира: густота как у травы (настройки графики)
+var _tree_mm: Array = []    # деревья: на низком прореживаются отдельно от травы
 
 # Течение неспешное, колесо еле ворочает.
 const WHEEL_SPEED := 0.6
@@ -79,6 +80,8 @@ func build(p_state: GameState, p_fx: Fx) -> void:
 		_groups[model] = {"mm": mm, "xf": stored, "raw": items}
 		if LIFE_MODELS.has(model):
 			_life_mm.append(mm)
+		elif model.begins_with("tree_") and model not in ["tree_stump", "tree_log"]:
+			_tree_mm.append(mm)
 	for n in st.nodes:
 		if n.left <= 0:
 			_hide(n, true)
@@ -90,6 +93,14 @@ func build(p_state: GameState, p_fx: Fx) -> void:
 ## Доля видимой мелочи жизни мира — тот же множитель, что у травы в настройках графики.
 func set_life_density(f: float) -> void:
 	for mm in _life_mm:
+		var m: MultiMesh = mm
+		m.visible_instance_count = int(m.instance_count * f)
+
+
+## Доля видимых деревьев. На среднем и высоком — все; на низком режет draw call.
+## Скрытые всё ещё преграда в правилах: тик не трогаем.
+func set_tree_density(f: float) -> void:
+	for mm in _tree_mm:
 		var m: MultiMesh = mm
 		m.visible_instance_count = int(m.instance_count * f)
 

@@ -179,13 +179,10 @@ func _build_view() -> void:
 	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
 	env.tonemap_mode = Environment.TONE_MAPPER_ACES
 	env.tonemap_white = 6.0
-	env.ssao_enabled = true
-	env.ssao_radius = 1.6
-	env.ssao_intensity = 2.2
-	env.glow_enabled = true
 	env.glow_intensity = 0.4
 	env.glow_bloom = 0.04
 	env.glow_hdr_threshold = 1.3
+	GfxSettings.apply_environment(env)
 	env.fog_enabled = true
 	env.fog_density = 0.0014
 	env.fog_sky_affect = 0.2
@@ -197,11 +194,10 @@ func _build_view() -> void:
 	add_child(world)
 	sun = DirectionalLight3D.new()
 	sun.shadow_enabled = true
-	sun.directional_shadow_max_distance = 120.0
 	sun.directional_shadow_split_1 = 0.12
 	sun.directional_shadow_split_2 = 0.3
 	sun.directional_shadow_split_3 = 0.6
-	sun.shadow_blur = 1.4
+	GfxSettings.apply_sun(sun)
 	add_child(sun)
 	cam = Camera3D.new()
 	cam.fov = 40.0
@@ -1916,49 +1912,70 @@ func _update_light(dt: float) -> void:
 	UnitView.night = n
 
 
-## Настройки графики: дальность камеры, тень солнца и густота травы.
+## Настройки графики: дальность, тень солнца, густота травы/деревьев, SSAO/glow.
 ## Зовётся при сборке вида и при смене уровня в меню настроек.
 func apply_gfx() -> void:
+	GfxSettings.apply_render()
+	GfxSettings.apply_environment(env)
+	GfxSettings.apply_sun(sun)
 	cam.far = GfxSettings.cam_far()
 	sun.shadow_enabled = GfxSettings.sun_shadow()
 	terrain.set_grass_density(GfxSettings.grass_density())
 	if nature != null:
 		nature.set_life_density(GfxSettings.grass_density())
+		nature.set_tree_density(GfxSettings.tree_density())
 
 
-## Тени только у нескольких огоньков рядом с героем. Набор реже кадра: тень дорогая, а враги не прыгают.
+## Тени и сами огоньки — только у ближайших к герою. Набор реже кадра: тень дорогая.
+## На низком ещё режется число одновременных огней (GfxSettings.night_lights).
 func _update_enemy_shadows(dt: float) -> void:
 	_shadow_tick += dt
 	if _shadow_tick < 0.25:
 		return
 	_shadow_tick = 0.0
 	var hero: GameState.Hero = st.heroes.get(my_id)
+	var night_on := hero != null and UnitView.night >= 0.5
 	# Днём огонёк слабый, проходы тени ничего не дают. На слабых машинах их выключают настройки.
-	var allow := hero != null and UnitView.night >= 0.5 and GfxSettings.enemy_shadow()
-	var picked: Array[UnitView] = []
-	var dists: Array[float] = []
-	if allow:
+	var allow_shadow := night_on and GfxSettings.enemy_shadow()
+	var light_cap := GfxSettings.night_lights()
+	var allow_light := night_on and light_cap != 0
+	var shadow_picked: Array[UnitView] = []
+	var shadow_dists: Array[float] = []
+	var light_picked: Array[UnitView] = []
+	var light_dists: Array[float] = []
+	if allow_shadow or allow_light:
 		for id in _enemies:
 			var view: UnitView = _enemies[id]
-			if not view.can_shadow():
-				continue
 			var e: GameState.Enemy = st.enemies[id]
 			if not fog.seen(e.pos.x, e.pos.z):
 				continue
 			var dist := hero.pos.distance_squared_to(e.pos)
-			var at := picked.size()
-			while at > 0 and dists[at - 1] > dist:
-				at -= 1
-			if at >= ENEMY_SHADOW_LIGHTS:
-				continue
-			picked.insert(at, view)
-			dists.insert(at, dist)
-			if picked.size() > ENEMY_SHADOW_LIGHTS:
-				picked.resize(ENEMY_SHADOW_LIGHTS)
-				dists.resize(ENEMY_SHADOW_LIGHTS)
+			if allow_shadow and view.can_shadow():
+				_insert_nearest(shadow_picked, shadow_dists, view, dist, ENEMY_SHADOW_LIGHTS)
+			if allow_light and view.has_light():
+				var cap := light_picked.size() + 1 if light_cap < 0 else light_cap
+				_insert_nearest(light_picked, light_dists, view, dist, cap)
 	for id in _enemies:
 		var view: UnitView = _enemies[id]
-		view.set_light_shadow(picked.has(view))
+		view.set_light_shadow(shadow_picked.has(view))
+		# Днём все огни на месте (слабые). Ночью на низком — только ближайшие, с искрами.
+		var lit := not night_on or light_cap < 0 or light_picked.has(view)
+		view.set_light_active(lit)
+
+
+func _insert_nearest(picked: Array[UnitView], dists: Array[float], view: UnitView, dist: float, cap: int) -> void:
+	if cap <= 0:
+		return
+	var at := picked.size()
+	while at > 0 and dists[at - 1] > dist:
+		at -= 1
+	if at >= cap:
+		return
+	picked.insert(at, view)
+	dists.insert(at, dist)
+	if picked.size() > cap:
+		picked.resize(cap)
+		dists.resize(cap)
 
 
 ## Победа: пара секунд на поле, затемнение и живая сцена. У клиента тот же st.over.
