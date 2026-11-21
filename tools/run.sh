@@ -22,8 +22,11 @@ while true; do
 	sleep 2
 done
 trap 'rm -rf "$LOCKDIR"' EXIT INT TERM
-# Свежая копия репозитория: без импорта Godot не знает классов проекта и тест падает на «not declared».
-[ -f .godot/global_script_class_cache.cfg ] || godot --headless --path . --import > /dev/null 2>&1
+# Свежая копия или новый скрипт: без импорта Godot не знает классов и игра не находит поля.
+CACHE=.godot/global_script_class_cache.cfg
+if [[ ! -f $CACHE ]] || [[ -n $(find scripts -name '*.gd' -newer $CACHE -print -quit) ]]; then
+	godot --headless --path . --import > /dev/null 2>&1
+fi
 # Журнал лежит внутри копии, чтобы параллельные прогоны из разных копий не затирали друг друга.
 LOG=${OSADA_LOG:-.godot/run.log}
 godot --path . -- "$@" > "$LOG" 2>&1 &

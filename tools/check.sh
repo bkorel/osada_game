@@ -1,5 +1,6 @@
 #!/bin/zsh
-# Проверка правил игры без графики.
+# Проверка правил игры без графики. Полный прогон ещё поднимает игру на пару кадров:
+# sim_test главную сцену не грузит, и ошибка разбора иначе проходит как «SIM ok».
 #   tools/check.sh                     — все проверки, предел 900 с
 #   tools/check.sh 120                 — все проверки, свой предел
 #   tools/check.sh 120 hut_wide        — только _hut_wide
@@ -44,10 +45,63 @@ while true; do
 	sleep 2
 done
 trap 'rm -rf "$LOCKDIR"' EXIT INT TERM
-# Свежая копия репозитория: без импорта Godot не знает классов проекта и тест падает на «not declared».
-[ -f .godot/global_script_class_cache.cfg ] || godot --headless --path . --import > /dev/null 2>&1
+# Свежая копия или новый скрипт: без импорта Godot не знает классов проекта.
+# Кэш, собранный до нового class_name, игру уже не пускает: main.gd не видит поле.
+CACHE=.godot/global_script_class_cache.cfg
+need_import=0
+if [[ ! -f $CACHE ]]; then
+	need_import=1
+elif [[ -n $(find scripts -name '*.gd' -newer $CACHE -print -quit) ]]; then
+	need_import=1
+fi
 # Журнал лежит внутри копии, чтобы параллельные прогоны из разных копий не затирали друг друга.
 LOG=${OSADA_LOG:-.godot/check.log}
+# Полный прогон поднимает игру. sim_test главную сцену не грузит, и ошибка разбора
+# main.gd иначе заканчивается строкой «SIM ok».
+if [[ -z "${OSADA_CHECKS:-}" ]]; then
+	need_import=1
+fi
+if [[ $need_import -eq 1 ]]; then
+	godot --headless --path . --import > "$LOG" 2>&1
+	if grep -q -E 'SCRIPT ERROR|Parse Error|Failed to load script' "$LOG"; then
+		echo "ИГРА НЕ СОБРАЛАСЬ:"
+		grep -E -A 2 'SCRIPT ERROR|Parse Error|Failed to load script' "$LOG" | head -20
+		exit 1
+	fi
+fi
+if [[ -z "${OSADA_CHECKS:-}" ]]; then
+	echo "запускаю игру"
+	: > "$LOG"
+	godot --headless --path . --quit-after 2 > "$LOG" 2>&1 &
+	BPID=$!
+	for i in $(seq 1 45); do
+		if ! kill -0 $BPID 2>/dev/null; then
+			break
+		fi
+		if grep -q -E 'SCRIPT ERROR|Parse Error|Failed to load script' "$LOG" 2>/dev/null; then
+			sleep 1
+			kill $BPID 2>/dev/null
+			break
+		fi
+		sleep 1
+	done
+	if kill -0 $BPID 2>/dev/null; then
+		kill $BPID 2>/dev/null
+		sleep 1
+		kill -0 $BPID 2>/dev/null && kill -9 $BPID 2>/dev/null
+		wait $BPID 2>/dev/null
+		echo "ЗАПУСК ИГРЫ ЗАВИС. Чаще всего это ошибка компиляции скрипта:"
+		grep -E 'ERROR|Parse Error|Cannot infer' "$LOG" | head -20
+		exit 2
+	fi
+	wait $BPID 2>/dev/null
+	if grep -q -E 'SCRIPT ERROR|Parse Error|Failed to load script' "$LOG"; then
+		echo "ИГРА НЕ ЗАПУСТИЛАСЬ:"
+		grep -E -A 2 'SCRIPT ERROR|Parse Error|Failed to load script' "$LOG" | head -20
+		exit 1
+	fi
+	echo "игра запустилась"
+fi
 : > "$LOG"
 godot --headless --path . -s tools/sim_test.gd > "$LOG" 2>&1 &
 PID=$!
