@@ -904,6 +904,8 @@ func _on_fx(kind: String, pos: Vector3, a: Variant, b: Variant) -> void:
 			fx.shake = maxf(fx.shake, 0.1)
 		"horn":
 			hud.toast("Рог протрубил — ночь близко")
+		"bell":
+			hud.toast("Колокол")
 		"stick":
 			if known:
 				fx.puff(pos, Color(0.55, 0.5, 0.42), 3, 0.5, 0.4)

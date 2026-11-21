@@ -429,6 +429,8 @@ func _initialize() -> void:
 	ok = _pass("hero_chill_net", _hero_chill_net()) and ok
 	ok = _pass("wave_spread", _wave_spread()) and ok
 	ok = _pass("wave_pace", _wave_pace()) and ok
+	ok = _pass("bell_once", _bell_once()) and ok
+	ok = _pass("wave_tail", _wave_tail()) and ok
 	_say_fails()
 	print("SIM %s" % ("ok" if ok else "FAIL"))
 	quit(0 if ok else 1)
@@ -12924,3 +12926,163 @@ func _wave_pace() -> bool:
 	var free := moved_near > full_near * 0.72
 	print("  темп волны: впереди %.2f/%.2f м, разрыв %.2f→%.2f, рядом %.2f/%.2f м" % [moved_lead, full, gap0, gap1, moved_near, full_near])
 	return slowed and free
+
+
+## Колокол один раз, когда дневной остаток пересекает порог. Рог через порог — тоже ровно один.
+func _bell_once() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	sim.add_hero(1)
+	st.phase = "day"
+	st.day = 1
+	st.phase_left = Defs.BELL_BEFORE + 0.4
+	sim.events.clear()
+	var bells := 0
+	for _i in int(3.0 / Defs.TICK):
+		sim.tick(Defs.TICK)
+		for ev in sim.events:
+			if ev[0] == "fx" and String(ev[1]) == "bell":
+				bells += 1
+		sim.events.clear()
+	var cross_ok := bells == 1
+	# Рог перепрыгивает порог: до звона phase_left ещё выше BELL_BEFORE.
+	st.phase = "day"
+	st.day = 2
+	sim._bell_day = -1
+	st.phase_left = Defs.BELL_BEFORE + 12.0
+	sim.events.clear()
+	sim.command(1, ["horn"])
+	bells = 0
+	for _j in int(2.0 / Defs.TICK):
+		sim.tick(Defs.TICK)
+		for ev2 in sim.events:
+			if ev2[0] == "fx" and String(ev2[1]) == "bell":
+				bells += 1
+		sim.events.clear()
+	var horn_ok := bells == 1 and st.phase_left <= 6.0
+	# Уже звонили в этот день — второй раз после рога не будет.
+	st.phase = "day"
+	st.day = 3
+	sim._bell_day = -1
+	st.phase_left = Defs.BELL_BEFORE + 0.3
+	sim.events.clear()
+	bells = 0
+	for _k in int(1.0 / Defs.TICK):
+		sim.tick(Defs.TICK)
+		for ev3 in sim.events:
+			if ev3[0] == "fx" and String(ev3[1]) == "bell":
+				bells += 1
+		sim.events.clear()
+	var first := bells
+	st.phase_left = Defs.BELL_BEFORE + 15.0
+	sim.command(1, ["horn"])
+	for _m in int(1.0 / Defs.TICK):
+		sim.tick(Defs.TICK)
+		for ev4 in sim.events:
+			if ev4[0] == "fx" and String(ev4[1]) == "bell":
+				bells += 1
+		sim.events.clear()
+	var no_double := first == 1 and bells == 1
+	print("  колокол: пересечение %d, рог %d, без второго %s" % [1 if cross_ok else bells, 1 if horn_ok else bells, str(no_double)])
+	return cross_ok and horn_ok and no_double
+
+
+## Герой снаружи в начале ночи — цель первых пеших. Герой внутри — волна на замок.
+func _wave_tail() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	var out := Vector3(Defs.WALL + 10.0, 0.0, 0.0)
+	h.pos = Vector3(out.x, st.ground(out.x, out.z), out.z)
+	# Свою очередь сразу: иначе натуральный спавн съест слоты хвоста.
+	sim._start_night()
+	var night_ok := st.phase == "night" and sim._tail_hero == h.id and sim._tail_left == Defs.WAVE_TAIL
+	sim._queue.clear()
+	# Хвост ближе к герою с востока, остальные южнее к воротам — без общей толпы.
+	for i in Defs.WAVE_TAIL:
+		sim._queue.append({"t": st.night_time, "kind": "orc", "pos": Vector3(18.0 + float(i) * 2.0, 0.0, Defs.WALL + 28.0), "lane": 0})
+	for j in 3:
+		sim._queue.append({"t": st.night_time, "kind": "orc", "pos": Vector3(-3.0 + float(j) * 2.0, 0.0, Defs.WALL + 40.0), "lane": 0})
+	for _j in 8:
+		sim.tick(Defs.TICK)
+		sim.events.clear()
+	var tagged := 0
+	var rest := 0
+	var tail_ids: Array[int] = []
+	var rest_ids: Array[int] = []
+	for e: GameState.Enemy in st.enemies.values():
+		# Стоянки диких не в счёт: только штурм этой очереди.
+		if not e.alive or e.camp >= 0 or e.kind != "orc":
+			continue
+		if sim._tail_of.has(e.id):
+			tagged += 1
+			tail_ids.append(e.id)
+		else:
+			rest += 1
+			rest_ids.append(e.id)
+	var tag_ok := night_ok and tagged == Defs.WAVE_TAIL and rest == 3 and sim._tail_left == 0
+	# Поле путей успело собраться — иначе и хвост, и замок стоят.
+	for _warm in int(2.0 / Defs.TICK):
+		sim.tick(Defs.TICK)
+		sim.events.clear()
+	var d_tail0 := 0.0
+	var d_hero_rest0 := 0.0
+	var d_cast0 := 0.0
+	for id in tail_ids:
+		var e1: GameState.Enemy = st.enemies[id]
+		d_tail0 += Vector2(e1.pos.x - h.pos.x, e1.pos.z - h.pos.z).length()
+	for id2 in rest_ids:
+		var e2: GameState.Enemy = st.enemies[id2]
+		d_hero_rest0 += Vector2(e2.pos.x - h.pos.x, e2.pos.z - h.pos.z).length()
+		d_cast0 += Vector2(e2.pos.x, e2.pos.z).length()
+	for _k in int(6.0 / Defs.TICK):
+		sim.tick(Defs.TICK)
+		sim.events.clear()
+	var d_tail1 := 0.0
+	var d_hero_rest1 := 0.0
+	var d_cast1 := 0.0
+	for id3 in tail_ids:
+		var e3: GameState.Enemy = st.enemies[id3]
+		if e3.alive:
+			d_tail1 += Vector2(e3.pos.x - h.pos.x, e3.pos.z - h.pos.z).length()
+	for id4 in rest_ids:
+		var e4: GameState.Enemy = st.enemies[id4]
+		if e4.alive:
+			d_hero_rest1 += Vector2(e4.pos.x - h.pos.x, e4.pos.z - h.pos.z).length()
+			d_cast1 += Vector2(e4.pos.x, e4.pos.z).length()
+	# Хвост сокращает путь к герою сильнее, чем остальные; остальные — к замку.
+	var tail_close := d_tail0 - d_tail1
+	var rest_to_hero := d_hero_rest0 - d_hero_rest1
+	var rest_to_cast := d_cast0 - d_cast1
+	var chase_ok := tag_ok and tail_close > 6.0 and tail_close > rest_to_hero + 3.0 and rest_to_cast > 2.0
+	# Герой внутри — хвоста нет, пешие к замку.
+	var st2 := GameState.new(WorldMap.new(7))
+	var sim2 := Sim.new(st2, 7)
+	var h2 := sim2.add_hero(1)
+	h2.pos = Vector3(0.0, st2.ground(0.0, 8.0), 8.0)
+	sim2._start_night()
+	var no_tail := st2.phase == "night" and sim2._tail_hero < 0 and sim2._tail_left == 0
+	sim2._queue.clear()
+	for i2 in 4:
+		sim2._queue.append({"t": st2.night_time, "kind": "orc", "pos": Vector3(float(i2) * 1.5, 0.0, Defs.WALL + 36.0), "lane": 0})
+	for _b in 4:
+		sim2.tick(Defs.TICK)
+		sim2.events.clear()
+	var none_tagged := sim2._tail_of.is_empty()
+	var r0 := 0.0
+	var alive2: Array[GameState.Enemy] = []
+	for e6: GameState.Enemy in st2.enemies.values():
+		if e6.alive and e6.camp < 0 and e6.kind == "orc":
+			alive2.append(e6)
+			r0 += Vector2(e6.pos.x, e6.pos.z).length()
+	for _c in int(4.0 / Defs.TICK):
+		sim2.tick(Defs.TICK)
+		sim2.events.clear()
+	var r1 := 0.0
+	for e7 in alive2:
+		if e7.alive:
+			r1 += Vector2(e7.pos.x, e7.pos.z).length()
+	var castle_ok := no_tail and none_tagged and alive2.size() >= 3 and r1 < r0 - 2.0
+	print("  хвост: снаружи тег %d/%d погоня %s, внутри нет %s к замку %s" % [
+		tagged, Defs.WAVE_TAIL, str(chase_ok), str(no_tail and none_tagged), str(castle_ok)])
+	return chase_ok and castle_ok

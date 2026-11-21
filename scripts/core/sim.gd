@@ -96,6 +96,10 @@ var _hold := {}        # лич и некромант: точка, вокруг 
 var _jam := {}         # id → бок, которым выходим из толпы у пролома, и точка, откуда начали
 var _wave_lane_n := PackedInt32Array()  # пеших волны по направлению; собирается с _hash
 var _wave_mates: Array = []             # по направлению: [x, z, cost, id] для темпа
+var _bell_day := -1                     # день, в который уже звонил колокол
+var _tail_hero := -1                    # герой снаружи в начале ночи; -1 — хвоста нет
+var _tail_left := 0                     # сколько ещё пеших назначить в хвост
+var _tail_of := {}                      # id врага → id героя: идёт на хвост, не в пролом
 var _haul_stuck := {}  # id носильщика → точка, откуда мерили затык по дороге к залежи
 var _siege_wait := {}  # id осадного → [точка, секунда], откуда мерили застой в толпе
 var _haul_bad := {}    # id залежи → секунда, до которой к ней не идём: прямая упёрлась
@@ -1159,6 +1163,7 @@ func _tick_phase(dt: float) -> void:
 	if st.phase == "day":
 		st.phase_left -= dt
 		_scout_report_tick()
+		_check_bell()
 		if st.phase_left <= 0.0:
 			_start_night()
 		return
@@ -1253,6 +1258,17 @@ func scout_report() -> Dictionary:
 		if omen != "" and Defs.ENEMIES.has(omen):
 			sub += " Примета: %s." % String(Defs.ENEMIES[omen]["name"]).to_lower()
 	return {"faction": faction, "dirs": dirs, "omen": omen, "title": title, "sub": sub}
+
+
+## Один раз за день, когда остаток дня впервые не выше BELL_BEFORE.
+## Рог, сдёрнувший phase_left сразу к 6, тоже даёт ровно один звон: порог перепрыгнут.
+func _check_bell() -> void:
+	if st.phase != "day" or _bell_day == st.day:
+		return
+	if st.phase_left > Defs.BELL_BEFORE:
+		return
+	_bell_day = st.day
+	_fx("bell", Vector3.ZERO)
 
 
 ## Предел ночи: живые штурмовики разворачиваются к своим базам, не вышедшие из
@@ -1407,6 +1423,14 @@ func _mix_fits(mix: Dictionary, budget: float) -> bool:
 
 func _start_night() -> void:
 	st.night_time = 0.0
+	_tail_of.clear()
+	_tail_hero = -1
+	_tail_left = 0
+	for h: GameState.Hero in st.heroes.values():
+		if h.alive and not st.inside_walls(h.pos):
+			_tail_hero = h.id
+			_tail_left = Defs.WAVE_TAIL
+			break
 	var plan: Dictionary = Defs.NIGHT_PLAN[clampi(st.day - 1, 0, Defs.NIGHT_PLAN.size() - 1)]
 	var budget := float(plan["budget"]) * (1.0 + Defs.PARTY_BUDGET * (players - 1))
 	var mix: Dictionary = plan["mix"]
@@ -1529,6 +1553,7 @@ func _tick_spawns(_dt: float) -> void:
 			var at: Vector3 = item["pos"]
 			lane = _lane_of(at)
 		born.lane = lane
+		_tail_take(born)
 
 
 func spawn_enemy(kind: String, pos: Vector3, camp: int = -1) -> GameState.Enemy:
@@ -2270,6 +2295,8 @@ func _move_enemy(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
 		return
 	if role_name == "mage":
 		_mage(e, d, dt)
+		return
+	if _tail_step(e, d, dt):
 		return
 	_pick_aim(e, d)
 	if e.camp >= 0:
@@ -4646,6 +4673,42 @@ func _wave_foot(d: Dictionary) -> bool:
 		return false
 	var role := String(d["role"])
 	return role == "melee" or role == "shooter" or role == "incendiary"
+
+
+## Первые WAVE_TAIL пеших этой волны — в хвост за героем снаружи. Машины, летуны и тыл не берём.
+func _tail_take(e: GameState.Enemy) -> void:
+	if _tail_left <= 0 or _tail_hero < 0:
+		return
+	var d: Dictionary = Defs.ENEMIES[e.kind]
+	if not _wave_foot(d):
+		return
+	_tail_of[e.id] = _tail_hero
+	_tail_left -= 1
+
+
+## Хвост отпускает цель: герой мёртв, за стенами или боец до него дошёл. Остальные тогда — на замок.
+func _tail_release() -> void:
+	_tail_of.clear()
+	_tail_hero = -1
+	_tail_left = 0
+
+
+## Идёт на героя хвоста, а не в пролом. Нет цели или дошёл — false, дальше обычный ход.
+func _tail_step(e: GameState.Enemy, d: Dictionary, dt: float) -> bool:
+	if not _tail_of.has(e.id):
+		return false
+	var hid := int(_tail_of[e.id])
+	var h: GameState.Hero = st.heroes.get(hid)
+	if h == null or not h.alive or st.inside_walls(h.pos):
+		_tail_release()
+		return false
+	var reach := float(d["reach"]) + Defs.HERO_RADIUS
+	if _xz(e.pos, h.pos) <= reach:
+		_tail_release()
+		return false
+	_set_hero_aim(h)
+	_steer(e, d, h.pos, dt, 1.0)
+	return true
 
 
 ## Сосед, с которым пеший держит расширенный зазор. Тыл не втягиваем в строй.
