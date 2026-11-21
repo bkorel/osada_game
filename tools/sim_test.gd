@@ -281,6 +281,7 @@ func _initialize() -> void:
 	ok = _pass("worker_repair", _worker_repair()) and ok
 	ok = _pass("worker_busy", _worker_busy()) and ok
 	ok = _pass("worker_day", _worker_day()) and ok
+	ok = _pass("worker_rock", _worker_rock()) and ok
 	ok = _pass("hut_buy", _hut_buy()) and ok
 	ok = _pass("hut_cap", _hut_cap()) and ok
 	ok = _pass("hut_wall", _hut_wall()) and ok
@@ -988,6 +989,135 @@ func _rock_edge() -> bool:
 	var far_open := sim._friend_open_cell(c1 - g)
 	print("  край валуна: клетка у валуна закрыта %s, северная открыта %s" % [closed, far_open])
 	return closed and far_open
+
+
+## Работяга в партии идёт через `_move_worker`. Когда тик уже занят тяжёлым полем
+## (`_heavy`), обход не строится — travel прёт в цель напролом, упирается в валун и
+## стоит. Боковой шаг в travel должен обойти; рубка — через assign того же хода.
+func _worker_rock() -> bool:
+	var pack := _worker_world()
+	var hut: GameState.Struct = pack["hut"]
+	if hut == null:
+		return _worker_fail("  работяги, валун: нет хижины")
+	var st: GameState = pack["st"]
+	var sim: Sim = pack["sim"]
+	sim.fill_hut()
+	hut.mode = 2
+	var man: GameState.Soldier = null
+	for u in _worker_list(st):
+		if man == null:
+			man = u
+		else:
+			u.alive = false
+	if man == null:
+		return _worker_fail("  работяги, валун: нет работяги")
+	for n in st.nodes:
+		n.left = 0
+	st._rebuild_node_block()
+	var door: Vector3 = sim._hut_door(hut)
+	# Снаружи стен, валун между стартом и дверью — реальный haul в `_move_worker`.
+	var start := Vector3(door.x, 0.0, Defs.WALL + 28.0)
+	start.y = st.ground(start.x, start.z)
+	for _k in 40:
+		if not st.inside_walls(start) and st.hero_fits(start.x, start.z):
+			break
+		start.z += 2.0
+		start.y = st.ground(start.x, start.z)
+	var mid_z := Defs.WALL + 12.0
+	var mid_cell := WorldMap.cell_of(door.x, mid_z)
+	var mid_ctr := WorldMap.cell_center(mid_cell)
+	var rock: GameState.ResNode = st.nodes[0]
+	rock.kind = "stone"
+	rock.scale = 1.0
+	rock.left = 10
+	# Смещение как у края клетки: прямая к двери пересекает круг.
+	rock.pos = Vector3(mid_ctr.x + 1.2, 0.0, mid_ctr.z)
+	st._index_nodes()
+	sim._pass_gen += 1
+	if st.inside_walls(start) or not st.hero_fits(start.x, start.z):
+		return _worker_fail("  работяги, валун: старт в преграде")
+	if sim._clear_line(start, door):
+		return _worker_fail("  работяги, валун: прямая к двери свободна, валун не на пути")
+	man.hidden = false
+	man.pos = start
+	man.job = "haul"
+	man.carry_n = 3
+	man.carry_res = "stone"
+	man.node_id = -1
+	man.aim_pos = Vector3.ZERO
+	sim._wpath.erase(man.id)
+	var lim := st.node_radius(rock) + Defs.HERO_RADIUS
+	var near_stuck := 0.0
+	var bypass_t := 0.0
+	var reached := false
+	for i in int(round(45.0 / Defs.TICK)):
+		var was: Vector3 = man.pos
+		# Как после пересчёта поля врагов: путь работяги в этом тике не строится.
+		sim._heavy = true
+		sim._move_worker(man, Defs.TICK)
+		st.time += Defs.TICK
+		if man.carry_n > 0 and man.job != "haul":
+			man.job = "haul"
+		var moved := Vector2(man.pos.x - was.x, man.pos.z - was.z).length()
+		var dd := Vector2(man.pos.x - door.x, man.pos.z - door.z).length()
+		var dr := Vector2(man.pos.x - rock.pos.x, man.pos.z - rock.pos.z).length()
+		if man.carry_n <= 0 or dd < 1.8:
+			reached = true
+			bypass_t = float(i) * Defs.TICK
+			break
+		if moved < 0.0005 and dr < lim + 2.0 and dd > 2.0:
+			near_stuck += Defs.TICK
+		else:
+			near_stuck = 0.0
+		if near_stuck > 2.0:
+			return _worker_fail("  работяги, валун: обход залип у камня за %.1f с, dr=%.2f dd=%.2f" % [float(i) * Defs.TICK, dr, dd])
+	if not reached:
+		return _worker_fail("  работяги, валун: обход не дошёл за 45 с, dd=%.2f job=%s" % [
+			Vector2(man.pos.x - door.x, man.pos.z - door.z).length(), man.job
+		])
+	# Второй случай: свободный работяга берёт валун через assign и бьёт.
+	for n in st.nodes:
+		if n != rock:
+			n.left = 0
+	rock.left = 10
+	rock.kind = "stone"
+	st._index_nodes()
+	sim._pass_gen += 1
+	man.pos = start
+	man.job = ""
+	man.node_id = -1
+	man.aim_pos = Vector3.ZERO
+	man.carry_n = 0
+	man.cd = 0.0
+	man.working = false
+	sim._wpath.erase(man.id)
+	var left0 := rock.left
+	var hit := false
+	var chop_t := 0.0
+	near_stuck = 0.0
+	for i in int(round(30.0 / Defs.TICK)):
+		var was2: Vector3 = man.pos
+		sim._heavy = false
+		sim._move_worker(man, Defs.TICK)
+		st.time += Defs.TICK
+		var moved2 := Vector2(man.pos.x - was2.x, man.pos.z - was2.z).length()
+		var dr2 := Vector2(man.pos.x - rock.pos.x, man.pos.z - rock.pos.z).length()
+		if rock.left < left0:
+			hit = true
+			chop_t = float(i) * Defs.TICK
+			break
+		if moved2 < 0.0005 and dr2 > Defs.GATHER_REACH and man.job == "go" and not man.working:
+			near_stuck += Defs.TICK
+		else:
+			near_stuck = 0.0
+		if near_stuck > 2.0:
+			return _worker_fail("  работяги, валун: рубка залипла в %.1f м за %.1f с" % [dr2, float(i) * Defs.TICK])
+	if not hit:
+		return _worker_fail("  работяги, валун: удара не было, left=%d dr=%.2f job=%s" % [
+			rock.left, Vector2(man.pos.x - rock.pos.x, man.pos.z - rock.pos.z).length(), man.job
+		])
+	print("  работяги, валун: обход %.1f с, удар %.1f с" % [bypass_t, chop_t])
+	return true
 
 
 ## Постройку заказали на клетке, где стоял боец: строение стало преградой — боец

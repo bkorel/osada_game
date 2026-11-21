@@ -7009,6 +7009,21 @@ func _worker_travel(u: GameState.Soldier, goal: Vector3, dt: float) -> void:
 	_step_soldier(u, via, speed, dt, Vector3.ZERO, false)
 	if _xz(u.pos, was) < 0.001 and _xz(via, goal) > 0.2 and _clear_line(u.pos, goal):
 		_step_soldier(u, goal, speed, dt, Vector3.ZERO, false)
+	# Via упёрся (нет поля или клетка у валуна): шаг боком, иначе стоит у камня.
+	if _xz(u.pos, was) < 0.001 and _xz(u.pos, goal) > 0.45:
+		var to := Vector3(goal.x - u.pos.x, 0.0, goal.z - u.pos.z)
+		var len := to.length()
+		if len > 0.04:
+			var dir := to / len
+			var side := Vector3(-dir.z, 0.0, dir.x)
+			_step_soldier(u, u.pos + side * 2.0, speed, dt, Vector3.ZERO, false)
+			if _xz(u.pos, was) < 0.001:
+				_step_soldier(u, u.pos - side * 2.0, speed, dt, Vector3.ZERO, false)
+		if _xz(u.pos, was) > 0.001:
+			var slot: WPath = _wpath.get(u.id) as WPath
+			if slot != null:
+				slot.field = PackedInt32Array()
+				slot.field_goal = -1
 
 
 ## Как _ensure_field у отряда, только цель — дверь, залежь или пролом, а не место встречи.
@@ -7026,7 +7041,10 @@ func _bind_wpath(u: GameState.Soldier, goal: Vector3) -> void:
 		return
 	var urgent := slot.field.is_empty() or slot.field_goal != gcell
 	var due := urgent or st.time - slot.field_at >= Defs.SORTIE_PATH_EVERY
-	if not due or _heavy:
+	if not due:
+		return
+	# Пустое поле — строить даже в тяжёлом тике: иначе travel прёт в цель сквозь валун.
+	if _heavy and not slot.field.is_empty():
 		return
 	_heavy = true
 	var need := PackedInt32Array()
