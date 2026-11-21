@@ -517,6 +517,26 @@ func torch_pos(i: int) -> Vector3:
 	return Vector3(p.x, ground(p.x, p.z), p.z)
 
 
+## Северные ворота прорублены: снаружи северной стены есть живой gate.
+func north_gate_open() -> bool:
+	for s in structs:
+		if s.kind != "gate" or not s.alive():
+			continue
+		if absf(s.pos.x) < 0.5 and s.pos.z < -Defs.WALL + 1.0:
+			return true
+	return false
+
+
+## Слот можно зажигать: северная пара снаружи — только при открытых северных воротах.
+func torch_slot_open(i: int) -> bool:
+	if i < 0 or i >= Defs.CASTLE_TORCHES.size():
+		return false
+	var p: Vector3 = Defs.CASTLE_TORCHES[i]
+	if p.z < -Defs.WALL:
+		return north_gate_open()
+	return true
+
+
 func any_torch_lit() -> bool:
 	for i in torch_lit.size():
 		if torch_lit[i] != 0:

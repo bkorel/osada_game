@@ -386,7 +386,8 @@ const WORKER_REPAIR_MUL := 0.5
 const WORKER_CAMP_CLEAR := 20.0
 const WORKER_HIDE := 4.8
 # Ночные факелы замка. Свет декоративный, на бой не влияет. Места — клетки с нечётными
-# центрами: снаружи у южных ворот и во дворе у угловых башен.
+# центрами: снаружи у южных ворот, во дворе у угловых башен; снаружи северных — только
+# если ворота прорублены (см. GameState.torch_slot_open).
 const CASTLE_TORCHES: Array[Vector3] = [
 	Vector3(-3.0, 0.0, 29.0),
 	Vector3(3.0, 0.0, 29.0),
@@ -394,13 +395,15 @@ const CASTLE_TORCHES: Array[Vector3] = [
 	Vector3(21.0, 0.0, 21.0),
 	Vector3(-21.0, 0.0, -21.0),
 	Vector3(21.0, 0.0, -21.0),
+	Vector3(-3.0, 0.0, -29.0),
+	Vector3(3.0, 0.0, -29.0),
 ]
-const CASTLE_TORCH_THREAT := 26.0       # враг ближе к воротам или уже во дворе — бросают
 const CASTLE_TORCH_REACH := 1.6
 const CASTLE_TORCH_LIGHT_TIME := 0.7
 const CASTLE_TORCH_RANGE := 9.0         # как у гоблина / факелоносца
 const CASTLE_TORCH_ENERGY := 2.4
-const CASTLE_TORCH_SHADOWS := 6         # сколько факелов замка с тенями одновременно
+# Мерцание жаровен замка: медленнее и глубже TORCH_FLICK (факелы врагов не трогаем).
+const CASTLE_TORCH_FLICK := {"hz": 2.8, "base": 0.62, "a": 0.28, "b": 0.18, "k": 2.3}
 # Россыпь с убитого врага. Днём свободный работяга берёт её раньше добычи, если по пути
 # от двери хижины не дальше этого. Шаг пути — клетка: прямой и диагональный считаются за CELL.
 const CRYSTAL_HAUL := 45.0

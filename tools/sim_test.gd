@@ -12291,7 +12291,8 @@ func _belt_heights() -> bool:
 	return ok
 
 
-## Ночные факелы замка: ночью зажигаются, днём гаснут, у ворот при угрозе гаснут и работяги бегут.
+## Ночные факелы замка: ночью жгут (в т.ч. перед южными воротами), орк снаружи не гасит,
+## орк во дворе и удар внутри стен — гаснут; удар снаружи огни не тушит; рассвет гасит.
 func _castle_torches() -> bool:
 	var pack := _worker_world()
 	var hut: GameState.Struct = pack["hut"]
@@ -12300,13 +12301,24 @@ func _castle_torches() -> bool:
 		return false
 	var st: GameState = pack["st"]
 	var sim: Sim = pack["sim"]
+	var hero: GameState.Hero = pack["hero"]
 	sim.fill_hut()
+	# Северные слоты: без ворот закрыты, после прорубки — открыты.
+	var north_i := -1
+	for i in Defs.CASTLE_TORCHES.size():
+		var p: Vector3 = Defs.CASTLE_TORCHES[i]
+		if p.z < -Defs.WALL:
+			north_i = i
+			break
+	var north_shut := north_i >= 0 and not st.torch_slot_open(north_i)
+	sim.open_gate_cuts()
+	var north_open := north_i >= 0 and st.torch_slot_open(north_i)
 	# День: ничего не горит.
 	st.phase = "day"
 	st.phase_left = 1000.0
 	_army_ticks(sim, 2.0)
 	var day_lit := st.lit_torch_count()
-	# Ночь без штурма у ворот: работяги зажигают. Хвост очереди не даёт рассвету на NIGHT_MIN.
+	# Ночь без врага: зажигают, в том числе слот перед южными воротами.
 	st.phase_left = 0.05
 	_army_ticks(sim, 0.2)
 	sim._queue.clear()
@@ -12320,27 +12332,123 @@ func _castle_torches() -> bool:
 	sim._queue.append({"t": 99999.0, "kind": "goblin", "pos": Vector3(0.0, 0.0, 120.0), "lane": 0})
 	_army_ticks(sim, 55.0)
 	var night_lit := st.lit_torch_count()
-	var alive := _worker_list(st)
-	# Угроза у ворот: гаснут, работяги прячутся.
-	sim.spawn_enemy("orc", Vector3(0.0, st.ground(0.0, Defs.WALL + 2.0), Defs.WALL + 2.0))
-	_army_ticks(sim, 20.0)
-	var threat_lit := st.lit_torch_count()
-	var hidden := 0
+	var south_lit := st.torch_lit.size() >= 2 and (st.torch_lit[0] != 0 or st.torch_lit[1] != 0)
+	# Орк снаружи у створа: дворовые огни не гаснут, работяги выходят дозажечь юг — не все в хижине.
+	for i in mini(2, st.torch_lit.size()):
+		st.torch_lit[i] = 0
 	for u in _worker_list(st):
-		if bool(u.hidden) or String(u.job) == "home":
-			hidden += 1
-	alive = _worker_list(st)
+		u.hidden = false
+		u.job = ""
+		u.node_id = -1
+		u.fix_acc = 0.0
+		u.pos = hut.pos + Vector3(2.0, 0.0, 2.0)
+	var gate_z := Defs.WALL + 2.0
+	sim.spawn_enemy("orc", Vector3(0.0, st.ground(0.0, gate_z), gate_z))
+	_army_ticks(sim, 12.0)
+	var outside_lit := st.lit_torch_count()
+	var outside_hidden := 0
+	var outside_alive := _worker_list(st)
+	for u2 in outside_alive:
+		if bool(u2.hidden) or String(u2.job) == "home":
+			outside_hidden += 1
+	# Орк во дворе: гаснут и прячутся.
+	drop = []
+	for e2 in st.enemies.values():
+		var foe2: GameState.Enemy = e2
+		if foe2.camp < 0:
+			drop.append(foe2.id)
+	for id2 in drop:
+		st.enemies.erase(id2)
+	sim.spawn_enemy("orc", Vector3(0.0, st.ground(0.0, 8.0), 8.0))
+	_army_ticks(sim, 18.0)
+	var breach_lit := st.lit_torch_count()
+	var breach_hidden := 0
+	var breach_alive := _worker_list(st)
+	for u3 in breach_alive:
+		if bool(u3.hidden) or String(u3.job) == "home":
+			breach_hidden += 1
+	# Удар облаком по герою во дворе — гаснут и прячутся (путь _tick_cloud).
+	drop = []
+	for e3 in st.enemies.values():
+		var foe3: GameState.Enemy = e3
+		if foe3.camp < 0:
+			drop.append(foe3.id)
+	for id3 in drop:
+		st.enemies.erase(id3)
+	sim._torch_hit = false
+	for i4 in st.torch_lit.size():
+		if st.torch_slot_open(i4):
+			st.torch_lit[i4] = 1
+	for u4 in _worker_list(st):
+		u4.hidden = false
+		u4.job = ""
+		u4.node_id = -1
+		u4.pos = hut.pos + Vector3(2.0, 0.0, 2.0)
+	var in_at := Vector3(0.0, st.ground(0.0, 8.0), 8.0)
+	hero.pos = in_at
+	hero.alive = true
+	hero.hp = Defs.HERO_HP
+	var cloud_in := sim._shot("cloud", in_at)
+	cloud_in.from = in_at
+	cloud_in.to = in_at
+	cloud_in.pos = in_at
+	cloud_in.arc = 0.0
+	cloud_in.t = 0.0
+	cloud_in.dur = 1.0
+	cloud_in.dmg = 20.0
+	cloud_in.radius = 4.0
+	cloud_in.hang = 1.0
+	sim._tick_cloud(cloud_in, 0.25)
+	_army_ticks(sim, 10.0)
+	var hit_in_lit := st.lit_torch_count()
+	var hit_in_hidden := 0
+	var hit_in_alive := _worker_list(st)
+	for u5 in hit_in_alive:
+		if bool(u5.hidden) or String(u5.job) == "home":
+			hit_in_hidden += 1
+	# Тот же удар снаружи стен — огни не гаснут.
+	sim._torch_hit = false
+	for i5 in st.torch_lit.size():
+		if st.torch_slot_open(i5):
+			st.torch_lit[i5] = 1
+	var out_at := Vector3(0.0, st.ground(0.0, Defs.WALL + 6.0), Defs.WALL + 6.0)
+	hero.pos = out_at
+	hero.hp = Defs.HERO_HP
+	var cloud_out := sim._shot("cloud", out_at)
+	cloud_out.from = out_at
+	cloud_out.to = out_at
+	cloud_out.pos = out_at
+	cloud_out.arc = 0.0
+	cloud_out.t = 0.0
+	cloud_out.dur = 1.0
+	cloud_out.dmg = 20.0
+	cloud_out.radius = 4.0
+	cloud_out.hang = 1.0
+	sim._tick_cloud(cloud_out, 0.25)
+	_army_ticks(sim, 2.0)
+	var hit_out_lit := st.lit_torch_count()
 	# Рассвет: погашены.
 	sim._queue.clear()
 	drop = []
-	for e in st.enemies.values():
-		var foe2: GameState.Enemy = e
-		if foe2.camp < 0:
-			drop.append(foe2.id)
-	for id in drop:
-		st.enemies.erase(id)
+	for e4 in st.enemies.values():
+		var foe4: GameState.Enemy = e4
+		if foe4.camp < 0:
+			drop.append(foe4.id)
+	for id4 in drop:
+		st.enemies.erase(id4)
 	st.night_time = Defs.NIGHT_MIN
 	_army_ticks(sim, 0.5)
 	var dawn_lit := st.lit_torch_count()
-	print("  факелы замка: день %d, ночь %d, угроза %d, рассвет %d, прячутся %d/%d" % [day_lit, night_lit, threat_lit, dawn_lit, hidden, alive.size()])
-	return day_lit == 0 and night_lit > 0 and threat_lit == 0 and dawn_lit == 0 and alive.size() > 0 and hidden == alive.size() and st.phase == "day"
+	print("  факелы замка: день %d, ночь %d (юг %s), снаружи %d (прячутся %d/%d), двор %d (прячутся %d/%d), удар внутри %d (прячутся %d/%d), удар снаружи %d, север %s→%s, рассвет %d" % [
+		day_lit, night_lit, str(south_lit), outside_lit, outside_hidden, outside_alive.size(),
+		breach_lit, breach_hidden, breach_alive.size(), hit_in_lit, hit_in_hidden, hit_in_alive.size(),
+		hit_out_lit, str(north_shut), str(north_open), dawn_lit])
+	var ok_day := day_lit == 0
+	var ok_night := night_lit > 0 and south_lit
+	var ok_out := outside_lit > 0 and outside_alive.size() > 0 and outside_hidden < outside_alive.size()
+	var ok_in := breach_lit == 0 and breach_alive.size() > 0 and breach_hidden == breach_alive.size()
+	var ok_hit_in := hit_in_lit == 0 and hit_in_alive.size() > 0 and hit_in_hidden == hit_in_alive.size()
+	var ok_hit_out := hit_out_lit > 0
+	var ok_north := north_shut and north_open
+	var ok_dawn := dawn_lit == 0 and st.phase == "day"
+	return ok_day and ok_night and ok_out and ok_in and ok_hit_in and ok_hit_out and ok_north and ok_dawn

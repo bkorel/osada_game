@@ -4,7 +4,6 @@ extends Node3D
 
 var st: GameState
 var _slots: Array = []   # {root, light, lit, phase}
-var _shadows := 0
 
 
 func build(p_state: GameState) -> void:
@@ -27,6 +26,7 @@ func build(p_state: GameState) -> void:
 		light.light_color = Defs.TORCH_COLOR
 		light.omni_range = Defs.CASTLE_TORCH_RANGE
 		light.omni_attenuation = 1.3
+		# Тень чаши даёт тёмный круг на земле — у жаровен замка теней нет.
 		light.shadow_enabled = false
 		light.light_energy = 0.0
 		light.visible = false
@@ -37,7 +37,6 @@ func build(p_state: GameState) -> void:
 
 
 func sync() -> void:
-	_shadows = 0
 	for i in _slots.size():
 		var on := i < st.torch_lit.size() and st.torch_lit[i] != 0
 		_set_lit(i, on)
@@ -46,7 +45,6 @@ func sync() -> void:
 func _set_lit(i: int, on: bool) -> void:
 	var slot: Dictionary = _slots[i]
 	if bool(slot["lit"]) == on:
-		_apply_shadow(slot, on)
 		return
 	slot["lit"] = on
 	var root: Node3D = slot["root"]
@@ -62,22 +60,6 @@ func _set_lit(i: int, on: bool) -> void:
 			p.emitting = on
 			if on:
 				p.restart()
-	_apply_shadow(slot, on)
-
-
-func _apply_shadow(slot: Dictionary, on: bool) -> void:
-	var light: OmniLight3D = slot["light"]
-	if not on or UnitView.night < 0.45:
-		if light.shadow_enabled:
-			light.shadow_enabled = false
-			_shadows = maxi(_shadows - 1, 0)
-		return
-	if light.shadow_enabled:
-		return
-	if _shadows >= Defs.CASTLE_TORCH_SHADOWS:
-		return
-	light.shadow_enabled = true
-	_shadows += 1
 
 
 func _process(dt: float) -> void:
@@ -88,7 +70,7 @@ func _process(dt: float) -> void:
 		var want := i < st.torch_lit.size() and st.torch_lit[i] != 0
 		if bool(_slots[i]["lit"]) != want:
 			_set_lit(i, want)
-	var flick: Dictionary = Defs.TORCH_FLICK
+	var flick: Dictionary = Defs.CASTLE_TORCH_FLICK
 	for slot in _slots:
 		if not bool(slot["lit"]):
 			continue
@@ -97,9 +79,4 @@ func _process(dt: float) -> void:
 		var wave := float(flick["base"]) + float(flick["a"]) * sin(float(slot["phase"])) + float(flick["b"]) * sin(float(slot["phase"]) * float(flick["k"]))
 		var night_k := clampf(UnitView.night, 0.0, 1.0)
 		light.light_energy = Defs.CASTLE_TORCH_ENERGY * night_k * maxf(wave, 0.0)
-		if night_k < 0.45 and light.shadow_enabled:
-			light.shadow_enabled = false
-			_shadows = maxi(_shadows - 1, 0)
-		elif night_k >= 0.45 and not light.shadow_enabled and _shadows < Defs.CASTLE_TORCH_SHADOWS:
-			light.shadow_enabled = true
-			_shadows += 1
+		light.shadow_enabled = false

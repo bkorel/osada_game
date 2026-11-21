@@ -106,6 +106,7 @@ var wave_rest := 0.0   # остаток бюджета после набора �
 var _born: Array = []  # отряд башни, появляется после хода — словарь врагов в обходе не меняем
 var _aim := Aim.new()   # одна цель на ход врага, без нового объекта каждый тик
 var _aim_ok := false
+var _torch_hit := false  # враг ударил героя/солдата внутри стен — факелы бросают
 var _yards: Array[GameState.Struct] = []
 var _yards_ready := false
 var _bands := {}                 # номер отряда -> Band
@@ -2286,8 +2287,10 @@ func _aim_alive() -> bool:
 
 func _damage_aim(amount: float) -> void:
 	if _aim.hero != null:
+		_note_torch_hit(_aim.hero.pos)
 		_damage_hero(_aim.hero, amount)
 	elif _aim.soldier != null:
+		_note_torch_hit(_aim.soldier.pos)
 		_damage_soldier(_aim.soldier, amount)
 
 
@@ -2892,11 +2895,13 @@ func _blast(at: Vector3, radius: float, hero_dmg: float, struct_dmg: float, main
 			_damage_struct(s, struct_dmg * 0.4, s.pos + Vector3(0, 1.5, 0))
 	for h: GameState.Hero in st.heroes.values():
 		if h.alive and (aloft or h.mount < 0) and _xz(h.pos, at) <= radius:
+			_note_torch_hit(h.pos)
 			_damage_hero(h, hero_dmg)
 	if st.soldiers.is_empty():
 		return
 	for u: GameState.Soldier in st.soldiers.values():
 		if u.alive and not u.hidden and not _griffin_high(u) and _xz(u.pos, at) <= radius:
+			_note_torch_hit(u.pos)
 			_damage_soldier(u, hero_dmg)
 
 
@@ -3243,11 +3248,13 @@ func _drake_breath(_e: GameState.Enemy, d: Dictionary, job: Dictionary) -> void:
 		_damage_struct(s, amount, s.pos + Vector3(0, 1.5, 0))
 	for h: GameState.Hero in st.heroes.values():
 		if h.alive and _xz(h.pos, at) <= radius:
+			_note_torch_hit(h.pos)
 			_damage_hero(h, body)
 	if st.soldiers.is_empty():
 		return
 	for u: GameState.Soldier in st.soldiers.values():
 		if u.alive and not u.hidden and not _griffin_high(u) and _xz(u.pos, at) <= radius:
+			_note_torch_hit(u.pos)
 			_damage_soldier(u, body)
 
 
@@ -3262,6 +3269,7 @@ func _drake_bite(e: GameState.Enemy, d: Dictionary, job: Dictionary) -> void:
 	var body := float(d["dmg"])
 	for h: GameState.Hero in st.heroes.values():
 		if h.alive and _xz(e.pos, h.pos) <= reach + Defs.HERO_RADIUS:
+			_note_torch_hit(h.pos)
 			_damage_hero(h, body)
 	if st.soldiers.is_empty():
 		return
@@ -3270,6 +3278,7 @@ func _drake_bite(e: GameState.Enemy, d: Dictionary, job: Dictionary) -> void:
 			continue
 		var gap := reach + float(Defs.SOLDIERS[u.kind]["r"])
 		if _xz(e.pos, u.pos) <= gap:
+			_note_torch_hit(u.pos)
 			_damage_soldier(u, body)
 
 
@@ -4641,6 +4650,7 @@ func _frost_breath(_e: GameState.Enemy, d: Dictionary, job: Dictionary) -> void:
 	for h: GameState.Hero in st.heroes.values():
 		if not h.alive or _xz(h.pos, at) > radius:
 			continue
+		_note_torch_hit(h.pos)
 		_damage_hero(h, body)
 		_chill_hero(h, frost)
 	if st.soldiers.is_empty():
@@ -4648,6 +4658,7 @@ func _frost_breath(_e: GameState.Enemy, d: Dictionary, job: Dictionary) -> void:
 	for u: GameState.Soldier in st.soldiers.values():
 		if not u.alive or u.hidden or _xz(u.pos, at) > radius:
 			continue
+		_note_torch_hit(u.pos)
 		_damage_soldier(u, body)
 		_chill_soldier(u, frost)
 
@@ -4659,10 +4670,12 @@ func _sip(e: GameState.Enemy, d: Dictionary) -> void:
 	var after := 0.0
 	if _aim.hero != null:
 		before = _aim.hero.hp
+		_note_torch_hit(_aim.hero.pos)
 		_damage_hero(_aim.hero, float(d["dmg"]))
 		after = _aim.hero.hp
 	elif _aim.soldier != null:
 		before = _aim.soldier.hp
+		_note_torch_hit(_aim.soldier.pos)
 		_damage_soldier(_aim.soldier, float(d["dmg"]))
 		after = _aim.soldier.hp
 	var taken := maxf(before - after, 0.0)
@@ -4876,10 +4889,12 @@ func _tick_cloud(s: GameState.Shot, dt: float) -> void:
 	if hit > 0.0:
 		for h: GameState.Hero in st.heroes.values():
 			if h.alive and _xz(h.pos, s.pos) <= s.radius:
+				_note_torch_hit(h.pos)
 				_damage_hero(h, hit)
 		if not st.soldiers.is_empty():
 			for man: GameState.Soldier in st.soldiers.values():
 				if man.alive and not man.hidden and _xz(man.pos, s.pos) <= s.radius:
+					_note_torch_hit(man.pos)
 					_damage_soldier(man, hit)
 	if s.t >= s.dur:
 		st.shots.erase(s.id)
@@ -5233,6 +5248,7 @@ func _tick_shots(dt: float) -> void:
 				if _seg_t(prev, s.pos, c) >= block_t:
 					continue
 				if _seg_dist(prev, s.pos, c) < 0.85:
+					_note_torch_hit(h.pos)
 					_damage_hero(h, s.dmg)
 					done = true
 					break
@@ -5247,6 +5263,7 @@ func _tick_shots(dt: float) -> void:
 					if _seg_t(prev, s.pos, chest) >= block_t:
 						continue
 					if _seg_dist(prev, s.pos, chest) < 0.85:
+						_note_torch_hit(u.pos)
 						_damage_soldier(u, s.dmg)
 						done = true
 						break
@@ -5478,11 +5495,13 @@ func _land_fire(s: GameState.Shot) -> void:
 		return
 	for h: GameState.Hero in st.heroes.values():
 		if h.alive and _xz(h.pos, s.to) <= 1.15:
+			_note_torch_hit(h.pos)
 			_damage_hero(h, s.dmg)
 	if st.soldiers.is_empty():
 		return
 	for u: GameState.Soldier in st.soldiers.values():
 		if u.alive and not u.hidden and not _griffin_high(u) and _xz(u.pos, s.to) <= 1.15:
+			_note_torch_hit(u.pos)
 			_damage_soldier(u, s.dmg)
 
 
@@ -5491,11 +5510,13 @@ func _land_fire(s: GameState.Shot) -> void:
 func _land_blob(s: GameState.Shot) -> void:
 	for h: GameState.Hero in st.heroes.values():
 		if h.alive and _xz(h.pos, s.to) <= 1.15:
+			_note_torch_hit(h.pos)
 			_damage_hero(h, s.dmg)
 	if st.soldiers.is_empty():
 		return
 	for u: GameState.Soldier in st.soldiers.values():
 		if u.alive and not u.hidden and _xz(u.pos, s.to) <= 1.15:
+			_note_torch_hit(u.pos)
 			_damage_soldier(u, s.dmg)
 
 
@@ -5923,22 +5944,27 @@ func _worker_flee(u: GameState.Soldier, home: GameState.Struct, dt: float) -> vo
 	_worker_travel(u, door, dt)
 
 
-## Враг штурма у ворот или уже во дворе — факелы бросают. Стоянки баз не считаются.
+## Удар врага по человеку внутри стен — с этого момента факелы бросают.
+func _note_torch_hit(p: Vector3) -> void:
+	if st.inside_walls(p):
+		_torch_hit = true
+
+
+## Прорыв: враг штурма во дворе или ударил кого-то внутри стен. Снаружи у створа — не угроза.
 func _castle_torch_threat() -> bool:
-	var gate := Vector3(0.0, 0.0, Defs.WALL)
+	if _torch_hit:
+		return true
 	for e: GameState.Enemy in st.enemies.values():
 		if not e.alive or e.camp >= 0:
 			continue
 		if st.inside_walls(e.pos):
-			return true
-		if _xz(e.pos, gate) <= Defs.CASTLE_TORCH_THREAT:
 			return true
 	return false
 
 
 func _has_unlit_torch() -> bool:
 	for i in st.torch_lit.size():
-		if st.torch_lit[i] == 0:
+		if st.torch_lit[i] == 0 and st.torch_slot_open(i):
 			return true
 	return false
 
@@ -5961,21 +5987,22 @@ func _douse_castle_torches() -> void:
 	_emit(["torches", st.torch_lit.duplicate()])
 
 
-## Днём гасит остатки; ночью при угрозе гасит все горящие сразу.
+## Днём гасит остатки; ночью при прорыве гасит все горящие сразу.
 func _sync_castle_torches() -> void:
 	if not st.is_night():
+		_torch_hit = false
 		_douse_castle_torches()
 		return
 	if _castle_torch_threat():
 		_douse_castle_torches()
 
 
-## Ближайший непотушенный слот, который ещё никто не взял.
+## Ближайший непотушенный открытый слот, который ещё никто не взял.
 func _worker_torch_slot(u: GameState.Soldier) -> int:
 	var best := -1
 	var best_d := 1.0e9
 	for i in st.torch_lit.size():
-		if st.torch_lit[i] != 0:
+		if st.torch_lit[i] != 0 or not st.torch_slot_open(i):
 			continue
 		var taken := false
 		for o: GameState.Soldier in st.soldiers.values():
@@ -5995,7 +6022,7 @@ func _worker_torch_slot(u: GameState.Soldier) -> int:
 
 func _worker_do_torch(u: GameState.Soldier, dt: float) -> void:
 	var slot := u.node_id
-	if slot < 0 or slot >= st.torch_lit.size() or st.torch_lit[slot] != 0 or _castle_torch_threat():
+	if slot < 0 or slot >= st.torch_lit.size() or st.torch_lit[slot] != 0 or not st.torch_slot_open(slot) or _castle_torch_threat():
 		u.job = ""
 		u.node_id = -1
 		u.fix_acc = 0.0
