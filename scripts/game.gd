@@ -22,6 +22,7 @@ var fx: Fx
 var sfx: Sfx
 var fog: FogView
 var hud: Hud
+var music: Music
 var cam: Camera3D
 var sun: DirectionalLight3D
 var env: Environment
@@ -303,6 +304,10 @@ func _build_view() -> void:
 	_warm.append("restyle_necro/cyclops_meshy")
 	sfx = Sfx.new()
 	add_child(sfx)
+	music = Music.new()
+	music.name = "Music"
+	add_child(music)
+	music.start(st.phase)
 
 ## Поле уже на экране, а симуляция ещё не шагнула.
 ## Ключ pause ставит дерево на паузу сразу после сборки, и _process не придёт:
@@ -793,6 +798,8 @@ func _on_event(ev: Array) -> void:
 			for view: StructView in _structs:
 				if view != null and view.s.kind == "forge":
 					view.refresh()
+	if music != null:
+		music.on_event(ev)
 
 
 func _on_fx(kind: String, pos: Vector3, a: Variant, b: Variant) -> void:
@@ -890,6 +897,8 @@ func _on_fx(kind: String, pos: Vector3, a: Variant, b: Variant) -> void:
 		"stick":
 			if known:
 				fx.puff(pos, Color(0.55, 0.5, 0.42), 3, 0.5, 0.4)
+	if music != null:
+		music.on_fx(kind)
 
 
 # ---------- фигуры ----------

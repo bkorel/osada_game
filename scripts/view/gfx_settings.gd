@@ -3,6 +3,7 @@ extends RefCounted
 ## Три уровня графики из CONCEPT: густота травы, тени, дальность прорисовки,
 ## сглаживание и масштаб картинки. Выбор запоминается в user://settings.cfg.
 ## «Высокий» — ровно то, что было до настроек.
+## Громкость музыки — отдельный ключ, не связана с уровнем графики.
 
 const PATH := "user://settings.cfg"
 
@@ -12,6 +13,9 @@ const HIGH := 2
 
 ## Действует сразу после смены, до конца запуска.
 static var level := HIGH
+
+## Линейная громкость музыки 0…1; ноль — тишина.
+static var music_volume := 0.55
 
 ## grass — доля видимых пучков; far — дальность камеры; scale — масштаб картинки;
 ## enemy_shadow — тени огоньков врагов, самые дорогие.
@@ -26,13 +30,26 @@ static func load_from_disk() -> void:
 	var cfg := ConfigFile.new()
 	if cfg.load(PATH) == OK:
 		level = clampi(int(cfg.get_value("gfx", "level", HIGH)), LOW, HIGH)
+		music_volume = clampf(float(cfg.get_value("audio", "music", 0.55)), 0.0, 1.0)
 
 
 ## Выбор в меню: действует сразу и пишется на диск.
 static func set_level(value: int) -> void:
 	level = clampi(value, LOW, HIGH)
+	_save()
+
+
+## Ползунок музыки: сразу и на диск. Ноль выключает.
+static func set_music_volume(value: float) -> void:
+	music_volume = clampf(value, 0.0, 1.0)
+	_save()
+
+
+static func _save() -> void:
 	var cfg := ConfigFile.new()
+	cfg.load(PATH)
 	cfg.set_value("gfx", "level", level)
+	cfg.set_value("audio", "music", music_volume)
 	cfg.save(PATH)
 
 

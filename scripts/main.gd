@@ -364,8 +364,8 @@ func _button(text: String, action: Callable) -> Button:
 	return b
 
 
-## Панель уровней графики поверх меню или паузы: старую панель прячем,
-## «Назад» возвращает. Смена уровня действует сразу, в том числе посреди партии.
+## Панель настроек поверх меню или паузы: графика и громкость музыки.
+## Старую панель прячем, «Назад» возвращает. Смена действует сразу.
 func _open_settings(host: Control, back_to: Control) -> void:
 	back_to.visible = false
 	var panel := _menu_panel()
@@ -375,7 +375,7 @@ func _open_settings(host: Control, back_to: Control) -> void:
 	box.add_theme_constant_override("separation", 14)
 	panel.add_child(box)
 	var title := Label.new()
-	title.text = "Графика"
+	title.text = "Настройки"
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	title.add_theme_font_size_override("font_size", 64)
 	title.add_theme_color_override("font_color", Color(0.96, 0.9, 0.76))
@@ -390,10 +390,31 @@ func _open_settings(host: Control, back_to: Control) -> void:
 	box.add_child(sub)
 	for lvl in [GfxSettings.HIGH, GfxSettings.MED, GfxSettings.LOW]:
 		box.add_child(_button(_gfx_label(lvl), func() -> void: _pick_gfx(lvl, host, panel, back_to)))
+	var music_label := Label.new()
+	music_label.text = "Музыка"
+	music_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	music_label.add_theme_font_size_override("font_size", 22)
+	music_label.add_theme_color_override("font_color", Color(0.96, 0.9, 0.76))
+	_menu_outline(music_label, 6)
+	box.add_child(music_label)
+	var slider := HSlider.new()
+	slider.min_value = 0.0
+	slider.max_value = 1.0
+	slider.step = 0.05
+	slider.value = GfxSettings.music_volume
+	slider.custom_minimum_size = Vector2(0, 28)
+	slider.value_changed.connect(_on_music_volume)
+	box.add_child(slider)
 	box.add_child(_button("Назад", func() -> void:
 		panel.queue_free()
 		back_to.visible = true
 	))
+
+
+func _on_music_volume(value: float) -> void:
+	GfxSettings.set_music_volume(value)
+	if _game != null and _game.music != null:
+		_game.music.apply_volume()
 
 
 func _pick_gfx(lvl: int, host: Control, panel: Control, back_to: Control) -> void:
