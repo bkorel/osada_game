@@ -316,6 +316,15 @@ const HAUL_PIT := 18.0
 const HAUL_CAMP := 20.0
 # Осадный в толпе: столько секунд без метра хода — и он бросает в ближайшую постройку.
 const SIEGE_STALL := 3.0
+# Подход волны. Пешие melee/shooter/incendiary (не machine) держат зазор больше тела,
+# чтобы взмах меча и валун не накрывали всю пачку. Машины, летуны и тыл (rear) — как раньше.
+const WAVE_SEP := 2.2          # желаемый зазор между центрами пеших соседей сбоку, м
+const WAVE_PACE_RAD := 28.0    # радиус, в котором «свои» считаются для темпа, м
+const WAVE_PACE_LEAD := 8.0    # опережение хвоста, с которого передний тормозит, м
+const WAVE_PACE_MIN := 0.55    # доля скорости при полном опережении (не ноль)
+const WAVE_FLANK_MIN := 6      # с стольких пеших в направлении часть уходит к соседней стороне
+const WAVE_FLANK_SPAN := 12.0  # смещение точки подхода вдоль стены, м
+const WAVE_FORM_RING := 8.0    # ближе этого к кольцу стены строй гаснет: удар и боковой шаг
 const ENEMIES := {
 	"goblin": {"h": 1.3, "name": "Гоблин", "faction": "horde", "hp": 34.0, "speed": 5.4, "r": 0.4, "dmg": 6.0, "struct": 5.0, "cd": 0.85, "reach": 1.5, "hit": 0.43, "alen": 0.45, "pace": 2.0, "move": "ground", "role": "melee", "cost": 1.0, "wood_bonus": 1.6, "light": {"bone": "hand_l", "off": Vector3(0, 0.45, 0), "color": TORCH_COLOR, "range": 9.0, "atten": 1.3, "day": 0.5, "night": 2.4, "flick": TORCH_FLICK, "fire": {"kind": "flame", "at": [Vector3(0, 0.45, 0)]}}},
 	"orc": {"h": 2.1, "name": "Орк", "faction": "horde", "hp": 100.0, "speed": 3.5, "r": 0.55, "dmg": 14.0, "struct": 16.0, "cd": 1.2, "reach": 1.9, "hit": 0.5, "alen": 0.67, "pace": 1.7, "move": "ground", "role": "melee", "cost": 2.5},

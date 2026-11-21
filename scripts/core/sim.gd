@@ -93,6 +93,8 @@ var _griffin := {}     # пролёт грифона: точка за целью
 var _lich_at := {}     # лич: куда летит облако
 var _hold := {}        # лич и некромант: точка, вокруг которой ходят сзади строя
 var _jam := {}         # id → бок, которым выходим из толпы у пролома, и точка, откуда начали
+var _wave_lane_n := PackedInt32Array()  # пеших волны по направлению; собирается с _hash
+var _wave_mates: Array = []             # по направлению: [x, z, cost, id] для темпа
 var _haul_stuck := {}  # id носильщика → точка, откуда мерили затык по дороге к залежи
 var _siege_wait := {}  # id осадного → [точка, секунда], откуда мерили застой в толпе
 var _haul_bad := {}    # id залежи → секунда, до которой к ней не идём: прямая упёрлась
@@ -1093,12 +1095,29 @@ func tick(dt: float) -> void:
 		_heavy = true
 		_wood_turn = false
 	_hash.clear()
+	var lanes := Defs.BASES.size()
+	_wave_lane_n.resize(lanes)
+	_wave_lane_n.fill(0)
+	_wave_mates.clear()
+	for _li in lanes:
+		_wave_mates.append([])
 	for e: GameState.Enemy in st.enemies.values():
 		if e.alive:
 			var cell := WorldMap.cell_of(e.pos.x, e.pos.z)
 			if not _hash.has(cell):
 				_hash[cell] = []
 			_hash[cell].append(e)
+			var wd: Dictionary = Defs.ENEMIES[e.kind]
+			# Lane во дворе не ставим: иначе ближайшие ворота врут, как в _dir_weights.
+			if e.camp < 0 and _wave_foot(wd) and not st.inside_walls(e.pos):
+				if e.lane < 0:
+					e.lane = _lane_of(e.pos)
+				if e.lane >= 0 and e.lane < lanes:
+					_wave_lane_n[e.lane] = _wave_lane_n[e.lane] + 1
+					var wcost: int = _field[cell] if cell >= 0 and cell < _field.size() else INF
+					if wcost < INF:
+						var mates: Array = _wave_mates[e.lane]
+						mates.append([e.pos.x, e.pos.z, wcost, e.id])
 	_tick_pitch(dt)
 	for e: GameState.Enemy in st.enemies.values():
 		_tick_enemy(e, dt)
@@ -3542,6 +3561,9 @@ func _follow(e: GameState.Enemy, d: Dictionary, dt: float, reach: float = -1.0) 
 			_face(e, c, dt)
 			_begin(e, -1, s.id)
 			return
+	# Часть толпы одного направления подходит с соседней стороны стены.
+	if _wave_foot(d) and _wave_form_ok(e):
+		next = _wave_flank_next(e, field, cell, next)
 	_steer(e, d, WorldMap.cell_center(next), dt, 0.5 if (climb and on_wall) else 1.0)
 
 
@@ -4407,6 +4429,10 @@ func _steer(e: GameState.Enemy, d: Dictionary, target: Vector3, dt: float, mul: 
 	var unstick := not climb and String(d["move"]) == "ground" and not bool(d.get("machine", false))
 	unstick = unstick and (role == "melee" or role == "shooter" or role == "incendiary")
 	unstick = unstick and _enemy_can_enter(goal, false) and _field[goal] < INF
+	var wave := _wave_foot(d)
+	# У стены и во дворе — только тело и боковой шаг: иначе WAVE_SEP держит
+	# второго вне удара, а темп с хвостом оставляет обоих без движения на 25 с.
+	var form := wave and _wave_form_ok(e)
 	var push := Vector3.ZERO
 	var r := float(d["r"])
 	var g := Defs.GRID
@@ -4425,7 +4451,12 @@ func _steer(e: GameState.Enemy, d: Dictionary, target: Vector3, dt: float, mul: 
 					continue
 				var away := Vector3(e.pos.x - o.pos.x, 0, e.pos.z - o.pos.z)
 				var dd := away.length()
-				var gap := r + float(Defs.ENEMIES[o.kind]["r"])
+				var od: Dictionary = Defs.ENEMIES[o.kind]
+				var gap := r + float(od["r"])
+				# Расширенный зазор — только сбоку/сзади: впереди тело, иначе второй
+				# так и стоит за спиной вне удара по стене.
+				if form and _wave_peer(od) and dd > 0.001 and away.dot(dir) / dd > -0.55:
+					gap = maxf(gap, Defs.WAVE_SEP)
 				if dd < gap and dd > 0.001:
 					push += away / dd * ((gap - dd) / gap)
 	var v := dir + push * 1.3
@@ -4456,6 +4487,8 @@ func _steer(e: GameState.Enemy, d: Dictionary, target: Vector3, dt: float, mul: 
 	if v.length() > 1.0:
 		v = v.normalized()
 	var speed := float(d["speed"]) * mul * _slow_mul(e)
+	if form:
+		speed *= _wave_pace_mul(e)
 	if map.cells[cell] == WorldMap.FORD:
 		speed *= 0.55
 	var step := v * speed * dt
@@ -4492,6 +4525,123 @@ func _steer(e: GameState.Enemy, d: Dictionary, target: Vector3, dt: float, mul: 
 	e.pos = Vector3(np.x, st.ground(np.x, np.z), np.z)
 	e.yaw = lerp_angle(e.yaw, atan2(-v.x, -v.z), minf(10.0 * dt, 1.0))
 	e.moving = true
+
+
+## Пеший боец волны: держит зазор, темп и обход. Машины, летуны, тыл и лазающие — нет.
+func _wave_foot(d: Dictionary) -> bool:
+	if String(d["move"]) != "ground" or bool(d.get("machine", false)) or d.has("rear"):
+		return false
+	var role := String(d["role"])
+	return role == "melee" or role == "shooter" or role == "incendiary"
+
+
+## Сосед, с которым пеший держит расширенный зазор. Тыл не втягиваем в строй.
+func _wave_peer(od: Dictionary) -> bool:
+	return _wave_foot(od)
+
+
+## Строй волны — на подходе. У стены и внутри кольца — обычный шаг и удар.
+func _wave_form_ok(e: GameState.Enemy) -> bool:
+	return _ring_at(e.pos) > Defs.WAVE_FORM_RING
+
+
+## Передний придерживает шаг, пока хвост того же направления далеко. Не ниже WAVE_PACE_MIN.
+## Соседей берём из кэша тика — полный обход врагов на каждый шаг слишком тяжёл.
+func _wave_pace_mul(e: GameState.Enemy) -> float:
+	if e.lane < 0:
+		e.lane = _lane_of(e.pos)
+	if e.lane < 0 or e.lane >= _wave_mates.size():
+		return 1.0
+	var my: int = _field[WorldMap.cell_of(e.pos.x, e.pos.z)]
+	if my >= INF:
+		return 1.0
+	var tail := my
+	var peers := 0
+	var rad2 := Defs.WAVE_PACE_RAD * Defs.WAVE_PACE_RAD
+	var mates: Array = _wave_mates[e.lane]
+	for item in mates:
+		var rec: Array = item
+		if int(rec[3]) == e.id:
+			continue
+		var dx: float = float(rec[0]) - e.pos.x
+		var dz: float = float(rec[1]) - e.pos.z
+		if dx * dx + dz * dz > rad2:
+			continue
+		var cost := int(rec[2])
+		peers += 1
+		if cost > tail:
+			tail = cost
+	if peers < 1 or tail <= my:
+		return 1.0
+	# Цена пути: 10 за клетку 2 м → метры опережения = (хвост − я) * 0.2.
+	var lead_m := float(tail - my) * 0.2
+	if lead_m <= 0.0:
+		return 1.0
+	return lerpf(1.0, Defs.WAVE_PACE_MIN, clampf(lead_m / Defs.WAVE_PACE_LEAD, 0.0, 1.0))
+
+
+## −1 / 0 / 1: уйти к соседней стороне стены, когда в направлении уже толпа.
+func _wave_flank_side(e: GameState.Enemy) -> int:
+	if e.lane < 0:
+		e.lane = _lane_of(e.pos)
+	if e.lane < 0 or e.lane >= _wave_lane_n.size():
+		return 0
+	if _wave_lane_n[e.lane] < Defs.WAVE_FLANK_MIN:
+		return 0
+	var slot := e.id % 3
+	if slot == 1:
+		return -1
+	if slot == 2:
+		return 1
+	return 0
+
+
+## Среди почти равных шагов поля выбираем тот, что ближе к смещению вдоль стены.
+## Цель должна оставаться на поле путей — сквозь преграду не ходим.
+func _wave_flank_next(e: GameState.Enemy, field: PackedInt32Array, cell: int, best: int) -> int:
+	var flank := _wave_flank_side(e)
+	if flank == 0 or best < 0:
+		return best
+	var out := _outward(e.pos)
+	var side := Vector3(-out.z, 0.0, out.x)
+	if side.length_squared() < 0.0001:
+		return best
+	side = side.normalized() * float(flank)
+	var want := WorldMap.cell_center(best) + side * Defs.WAVE_FLANK_SPAN
+	var want_cell := WorldMap.cell_of(want.x, want.z)
+	if want_cell < 0 or want_cell >= field.size() or field[want_cell] >= INF or not _enemy_can_enter(want_cell, false):
+		want = WorldMap.cell_center(best) + side * (Defs.WAVE_FLANK_SPAN * 0.5)
+		want_cell = WorldMap.cell_of(want.x, want.z)
+		if want_cell < 0 or want_cell >= field.size() or field[want_cell] >= INF or not _enemy_can_enter(want_cell, false):
+			return best
+	var best_v: int = field[best]
+	var g := Defs.GRID
+	var cx := cell % g
+	var cz := cell / g
+	var pick := best
+	var pick_score := -1.0e20
+	for dz in [-1, 0, 1]:
+		for dx in [-1, 0, 1]:
+			if dx == 0 and dz == 0:
+				continue
+			var nx: int = cx + dx
+			var nz: int = cz + dz
+			if nx < 0 or nz < 0 or nx >= g or nz >= g:
+				continue
+			var n := nz * g + nx
+			var v: int = field[n]
+			if v >= INF or v > best_v + 14:
+				continue
+			if dx != 0 and dz != 0:
+				if field[cz * g + nx] >= INF or field[nz * g + cx] >= INF or _solid(cz * g + nx) or _solid(nz * g + cx):
+					continue
+			var c := WorldMap.cell_center(n)
+			var score := -Vector2(c.x - want.x, c.z - want.z).length()
+			score -= float(v - best_v) * 0.2
+			if score > pick_score:
+				pick_score = score
+				pick = n
+	return pick
 
 
 ## Уже выходим вбок и сторона ещё свободна. Метр с лишним — чтобы ночная проверка

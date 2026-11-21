@@ -423,6 +423,8 @@ func _initialize() -> void:
 	ok = _pass("castle_torches", _castle_torches()) and ok
 	ok = _pass("snap_parts", _snap_parts()) and ok
 	ok = _pass("hero_chill_net", _hero_chill_net()) and ok
+	ok = _pass("wave_spread", _wave_spread()) and ok
+	ok = _pass("wave_pace", _wave_pace()) and ok
 	_say_fails()
 	print("SIM %s" % ("ok" if ok else "FAIL"))
 	quit(0 if ok else 1)
@@ -12452,3 +12454,119 @@ func _castle_torches() -> bool:
 	var ok_north := north_shut and north_open
 	var ok_dawn := dawn_lit == 0 and st.phase == "day"
 	return ok_day and ok_night and ok_out and ok_in and ok_hit_in and ok_hit_out and ok_north and ok_dawn
+
+
+## Дюжина орков одного направления не сбивается в пачку: медиана до соседа больше
+## суммы радиусов, в дуге меча спереди — не больше трёх, таран с линии ворот не сворачивает.
+func _wave_spread() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var gate := _south_gate(st)
+	var orcs: Array[GameState.Enemy] = []
+	for i in 12:
+		var ox := -8.0 + float(i % 4) * 2.2
+		var oz := gate.pos.z + 18.0 + float(int(i / 4)) * 2.4
+		var e := sim.spawn_enemy("orc", Vector3(ox, 0.0, oz))
+		e.lane = 0
+		orcs.append(e)
+	var ram := sim.spawn_enemy("ram", Vector3(0.0, 0.0, gate.pos.z + 22.0))
+	ram.lane = 0
+	var ram_x0 := ram.pos.x
+	# Зазор меряем на подходе, пока строй ещё держится (дальше WAVE_FORM_RING от стены).
+	var mid := 0.0
+	var hit := 0
+	var measured := false
+	var body := float(Defs.ENEMIES["orc"]["r"]) * 2.0
+	for _i in int(32.0 / Defs.TICK):
+		sim.tick(Defs.TICK)
+		sim.events.clear()
+		var front_ring := 1.0e9
+		var alive_n := 0
+		for e: GameState.Enemy in orcs:
+			if not e.alive:
+				continue
+			alive_n += 1
+			var ring := maxf(absf(e.pos.x), absf(e.pos.z)) - Defs.WALL
+			if ring < front_ring:
+				front_ring = ring
+		if alive_n < 8:
+			continue
+		# Пачка уже сблизилась, но ещё не у самой стены.
+		if front_ring > Defs.WAVE_FORM_RING + 1.0 and front_ring < 16.0:
+			var gaps: Array[float] = []
+			for e: GameState.Enemy in orcs:
+				if not e.alive:
+					continue
+				var best := 1.0e9
+				for o: GameState.Enemy in orcs:
+					if o == e or not o.alive:
+						continue
+					var dist := Vector2(e.pos.x - o.pos.x, e.pos.z - o.pos.z).length()
+					if dist < best:
+						best = dist
+				gaps.append(best)
+			gaps.sort()
+			mid = gaps[gaps.size() / 2]
+			var tip: GameState.Enemy = null
+			for e: GameState.Enemy in orcs:
+				if not e.alive:
+					continue
+				if tip == null or e.pos.z < tip.pos.z:
+					tip = e
+			var from := Vector3(tip.pos.x, 0.0, tip.pos.z - 1.5)
+			var swing := Vector3(0.0, 0.0, 1.0)
+			hit = 0
+			for e: GameState.Enemy in orcs:
+				if not e.alive:
+					continue
+				var to := Vector3(e.pos.x - from.x, 0.0, e.pos.z - from.z)
+				var d := to.length()
+				if d - float(Defs.ENEMIES["orc"]["r"]) > Defs.SWORD_RANGE:
+					continue
+				if d > 0.7 and to.dot(swing) / d < Defs.SWORD_ARC:
+					continue
+				hit += 1
+			measured = true
+			break
+	var ram_drift := absf(ram.pos.x - ram_x0)
+	var ram_ok := ram.alive and ram_drift < 5.0 and absf(ram.pos.x) < 6.0
+	var sep_ok := measured and mid > body + 0.25
+	print("  подход волны: медиана %.2f (тело %.2f), в дуге %d, таран Δx=%.2f" % [mid, body, hit, ram_drift])
+	return sep_ok and hit <= 3 and hit >= 1 and ram_ok
+
+
+## Кто вырвался вперёд по направлению, придерживает шаг, пока хвост далеко;
+## когда хвост рядом — снова почти на полной скорости. Разрыв при этом сокращается.
+func _wave_pace() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var gate := _south_gate(st)
+	var z0 := gate.pos.z + 30.0
+	var front := sim.spawn_enemy("orc", Vector3(0.0, 0.0, z0))
+	var rear := sim.spawn_enemy("orc", Vector3(0.0, 0.0, z0 + 10.0))
+	front.lane = 0
+	rear.lane = 0
+	var speed: float = Defs.ENEMIES["orc"]["speed"]
+	var gap0 := Vector2(front.pos.x - rear.pos.x, front.pos.z - rear.pos.z).length()
+	var front0 := front.pos
+	var t_lead := 2.0
+	for _i in int(t_lead / Defs.TICK):
+		sim.tick(Defs.TICK)
+		sim.events.clear()
+	var moved_lead := Vector2(front.pos.x - front0.x, front.pos.z - front0.z).length()
+	var gap1 := Vector2(front.pos.x - rear.pos.x, front.pos.z - rear.pos.z).length()
+	var full := speed * t_lead
+	var slowed := moved_lead < full * 0.72 and gap1 < gap0 - 0.8
+	# Хвост рядом: передний почти не режет скорость.
+	front.pos = Vector3(0.0, st.ground(0.0, z0 - 4.0), z0 - 4.0)
+	rear.pos = Vector3(0.0, st.ground(0.0, z0 - 2.0), z0 - 2.0)
+	front0 = front.pos
+	var t_near := 1.5
+	for _i in int(t_near / Defs.TICK):
+		sim.tick(Defs.TICK)
+		sim.events.clear()
+	var moved_near := Vector2(front.pos.x - front0.x, front.pos.z - front0.z).length()
+	var full_near := speed * t_near
+	var free := moved_near > full_near * 0.72
+	print("  темп волны: впереди %.2f/%.2f м, разрыв %.2f→%.2f, рядом %.2f/%.2f м" % [moved_lead, full, gap0, gap1, moved_near, full_near])
+	return slowed and free
