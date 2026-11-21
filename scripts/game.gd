@@ -65,6 +65,7 @@ var _perf_sec := 0.0
 var _warm: Array[String] = []   # модели врагов, которые ещё не прогреты; по одной за кадр
 var _perf_sim := 0.0              # суммарные мс симуляции за секунду
 var _perf_sim_max := 0.0          # худший тик симуляции за секунду
+var _perf_path := 0.0             # худший поиск пути своих за секунду, мс
 var _victory_wait := -1.0
 var _victory_cut := false
 var _victory_veil: ColorRect
@@ -356,14 +357,18 @@ func _perf(dt: float) -> void:
 		avg /= _perf_frames.size()
 		var p95: float = _perf_frames[mini(int(_perf_frames.size() * 0.95), _perf_frames.size() - 1)]
 		var wood_ms := 0.0
+		var path_ms := _perf_path
 		if sim != null:
 			wood_ms = sim._us_wood / 1000.0
 			sim._us_wood = 0
-		print("PERF t=%.0f кадров=%d ср=%.1f п95=%.1f худший=%.1f сим_ср=%.1f сим_худший=%.1f лес=%.1f врагов=%d фаза=%s" % [_clock, _perf_frames.size(), avg, p95, _perf_frames[-1], _perf_sim / _perf_frames.size(), _perf_sim_max, wood_ms, st.enemies.size(), st.phase])
+			path_ms = maxf(path_ms, sim._us_path / 1000.0)
+			sim._us_path = 0
+		print("PERF t=%.0f кадров=%d ср=%.1f п95=%.1f худший=%.1f сим_ср=%.1f сим_худший=%.1f лес=%.1f путь=%.1f врагов=%d фаза=%s" % [_clock, _perf_frames.size(), avg, p95, _perf_frames[-1], _perf_sim / _perf_frames.size(), _perf_sim_max, wood_ms, path_ms, st.enemies.size(), st.phase])
 		_perf_frames.clear()
 		_perf_sec = 0.0
 		_perf_sim = 0.0
 		_perf_sim_max = 0.0
+		_perf_path = 0.0
 
 
 func _process(dt: float) -> void:
@@ -387,6 +392,7 @@ func _process(dt: float) -> void:
 		_tick_sim(dt)
 		_perf_sim += (Time.get_ticks_usec() - sim_t0) / 1000.0
 		_perf_sim_max = maxf(_perf_sim_max, (Time.get_ticks_usec() - sim_t0) / 1000.0)
+		_perf_path = maxf(_perf_path, sim._us_path / 1000.0)
 	_sync_heroes(dt)
 	_sync_enemies(dt)
 	_sync_soldiers(dt)
@@ -507,7 +513,8 @@ func _auto() -> void:
 
 
 func _tick_sim(dt: float) -> void:
-	_acc = minf(_acc + dt, 0.25)
+	# Долг не больше двух шагов: иначе один поиск залежи ставит в тот же кадр ещё несколько.
+	_acc = minf(_acc + dt, Defs.TICK_DEBT)
 	while _acc >= Defs.TICK:
 		_acc -= Defs.TICK
 		sim.tick(Defs.TICK)

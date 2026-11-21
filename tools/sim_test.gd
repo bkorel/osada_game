@@ -283,6 +283,7 @@ func _initialize() -> void:
 	ok = _pass("worker_day", _worker_day()) and ok
 	ok = _pass("worker_rock", _worker_rock()) and ok
 	ok = _pass("worker_dawn", _worker_dawn()) and ok
+	ok = _pass("worker_near", _worker_near()) and ok
 	ok = _pass("hut_buy", _hut_buy()) and ok
 	ok = _pass("hut_cap", _hut_cap()) and ok
 	ok = _pass("hut_wall", _hut_wall()) and ok
@@ -5976,6 +5977,70 @@ func _worker_dawn() -> bool:
 	var hide_ok := not bool(stuck.hidden) and after_hide != "" and after_hide != "home" and after_hide != "torch"
 	print("  работяги, рассвет: torch→%s сдвиг=%d, прятки→%s спрятан=%d" % [after_torch, 1 if moved else 0, after_hide, 1 if stuck.hidden else 0])
 	return day_ok and hide_ok
+
+
+## Поиск залежи обрывается на ближайшей: её шаг совпадает с полным обходом, клетки дальше не заполнены.
+## Выбор работяги тот же, что дал бы обход всей карты.
+func _worker_near() -> bool:
+	var pack := _worker_world()
+	var st: GameState = pack["st"]
+	var sim: Sim = pack["sim"]
+	sim.fill_hut()
+	var list := _worker_list(st)
+	if list.is_empty():
+		return _worker_fail("  работяги, ближняя: нет живых")
+	var u: GameState.Soldier = list[0]
+	var origin := WorldMap.cell_of(u.pos.x, u.pos.z)
+	if not sim._friend_open_cell(origin):
+		origin = sim._friend_goal_cell(u.pos)
+	var marks := sim._claim_marks(u, "wood")
+	var full := sim._dial_friend(origin, PackedInt32Array())
+	var near := sim._dial_friend(origin, PackedInt32Array(), marks)
+	var best := Sim.INF
+	var best_cell := -1
+	for i in marks.size():
+		if marks[i] != 1:
+			continue
+		var d := int(full[i])
+		if d < best:
+			best = d
+			best_cell = i
+	if best_cell < 0 or best >= Sim.INF:
+		return _worker_fail("  работяги, ближняя: нет досягаемой залежи")
+	var far := 0
+	var filled_full := 0
+	var filled_near := 0
+	for i in full.size():
+		if int(full[i]) < Sim.INF:
+			filled_full += 1
+		if int(near[i]) < Sim.INF:
+			filled_near += 1
+		if int(full[i]) > best + 8 and int(near[i]) < Sim.INF:
+			far += 1
+	var expect := -1
+	var expect_d := Sim.INF
+	for n in st.nodes:
+		if n.left <= 0 or String(n.kind) == "sapling" or not sim._worker_wants(n, "wood") or sim._worker_camp(n):
+			continue
+		var stand: Vector3 = sim._node_stand(n, u.pos, u)
+		if stand.y < -100.0:
+			continue
+		var cell := WorldMap.cell_of(stand.x, stand.z)
+		if not sim._friend_open_cell(cell):
+			cell = sim._friend_goal_cell(stand)
+		if cell < 0 or cell >= full.size() or int(full[cell]) >= Sim.INF:
+			continue
+		var step := int(full[cell])
+		if step < expect_d:
+			expect_d = step
+			expect = int(n.id)
+	sim._heavy = false
+	u.job = ""
+	u.node_id = -1
+	sim._worker_assign(u)
+	var same := int(near[best_cell]) == best and far == 0 and filled_near < filled_full and int(u.node_id) == expect
+	print("  работяги, ближняя: шаг %d, клеток %d из %d, дальше %d, выбрал %d (ждали %d)" % [int(near[best_cell]), filled_near, filled_full, far, int(u.node_id), expect])
+	return same
 
 
 ## Текст подсказки F. Пока улучшение — стена, в словаре его нет, строка пустая.

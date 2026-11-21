@@ -152,6 +152,7 @@ var _belt_ihi := 0
 var _belt_olo := 0
 var _belt_ohi := 0
 var _us_path := 0                # самый долгий поиск пути своих, мкс
+var _dial_full := true           # последний обход своих дошёл до конца карты, а не оборвался на ближайшей цели
 var _us_wood := 0                # самый долгий пересчёт поля огненных лучников, мкс
 var fell_arrow := 0              # чем добит враг; проверка ночи читает, на правила не влияет
 var fell_bolt := 0
@@ -6484,7 +6485,9 @@ func _crystal_reach(home: GameState.Struct) -> PackedInt32Array:
 	var origin := WorldMap.cell_of(door.x, door.z)
 	if not _friend_open_cell(origin):
 		origin = _friend_goal_cell(door)
-	_crystal_field = _dial_friend(origin, PackedInt32Array())
+	# Дальше CRYSTAL_HAUL мешок всё равно не берут: всю карту не обходим.
+	var span := int(Defs.CRYSTAL_HAUL / Defs.CELL)
+	_crystal_field = _dial_friend(origin, PackedInt32Array(), PackedByteArray(), span)
 	_crystal_field_at = st.time
 	_crystal_field_home = home.id
 	return _crystal_field
@@ -6832,6 +6835,53 @@ func _pit_node(kind: String) -> int:
 	return MINE_NODE if kind == "mine" else QUARRY_NODE
 
 
+## Клетки, на которых стоит сравнивать шаг. Железо — только шахта, камень — ещё каменоломня.
+func _claim_marks(u: GameState.Soldier, res: String) -> PackedByteArray:
+	var n := Defs.GRID * Defs.GRID
+	var marks := PackedByteArray()
+	marks.resize(n)
+	if res != "iron":
+		for node in st.nodes:
+			if node.left <= 0 or node.kind == "sapling" or not _worker_wants(node, res) or _worker_camp(node):
+				continue
+			var stand := _node_stand(node, u.pos, u)
+			if stand.y < -100.0:
+				continue
+			var cell := WorldMap.cell_of(stand.x, stand.z)
+			if cell >= 0 and cell < n:
+				marks[cell] = 1
+	var pit_kind := ""
+	if res == "iron":
+		pit_kind = "mine"
+	elif res == "stone":
+		pit_kind = "quarry"
+	if pit_kind != "":
+		var s := st.built_pit(pit_kind)
+		if s != null and not _worker_camp_at(s.pos):
+			var stand := _pit_stand(s, u)
+			if stand.y >= -100.0:
+				var cell := WorldMap.cell_of(stand.x, stand.z)
+				if cell >= 0 and cell < n:
+					marks[cell] = 1
+	return marks
+
+
+## Какую клетку читать в оборванном обходе. Проходимая точка — она сама;
+## непроходимая — соседняя, как раньше. Незаполненная дальше ближайшей цели сюда не попадает.
+func _reach_cell(stand: Vector3, reach: PackedInt32Array) -> int:
+	var n := reach.size()
+	var cell := WorldMap.cell_of(stand.x, stand.z)
+	if cell >= 0 and cell < n and _friend_open_cell(cell):
+		if int(reach[cell]) < INF:
+			return cell
+		if not _dial_full:
+			return -1
+	cell = _friend_goal_cell(stand)
+	if cell < 0 or cell >= n or int(reach[cell]) >= INF:
+		return -1
+	return cell
+
+
 ## Обход от хижины один раз: отсюда берётся и «ближайшая», и «не дальше».
 func _worker_claim(u: GameState.Soldier) -> void:
 	if _heavy:
@@ -6851,7 +6901,8 @@ func _worker_claim(u: GameState.Soldier) -> void:
 	if _tick_fields > 0:
 		_path_overlap += 1
 	var t0 := Time.get_ticks_usec()
-	var reach := _dial_friend(origin, PackedInt32Array())
+	# Пустой список целей обходил всю карту. Метки — точки залежей: дальше ближайшей не идём.
+	var reach := _dial_friend(origin, PackedInt32Array(), _claim_marks(u, res))
 	_us_path = maxi(_us_path, Time.get_ticks_usec() - t0)
 	if res == "iron":
 		_worker_take_mine(u, reach)
@@ -6868,10 +6919,8 @@ func _worker_claim(u: GameState.Soldier) -> void:
 		var stand := _node_stand(n, u.pos, u)
 		if stand.y < -100.0:
 			continue
-		var cell := WorldMap.cell_of(stand.x, stand.z)
-		if cell >= reach.size() or reach[cell] >= INF:
-			cell = _friend_goal_cell(stand)
-		if cell < 0 or cell >= reach.size() or reach[cell] >= INF:
+		var cell := _reach_cell(stand, reach)
+		if cell < 0:
 			continue
 		var d := int(reach[cell])
 		if reserved.has(n.id):
@@ -6990,10 +7039,8 @@ func _pit_reach(u: GameState.Soldier, kind: String, reach: PackedInt32Array) -> 
 	var stand := _pit_stand(s, u)
 	if stand.y < -100.0:
 		return {}
-	var cell := WorldMap.cell_of(stand.x, stand.z)
-	if cell >= reach.size() or int(reach[cell]) >= INF:
-		cell = _friend_goal_cell(stand)
-	if cell < 0 or cell >= reach.size() or int(reach[cell]) >= INF:
+	var cell := _reach_cell(stand, reach)
+	if cell < 0:
 		return {}
 	return {"d": int(reach[cell]), "at": stand}
 
@@ -9941,7 +9988,9 @@ func _friend_goal_cell(p: Vector3) -> int:
 
 
 ## Шаги до цели. Диагональ не срезает угол преграды. Обход кончаем, когда все свои досчитаны.
-func _dial_friend(goal: int, need: PackedInt32Array) -> PackedInt32Array:
+## marks — клетки, среди которых ищем ближайшую: дальше неё карта не нужна.
+## span — потолок шагов (кристаллы). Меньше нуля — без потолка.
+func _dial_friend(goal: int, need: PackedInt32Array, marks: PackedByteArray = PackedByteArray(), span: int = -1) -> PackedInt32Array:
 	var g := Defs.GRID
 	var n := g * g
 	var open := _open_grid()
@@ -9949,6 +9998,7 @@ func _dial_friend(goal: int, need: PackedInt32Array) -> PackedInt32Array:
 	dist.resize(n)
 	dist.fill(INF)
 	if goal < 0 or goal >= n or open[goal] != 1:
+		_dial_full = true
 		return dist
 	var mark := PackedByteArray()
 	mark.resize(n)
@@ -9972,11 +10022,21 @@ func _dial_friend(goal: int, need: PackedInt32Array) -> PackedInt32Array:
 	# Досчитываем ещё несколько шагов, чтобы обойти угол ворот. Нет своих в проходимых клетках — весь двор.
 	var guard := left
 	var limit := INF
+	var best := INF
+	var has_marks := not marks.is_empty()
+	if has_marks and goal < marks.size() and marks[goal] == 1:
+		best = 0
+	var full := true
 	while qh < qt:
 		var c := q[qh]
 		qh += 1
-		if dist[c] > limit:
+		var dc: int = dist[c]
+		if dc > limit or (span >= 0 and dc > span) or (has_marks and best < INF and dc > best):
+			full = false
 			break
+		# Слой ближайшей цели уже в очереди: соседей за ним не раскрываем.
+		if (has_marks and best < INF and dc >= best) or (span >= 0 and dc >= span):
+			continue
 		var cx := c % g
 		var cz := int(c / g)
 		var base := dist[c] + 1
@@ -9994,7 +10054,10 @@ func _dial_friend(goal: int, need: PackedInt32Array) -> PackedInt32Array:
 				if open[cz * g + nx] != 1 or open[nz * g + cx] != 1:
 					continue
 			dist[nc] = base
+			if has_marks and nc < marks.size() and marks[nc] == 1 and base < best and (span < 0 or base <= span):
+				best = base
 			if qt >= q.size():
+				full = false
 				break
 			q[qt] = nc
 			qt += 1
@@ -10003,6 +10066,7 @@ func _dial_friend(goal: int, need: PackedInt32Array) -> PackedInt32Array:
 				left -= 1
 		if guard > 0 and left <= 0 and limit == INF:
 			limit = dist[c] + 6
+	_dial_full = full
 	return dist
 
 
