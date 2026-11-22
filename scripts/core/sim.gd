@@ -4563,6 +4563,17 @@ func _slow_mul(e: GameState.Enemy) -> float:
 	return float(Defs.SOLDIERS["mage"]["slow"])
 
 
+## Куда можно шагнуть боком. Открытая клетка пути — как раньше.
+## Целая неломаемая постройка тоже: тело в неё не входит и ударом её не взять.
+func _steer_free(goal: int) -> bool:
+	if goal < 0 or goal >= _field.size():
+		return false
+	if _enemy_can_enter(goal, false) and _field[goal] < INF:
+		return true
+	var s := st.struct_at(goal)
+	return s != null and s.blocks and s.alive() and not s.breakable()
+
+
 func _steer(e: GameState.Enemy, d: Dictionary, target: Vector3, dt: float, mul: float) -> void:
 	var to := Vector3(target.x - e.pos.x, 0, target.z - e.pos.z)
 	var dist := to.length()
@@ -4575,9 +4586,10 @@ func _steer(e: GameState.Enemy, d: Dictionary, target: Vector3, dt: float, mul: 
 	var role := String(d["role"])
 	# В дыру цель открыта, но тело не входит. В стену, которую надо бить, не уводим:
 	# её клетка закрыта, и боковой шаг оставил бы таран и мечника без удара.
+	# Башня и донжон не ломаются: упор в их клетку удара не даёт, а свои держат бойца.
 	var unstick := not climb and String(d["move"]) == "ground" and not bool(d.get("machine", false))
 	unstick = unstick and (role == "melee" or role == "shooter" or role == "incendiary")
-	unstick = unstick and _enemy_can_enter(goal, false) and _field[goal] < INF
+	unstick = unstick and _steer_free(goal)
 	var wave := _wave_foot(d)
 	# У стены и во дворе — только тело и боковой шаг: иначе WAVE_SEP держит
 	# второго вне удара, а темп с хвостом оставляет обоих без движения на 25 с.

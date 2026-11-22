@@ -439,6 +439,7 @@ func _initialize() -> void:
 	ok = _pass("revive_near", _revive_near()) and ok
 	ok = _pass("revive_solo", _revive_solo()) and ok
 	ok = _pass("revive_far", _revive_far()) and ok
+	ok = _pass("zombie_tower", _zombie_tower()) and ok
 	_say_fails()
 	print("SIM %s" % ("ok" if ok else "FAIL"))
 	quit(0 if ok else 1)
@@ -13408,3 +13409,82 @@ func _wave_tail() -> bool:
 	print("  хвост: снаружи тег %d/%d погоня %s, внутри нет %s к замку %s" % [
 		tagged, Defs.WAVE_TAIL, str(chase_ok), str(no_tail and none_tagged), str(castle_ok)])
 	return chase_ok and castle_ok
+
+
+## Зерно 7, юго-восточная башня. Герой в её закрытой клетке: зомби её не ломает и в неё не входит.
+## Двое лучников стоят вплотную: их тела гасят и шаг к герою, и слабый боковой сдвиг.
+## Обход уводит зомби вдоль стены. Рыцарь, огр и таран у ворот по-прежнему бьют створку.
+func _zombie_tower() -> bool:
+	var moved := _zombie_tower_shift()
+	var gate := _gate_still_struck()
+	print("  зомби у башни: вбок %.2f м, ворота −%.0f" % [moved, gate])
+	return moved > 1.0 and gate > 0.0
+
+
+## Насколько зомби сдвинулся поперёк подхода к башне. Вперёд, в героя, это не обход.
+func _zombie_tower_shift() -> float:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var tower := _struct_near(st, "tower", Vector3(Defs.WALL, 0.0, Defs.WALL))
+	if tower == null:
+		print("  зомби у башни: башни нет")
+		return 0.0
+	var inside := sim.add_hero(1)
+	var hz := tower.pos.z + 2.85
+	inside.pos = Vector3(tower.pos.x, st.ground(tower.pos.x, hz), hz)
+	inside.hp = 100000.0
+	var hc := WorldMap.cell_of(inside.pos.x, inside.pos.z)
+	var hs := st.struct_at(hc)
+	if hs == null or hs.kind != "tower" or hs.breakable() or sim._enemy_can_enter(hc, false):
+		print("  зомби у башни: цель не закрытая башня")
+		return 0.0
+	# Равновесие старого шага: v = dir + 1.3*push, затем единичный боковой.
+	# (gap − dd) / gap = 1/1.3 гасит и подход к герою, и этот боковой.
+	var z := _plant(sim, "zombie", Vector3(tower.pos.x, 0.0, tower.pos.z + 5.75))
+	var gap := float(Defs.ENEMIES["zombie"]["r"]) + float(Defs.ENEMIES["skel_archer"]["r"])
+	var dd := gap * (1.0 - 1.0 / 1.3)
+	var side_sign := -1.0 if z.id % 2 == 1 else 1.0
+	var pins: Array[Vector3] = [
+		Vector3(z.pos.x, 0.0, z.pos.z - dd),
+		Vector3(z.pos.x + side_sign * dd, 0.0, z.pos.z),
+	]
+	var line: Array[GameState.Enemy] = []
+	for spot in pins:
+		line.append(_plant(sim, "skel_archer", spot))
+	var x0 := z.pos.x
+	var z0 := z.pos.z
+	var side := 0.0
+	# Лучники в линии огня стоят. Здесь их возвращаем на место каждый тик:
+	# иначе они разойдутся друг от друга и перестанут держать зомби.
+	for _i in int(4.0 / Defs.TICK):
+		inside.hp = 100000.0
+		inside.alive = true
+		for j in line.size():
+			var a: GameState.Enemy = line[j]
+			var p: Vector3 = pins[j]
+			a.pos = Vector3(p.x, st.ground(p.x, p.z), p.z)
+			a.alive = true
+			a.hp = 100000.0
+		sim.tick(Defs.TICK)
+		sim.events.clear()
+		side = maxf(side, absf(z.pos.x - x0))
+	var left := Vector2(z.pos.x - inside.pos.x, z.pos.z - inside.pos.z).length()
+	print("  зомби (%.2f, %.2f) → (%.2f, %.2f), вбок %.2f, до героя %.2f, ударов %d" % [x0, z0, z.pos.x, z.pos.z, side, left, z.act_seq])
+	return side
+
+
+## Урон воротам за несколько секунд. Толпы нет: проверяем, что закрытая ломаемая клетка не стала обходом.
+func _gate_still_struck() -> float:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var gate := _of_kind(st, "gate")
+	if gate == null:
+		return 0.0
+	var hp0 := gate.hp
+	_plant(sim, "knight", Vector3(-2.2, 0.0, gate.pos.z + 7.0))
+	_plant(sim, "ogre", Vector3(0.4, 0.0, gate.pos.z + 8.0))
+	_plant(sim, "ram", Vector3(2.4, 0.0, gate.pos.z + 7.0))
+	for _i in int(4.0 / Defs.TICK):
+		sim.tick(Defs.TICK)
+		sim.events.clear()
+	return hp0 - gate.hp
