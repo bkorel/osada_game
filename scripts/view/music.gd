@@ -3,11 +3,15 @@ extends Node
 ## Фоновая музыка партии: пулы дня, ночи и боя.
 ## Кроссфейд между пулами; в пуле с несколькими треками один и тот же
 ## не повторяется, пока есть другой. Один файл в пуле — зацикливается.
+## Возврат в пул раньше минуты продолжает тот же трек с места ухода,
+## дольше — тот же трек с начала.
 ## Разовые звуки сюда не входят.
 
 const DIR := "res://assets/audio/music/"
 ## Секунды кроссфейда при смене пула.
 const CROSSFADE := 1.2
+## Дольше этого перерыва (секунды) трек пула начинается сначала.
+const RESUME_GAP := 60.0
 ## Сколько секунд без ударов по своим/замку держим бой, потом — пул фазы.
 const BATTLE_HOLD := 5.0
 
@@ -28,6 +32,11 @@ var _last_file := ""
 var _front_amp := 0.0
 var _back_amp := 0.0
 var _tween: Tween
+## Файл, позиция и секунда ухода по пулу. Позиция нужна, чтобы короткий
+## возврат продолжил тот же трек, а не запускал его с начала.
+var _resume: Dictionary = {}
+## Плеер активного пула: пока кроссфейд не кончился, это ещё не _front.
+var _carrier: AudioStreamPlayer
 
 
 func _ready() -> void:
@@ -100,11 +109,20 @@ func _goto(pool: String) -> void:
 		return
 	if pool == _pool and _front != null and _front.playing:
 		return
-	var file := _pick(pool)
+	var file := ""
+	var pos := 0.0
+	if pool != _pool:
+		file = _resume_file(pool)
+		if file != "":
+			pos = _resume_pos(pool)
+	if file == "":
+		file = _pick(pool)
+		pos = 0.0
 	if file == "":
 		return
+	_remember(_pool)
 	_pool = pool
-	_cross_to(file, pool)
+	_cross_to(file, pool, pos)
 
 
 func _pick(pool: String) -> String:
@@ -126,15 +144,19 @@ func _pick(pool: String) -> String:
 	return choices[randi() % choices.size()]
 
 
-func _cross_to(file: String, pool: String) -> void:
+func _cross_to(file: String, pool: String, pos: float) -> void:
 	var stream := _load_stream(file, pool)
 	if stream == null:
 		return
 	var back: AudioStreamPlayer = _b if _front == _a else _a
+	_release_player(back)
 	back.stop()
 	back.stream = stream
 	back.volume_db = _db(0.0)
 	back.play()
+	# play() сбрасывает в начало: короткий возврат встаёт на место ухода, долгий — на 0.
+	back.playback_position = _in_track(stream, pos)
+	_carrier = back
 	_last_file = file
 	if _tween != null:
 		_tween.kill()
@@ -150,12 +172,92 @@ func _cross_to(file: String, pool: String) -> void:
 	, 0.0, 1.0, CROSSFADE)
 	_tween.chain().tween_callback(func() -> void:
 		if _front != null:
+			_release_player(_front)
 			_front.stop()
 		_front = back
 		_front_amp = 1.0
 		_back_amp = 0.0
 		_write_volumes()
 	)
+
+
+## Снимок пула в момент ухода. Игрок в записи — чтобы поправить позицию,
+## когда трек реально замолчит в конце кроссфейда.
+func _remember(pool: String) -> void:
+	if pool == "" or _last_file == "":
+		return
+	var p: AudioStreamPlayer = _carrier
+	if p == null or not p.playing:
+		return
+	if not _file_in_pool(pool, _last_file):
+		return
+	_resume[pool] = {
+		"file": _last_file,
+		"pos": _in_track(p.stream, p.playback_position),
+		"at": _now(),
+		"player": p,
+	}
+
+
+func _release_player(p: AudioStreamPlayer) -> void:
+	if p == null:
+		return
+	var pos := -1.0
+	if p.playing:
+		pos = _in_track(p.stream, p.playback_position)
+	for k in _resume.keys():
+		var key: String = String(k)
+		var info: Dictionary = _resume[key]
+		var owner: AudioStreamPlayer = info.get("player") as AudioStreamPlayer
+		if owner != p:
+			continue
+		if pos >= 0.0:
+			info["pos"] = pos
+		info.erase("player")
+		_resume[key] = info
+
+
+func _resume_file(pool: String) -> String:
+	if not _resume.has(pool):
+		return ""
+	var info: Dictionary = _resume[pool]
+	var file: String = String(info["file"])
+	if not _file_in_pool(pool, file):
+		return ""
+	return file
+
+
+func _resume_pos(pool: String) -> float:
+	if not _resume.has(pool):
+		return 0.0
+	var info: Dictionary = _resume[pool]
+	var at: float = float(info["at"])
+	if _now() - at > RESUME_GAP:
+		return 0.0
+	return float(info["pos"])
+
+
+func _file_in_pool(pool: String, file: String) -> bool:
+	if not POOLS.has(pool):
+		return false
+	var files: Array = POOLS[pool]
+	return files.has(file)
+
+
+func _now() -> float:
+	return float(Time.get_ticks_msec()) / 1000.0
+
+
+## У зацикленного ogg позиция может уехать дальше длины файла.
+func _in_track(stream: AudioStream, pos: float) -> float:
+	if pos < 0.0:
+		return 0.0
+	if stream == null:
+		return pos
+	var length := stream.get_length()
+	if length > 0.0 and pos > length:
+		return fmod(pos, length)
+	return pos
 
 
 func _load_stream(file: String, pool: String) -> AudioStream:
@@ -194,6 +296,7 @@ func _on_finished(p: AudioStreamPlayer) -> void:
 	_front.volume_db = _db(GfxSettings.music_volume * _front_amp)
 	_front.play()
 	_last_file = file
+	_carrier = _front
 
 
 func _write_volumes() -> void:
@@ -211,12 +314,16 @@ func _db(linear: float) -> float:
 
 
 func _stop_all() -> void:
+	_remember(_pool)
 	if _tween != null:
 		_tween.kill()
 		_tween = null
+	_release_player(_a)
+	_release_player(_b)
 	if _a != null:
 		_a.stop()
 	if _b != null:
 		_b.stop()
 	_front_amp = 0.0
 	_back_amp = 0.0
+	_carrier = null
