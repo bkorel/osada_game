@@ -403,6 +403,7 @@ func _initialize() -> void:
 	ok = _pass("griffin_nest", _griffin_nest()) and ok
 	ok = _pass("wall2_posts", _wall2_posts()) and ok
 	ok = _pass("archer_day", _archer_day()) and ok
+	ok = _pass("archer_night", _archer_night()) and ok
 	ok = _pass("wall2_pitch", _wall2_pitch()) and ok
 	ok = _pass("pitch_edge", _pitch_edge()) and ok
 	ok = _pass("pitch_side", _pitch_side()) and ok
@@ -11142,6 +11143,173 @@ func _archer_day() -> bool:
 			break
 	print("  день лучников: стена %d, снаружи %d, дозор %d" % [1 if near_pad else 0, 1 if near_gate else 0, 1 if watch_ok else 0])
 	return near_pad and near_gate and watch_ok
+
+
+## Точка на земле снаружи, рядом с башней, откуда поле двора уже не уводит.
+func _out_by_tower(st: GameState, tower: GameState.Struct) -> Vector3:
+	var out := Vector3(0.0, 0.0, 1.0)
+	if absf(tower.pos.x) > absf(tower.pos.z):
+		out = Vector3(signf(tower.pos.x), 0.0, 0.0)
+	elif tower.pos.z < 0.0:
+		out = Vector3(0.0, 0.0, -1.0)
+	var side := Vector3(-out.z, 0.0, out.x)
+	var dist := 4.5
+	while dist <= 12.0:
+		var shifts: Array[float] = [0.0, 2.2, -2.2, 4.4, -4.4]
+		for shift in shifts:
+			var p := tower.pos + out * dist + side * float(shift)
+			if st.inside_walls(p) or not st.hero_fits(p.x, p.z):
+				continue
+			return Vector3(p.x, st.ground(p.x, p.z), p.z)
+		dist += 1.5
+	var fall := tower.pos + out * 8.0
+	return Vector3(fall.x, st.ground(fall.x, fall.z), fall.z)
+
+
+func _on_ground(st: GameState, u: GameState.Soldier) -> bool:
+	return absf(u.pos.y - st.ground(u.pos.x, u.pos.z)) < 0.75
+
+
+## Ночь, пост на площадке. Снаружи у башни стрелок заходит воротами и встаёт на неё.
+## Днём сходит во двор, с ночью снова на площадке. Дозор с вышки не сходит.
+func _archer_night() -> bool:
+	var pack := _archer_night_pack()
+	if pack.is_empty():
+		print("  ночь лучников: снаружи 0/0, день 0/0, снова 0/0, дозор 0")
+		return false
+	var out_pack := _archer_night_pack()
+	if out_pack.is_empty():
+		print("  ночь лучников: снаружи 0/0, день 0/0, снова 0/0, дозор 0")
+		return false
+	var day_ok := _archer_night_day(pack)
+	var back_a: bool = day_ok["back_a"]
+	var back_m: bool = day_ok["back_m"]
+	var day_a: bool = day_ok["day_a"]
+	var day_m: bool = day_ok["day_m"]
+	var watch_ok: bool = day_ok["watch"]
+	var out_ok := _archer_night_out(out_pack)
+	var out_a: bool = out_ok["a"]
+	var out_m: bool = out_ok["m"]
+	var began: bool = out_ok["began"]
+	print("  ночь лучников: снаружи %d/%d (старт %d), день %d/%d, снова %d/%d, дозор %d" % [1 if out_a else 0, 1 if out_m else 0, 1 if began else 0, 1 if day_a else 0, 1 if day_m else 0, 1 if back_a else 0, 1 if back_m else 0, 1 if watch_ok else 0])
+	return began and out_a and out_m and day_a and day_m and back_a and back_m and watch_ok
+
+
+func _archer_night_pack() -> Dictionary:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var yard := _army_arm(st)
+	var bow := _bow_arm(st)
+	var mages := _mage_arm(st)
+	var east := _struct_near(st, "wall", Vector3(8.0, 0.0, Defs.WALL))
+	var west := _struct_near(st, "wall", Vector3(-8.0, 0.0, Defs.WALL))
+	var watch := _watch_build(st)
+	if yard == null or bow == null or mages == null or east == null or west == null or east.id == west.id or watch == null:
+		return {}
+	east.tier = 2
+	west.tier = 2
+	sim._spawn_soldier(yard, "commander")
+	var archer := sim._spawn_soldier(bow, "archer")
+	var mage := sim._spawn_soldier(mages, "mage")
+	st.stock = {"wood": 0, "stone": 0, "iron": 0, "crystal": 0}
+	watch.post = 1
+	watch.post_kind = "archer"
+	var look := sim._spawn_soldier(bow, "archer")
+	_watch_put(sim, watch, look)
+	return {
+		"sim": sim, "st": st, "archer": archer, "mage": mage,
+		"look": look, "watch": watch, "east": east, "west": west,
+	}
+
+
+func _archer_night_day(pack: Dictionary) -> Dictionary:
+	var sim: Sim = pack["sim"]
+	var st: GameState = pack["st"]
+	var archer: GameState.Soldier = pack["archer"]
+	var mage: GameState.Soldier = pack["mage"]
+	var look: GameState.Soldier = pack["look"]
+	var watch: GameState.Struct = pack["watch"]
+	var east: GameState.Struct = pack["east"]
+	var west: GameState.Struct = pack["west"]
+	var top_w := Vector3(west.pos.x, st.ground(west.pos.x, west.pos.z) + Defs.WALL2_TOP, west.pos.z)
+	var top_e := Vector3(east.pos.x, st.ground(east.pos.x, east.pos.z) + Defs.WALL2_TOP, east.pos.z)
+	archer.pos = top_w
+	mage.pos = top_e
+	archer.moving = false
+	mage.moving = false
+	st.phase = "day"
+	st.phase_left = 100000.0
+	st.enemies.clear()
+	st.wave_dirs = []
+	var watch_ok := _aloft(look, watch) and st.on_post(look)
+	var day_a := false
+	var day_m := false
+	var steps := int(round(22.0 / Defs.TICK))
+	for _i in steps:
+		st.phase = "day"
+		st.phase_left = 100000.0
+		_step_sim(sim)
+		if not _aloft(look, watch) or not st.on_post(look):
+			watch_ok = false
+		day_a = st.inside_walls(archer.pos) and _on_ground(st, archer) and _xy(archer.pos, archer.slot) <= 2.5
+		day_m = st.inside_walls(mage.pos) and _on_ground(st, mage) and _xy(mage.pos, mage.slot) <= 2.5
+		if day_a and day_m:
+			break
+	st.phase = "night"
+	st.phase_left = 100000.0
+	st.night_time = 1.0
+	st.wave_dirs = [0]
+	st.enemies.clear()
+	_queue_lane(sim, "goblin", 0, 1)
+	var back_a := false
+	var back_m := false
+	var back_n := int(round(20.0 / Defs.TICK))
+	for _j in back_n:
+		st.phase = "night"
+		st.phase_left = 100000.0
+		_step_sim(sim)
+		if not _aloft(look, watch) or not st.on_post(look):
+			watch_ok = false
+		back_a = _wall2_on(st, archer)
+		back_m = _wall2_on(st, mage)
+		if back_a and back_m:
+			break
+	return {"day_a": day_a, "day_m": day_m, "back_a": back_a, "back_m": back_m, "watch": watch_ok}
+
+
+func _archer_night_out(pack: Dictionary) -> Dictionary:
+	var sim: Sim = pack["sim"]
+	var st: GameState = pack["st"]
+	var archer: GameState.Soldier = pack["archer"]
+	var mage: GameState.Soldier = pack["mage"]
+	var left := _struct_near(st, "gatetower", Vector3(-4.0, 0.0, Defs.WALL))
+	var right := _struct_near(st, "gatetower", Vector3(4.0, 0.0, Defs.WALL))
+	if left == null or right == null or left.id == right.id:
+		return {"a": false, "m": false, "began": false}
+	archer.pos = _out_by_tower(st, left)
+	mage.pos = _out_by_tower(st, right)
+	archer.moving = false
+	mage.moving = false
+	var began := not st.inside_walls(archer.pos) and not st.inside_walls(mage.pos) and _on_ground(st, archer) and _on_ground(st, mage)
+	began = began and _xy(archer.pos, left.pos) <= 12.0 and _xy(mage.pos, right.pos) <= 12.0
+	st.phase = "night"
+	st.phase_left = 100000.0
+	st.night_time = 1.0
+	st.wave_dirs = [0]
+	st.enemies.clear()
+	_queue_lane(sim, "goblin", 0, 1)
+	var on_a := false
+	var on_m := false
+	var steps := int(round(20.0 / Defs.TICK))
+	for _i in steps:
+		st.phase = "night"
+		st.phase_left = 100000.0
+		_step_sim(sim)
+		on_a = _wall2_on(st, archer)
+		on_m = _wall2_on(st, mage)
+		if on_a and on_m:
+			break
+	return {"a": on_a, "m": on_m, "began": began}
 
 
 ## Пока сегмент первого яруса, лучник во дворе. Два сегмента второго яруса — по стрелку:

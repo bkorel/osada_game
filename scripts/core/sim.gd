@@ -8896,11 +8896,16 @@ func _at_raised(u: GameState.Soldier, post: Vector3) -> bool:
 
 
 ## До внутренней кромки по двору, затем сразу на сегмент. С чужой площадки спрыгиваем во двор.
+## Снаружи поле двора не ведёт: оно кончается у стены, и стрелок остаётся у башни.
+## К площадке снаружи — через ворота, тем же обходом, что дорога домой.
 func _approach_raised(u: GameState.Soldier, post: Vector3, speed: float, dt: float) -> void:
 	var foot := _wall_foot(post)
 	if _feet_up(u) and _xz(u.pos, post) > Defs.ARCHER_AT:
 		u.pos = foot
 		u.moving = true
+		return
+	if not st.inside_walls(u.pos):
+		_approach_from_out(u, foot, dt)
 		return
 	if _xz(u.pos, foot) <= 1.0:
 		u.pos = post
@@ -8908,6 +8913,53 @@ func _approach_raised(u: GameState.Soldier, post: Vector3, speed: float, dt: flo
 		return
 	var via := _yard_via(u, foot)
 	_step_inside(u, via, speed, dt)
+
+
+## Снаружи к кромке площадки. Закрытую клетку сменяем на открытую за стеной, дальше через ворота.
+func _approach_from_out(u: GameState.Soldier, foot: Vector3, dt: float) -> void:
+	var cell := WorldMap.cell_of(u.pos.x, u.pos.z)
+	if not _friend_open_cell(cell):
+		var hop := _open_out_cell(u.pos)
+		if hop >= 0:
+			var ctr := WorldMap.cell_center(hop)
+			u.pos = Vector3(ctr.x, st.ground(ctr.x, ctr.z), ctr.z)
+			u.moving = true
+			return
+	_worker_travel(u, foot, dt)
+
+
+## Ближайшая открытая клетка снаружи стен. Во двор сквозь кладку не прыгаем.
+func _open_out_cell(pos: Vector3) -> int:
+	var g := Defs.GRID
+	var cell := WorldMap.cell_of(pos.x, pos.z)
+	var cx := cell % g
+	var cz := int(cell / g)
+	var best := -1
+	var best_d := 1.0e9
+	for rad in range(1, 8):
+		for dz in range(-rad, rad + 1):
+			var nz: int = cz + dz
+			if nz < 0 or nz >= g:
+				continue
+			for dx in range(-rad, rad + 1):
+				if maxi(absi(dx), absi(dz)) != rad:
+					continue
+				var nx: int = cx + dx
+				if nx < 0 or nx >= g:
+					continue
+				var n := nz * g + nx
+				if not _friend_open_cell(n):
+					continue
+				var ctr := WorldMap.cell_center(n)
+				if st.inside_walls(ctr):
+					continue
+				var dist := _xz(ctr, pos)
+				if dist < best_d:
+					best_d = dist
+					best = n
+		if best >= 0:
+			return best
+	return best
 
 
 ## Точка во дворе у этого сегмента, откуда стрелок поднимается. Наружу двора не выбирается.
