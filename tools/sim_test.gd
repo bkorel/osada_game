@@ -399,6 +399,7 @@ func _initialize() -> void:
 	ok = _pass("wall2_posts", _wall2_posts()) and ok
 	ok = _pass("archer_day", _archer_day()) and ok
 	ok = _pass("wall2_pitch", _wall2_pitch()) and ok
+	ok = _pass("pitch_edge", _pitch_edge()) and ok
 	ok = _pass("pitch_side", _pitch_side()) and ok
 	ok = _pass("crater_block", _crater_block()) and ok
 	ok = _pass("crater_fill", _crater_fill()) and ok
@@ -10881,6 +10882,47 @@ func _wall2_pitch() -> bool:
 	var pitch_only := splashes >= 1 and splashes <= 2 and absf(hot - float(splashes) * Defs.PITCH_DMG) < 0.05
 	print("  смола: без %.1f (свой %.1f, стена %.1f), со смолой %.1f, свой %.1f, горит %.1f" % [cold, cold_man, cold_wall, hot, hot_man, wall.burn])
 	return cold <= 0.05 and cold_man <= 0.05 and cold_wall <= 0.05 and wall.burn <= 0.0 and pitch_only and hot_man <= 0.05 and hot_wall <= 0.05 and man.alive
+
+
+## Враг волны на земле у внешней кромки, но не в её середине: клетка сегмента сбоку от рта,
+## центр на радиус тела снаружи, тело касается кромки. Так он стоит, если подошёл к стене.
+## Казарма лучников улучшена, сегмент второго яруса — смола должна снять жизни.
+func _pitch_edge() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var bow := _bow_arm(st)
+	var wall := _struct_near(st, "wall", Vector3(8.0, 0.0, Defs.WALL))
+	if bow == null or wall == null:
+		print("  кромка: сегмента нет, урон 0")
+		return false
+	bow.tier = 2
+	wall.tier = 2
+	var out := Vector3.ZERO
+	if absf(wall.pos.x) > absf(wall.pos.z):
+		out = Vector3(signf(wall.pos.x), 0.0, 0.0)
+	else:
+		out = Vector3(0.0, 0.0, 1.0 if wall.pos.z >= 0.0 else -1.0)
+	var along := Vector3(-out.z, 0.0, out.x)
+	var face := Defs.CELL * 0.5
+	var body := float(Defs.ENEMIES["goblin"]["r"])
+	var mouth := wall.pos + out * face
+	var spot := wall.pos + along * face + out * (face + body)
+	spot.y = st.ground(spot.x, spot.z)
+	var foe := _plant(sim, "goblin", spot)
+	var foe0 := foe.hp
+	var off := _xy(spot, mouth)
+	var gap := _dist_cells(spot, wall.cells) - body
+	var hot_n := int(round(1.35 / Defs.TICK))
+	for _i in hot_n:
+		foe.lift = 0.0
+		_hold_enemy(st, foe, spot)
+		_step_sim(sim)
+	var hot := foe0 - foe.hp
+	var splashes := int(round(hot / Defs.PITCH_DMG)) if Defs.PITCH_DMG > 0.0 else 0
+	var pitch_only := splashes >= 1 and splashes <= 2 and absf(hot - float(splashes) * Defs.PITCH_DMG) < 0.05
+	var on_ground := absf(spot.y - st.ground(spot.x, spot.z)) < 0.05 and foe.camp < 0
+	print("  кромка: от рта %.2f, зазор %.2f, урон %.1f, снаружи %d" % [off, gap, hot, 1 if not st.inside_walls(spot) else 0])
+	return on_ground and off > 0.5 and gap <= 0.05 and not st.inside_walls(spot) and pitch_only
 
 
 ## Жаровня стоит у внешней кромки сегмента на всех четырёх сторонах стены.
