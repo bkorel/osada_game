@@ -355,6 +355,8 @@ func _initialize() -> void:
 	ok = _pass("crew_recall", _crew_recall()) and ok
 	ok = _pass("crew_bolt", _crew_bolt()) and ok
 	ok = _pass("crew_boulder", _crew_boulder()) and ok
+	ok = _pass("crew_stone_shift", _crew_stone_shift()) and ok
+	ok = _pass("crew_stone_stuck", _crew_stone_stuck()) and ok
 	ok = _pass("crew_slow", _crew_slow()) and ok
 	ok = _pass("crew_day", _crew_day()) and ok
 	ok = _pass("crew_swap", _crew_swap()) and ok
@@ -4477,6 +4479,90 @@ func _crew_boulder() -> bool:
 	var soul_lost := soul0 - st.sanctuary.hp
 	print("  катапульта расчёта: враги −%.0f, мечник −%.0f, камень %.0f" % [foe0 - foe1, sword_hurt, soul_lost])
 	return foe0 - foe1 > 30.0 and sword_hurt > 0.0 and soul_lost == 0.0
+
+
+## Свои вплотную к врагу: точка сдвигается и накрывает меньше своих, враг в радиусе остаётся.
+## На старом коде (прицел в центр толпы) center_n == shifted_n и проверка падает.
+func _crew_stone_shift() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var pack := _crew_man(sim, st, "catapult", true)
+	var tower: GameState.Struct = pack.get("tower")
+	if tower == null:
+		print("  сдвиг валуна: своих у центра 0, у точки 0, враг 99.0")
+		return false
+	var w: Dictionary = Defs.WEAPONS["catapult"]
+	var radius := float(w["radius"])
+	var origin := Vector3(tower.pos.x, tower.top + 1.5, tower.pos.z)
+	var foe_at := Vector3(tower.pos.x, 0.0, tower.pos.z + 28.0)
+	var foe := _plant(sim, "orc", foe_at)
+	_hold_enemy(st, foe, foe_at)
+	var yard := _army_arm(st)
+	# Со стороны замка, вплотную к орку: центр взрыва их накрывает, сдвиг за орка — меньше.
+	var men: Array[GameState.Soldier] = []
+	for i in 3:
+		var sx := foe_at.x + float(i - 1) * 1.1
+		var sz := foe_at.z - 1.6
+		var man := sim._spawn_soldier(yard, "swordsman")
+		man.pos = Vector3(sx, st.ground(sx, sz), sz)
+		man.alive = true
+		men.append(man)
+	st.phase = "night"
+	st.night_time = 1.0
+	var aim := foe.pos
+	var center_n := sim._crew_own_near(aim, radius)
+	var shifted: Vector3 = sim._crew_stone_nudge(origin, aim, foe, float(w["min"]), float(w["range"]), radius)
+	var shifted_n := sim._crew_own_near(shifted, radius)
+	var foe_gap := sim._xz(shifted, foe.pos)
+	print("  сдвиг валуна: своих у центра %d, у точки %d, враг %.2f" % [center_n, shifted_n, foe_gap])
+	return center_n >= int(w["own"]) and shifted_n < center_n and foe_gap <= radius
+
+
+## Вокруг врага свои со всех сторон — безопасной точки нет, расчёт всё равно стреляет.
+func _crew_stone_stuck() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var pack := _crew_man(sim, st, "catapult", true)
+	var tower: GameState.Struct = pack.get("tower")
+	var gunner: GameState.Soldier = pack.get("man")
+	if tower == null or gunner == null:
+		print("  без отхода: выстрелов 0, своих у цели 0")
+		return false
+	var w: Dictionary = Defs.WEAPONS["catapult"]
+	var radius := float(w["radius"])
+	var foe_at := Vector3(tower.pos.x, 0.0, tower.pos.z + 28.0)
+	var foe := _plant(sim, "orc", foe_at)
+	var yard := _army_arm(st)
+	var ring: Array[GameState.Soldier] = []
+	for i in 8:
+		var ang := TAU * float(i) / 8.0
+		var sx := foe_at.x + cos(ang) * 1.4
+		var sz := foe_at.z + sin(ang) * 1.4
+		var man := sim._spawn_soldier(yard, "swordsman")
+		man.pos = Vector3(sx, st.ground(sx, sz), sz)
+		man.alive = true
+		ring.append(man)
+	st.phase = "night"
+	st.night_time = 1.0
+	var around := sim._crew_own_near(foe.pos, radius)
+	var fires := 0
+	var steps := int(round(10.0 / Defs.TICK))
+	for _i in steps:
+		st.phase = "night"
+		st.night_time = 1.0
+		_hold_enemy(st, foe, foe_at)
+		for i in ring.size():
+			var u: GameState.Soldier = ring[i]
+			var ang := TAU * float(i) / 8.0
+			var sx := foe_at.x + cos(ang) * 1.4
+			var sz := foe_at.z + sin(ang) * 1.4
+			u.pos = Vector3(sx, st.ground(sx, sz), sz)
+			u.attack_t = -1.0
+			u.cd = 5.0
+			u.alive = true
+		fires += _tick_count_fire(sim, tower.id)
+	print("  без отхода: выстрелов %d, своих у цели %d" % [fires, around])
+	return around >= int(w["own"]) and fires > 0
 
 
 func _crew_slow() -> bool:

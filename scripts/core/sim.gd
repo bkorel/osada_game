@@ -8598,6 +8598,7 @@ func _crew_mark_bolt(tower: GameState.Struct) -> Array:
 
 ## Враг, вокруг которого в радиусе взрыва больше всего других врагов волны. Свои выстрел не отменяют.
 ## Упреждение — общая точка на время полёта валуна, и только если она остаётся в вилке дальности.
+## Много своих у точки — сдвиг дальше за врага или в сторону; врага всё ещё задеваем.
 func _crew_mark_stone(tower: GameState.Struct) -> Array:
 	var w: Dictionary = Defs.WEAPONS["catapult"]
 	var origin := Vector3(tower.pos.x, tower.top + 1.5, tower.pos.z)
@@ -8636,10 +8637,106 @@ func _crew_mark_stone(tower: GameState.Struct) -> Array:
 	var led_d := _xz(origin, aim)
 	if led_d < lo or led_d > hi:
 		aim = best.pos
+	aim = _crew_stone_nudge(origin, aim, best, lo, hi, radius)
 	var scatter := rng.randf() * Defs.CREW_SCATTER
 	var ang := rng.randf() * TAU
 	aim += Vector3(cos(ang) * scatter, 0.0, sin(ang) * scatter)
 	return [aim]
+
+
+## Сколько своих людей накроет взрыв в точке — те же, кого бьёт _splash_own_people.
+func _crew_own_near(at: Vector3, radius: float) -> int:
+	var n := 0
+	for h: GameState.Hero in st.heroes.values():
+		if not h.alive or h.mount >= 0:
+			continue
+		if _xz(h.pos, at) <= radius:
+			n += 1
+	if st.soldiers.is_empty():
+		return n
+	for u: GameState.Soldier in st.soldiers.values():
+		if not u.alive or u.hidden or st.on_platform(u) or _griffin_high(u):
+			continue
+		if _xz(u.pos, at) <= radius:
+			n += 1
+	return n
+
+
+## Если у aim своих ≥ own, ищет точку дальше за врагом или сбоку: врага задевает, своих меньше.
+## Удачной нет — aim как был (молчание хуже слабого френдли).
+func _crew_stone_nudge(origin: Vector3, aim: Vector3, foe: GameState.Enemy, lo: float, hi: float, radius: float) -> Vector3:
+	var w: Dictionary = Defs.WEAPONS["catapult"]
+	var need := int(w["own"])
+	var shift := float(w["shift"])
+	var base_n := _crew_own_near(aim, radius)
+	if base_n < need:
+		return aim
+	var forward := Vector3(aim.x - origin.x, 0.0, aim.z - origin.z)
+	if forward.length() < 0.5:
+		return aim
+	forward = forward.normalized()
+	var side := Vector3(-forward.z, 0.0, forward.x)
+	# От центра своих: битва обычно со стороны замка, уводим взрыв за врага.
+	var cx := 0.0
+	var cz := 0.0
+	var cn := 0
+	for h: GameState.Hero in st.heroes.values():
+		if not h.alive or h.mount >= 0:
+			continue
+		if _xz(h.pos, aim) > radius:
+			continue
+		cx += h.pos.x
+		cz += h.pos.z
+		cn += 1
+	if not st.soldiers.is_empty():
+		for u: GameState.Soldier in st.soldiers.values():
+			if not u.alive or u.hidden or st.on_platform(u) or _griffin_high(u):
+				continue
+			if _xz(u.pos, aim) > radius:
+				continue
+			cx += u.pos.x
+			cz += u.pos.z
+			cn += 1
+	var away := forward
+	if cn > 0:
+		var mid := Vector3(cx / float(cn), 0.0, cz / float(cn))
+		var push := Vector3(aim.x - mid.x, 0.0, aim.z - mid.z)
+		if push.length() > 0.3:
+			away = push.normalized()
+	var dirs: Array[Vector3] = [
+		forward,
+		(forward + side * 0.55).normalized(),
+		(forward - side * 0.55).normalized(),
+		(forward + side).normalized(),
+		(forward - side).normalized(),
+		away,
+		(away + side * 0.4).normalized(),
+		(away - side * 0.4).normalized(),
+		side,
+		-side,
+	]
+	var best := aim
+	var best_n := base_n
+	for dir: Vector3 in dirs:
+		if dir.length() < 0.3:
+			continue
+		dir = dir.normalized()
+		for t: float in [1.0, 0.75, 0.5, 0.3]:
+			var p := aim + dir * (shift * t)
+			var flat := Vector3(p.x - origin.x, 0.0, p.z - origin.z)
+			var d := flat.length()
+			if d < 0.5:
+				continue
+			if d < lo or d > hi:
+				p = origin + flat * (clampf(d, lo, hi) / d)
+				p.y = aim.y
+			if _xz(p, foe.pos) > radius:
+				continue
+			var n := _crew_own_near(p, radius)
+			if n < best_n:
+				best_n = n
+				best = p
+	return best
 
 
 ## Живой командир вывел отряд: стрелки идут к той же стене. Куда встать — решает _archer_spot.
