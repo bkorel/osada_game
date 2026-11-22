@@ -25,9 +25,11 @@ extends Node
 ## tip=gate (подсказка южных ворот без мыши), tip=enemy (вместе с night — подсказка первого живого врага в обзоре).
 ## yaw=45 (камера повёрнута, как после нажатия X/C в обзоре: проверка вида поворота кадром).
 ## perf (раз в секунду статистика длины кадра, кадры длиннее 33 мс — строкой сразу).
+## models (просмотр моделей из assets/models без партии: ряд копий, обзор, свет, анимации; вместе с shot= и at= снимает кадр и выходит).
 
 const _TitleScene := preload("res://scripts/view/title_scene.gd")
 const _VictoryScene := preload("res://scripts/view/victory_scene.gd")
+const _ModelAdmin := preload("res://scripts/view/model_admin.gd")
 
 var _game: Game
 var _net: NetSession
@@ -52,7 +54,10 @@ func _ready() -> void:
 		GfxSettings.set_level_key(String(_args["gfx"]))
 	GfxSettings.apply_viewport(get_viewport())
 	GfxSettings.apply_render()
-	if _args.has("victory"):
+	# Раньше меню и партии: просмотр не поднимает карту и симуляцию.
+	if _args.has("models"):
+		_open_models()
+	elif _args.has("victory"):
 		_open_victory(false)
 	elif _args.has("menu"):
 		_build_menu()
@@ -66,6 +71,13 @@ func _ready() -> void:
 		_start("solo")
 	else:
 		_build_menu()
+
+
+func _open_models() -> void:
+	# Без class_name: новый скрипт подключаем через preload, не через кэш классов.
+	var admin: Node3D = _ModelAdmin.new() as Node3D
+	admin.name = "ModelAdmin"
+	add_child(admin)
 
 
 func _seed() -> int:
