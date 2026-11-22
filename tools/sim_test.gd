@@ -285,6 +285,10 @@ func _initialize() -> void:
 	ok = _pass("worker_rock", _worker_rock()) and ok
 	ok = _pass("worker_dawn", _worker_dawn()) and ok
 	ok = _pass("worker_near", _worker_near()) and ok
+	ok = _pass("worker_haul_cell", _worker_haul_cell()) and ok
+	ok = _pass("worker_claim_fit", _worker_claim_fit()) and ok
+	ok = _pass("worker_cut_fresh", _worker_cut_fresh()) and ok
+	ok = _pass("worker_one_dial", _worker_one_dial()) and ok
 	ok = _pass("hut_buy", _hut_buy()) and ok
 	ok = _pass("hut_cap", _hut_cap()) and ok
 	ok = _pass("hut_wall", _hut_wall()) and ok
@@ -6258,6 +6262,305 @@ func _worker_near() -> bool:
 	var same := int(near[best_cell]) == best and far == 0 and filled_near < filled_full and int(u.node_id) == expect
 	print("  работяги, ближняя: шаг %d, клеток %d из %d, дальше %d, выбрал %d (ждали %d)" % [int(near[best_cell]), filled_near, filled_full, far, int(u.node_id), expect])
 	return same
+
+
+func _path_finite(field: PackedInt32Array) -> int:
+	var n := 0
+	for i in field.size():
+		if int(field[i]) < Sim.INF:
+			n += 1
+	return n
+
+
+func _wpath_finite(sim: Sim, id: int) -> int:
+	if not sim._wpath.has(id):
+		return 0
+	var slot: Sim.WPath = sim._wpath[id] as Sim.WPath
+	if slot == null:
+		return 0
+	return _path_finite(slot.field)
+
+
+## Носильщик вплотную к живому валуну в 28 м от ворот. В точку он помещается,
+## но клетка ног для пути закрыта: пустой старт обхода заливал всю карту.
+func _worker_haul_cell() -> bool:
+	var pack := _worker_world()
+	var hut: GameState.Struct = pack["hut"]
+	if hut == null:
+		return _worker_fail("  работяги, клетка ног: нет хижины")
+	var st: GameState = pack["st"]
+	var sim: Sim = pack["sim"]
+	sim.fill_hut()
+	var gate := _south_gate(st)
+	if gate == null:
+		return _worker_fail("  работяги, клетка ног: нет ворот")
+	var man: GameState.Soldier = null
+	for u in _worker_list(st):
+		if man == null:
+			man = u
+		else:
+			u.alive = false
+	if man == null:
+		return _worker_fail("  работяги, клетка ног: нет работяги")
+	for n in st.nodes:
+		n.left = 0
+	var rock: GameState.ResNode = st.nodes[0]
+	rock.kind = "stone"
+	rock.scale = 1.0
+	rock.left = 10
+	var door: Vector3 = sim._hut_door(hut)
+	var out := gate.pos
+	if out.length() < 1.0:
+		out = Vector3(0.0, 0.0, 1.0)
+	out = out.normalized()
+	var side_a := Vector3(out.z, 0.0, -out.x)
+	var want := gate.pos + out * 28.0
+	var center := WorldMap.cell_center(WorldMap.cell_of(want.x, want.z))
+	var feet := Vector3.ZERO
+	var placed := false
+	sim._open_gen = -1
+	var axes: Array[Vector3] = [out, side_a, -side_a, -out]
+	var shifts: Array[float] = [0.9, 0.75, 0.6]
+	for axis in axes:
+		for shift in shifts:
+			rock.pos = Vector3(center.x - axis.x * shift, 0.0, center.z - axis.z * shift)
+			st._index_nodes()
+			var spot := Vector3(center.x + axis.x * 0.92, 0.0, center.z + axis.z * 0.92)
+			spot.y = st.ground(spot.x, spot.z)
+			if not st.hero_fits(spot.x, spot.z):
+				continue
+			var cell := WorldMap.cell_of(spot.x, spot.z)
+			if sim._friend_open_cell(cell) or sim._clear_line(spot, door):
+				continue
+			var gap := Vector2(spot.x - rock.pos.x, spot.z - rock.pos.z).length()
+			if gap < 1.46 or gap > 2.2:
+				continue
+			feet = spot
+			placed = true
+			break
+		if placed:
+			break
+	if not placed:
+		return _worker_fail("  работяги, клетка ног: нет точки у валуна")
+	sim._pass_gen += 1
+	sim._open_gen = -1
+	var feet_cell := WorldMap.cell_of(feet.x, feet.z)
+	var from_gate := Vector2(rock.pos.x - gate.pos.x, rock.pos.z - gate.pos.z).length()
+	if not st.hero_fits(feet.x, feet.z) or sim._friend_open_cell(feet_cell):
+		return _worker_fail("  работяги, клетка ног: постановка не сошлась")
+	if from_gate < 26.0 or from_gate > 31.0:
+		return _worker_fail("  работяги, клетка ног: валун в %.1f м от ворот" % from_gate)
+	man.hidden = false
+	man.pos = feet
+	man.job = "haul"
+	man.carry_n = 3
+	man.carry_res = "stone"
+	man.node_id = -1
+	sim._wpath.erase(man.id)
+	sim._friend_dial_at = -1.0
+	# Как проверка обхода валуна: чужой тяжёлый пересчёт путь носильщика не отменяет.
+	sim._heavy = true
+	sim._move_worker(man, Defs.TICK)
+	var filled := _wpath_finite(sim, man.id)
+	print("  работяги, клетка ног: клеток %d, до ворот %.1f м" % [filled, from_gate])
+	return filled > 0 and filled < 4000
+
+
+## Единственная живая каменная залежь, точка стояния в клетке node_fit.
+## Метка на закрытой клетке недостижима, и выбор залежи обходил всю карту.
+func _worker_claim_fit() -> bool:
+	var pack := _worker_world()
+	var hut: GameState.Struct = pack["hut"]
+	if hut == null:
+		return _worker_fail("  работяги, залежь вплотную: нет хижины")
+	var st: GameState = pack["st"]
+	var sim: Sim = pack["sim"]
+	sim.fill_hut()
+	hut.mode = 1
+	var man: GameState.Soldier = null
+	for u in _worker_list(st):
+		if man == null:
+			man = u
+		else:
+			u.alive = false
+	if man == null:
+		return _worker_fail("  работяги, залежь вплотную: нет работяги")
+	for n in st.nodes:
+		n.left = 0
+	var rock: GameState.ResNode = st.nodes[0]
+	rock.kind = "stone"
+	rock.scale = 1.0
+	rock.left = 10
+	var door: Vector3 = sim._hut_door(hut)
+	man.hidden = false
+	man.pos = door
+	man.pos.y = st.ground(man.pos.x, man.pos.z)
+	sim._open_gen = -1
+	var placed := false
+	var stand_cell := -1
+	for dist_i in range(3, 14):
+		var dist := float(dist_i)
+		for k in 24:
+			var a := TAU * float(k) / 24.0
+			var dir := Vector3(cos(a), 0.0, sin(a))
+			var ctr := WorldMap.cell_center(WorldMap.cell_of(door.x + dir.x * dist, door.z + dir.z * dist))
+			var to_door := Vector3(door.x - ctr.x, 0.0, door.z - ctr.z)
+			if to_door.length() < 0.05:
+				to_door = Vector3(1.0, 0.0, 0.0)
+			to_door = to_door.normalized()
+			rock.pos = Vector3(ctr.x + to_door.x * 0.85, 0.0, ctr.z + to_door.z * 0.85)
+			st._index_nodes()
+			var stand: Vector3 = sim._node_stand(rock, man.pos, man)
+			if stand.y < -100.0 or sim._worker_camp(rock):
+				continue
+			var cell := WorldMap.cell_of(stand.x, stand.z)
+			if cell < 0 or cell >= st.node_fit.size() or int(st.node_fit[cell]) != 1:
+				continue
+			if sim._friend_open_cell(cell):
+				continue
+			var goal := sim._friend_goal_cell(stand)
+			if goal == cell or not sim._friend_open_cell(goal):
+				continue
+			placed = true
+			stand_cell = cell
+			break
+		if placed:
+			break
+	if not placed:
+		return _worker_fail("  работяги, залежь вплотную: нет точки в node_fit")
+	sim._pass_gen += 1
+	sim._open_gen = -1
+	man.job = ""
+	man.node_id = -1
+	man.carry_n = 0
+	sim._friend_dial_at = -1.0
+	sim._worker_claim(man)
+	var partial: bool = not sim._dial_full
+	var offers: Array = []
+	var marks := sim._claim_marks(man, "stone", offers)
+	var origin := WorldMap.cell_of(man.pos.x, man.pos.z)
+	if not sim._friend_open_cell(origin):
+		origin = sim._friend_goal_cell(man.pos)
+	var reach := sim._dial_friend(origin, PackedInt32Array(), marks)
+	var filled := _path_finite(reach)
+	var got := int(man.node_id) == int(rock.id)
+	print("  работяги, залежь вплотную: клеток %d, неполный %d, выбрал %d, ждали %d, fit %d" % [filled, 1 if partial else 0, int(man.node_id), int(rock.id), stand_cell])
+	return partial and filled > 0 and filled < 4000 and got
+
+
+## Срубленное дерево открывает клетку и не сбрасывает уже посчитанный путь работяги.
+## Выросший саженец клетку закрывает — поколение путей растёт.
+func _worker_cut_fresh() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var hut := _of_kind(st, "hut")
+	if hut == null:
+		return _worker_fail("  работяги, свежесть: нет хижины")
+	var man := sim._spawn_soldier(hut, "worker")
+	var tree: GameState.ResNode = null
+	for n in st.nodes:
+		if String(n.kind) == "tree" and n.left > 0:
+			tree = n
+			break
+	if tree == null:
+		return _worker_fail("  работяги, свежесть: нет дерева")
+	if not st.hero_fits(man.pos.x, man.pos.z):
+		man.pos = sim._hut_door(hut)
+	var away := man.pos + Vector3(6.0, 0.0, 0.0)
+	away.y = st.ground(away.x, away.z)
+	sim._friend_dial_at = -1.0
+	sim._bind_wpath(man, away)
+	var before := _wpath_finite(sim, man.id)
+	if before <= 0:
+		return _worker_fail("  работяги, свежесть: путь не построился")
+	var slot: Sim.WPath = sim._wpath[man.id] as Sim.WPath
+	var gen0 := slot.field_gen
+	var pass0 := sim._pass_gen
+	var path0 := sim._wpath_gen
+	if sim._dirty or sim._sprout_dirty:
+		return _worker_fail("  работяги, свежесть: поле и так ждёт закрытия")
+	sim._emit(["node", tree.id, 0])
+	sim._field_start()
+	var guard := 0
+	while sim._pass_gen == pass0 and guard < 80:
+		sim._field_slice(Defs.FIELD_CELLS)
+		guard += 1
+	var opened := sim._pass_gen > pass0 and sim._wpath_gen == path0 and slot.field_gen == gen0 and not slot.field.is_empty()
+	guard = 0
+	while sim._field_job != 0 and guard < 120:
+		sim._field_slice(Defs.FIELD_CELLS)
+		guard += 1
+	var path1 := sim._wpath_gen
+	var pass1 := sim._pass_gen
+	sim._emit(["sprout", tree.id, tree.model, tree.pos.x, tree.pos.z, tree.yaw, 1.0, 3, "tree", 0])
+	sim._field_start()
+	guard = 0
+	while sim._wpath_gen == path1 and guard < 80:
+		sim._field_slice(Defs.FIELD_CELLS)
+		guard += 1
+	var grew := sim._wpath_gen > path1 and sim._pass_gen > pass1
+	print("  работяги, свежесть: клеток %d, срубка %d→%d проход %d, саженец %d→%d" % [before, path0, path1, sim._pass_gen, path1, sim._wpath_gen])
+	return opened and grew
+
+
+## Два носильщика в один тик. Обход строится одному, второй стоит, а не шагает в валун.
+func _worker_one_dial() -> bool:
+	var pack := _worker_world()
+	var hut: GameState.Struct = pack["hut"]
+	if hut == null:
+		return _worker_fail("  работяги, один обход: нет хижины")
+	var st: GameState = pack["st"]
+	var sim: Sim = pack["sim"]
+	sim.fill_hut()
+	var list := _worker_list(st)
+	if list.size() < 2:
+		return _worker_fail("  работяги, один обход: мало работяг")
+	var a: GameState.Soldier = list[0]
+	var b: GameState.Soldier = list[1]
+	for u in list:
+		if u != a and u != b:
+			u.alive = false
+	for n in st.nodes:
+		n.left = 0
+	st._rebuild_node_block()
+	var door: Vector3 = sim._hut_door(hut)
+	var start := Vector3(door.x, 0.0, Defs.WALL + 28.0)
+	start.y = st.ground(start.x, start.z)
+	for _k in 40:
+		if not st.inside_walls(start) and st.hero_fits(start.x, start.z):
+			break
+		start.z += 2.0
+		start.y = st.ground(start.x, start.z)
+	var mid := WorldMap.cell_center(WorldMap.cell_of(door.x, Defs.WALL + 12.0))
+	var rock: GameState.ResNode = st.nodes[0]
+	rock.kind = "stone"
+	rock.scale = 1.0
+	rock.left = 10
+	rock.pos = Vector3(mid.x + 1.2, 0.0, mid.z)
+	st._index_nodes()
+	sim._pass_gen += 1
+	sim._open_gen = -1
+	if sim._clear_line(start, door):
+		return _worker_fail("  работяги, один обход: прямая свободна")
+	var pair: Array[GameState.Soldier] = [a, b]
+	for who in pair:
+		who.hidden = false
+		who.pos = start
+		who.job = "haul"
+		who.carry_n = 3
+		who.carry_res = "stone"
+		who.node_id = -1
+		sim._wpath.erase(who.id)
+	var was_b := b.pos
+	sim._friend_dial_at = -1.0
+	sim._heavy = true
+	sim._move_worker(a, Defs.TICK)
+	sim._move_worker(b, Defs.TICK)
+	var na := _wpath_finite(sim, a.id)
+	var nb := _wpath_finite(sim, b.id)
+	var stood := Vector2(b.pos.x - was_b.x, b.pos.z - was_b.z).length() < 0.001
+	print("  работяги, один обход: клеток %d и %d, второй стоял %d" % [na, nb, 1 if stood else 0])
+	return na > 0 and na < 4000 and nb == 0 and stood
 
 
 ## Текст подсказки F. Пока улучшение — стена, в словаре его нет, строка пустая.

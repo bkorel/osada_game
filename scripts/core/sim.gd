@@ -64,6 +64,7 @@ var _dirty := true
 var _field_wait := 0.0
 var _nodes_dirty := false
 var _nodes_ready := 0.0          # раньше этого времени поле из-за залежей не пересобираем
+var _sprout_dirty := false       # саженец стал деревом: клетка закрылась, пути своих устарели
 var _queue: Array = []
 var _retreated: Array = []  # виды ушедших по пределу ночи; вернутся в следующую волну
 var _field_out := PackedInt32Array()  # шаги до ворот для отступающих; пусто до первого предела
@@ -119,8 +120,11 @@ var _yards_ready := false
 var _bands := {}                 # номер отряда -> Band
 var _yard_paths := {}            # id лучника -> путь по двору, за стены не выходит
 var _wpath := {}                 # id работяги -> WPath
-var _pass_gen := 0               # растёт вместе с полем врагов: пути своих после этого устарели
+var _pass_gen := 0               # растёт вместе с полем врагов: кэш проходимости после этого перечитывается
+var _wpath_gen := 0              # растёт, только когда клетки закрываются: пути своих после этого устарели
+var _field_shut := false         # идущая пересборка поля вызвана закрывшимися клетками, а не срубкой
 var _heavy := false              # в этом тике уже был один тяжёлый пересчёт
+var _friend_dial_at := -1.0      # st.time тика, в котором уже строили обход своих: второй в тот же тик не делаем
 var _crystal_field := PackedInt32Array()
 var _crystal_field_at := -1.0
 var _crystal_field_home := -1
@@ -201,10 +205,13 @@ func _emit(ev: Array) -> void:
 	# Остаток нуля снимает преграду сразу (маска в apply). Поле путей — не чаще раза в секунду:
 	# один выстрел катапульты валит несколько деревьев.
 	if ev[0] == "node" and int(ev[2]) <= 0:
+		# Срубленная залежь клетку только открывает: готовые пути своих от этого не ломаются,
+		# их поколение не трогаем — иначе каждая срубка гоняла бы пересчёт у всех работяг.
 		_nodes_dirty = true
 	elif ev[0] == "sprout" and String(ev[8]) == "tree":
 		# Саженец клетку не занимал. Взрослое дерево — преграда, пути надо пересчитать.
 		_nodes_dirty = true
+		_sprout_dirty = true
 
 
 func _fx(kind: String, pos: Vector3, a: Variant = null, b: Variant = null) -> void:
@@ -1077,6 +1084,9 @@ func tick(dt: float) -> void:
 	# Когда ждут оба поля (врагов и лучников), тики чередуются: иначе в бою
 	# поле врагов пересобирается чаще и лучники ждут вечно.
 	_heavy = false
+	# Пути своих — свой предел: не больше одного обхода за тик симуляции.
+	# Сброшенный флаг не мешает проверкам: они зовут шаги напрямую и время двигают сами.
+	_friend_dial_at = -1.0
 	_tick_fields = 0
 	var due := _field_job != 0 or (_dirty and _field_wait <= 0.0)
 	if _nodes_dirty and st.time >= _nodes_ready:
@@ -6855,8 +6865,14 @@ func _pit_node(kind: String) -> int:
 	return MINE_NODE if kind == "mine" else QUARRY_NODE
 
 
-## Клетки, на которых стоит сравнивать шаг. Железо — только шахта, камень — ещё каменоломня.
-func _claim_marks(u: GameState.Soldier, res: String) -> PackedByteArray:
+## Клетки, на которых стоит сравнивать шаг, за один проход по залежам. Железо — только
+## шахта, камень — ещё каменоломня. Метка ложится ровно на ту клетку, которую потом
+## читает выбор: сама точка стояния, если проходима, иначе ближайшая проходимая.
+## Метку на закрытой клетке обход никогда не достигнет и зальёт всю карту.
+## В offers, если это массив, складываем залежь, точку и клетку: выбор без второго прохода.
+## null — метки нужны сами по себе. В аргумент по умолчанию не пишем: в GDScript это один массив на все вызовы.
+func _claim_marks(u: GameState.Soldier, res: String, offers: Variant = null) -> PackedByteArray:
+	var found: Array = []
 	var n := Defs.GRID * Defs.GRID
 	var marks := PackedByteArray()
 	marks.resize(n)
@@ -6868,8 +6884,16 @@ func _claim_marks(u: GameState.Soldier, res: String) -> PackedByteArray:
 			if stand.y < -100.0:
 				continue
 			var cell := WorldMap.cell_of(stand.x, stand.z)
-			if cell >= 0 and cell < n:
-				marks[cell] = 1
+			if not _friend_open_cell(cell):
+				cell = _friend_goal_cell(stand)
+			if not _friend_open_cell(cell):
+				# Проходимой клетки рядом нет: метить нечего, залежь останется недосягаемой.
+				continue
+			marks[cell] = 1
+			found.append([node, stand, cell])
+	var sink: Array = offers if offers is Array else []
+	for item: Array in found:
+		sink.append(item)
 	var pit_kind := ""
 	if res == "iron":
 		pit_kind = "mine"
@@ -6881,7 +6905,9 @@ func _claim_marks(u: GameState.Soldier, res: String) -> PackedByteArray:
 			var stand := _pit_stand(s, u)
 			if stand.y >= -100.0:
 				var cell := WorldMap.cell_of(stand.x, stand.z)
-				if cell >= 0 and cell < n:
+				if not _friend_open_cell(cell):
+					cell = _friend_goal_cell(stand)
+				if _friend_open_cell(cell):
 					marks[cell] = 1
 	return marks
 
@@ -6904,7 +6930,8 @@ func _reach_cell(stand: Vector3, reach: PackedInt32Array) -> int:
 
 ## Обход от хижины один раз: отсюда берётся и «ближайшая», и «не дальше».
 func _worker_claim(u: GameState.Soldier) -> void:
-	if _heavy:
+	# Обход один на тик: кому не досталось — переспросит завтрашним тиком. _heavy не смотрим.
+	if _friend_dial_at == st.time:
 		return
 	var res := _worker_res(st.structs[u.home], u)
 	var reserved := {}
@@ -6917,12 +6944,16 @@ func _worker_claim(u: GameState.Soldier) -> void:
 	var origin := WorldMap.cell_of(u.pos.x, u.pos.z)
 	if not _friend_open_cell(origin):
 		origin = _friend_goal_cell(u.pos)
+	_friend_dial_at = st.time
+	# Двор смотрит на этот флаг и в тот же тик уже не строится. Сами из-за него не отказываемся:
+	# проверка обхода валуна ставит флаг заранее и всё равно должна получить путь.
 	_heavy = true
 	if _tick_fields > 0:
 		_path_overlap += 1
 	var t0 := Time.get_ticks_usec()
 	# Пустой список целей обходил всю карту. Метки — точки залежей: дальше ближайшей не идём.
-	var reach := _dial_friend(origin, PackedInt32Array(), _claim_marks(u, res))
+	var offers: Array = []
+	var reach := _dial_friend(origin, PackedInt32Array(), _claim_marks(u, res, offers))
 	_us_path = maxi(_us_path, Time.get_ticks_usec() - t0)
 	if res == "iron":
 		_worker_take_mine(u, reach)
@@ -6933,16 +6964,14 @@ func _worker_claim(u: GameState.Soldier) -> void:
 	var best_taken := -1
 	var best_taken_d := INF
 	var best_taken_at := Vector3.ZERO
-	for n in st.nodes:
-		if n.left <= 0 or n.kind == "sapling" or not _worker_wants(n, res) or _worker_camp(n):
+	# Залежи посчитаны в том же проходе, что метки: второй обход st.nodes не нужен.
+	# Клетка метки — та, что читал бы _reach_cell: при равном шаге выбор прежний.
+	for offer in offers:
+		var n: GameState.ResNode = offer[0]
+		var d := int(reach[int(offer[2])])
+		if d >= INF:
 			continue
-		var stand := _node_stand(n, u.pos, u)
-		if stand.y < -100.0:
-			continue
-		var cell := _reach_cell(stand, reach)
-		if cell < 0:
-			continue
-		var d := int(reach[cell])
+		var stand: Vector3 = offer[1]
 		if reserved.has(n.id):
 			if d < best_taken_d:
 				best_taken_d = d
@@ -7255,6 +7284,12 @@ func _worker_travel(u: GameState.Soldier, goal: Vector3, dt: float) -> void:
 	var via := goal
 	if _xz(u.pos, goal) > 1.5 and not _clear_line(u.pos, goal):
 		_bind_wpath(u, goal)
+		var slot: WPath = _wpath.get(u.id) as WPath
+		if slot == null or slot.field.is_empty():
+			# Обход на этот тик уже ушёл другому: ждём свой тик на месте,
+			# а не шагаем напролом — прямой шаг упирался в валун.
+			u.moving = false
+			return
 		via = _wpath_aim(u, goal)
 	var was := u.pos
 	_step_soldier(u, via, speed, dt, Vector3.ZERO, false)
@@ -7287,21 +7322,32 @@ func _bind_wpath(u: GameState.Soldier, goal: Vector3) -> void:
 	if slot.field_goal != gcell and not slot.field.is_empty():
 		slot.field = PackedInt32Array()
 		slot.field_goal = -1
-	var same := not slot.field.is_empty() and slot.field_goal == gcell and slot.field_gen == _pass_gen
+	var same := not slot.field.is_empty() and slot.field_goal == gcell and slot.field_gen == _wpath_gen
 	if same:
 		return
 	var urgent := slot.field.is_empty() or slot.field_goal != gcell
 	var due := urgent or st.time - slot.field_at >= Defs.SORTIE_PATH_EVERY
 	if not due:
 		return
-	# Пустое поле — строить даже в тяжёлом тике: иначе travel прёт в цель сквозь валун.
-	if _heavy and not slot.field.is_empty():
+	# Обход один на тик, даже для пустого поля: кому не хватило — стоит и ждёт свой тик,
+	# а не шагает вслепую в преграду. _heavy тут не смотрим: поле врагов путям своих не мешает.
+	if _friend_dial_at == st.time:
 		return
-	_heavy = true
 	var need := PackedInt32Array()
 	var cell := WorldMap.cell_of(u.pos.x, u.pos.z)
+	# Клетка ног может быть закрыта кругом залежи: пустой need не обрывает обход,
+	# и тот заливает всю карту. Стартуем из ближайшей проходимой.
+	if not _friend_open_cell(cell):
+		cell = _friend_goal_cell(u.pos)
 	if _friend_open_cell(cell):
 		need.append(cell)
+	if need.is_empty():
+		# Проходимой клетки рядом нет. Пустой список целей залил бы карту — стоим.
+		return
+	_friend_dial_at = st.time
+	# Двор в этот тик уже не обходим. Отказ по флагу здесь нельзя: носильщик у валуна
+	# приходит с уже поднятым флагом и должен построить путь.
+	_heavy = true
 	if _tick_fields > 0:
 		_path_overlap += 1
 	var t0 := Time.get_ticks_usec()
@@ -7309,7 +7355,7 @@ func _bind_wpath(u: GameState.Soldier, goal: Vector3) -> void:
 	_us_path = maxi(_us_path, Time.get_ticks_usec() - t0)
 	slot.field_goal = gcell
 	slot.field_at = st.time
-	slot.field_gen = _pass_gen
+	slot.field_gen = _wpath_gen
 
 
 func _wpath_aim(u: GameState.Soldier, goal: Vector3) -> Vector3:
@@ -9996,23 +10042,34 @@ func _friend_next(field: PackedInt32Array, cell: int) -> int:
 	return best
 
 
-## Не чаще раза в секунду на отряд и не в тот тик, где уже пересобрано поле врагов.
+## Не чаще раза в секунду на отряд и не в тот тик, где уже был обход своих.
 func _ensure_field(band: Band, units: Array[GameState.Soldier]) -> void:
 	var goal := _friend_goal_cell(band.goal)
 	var changed := band.field.is_empty() or band.field_goal != goal or band.field_gen != _pass_gen
 	if not changed:
 		return
 	var due := band.field.is_empty() or st.time - band.field_at >= Defs.SORTIE_PATH_EVERY
-	if not due or _heavy:
+	# Поле врагов, поле лучников и обход двора уже заняли тяжёлый слот.
+	# Путь отряда подождёт секунду: иначе оба обхода складываются в один тик.
+	# Работяги этот флаг не смотрят — у валуна его ставят заранее, и путь всё равно нужен.
+	if not due or _friend_dial_at == st.time or _heavy:
 		return
-	_heavy = true
 	var need := PackedInt32Array()
 	for u in units:
 		if not _marches(u) and u != band.leader:
 			continue
 		var cell := WorldMap.cell_of(u.pos.x, u.pos.z)
+		# Боец может стоять в закрытой клетке: пустой need не обрывает обход,
+		# и тот заливает всю карту. Стартуем из ближайшей проходимой.
+		if not _friend_open_cell(cell):
+			cell = _friend_goal_cell(u.pos)
 		if _friend_open_cell(cell):
 			need.append(cell)
+	if need.is_empty():
+		# Стартовать негде. Пустой список залил бы карту — поле отряда остаётся прежним.
+		return
+	_friend_dial_at = st.time
+	_heavy = true
 	if _tick_fields > 0:
 		_path_overlap += 1
 	var t_path := Time.get_ticks_usec()
@@ -10152,7 +10209,12 @@ func _dial_friend(goal: int, need: PackedInt32Array, marks: PackedByteArray = Pa
 			full = false
 			break
 		# Слой ближайшей цели уже в очереди: соседей за ним не раскрываем.
-		if (has_marks and best < INF and dc >= best) or (span >= 0 and dc >= span):
+		# Очередь тут кончается сама, break по dc > best не срабатывает. Без пометки
+		# обход числится полным, хотя клетки дальше цели не считали.
+		if has_marks and best < INF and dc >= best:
+			full = false
+			continue
+		if span >= 0 and dc >= span:
 			continue
 		var cx := c % g
 		var cz := int(c / g)
@@ -10378,12 +10440,19 @@ func _penalty(s: GameState.Struct) -> int:
 
 
 func _rebuild_fields() -> void:
+	# Срубка клетку открывает и готовый путь работяги не ломает. Поколение путей
+	# растёт только если клетка закрылась: стройка, воронка или выросший саженец.
+	var shut := _dirty or _sprout_dirty
 	_field_job = 0
 	_dirty = false
 	_nodes_dirty = false
+	_sprout_dirty = false
+	_field_shut = false
 	_field_wait = 0.35
 	_nodes_ready = st.time + 1.0
 	_pass_gen += 1
+	if shut:
+		_wpath_gen += 1
 	_field = _dial(false)
 	_field_climb = _dial(true)
 	_route_stamp += 1
@@ -10392,8 +10461,12 @@ func _rebuild_fields() -> void:
 ## Тик не тянет оба обхода целиком. Сначала дописываем поле идущих, потом лезущих;
 ## пока новое не готово целиком, враги идут по предыдущему.
 func _field_start() -> void:
+	# Запоминаем, закрываются ли клетки этой пересборкой: срубка их только открывает,
+	# а вот стройка, воронка и выросший саженец ломают готовые пути своих.
+	_field_shut = _dirty or _sprout_dirty
 	_dirty = false
 	_nodes_dirty = false
+	_sprout_dirty = false
 	_field_wait = 0.35
 	_nodes_ready = st.time + 1.0
 	_dial_begin(_dial_pen_of(false))
@@ -10426,6 +10499,11 @@ func _publish_dial() -> void:
 	if _field_job == 1:
 		_field = _dial_take()
 		_pass_gen += 1
+		# Клетки закрылись: старые обходы своих могут вести сквозь новую преграду.
+		# Растим поколение вместе с полем, чтобы кэш проходимости к пересчёту был свежим.
+		if _field_shut:
+			_wpath_gen += 1
+			_field_shut = false
 		_route_stamp += 1
 		_field_job = 2
 		_belt_arm = true
