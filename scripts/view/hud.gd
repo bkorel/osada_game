@@ -1,6 +1,6 @@
 class_name Hud
 extends CanvasLayer
-## Интерфейс: ресурсы, сутки, здоровье героя и камня души, подсказки, мини-карта, итог партии.
+## Интерфейс: ресурсы, сутки, здоровье героя и камня души, подсказки, мини-карта, состав своих, итог партии.
 
 signal restart_pressed
 
@@ -11,6 +11,7 @@ var st: GameState
 var my_id := 1
 var minimap: Minimap
 var _wave_arrows: WaveArrows
+var _roster: Roster
 
 
 class WaveArrows:
@@ -95,6 +96,218 @@ class WaveArrows:
 		draw_colored_polygon(shape, Color(0.45, 0.02, 0.02, 0.92))
 		draw_colored_polygon(fill, Color(0.95, 0.16, 0.1, 0.9))
 		draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+
+
+class Roster:
+	extends Control
+	## Состав своих под миникартой: знак роли и «живые из предел», не абзац.
+	## Предел — GameState.train_cap постройки, которая готовит этот вид.
+	## У казармы мечников командир и мечник делят этот предел: функции на один вид нет.
+	## Ярус в вид не копируется. Круг подготовки у постройки рисует она сама.
+	const GAP_BELOW_MAP := 10.0
+	const PAD_X := 14.0
+	const PAD_Y := 9.0
+	const ROW := 30.0
+	const ICON := 22.0
+	const INK := Color(0.96, 0.92, 0.82)
+	const STEEL := Color(0.82, 0.87, 0.93)
+	const STEEL_EDGE := Color(0.26, 0.32, 0.4)
+	const GOLD := Color(0.96, 0.78, 0.32)
+	const GOLD_EDGE := Color(0.46, 0.28, 0.05)
+	const WOOD := Color(0.74, 0.52, 0.28)
+	const WOOD_EDGE := Color(0.32, 0.16, 0.06)
+	const IRON := Color(0.78, 0.8, 0.84)
+	const IRON_EDGE := Color(0.24, 0.26, 0.3)
+
+	var st: GameState
+	var _box: StyleBoxFlat
+	var _show: Array = []
+	var _t := 0.0
+
+	func _ready() -> void:
+		mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_box = StyleBoxFlat.new()
+		_box.bg_color = Color(0.09, 0.08, 0.07, 0.78)
+		_box.border_color = Color(0.55, 0.44, 0.26, 0.9)
+		_box.set_border_width_all(1)
+		_box.set_corner_radius_all(8)
+
+	func _process(dt: float) -> void:
+		_t += dt
+		if st == null:
+			visible = false
+			return
+		_show = _collect()
+		visible = not _show.is_empty()
+		# Якорь в точке справа: ширину и низ задаём смещениями, иначе панель схлопывается.
+		var h := PAD_Y * 2.0 + float(_show.size()) * ROW
+		offset_left = -236.0
+		offset_right = -20.0
+		offset_top = 244.0
+		offset_bottom = offset_top + h
+		queue_redraw()
+
+	func _draw() -> void:
+		if _box == null or _show.is_empty() or size.x < 2.0:
+			return
+		_box.draw(get_canvas_item(), Rect2(Vector2.ZERO, size))
+		var font: Font = ThemeDB.fallback_font
+		var font_size := 16
+		var text_h := font.get_height(font_size)
+		var ascent := font.get_ascent(font_size)
+		for i in _show.size():
+			var row: Dictionary = _show[i]
+			var kind := String(row["kind"])
+			var top := PAD_Y + float(i) * ROW
+			var mid := top + ROW * 0.5
+			_draw_role(kind, Vector2(PAD_X + ICON * 0.5, mid))
+			var text := "%d из %d" % [int(row["n"]), int(row["cap"])]
+			var baseline := top + (ROW - text_h) * 0.5 + ascent
+			draw_string(font, Vector2(PAD_X + ICON + 8.0, baseline), text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, INK)
+			if bool(row["training"]):
+				var pulse := 1.0 + 0.16 * sin(_t * 5.0)
+				_draw_mark(Vector2(size.x - PAD_X - 2.0, mid), pulse)
+
+	## Строка есть, если постройка роли стоит или кто-то этой роли жив.
+	## Порядок — ключи Defs.SOLDIERS, чтобы новый вид сам попал в список.
+	func _collect() -> Array:
+		var out: Array = []
+		var alive := _alive_counts()
+		var yards := _yards_by_kind()
+		var kinds: Array = Defs.SOLDIERS.keys()
+		for key in kinds:
+			var kind := String(key)
+			var n := int(alive.get(kind, 0))
+			var yard: GameState.Struct = yards.get(kind) as GameState.Struct
+			var stands := yard != null and yard.alive()
+			if not stands and n <= 0:
+				continue
+			var cap := 0
+			var training := false
+			if yard != null:
+				cap = st.train_cap(yard)
+				# Отметка только у роли, чей таймер train уже сдвинулся.
+				# Доля ноль — срок не начался; круг на земле при этом не трогаем.
+				var ring: Dictionary = st.train_ring(yard)
+				training = (not ring.is_empty()) and String(ring.get("kind", "")) == kind and float(ring.get("frac", 0.0)) > 0.0
+			out.append({"kind": kind, "n": n, "cap": cap, "training": training})
+		return out
+
+	func _alive_counts() -> Dictionary:
+		var counts := {}
+		for u: GameState.Soldier in st.soldiers.values():
+			if not u.alive:
+				continue
+			counts[u.kind] = int(counts.get(u.kind, 0)) + 1
+		return counts
+
+	## Живая постройка важнее руин: предел и таймер читаем у той, что стоит.
+	func _yards_by_kind() -> Dictionary:
+		var by_kind := {}
+		for s: GameState.Struct in st.structs:
+			var info: Dictionary = Defs.STRUCT.get(s.kind, {})
+			if not info.has("train"):
+				continue
+			var roster: Array = info["train"]
+			for key in roster:
+				var kind := String(key)
+				var prev: GameState.Struct = by_kind.get(kind) as GameState.Struct
+				if prev == null or (not prev.alive() and s.alive()):
+					by_kind[kind] = s
+		return by_kind
+
+	func _draw_role(kind: String, at: Vector2) -> void:
+		match kind:
+			"swordsman":
+				_icon_sword(at, STEEL, STEEL_EDGE)
+			"commander":
+				_icon_commander(at)
+			"archer":
+				_icon_archer(at)
+			"worker":
+				_icon_worker(at)
+			"doctor":
+				_icon_doctor(at)
+			"mage":
+				_icon_mage(at)
+			"musketeer":
+				_icon_musket(at)
+			"griffin":
+				_icon_griffin(at)
+			_:
+				_glyph(at, PackedVector2Array([Vector2(0, -8), Vector2(7, -2), Vector2(7, 5), Vector2(0, 9), Vector2(-7, 5), Vector2(-7, -2)]), INK, STEEL_EDGE)
+
+	## Контур темнее, заливка светлее — как у стрелок волны, только без их красного.
+	func _glyph(at: Vector2, shape: PackedVector2Array, fill: Color, edge: Color, spin: float = 0.0) -> void:
+		draw_set_transform(at, spin, Vector2(1.14, 1.14))
+		draw_colored_polygon(shape, edge)
+		draw_set_transform(at, spin, Vector2.ONE)
+		draw_colored_polygon(shape, fill)
+		draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+
+	func _icon_sword(at: Vector2, fill: Color, edge: Color) -> void:
+		_glyph(at, PackedVector2Array([Vector2(-1.5, 3.6), Vector2(1.5, 3.6), Vector2(1.5, 8.4), Vector2(-1.5, 8.4)]), WOOD, WOOD_EDGE)
+		_glyph(at, PackedVector2Array([Vector2(0, -9), Vector2(2.3, -5.2), Vector2(2.3, 2.2), Vector2(-2.3, 2.2), Vector2(-2.3, -5.2)]), fill, edge)
+		_glyph(at, PackedVector2Array([Vector2(-6.6, 1.6), Vector2(6.6, 1.6), Vector2(6.6, 3.8), Vector2(-6.6, 3.8)]), fill, edge)
+
+	func _icon_commander(at: Vector2) -> void:
+		_icon_sword(at, GOLD, GOLD_EDGE)
+		# вымпел: командир ведёт отряд, меч у него тот же
+		_glyph(at, PackedVector2Array([Vector2(1.8, -8.6), Vector2(8.6, -5.6), Vector2(1.8, -3.2)]), Color(0.4, 0.68, 1.0), Color(0.1, 0.24, 0.48))
+
+	func _icon_archer(at: Vector2) -> void:
+		var o := at + Vector2(1.0, 0.0)
+		# четыре выпуклых куска дуги, тетива и стрела с вырезом хвоста
+		_glyph(o, PackedVector2Array([Vector2(2.0, -8.0), Vector2(-5.5, -4.5), Vector2(-2.8, -3.4), Vector2(3.0, -6.2)]), WOOD, WOOD_EDGE)
+		_glyph(o, PackedVector2Array([Vector2(-5.5, -4.5), Vector2(-8.0, 0.0), Vector2(-4.8, 0.0), Vector2(-2.8, -3.4)]), WOOD, WOOD_EDGE)
+		_glyph(o, PackedVector2Array([Vector2(-8.0, 0.0), Vector2(-5.5, 4.5), Vector2(-2.8, 3.4), Vector2(-4.8, 0.0)]), WOOD, WOOD_EDGE)
+		_glyph(o, PackedVector2Array([Vector2(-5.5, 4.5), Vector2(2.0, 8.0), Vector2(3.0, 6.2), Vector2(-2.8, 3.4)]), WOOD, WOOD_EDGE)
+		_glyph(o, PackedVector2Array([Vector2(3.3, -6.2), Vector2(4.5, -6.2), Vector2(4.5, 6.2), Vector2(3.3, 6.2)]), Color(0.9, 0.88, 0.78), Color(0.4, 0.36, 0.28))
+		var arrow := PackedVector2Array([
+			Vector2(-3.6, -1.0), Vector2(-1.2, -2.3), Vector2(0.6, -2.8), Vector2(2.0, -1.8),
+			Vector2(5.4, 0),
+			Vector2(2.0, 1.8), Vector2(0.6, 2.8), Vector2(-1.2, 2.3),
+			Vector2(-3.6, 1.0), Vector2(-2.2, 0)])
+		_glyph(o + Vector2(3.9, 0), arrow, Color(0.95, 0.9, 0.7), Color(0.42, 0.28, 0.08), -PI / 2.0)
+
+	func _icon_worker(at: Vector2) -> void:
+		_glyph(at, PackedVector2Array([Vector2(-1.4, -4.2), Vector2(1.4, -4.2), Vector2(1.4, 8.6), Vector2(-1.4, 8.6)]), WOOD, WOOD_EDGE)
+		_glyph(at, PackedVector2Array([Vector2(0.2, -8.4), Vector2(8.2, -5.6), Vector2(8.2, -1.0), Vector2(0.2, -3.2)]), IRON, IRON_EDGE)
+
+	func _icon_doctor(at: Vector2) -> void:
+		var fill := Color(0.74, 0.95, 0.8)
+		var edge := Color(0.12, 0.38, 0.24)
+		_glyph(at, PackedVector2Array([Vector2(-2.4, -8.4), Vector2(2.4, -8.4), Vector2(2.4, 8.4), Vector2(-2.4, 8.4)]), fill, edge)
+		_glyph(at, PackedVector2Array([Vector2(-8.4, -2.4), Vector2(8.4, -2.4), Vector2(8.4, 2.4), Vector2(-8.4, 2.4)]), fill, edge)
+
+	func _icon_mage(at: Vector2) -> void:
+		var fill := Color(0.74, 0.52, 1.0)
+		var edge := Color(0.28, 0.12, 0.48)
+		_glyph(at, PackedVector2Array([Vector2(0, -8.6), Vector2(3.0, 0), Vector2(0, 8.6), Vector2(-3.0, 0)]), fill, edge)
+		_glyph(at, PackedVector2Array([Vector2(-8.6, 0), Vector2(0, -3.0), Vector2(8.6, 0), Vector2(0, 3.0)]), fill, edge)
+
+	func _icon_musket(at: Vector2) -> void:
+		_glyph(at, PackedVector2Array([Vector2(-9.0, -3.2), Vector2(-2.4, -3.2), Vector2(-2.4, 3.8), Vector2(-9.0, 3.8)]), WOOD, WOOD_EDGE)
+		_glyph(at, PackedVector2Array([Vector2(-2.8, -1.35), Vector2(9.2, -1.35), Vector2(9.2, 1.35), Vector2(-2.8, 1.35)]), IRON, IRON_EDGE)
+		_glyph(at, PackedVector2Array([Vector2(-1.6, -4.6), Vector2(1.8, -4.6), Vector2(1.8, -1.2), Vector2(-1.6, -1.2)]), IRON, IRON_EDGE)
+
+	func _icon_griffin(at: Vector2) -> void:
+		var wing := Color(0.93, 0.64, 0.28)
+		var edge := Color(0.42, 0.22, 0.06)
+		_glyph(at, PackedVector2Array([Vector2(-1.2, -0.4), Vector2(-9.2, -7.2), Vector2(-2.4, 2.6)]), wing, edge)
+		_glyph(at, PackedVector2Array([Vector2(1.2, -0.4), Vector2(9.2, -7.2), Vector2(2.4, 2.6)]), wing, edge)
+		_glyph(at, PackedVector2Array([Vector2(0, -2.4), Vector2(3.2, 1.6), Vector2(0, 7.4), Vector2(-3.2, 1.6)]), Color(0.9, 0.74, 0.4), edge)
+		_glyph(at, PackedVector2Array([Vector2(1.6, -1.6), Vector2(6.4, -3.4), Vector2(2.2, 0.6)]), Color(0.96, 0.86, 0.48), edge)
+
+	## Ромб, не кольцо: круг срока остаётся на земле у постройки.
+	func _draw_mark(at: Vector2, pulse: float) -> void:
+		var shape := PackedVector2Array([Vector2(0, -4.6), Vector2(4.2, 0), Vector2(0, 4.6), Vector2(-4.2, 0)])
+		draw_set_transform(at, 0.0, Vector2.ONE * pulse)
+		draw_colored_polygon(shape, Color(0.12, 0.28, 0.52, 0.95))
+		draw_set_transform(at, 0.0, Vector2.ONE * pulse * 0.58)
+		draw_colored_polygon(shape, Color(0.55, 0.82, 1.0, 0.95))
+		draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+
 
 var _res_labels := {}
 var _carry: Label
@@ -201,6 +414,16 @@ func setup(p_state: GameState, p_fog: FogView, p_id: int) -> void:
 	minimap.size = Vector2(216, 216)
 	minimap.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.add_child(minimap)
+
+	# состав своих — тот же правый край, сразу под миникартой
+	_roster = Roster.new()
+	_roster.st = st
+	_roster.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	_roster.position = Vector2(minimap.position.x, minimap.position.y + minimap.size.y + Roster.GAP_BELOW_MAP)
+	_roster.size = Vector2(minimap.size.x, 0)
+	_roster.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_roster.visible = false
+	root.add_child(_roster)
 
 	# герой — слева снизу
 	var hero_panel := _panel()
