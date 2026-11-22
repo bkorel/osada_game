@@ -91,17 +91,17 @@ func _initialize() -> void:
 			tree = n
 			break
 	h.pos = tree.pos + Vector3(1.5, 0, 0)
-	for i in 3:
+	for i in 5:
 		sim.command(1, ["atk", Vector3(-1, 0, 0)])
 		for k in 20:
 			sim.tick(Defs.TICK)
 	print("  дерево: осталось ударов %d, в мешке дерева %d" % [tree.left, h.carry["wood"]])
-	ok = ok and _pass("tree.left == 0 and int(h.carry[\"wood\"]) == 9", tree.left == 0 and int(h.carry["wood"]) == 9)
+	ok = ok and _pass("tree.left == 0 and int(h.carry[\"wood\"]) == 15", tree.left == 0 and int(h.carry["wood"]) == 15)
 	# сдача в замке
 	h.pos = Vector3(0, 0, 15)
 	sim.tick(Defs.TICK)
 	print("  склад: %s" % [st.stock])
-	ok = ok and _pass("int(st.stock[\"wood\"]) == 39", int(st.stock["wood"]) == 39)
+	ok = ok and _pass("int(st.stock[\"wood\"]) == 45", int(st.stock["wood"]) == 45)
 	# ночь: волна идёт и ломает замок
 	sim.command(1, ["horn"])
 	var ticks := 0

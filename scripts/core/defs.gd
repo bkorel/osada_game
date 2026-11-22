@@ -217,7 +217,7 @@ const CASTLE_SIGHT_NIGHT := 37.0
 # sapling — запись, чтобы чужой код не падал на виде. Рубить и занимать клетку ему нельзя:
 # это режут проверки kind == "sapling", а не нули в таблице.
 const NODES := {
-	"tree": {"res": "wood", "hits": 3, "gain": 3, "r": 0.50},
+	"tree": {"res": "wood", "hits": 5, "gain": 3, "r": 0.50},
 	"sapling": {"res": "wood", "hits": 1, "gain": 0, "r": 0.0},
 	"stone": {"res": "stone", "hits": 6, "gain": 3, "r": 1.00},
 	"rock": {"res": "stone", "hits": 2, "gain": 2, "r": 0.90}, # валуны по всей карте: камня мало, зато рядом
