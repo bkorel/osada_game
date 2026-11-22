@@ -1,10 +1,16 @@
 # Сборка установщиков на раннерах GitHub. Локально не гоняется.
+# Готовые файлы лежат отдельным пререлизом main-build и заменяются следующим пушем.
 name: Сборка
 
 on:
   workflow_dispatch:
   push:
     branches: [main]
+
+# Новый пуш не стоит в очереди за предыдущей сборкой: публикуем только последнюю.
+concurrency:
+  group: build-main
+  cancel-in-progress: true
 
 jobs:
   package:
@@ -104,3 +110,35 @@ jobs:
           name: osada-macOS
           if-no-files-found: error
           path: build/Osada-macOS.dmg
+
+  publish:
+    name: Релиз на GitHub
+    needs: package
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Скачать установщики
+        uses: actions/download-artifact@v4
+        with:
+          pattern: osada-*
+          path: dist
+          merge-multiple: true
+
+      - name: Обновить пререлиз main-build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          test -f dist/Osada-Setup.exe
+          test -f dist/Osada-macOS.dmg
+          NOTES="Собрано из ${GITHUB_SHA}. Windows: Osada-Setup.exe. macOS: Osada-macOS.dmg, подписи Apple нет, первый запуск — правый клик «Открыть». Предыдущие файлы этого релиза заменяются."
+          if gh release view main-build >/dev/null 2>&1; then
+            gh release upload main-build dist/Osada-Setup.exe dist/Osada-macOS.dmg --clobber
+            gh release edit main-build --target "$GITHUB_SHA" --prerelease --title "Сборка с main" --notes "$NOTES"
+          else
+            gh release create main-build --target "$GITHUB_SHA" --prerelease --title "Сборка с main" --notes "$NOTES" \
+              dist/Osada-Setup.exe dist/Osada-macOS.dmg
+          fi
