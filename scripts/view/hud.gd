@@ -15,9 +15,11 @@ var _wave_arrows: WaveArrows
 
 class WaveArrows:
 	extends Control
-	## Красные выпуклые стрелки у границы экрана: направление на каждого живого
-	## врага волны, когда их осталось меньше пяти и враг вне кадра. Слой чисто
-	## визуальный: читает GameState, ничего не меняет.
+	## Красные выпуклые стрелки у границы экрана на остаток волны.
+	## Порог — ночь и wave_left от 1 до 4: в счётчике живые вместе с очередью
+	## выхода, поэтому первые тела в начале ночи стрелок не получают.
+	## Стрелка у каждого живого с camp < 0, который не явно в кадре.
+	## Волки (camp >= 0) без стрелки. Слой читает GameState и ничего не меняет.
 	var st: GameState
 	var t := 0.0
 
@@ -30,17 +32,20 @@ class WaveArrows:
 		queue_redraw()
 
 	func _draw() -> void:
-		if st == null or not st.is_night() or st.wave_left < 1 or st.wave_left >= 5:
+		if st == null or not st.is_night() or st.wave_left < 1 or st.wave_left > 4:
 			return
 		var cam := get_viewport().get_camera_3d()
-		if cam == null:
+		if cam == null or size.x < 2.0 or size.y < 2.0:
 			return
 		var center := size * 0.5
-		var margin := 60.0
+		# Стрелка сидит у кромки. «Явно в кадре» глубже: полоса в 60px принимала
+		# центр у самого края за уже видимый, и стрелки не было.
+		var edge := 60.0
+		var pad := Vector2(maxf(120.0, size.x * 0.08), maxf(110.0, size.y * 0.12))
 		var pulse := 1.0 + 0.18 * sin(t * 5.0)
+		var view := get_viewport().get_visible_rect().size
 		for item in st.enemies.values():
 			var foe: GameState.Enemy = item
-			# стрелки — только на волну: лесные хищники (camp >= 0) не считаются
 			if not foe.alive or foe.camp >= 0:
 				continue
 			var dir := Vector2.ZERO
@@ -48,17 +53,30 @@ class WaveArrows:
 				var cp: Vector3 = cam.global_transform.affine_inverse() * foe.pos
 				dir = -Vector2(cp.x, -cp.y)
 			else:
-				var sp: Vector2 = cam.unproject_position(foe.pos)
-				if sp.x > margin and sp.x < size.x - margin and sp.y > margin and sp.y < size.y - margin:
+				var sp := _on_frame(cam.unproject_position(foe.pos), view)
+				var deep := sp.x > pad.x and sp.x < size.x - pad.x and sp.y > pad.y and sp.y < size.y - pad.y
+				# Вне конуса проекция иногда ложится в центр кадра — это не «уже виден».
+				if deep and cam.is_position_in_frustum(foe.pos):
 					continue
-				dir = sp - center
+				if deep:
+					var cp: Vector3 = cam.global_transform.affine_inverse() * foe.pos
+					dir = -Vector2(cp.x, -cp.y)
+				else:
+					dir = sp - center
 			if dir.length() < 1.0:
 				dir = Vector2(0.0, -1.0)
 			dir = dir.normalized()
 			# точка на границе экрана по лучу из центра
-			var kx := ((size.x * 0.5 - margin) / absf(dir.x)) if absf(dir.x) > 0.001 else INF
-			var ky := ((size.y * 0.5 - margin) / absf(dir.y)) if absf(dir.y) > 0.001 else INF
+			var kx := ((size.x * 0.5 - edge) / absf(dir.x)) if absf(dir.x) > 0.001 else INF
+			var ky := ((size.y * 0.5 - edge) / absf(dir.y)) if absf(dir.y) > 0.001 else INF
 			_draw_arrow(center + dir * minf(kx, ky), dir.angle(), pulse)
+
+	## unproject живёт в прямоугольнике вьюпорта. Если он уже контрола,
+	## сравнение с size принимает кромку картинки за середину кадра.
+	func _on_frame(sp: Vector2, view: Vector2) -> Vector2:
+		if view.x > 1.0 and view.y > 1.0 and (absf(view.x - size.x) > 1.0 or absf(view.y - size.y) > 1.0):
+			return Vector2(sp.x / view.x * size.x, sp.y / view.y * size.y)
+		return sp
 
 	func _draw_arrow(at: Vector2, angle: float, pulse: float) -> void:
 		# выпуклая стрелка, кончик в +X: контур темнее, брюшко светлее

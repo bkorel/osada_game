@@ -1,6 +1,7 @@
 class_name Minimap
 extends Control
 ## Мини-карта: местность, туман, герои, замеченные враги и направления ночной атаки.
+## Остаток волны (ночь, wave_left 1–4) — красная стрелка на каждого живого с camp < 0, даже в тумане.
 
 var st: GameState
 var fog: FogView
@@ -94,6 +95,22 @@ func _to_map(p: Vector3) -> Vector2:
 	return Vector2((p.x + Defs.HALF) / (Defs.HALF * 2.0), (p.z + Defs.HALF) / (Defs.HALF * 2.0)) * size
 
 
+## Красная стрелка на каждого живого участника штурма, пока остаток 1–4.
+## Туман не проверяем: иначе метку на карте не найти. Кружки сторон у SPAWNS
+## и стрелки дозора рисуются своим кодом и этой меткой не подменяются.
+func _draw_wave_tail(pulse: float) -> void:
+	if st == null or not st.is_night() or st.wave_left < 1 or st.wave_left > 4:
+		return
+	var mid: Vector2 = size * 0.5
+	for item in st.enemies.values():
+		var foe: GameState.Enemy = item
+		if not foe.alive or foe.camp >= 0:
+			continue
+		var at: Vector2 = _to_map(foe.pos)
+		# от замка наружу — где стоит тело, а не точка выхода волны
+		_draw_dir_arrow(at, at - mid, pulse)
+
+
 func _draw_dir_arrow(at: Vector2, outward: Vector2, pulse: float) -> void:
 	var dir := outward
 	if dir.length() < 0.01:
@@ -160,3 +177,5 @@ func _draw() -> void:
 		var col := Color(0.35, 0.6, 1.0) if hero.slot == 0 else Color(1.0, 0.4, 0.35)
 		draw_circle(_to_map(hero.pos), 5.0, Color(0.05, 0.05, 0.05))
 		draw_circle(_to_map(hero.pos), 3.6, col if hero.alive else Color(0.5, 0.5, 0.5))
+	# поверх точек: в тумане кружка нет, стрелку иначе не найти
+	_draw_wave_tail(pulse)
