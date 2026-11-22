@@ -1,6 +1,7 @@
 """Адаптация рыцаря от Meshy под главного героя игры.
 tools/blender.sh adapt_hero_meshy.py <вход.glb> <имя-в-assets> [-- poses]
 
+- рост ×1,12 (GROW) над исходником: 1,8 м читались мелко рядом с ордой;
 - текстура запекается в цвет вершин (игра читает COLOR_0), стальные грани -> материал metal;
 - кости Head/LeftHand/RightHand -> head/hand_l/hand_r (соглашение игры);
 - оружие и инструменты — ОТДЕЛЬНЫЕ меши, привязанные к костям: sword_hand/pick_hand
@@ -43,6 +44,13 @@ for o in [o for o in scene.objects if o.type == "MESH" and o != body]:
 dim = body.dimensions
 print("РАЗМЕРЫ ТЕЛА: %.2f x %.2f x %.2f м" % (dim.x, dim.y, dim.z))
 
+# Рост героя поднят на 12%: рядом с ордой (орк 2,1 м, рыцарь 2,0 м) человек
+# в 1,8 м читался мелким. Множитель запекается в данные тем же transform_apply,
+# что и импортный 0.01 ниже, поэтому скининг не страдает; сдвиги костей в
+# готовых клипах и авторские сдвиги таза растим тем же числом (см. ниже).
+GROW = 1.12
+arm.scale *= GROW
+
 # Модель от Meshy идёт с масштабом 0.01 на арматуре — при переносе в Godot
 # разваливается скининг. Запекаем преобразование объекта в данные: масштаб 1,
 # кости и геометрия в метрах (как у всех игровых моделей).
@@ -52,7 +60,8 @@ body.select_set(True)
 bpy.context.view_layer.objects.active = arm
 bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
 
-# у готовых действий (Walking/Running) сдвиги костей — в старых единицах, их тоже в метры
+# у готовых действий (Walking/Running) сдвиги костей — в старых единицах,
+# их тоже в метры, и сразу под множитель роста: таз в клипах ходит пропорционально телу
 def all_fcurves(act):
     out = []
     for layer in getattr(act, "layers", []) or []:
@@ -73,9 +82,9 @@ for act in bpy.data.actions:
     for fc in all_fcurves(act):
         if fc.data_path.endswith(".location"):
             for kp in fc.keyframe_points:
-                kp.co.y *= 0.01
-                kp.handle_left.y *= 0.01
-                kp.handle_right.y *= 0.01
+                kp.co.y *= 0.01 * GROW
+                kp.handle_left.y *= 0.01 * GROW
+                kp.handle_right.y *= 0.01 * GROW
             fc.update()
 
 # Модель смотрит в -Y (проверено кадрами), а игровые модели — в +Y:
@@ -263,10 +272,11 @@ def place_hand(parts, bone, corr):
 
 def place_stow(parts, name, base_bone, offset, corr):
     # offset — смещение в метрах в осях АРМАТУРЫ (X вправо, Y вперёд, Z вверх)
-    # от головы кости-носителя
+    # от головы кости-носителя; растим с телом (GROW), чтобы укладка сидела
+    # относительно корпуса так же, как сидела на прежнем росте
     ob = join(parts, name)
     skin(ob, base_bone)
-    at = arm.data.bones[base_bone].matrix_local.translation + Vector(offset) * S
+    at = arm.data.bones[base_bone].matrix_local.translation + Vector(offset) * (S * GROW)
     ob.matrix_basis = Matrix.Translation(at) @ corr_mat(corr) @ \
         Matrix.Diagonal((S, S, S, 1.0))
     return ob
@@ -299,7 +309,8 @@ for ob in scene.objects:
 
 def pose_action(name, length, keys, loop=True):
     """По образцу kit.Rig.action: углы вокруг осей МОДЕЛИ (как в Rig: +X — конечность
-    вперёд, +Z — влево), 'Hips.loc' — сдвиг таза в метрах."""
+    вперёд, +Z — влево), 'Hips.loc' — сдвиг таза в метрах исходного роста
+    (подгонялся по кадрам до GROW, поэтому растим вместе с телом)."""
     ad = arm.animation_data or arm.animation_data_create()
     act = bpy.data.actions.new(name)
     ad.action = act
@@ -319,7 +330,7 @@ def pose_action(name, length, keys, loop=True):
         prev = None
         for frame, value in track:
             if is_loc:
-                pb.location = rest.inverted() @ (F3 @ Vector(value))
+                pb.location = rest.inverted() @ (F3 @ Vector(value) * GROW)
                 pb.keyframe_insert("location", frame=frame)
             else:
                 # углы задаём в мировых осях (модель после FLIP смотрит в +Y),
