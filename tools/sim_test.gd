@@ -254,6 +254,7 @@ func _initialize() -> void:
 	ok = _pass("army_breach", _army_breach()) and ok
 	ok = _pass("army_dawn", _army_dawn()) and ok
 	ok = _pass("army_mend", _army_mend()) and ok
+	ok = _pass("worker_mend", _worker_mend()) and ok
 	ok = _pass("doctor_rules", _doctor_rules()) and ok
 	ok = _pass("army_keep_stone", _army_keep_stone()) and ok
 	ok = _pass("army_keep_in", _army_keep_in()) and ok
@@ -3510,6 +3511,75 @@ func _army_mend() -> bool:
 	var want := 40.0 + Defs.SORTIE_HEAL * 2.0
 	print("  лечение: без %.1f, с лазаретом %.1f за 2.0 с (ждали %.1f)" % [bare, healed, want])
 	return absf(bare - 40.0) <= 0.2 and absf(healed - want) <= 0.3
+
+
+## Держит бойца на точке и возвращает, сколько жизни прибавилось. Шаг после лечения
+## уводит работягу к двери, поэтому место ставим заново: меряем площадку, не путь.
+func _mend_hold(sim: Sim, u: GameState.Soldier, at: Vector3, seconds: float) -> float:
+	var before := u.hp
+	var n := int(round(seconds / Defs.TICK))
+	for _i in n:
+		u.pos = at
+		u.alive = true
+		u.hidden = false
+		if u.kind == "worker":
+			u.job = "wait"
+			u.task_at = 1000.0
+			u.node_id = -1
+		sim._tick_soldiers(Defs.TICK)
+	return u.hp - before
+
+
+## Днём во дворе при живом лазарете работяга набирает SORTIE_HEAL в секунду и не выше max_hp.
+## Без лазарета, ночью и вне двора не лечится. Мечник на площадке лечится по-прежнему.
+func _worker_mend() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var hut := _of_kind(st, "hut")
+	var inf := _of_kind(st, "infirmary")
+	var yard := _army_pad(st)
+	if hut == null or inf == null or yard == null:
+		print("  работяга, лечение: нет хижины, лазарета или казармы")
+		return false
+	hut.built = true
+	hut.blocks = true
+	hut.hp = hut.max_hp
+	st.phase = "day"
+	st.phase_left = 400.0
+	var man := sim._spawn_soldier(hut, "worker")
+	var sword := sim._spawn_soldier(yard, "swordsman")
+	var yard_at := st.muster_point(hut)
+	yard_at.y = st.ground(yard_at.x, yard_at.z)
+	var out_at := yard_at + Vector3(24.0, 0.0, 0.0)
+	out_at.y = st.ground(out_at.x, out_at.z)
+	man.pos = yard_at
+	var in_yard := sim._on_yard(man)
+	man.pos = out_at
+	var out_yard := sim._on_yard(man)
+	sword.pos = sword.slot
+	var sword_yard := sim._on_yard(sword)
+	var seconds := 1.0
+	var want := Defs.SORTIE_HEAL * seconds
+	man.hp = 10.0
+	var bare := _mend_hold(sim, man, yard_at, seconds)
+	inf.built = true
+	inf.blocks = true
+	inf.hp = inf.max_hp
+	st.phase = "night"
+	man.hp = 10.0
+	var night := _mend_hold(sim, man, yard_at, seconds)
+	st.phase = "day"
+	man.hp = 10.0
+	var outside := _mend_hold(sim, man, out_at, seconds)
+	man.hp = 10.0
+	var healed := _mend_hold(sim, man, yard_at, seconds)
+	man.hp = man.max_hp - 1.0
+	_mend_hold(sim, man, yard_at, seconds)
+	var capped := man.hp
+	sword.hp = 40.0
+	var sword_gain := _mend_hold(sim, sword, sword.slot, seconds)
+	print("  работяга, лечение: без %.2f, ночь %.2f, снаружи %.2f, двор %.2f (ждали %.1f), потолок %.1f/%.1f, мечник %.2f" % [bare, night, outside, healed, want, capped, man.max_hp, sword_gain])
+	return in_yard and not out_yard and sword_yard and absf(bare) <= 0.05 and absf(night) <= 0.05 and absf(outside) <= 0.05 and absf(healed - want) <= 0.05 and absf(capped - man.max_hp) <= 0.05 and absf(sword_gain - want) <= 0.05
 
 
 ## Без улучшения лазарет доктора не готовит. С улучшением лечит раненого рядом и к врагу не идёт.

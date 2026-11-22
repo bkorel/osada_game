@@ -6000,7 +6000,7 @@ func _tick_soldiers(dt: float) -> void:
 			continue
 		if u.slow > 0.0:
 			u.slow = maxf(u.slow - dt, 0.0)
-		if mend and u.kind != "worker" and _on_yard(u):
+		if mend and _on_yard(u):
 			u.hp = minf(u.hp + Defs.SORTIE_HEAL * dt, u.max_hp)
 		var band: Band = _bands.get(u.squad) as Band
 		if band != null and band.leader == u:
