@@ -12,6 +12,7 @@
 # Код возврата: 0 — «SIM ok», 1 — проверка не прошла или в журнале есть ошибки скриптов, 2 — зависла.
 # Предел по времени обязателен: если скрипт не компилируется, Godot без окна не падает, а молча висит.
 # Очередь одна на все копии: два Godot сразу раздувают часы и не укладываются в предел.
+# Кадр и именная проверка проходят вперёд полного прогона, который ещё только ждёт.
 # «SIM ok» / «SIM FAIL» в журнале — итог. Если процесс после этого не вышел, это зависание
 # на quit(), его убиваем и код берём из строки, а не из сигнала.
 cd "$(dirname "$0")/.."
@@ -26,25 +27,13 @@ if [[ $# -gt 0 ]]; then
 else
 	unset OSADA_CHECKS
 fi
-LOCKDIR=/tmp/osada-godot-check.d
-told=0
-while true; do
-	if mkdir "$LOCKDIR" 2>/dev/null; then
-		echo $$ > "$LOCKDIR/pid"
-		break
-	fi
-	holder=$(cat "$LOCKDIR/pid" 2>/dev/null || true)
-	if [[ -z "$holder" ]] || ! kill -0 "$holder" 2>/dev/null; then
-		rm -rf "$LOCKDIR"
-		continue
-	fi
-	if [[ $told -eq 0 ]]; then
-		echo "жду очередь проверки, её держит $holder"
-		told=1
-	fi
-	sleep 2
-done
-trap 'rm -rf "$LOCKDIR"' EXIT INT TERM
+GODOT_LOCK_PRIO=2
+if [[ -n "${OSADA_CHECKS:-}" ]]; then
+	GODOT_LOCK_PRIO=1
+fi
+source tools/godot_lock.zsh
+godot_lock_acquire
+trap 'godot_lock_release' EXIT INT TERM
 # Свежая копия или новый скрипт: без импорта Godot не знает классов проекта.
 # Кэш, собранный до нового class_name, игру уже не пускает: main.gd не видит поле.
 CACHE=.godot/global_script_class_cache.cfg

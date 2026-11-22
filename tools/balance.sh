@@ -5,6 +5,11 @@
 cd "$(dirname "$0")/.."
 # Двадцать ночей на пяти зёрнах длиннее прежних девяти: прежнего предела в 6 минут не хватает.
 LIMIT=1200
+# Тот же один Godot, что у проверки. Замер длинный, поэтому он уступает кадру и именной проверке.
+GODOT_LOCK_PRIO=2
+source tools/godot_lock.zsh
+godot_lock_acquire
+trap 'godot_lock_release' EXIT INT TERM
 # Свежая копия репозитория: без импорта Godot не знает классов проекта и скрипт падает на «not declared».
 [ -f .godot/global_script_class_cache.cfg ] || godot --headless --path . --import > /dev/null 2>&1
 # Журнал лежит внутри копии, чтобы параллельные прогоны из разных копий не затирали друг друга.
