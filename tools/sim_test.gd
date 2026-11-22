@@ -434,6 +434,9 @@ func _initialize() -> void:
 	ok = _pass("wave_pace", _wave_pace()) and ok
 	ok = _pass("bell_once", _bell_once()) and ok
 	ok = _pass("wave_tail", _wave_tail()) and ok
+	ok = _pass("revive_near", _revive_near()) and ok
+	ok = _pass("revive_solo", _revive_solo()) and ok
+	ok = _pass("revive_far", _revive_far()) and ok
 	_say_fails()
 	print("SIM %s" % ("ok" if ok else "FAIL"))
 	quit(0 if ok else 1)
@@ -2771,6 +2774,62 @@ func _hero_chill_net() -> bool:
 		c1.slow, c1.slow_mul, "своё" if own_pos else "сбито",
 		c2.slow, c2.slow_mul, "хоста" if other_pos else "мимо"])
 	return own_chill and own_pos and other_chill and other_pos
+
+
+## Лежащего, живой держит E рядом: остаток уходит в REVIVE_MUL раз быстрее обычного тика.
+func _revive_near() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h1 := sim.add_hero(1)
+	var h2 := sim.add_hero(2)
+	h1.pos = Vector3(40.0, st.ground(40.0, 40.0), 40.0)
+	h1.alive = false
+	h1.respawn = 9.0
+	h2.pos = Vector3(41.0, st.ground(41.0, 40.0), 40.0)
+	var hint: bool = st.revive_offer(h2).get("target") == h1
+	var before := h1.respawn
+	sim.tick(Defs.TICK)
+	var plain := before - h1.respawn
+	before = h1.respawn
+	sim.command(2, ["revive"])
+	sim.tick(Defs.TICK)
+	var helped := before - h1.respawn
+	print("  подъём рядом: без E %.4f с за тик, с E %.4f" % [plain, helped])
+	return hint and _near(plain, Defs.TICK) and _near(helped, Defs.TICK * Defs.REVIVE_MUL)
+
+
+## В одиночной партии поднимать некого: та же команда ход таймера не меняет.
+func _revive_solo() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	h.pos = Vector3(40.0, st.ground(40.0, 40.0), 40.0)
+	h.alive = false
+	h.respawn = 9.0
+	sim.command(1, ["revive"])
+	var before := h.respawn
+	sim.tick(Defs.TICK)
+	var got := before - h.respawn
+	print("  подъём в одиночной: %.4f с за тик" % got)
+	return st.revive_offer(h).is_empty() and _near(got, Defs.TICK)
+
+
+## Живой дальше REVIVE_REACH от лежащего: команда есть, ускорения нет.
+func _revive_far() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h1 := sim.add_hero(1)
+	var h2 := sim.add_hero(2)
+	h1.pos = Vector3(40.0, st.ground(40.0, 40.0), 40.0)
+	h1.alive = false
+	h1.respawn = 9.0
+	h2.pos = Vector3(50.0, st.ground(50.0, 40.0), 40.0)
+	sim.command(2, ["revive"])
+	var before := h1.respawn
+	sim.tick(Defs.TICK)
+	var got := before - h1.respawn
+	print("  подъём издалека: %.4f с за тик" % got)
+	return st.revive_offer(h2).is_empty() and _near(got, Defs.TICK)
 
 
 ## Снимок подвижного уносит солдат в чистое состояние: число, вид, место, здоровье.

@@ -69,6 +69,7 @@ class Hero:
 	var swing_dir := Vector3.ZERO
 	var repair_until := 0.0
 	var repair_acc := 0.0
+	var revive_until := 0.0        # держит E у лежащего напарника; на хосте, в снимок не входит
 	var working := false
 	var slow := 0.0                # секунд холода; в снимок едет, клиент режет свой шаг сам
 	var slow_mul := 1.0
@@ -1383,7 +1384,23 @@ func options_for(h: Hero) -> Dictionary:
 		for branch: String in ["sword", "bow", "musket"]:
 			arms[branch] = forge_arms_offer(h, branch)
 		out["forge_arms"] = arms
+	var revive := revive_offer(h)
+	if not revive.is_empty():
+		out["revive"] = revive
 	return out
+
+
+## Подъём лежащего напарника: живой герой без орудия стоит рядом с ним. Текст видит
+## подсказка; то же правило исполняет Sim._tick_heroes, пока герой держит E (revive_until).
+func revive_offer(h: Hero) -> Dictionary:
+	if not h.alive or h.mount >= 0:
+		return {}
+	for other: Hero in heroes.values():
+		if other == h or other.alive:
+			continue
+		if Vector2(other.pos.x - h.pos.x, other.pos.z - h.pos.z).length() <= Defs.REVIVE_REACH:
+			return {"target": other, "text": "Держи, чтобы поднять напарника (%d с)" % int(ceil(other.respawn))}
+	return {}
 
 
 ## Воронка, которую можно велеть засыпать: глубокая, рядом и ещё без приказа. Исполняет Sim._use.

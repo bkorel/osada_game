@@ -46,6 +46,7 @@ var _face_lock := 0.0
 var _dodge := 0.0
 var _dodge_dir := Vector3.ZERO
 var _repair_wait := 0.0
+var _revive_wait := 0.0
 var _hero_light: OmniLight3D
 var _clock := 0.0
 var _shot_done := false
@@ -641,6 +642,11 @@ func _input_frame(dt: float) -> void:
 	if _key(KEY_R) and h.mount < 0 and _repair_wait <= 0.0:
 		_repair_wait = 0.1
 		_cmd(["repair"])
+	# Удержание E у лежащего напарника — подъём. Шлём, только когда это видит и подсказка.
+	_revive_wait -= dt
+	if _key(KEY_E) and h.mount < 0 and _revive_wait <= 0.0 and not st.revive_offer(h).is_empty():
+		_revive_wait = 0.1
+		_cmd(["revive"])
 	if _key(KEY_SPACE) and h.mount < 0 and h.dodge_cd <= 0.0 and _dodge <= 0.0:
 		_dodge = Defs.DODGE_TIME
 		_dodge_dir = dir if dir.length() > 0.1 else aim_dir

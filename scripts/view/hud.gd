@@ -439,6 +439,9 @@ func _update_prompts(h: GameState.Hero) -> void:
 	var opts := st.options_for(h)
 	if opts.has("use"):
 		lines.append(["E", opts["use"]["text"], true if not opts["use"].has("cost") else Defs.can_pay(st.stock, opts["use"]["cost"])])
+	if opts.has("revive"):
+		var revive: Dictionary = opts["revive"]
+		lines.append(["E", String(revive["text"]), true])
 	if opts.has("crew"):
 		var crew: Dictionary = opts["crew"]
 		lines.append([String(crew["key"]), String(crew["text"]), true])

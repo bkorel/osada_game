@@ -618,6 +618,8 @@ func command(id: int, cmd: Array) -> void:
 				_forge_arms(h, String(cmd[1]))
 		"repair":
 			h.repair_until = st.time + 0.25
+		"revive":
+			h.revive_until = st.time + 0.25
 		"fire":
 			_fire(h, cmd[1])
 		"horn":
@@ -1961,7 +1963,13 @@ func _tick_heroes(dt: float) -> void:
 		if h.slow > 0.0:
 			h.slow = maxf(h.slow - dt, 0.0)
 		if not h.alive:
-			h.respawn -= dt
+			# Живой напарник, держащий E рядом, ускоряет подъём. Правило то же, что в подсказке.
+			var rate := 1.0
+			for other: GameState.Hero in st.heroes.values():
+				if other.revive_until > st.time and st.revive_offer(other).get("target") == h:
+					rate = Defs.REVIVE_MUL
+					break
+			h.respawn -= dt * rate
 			if h.respawn <= 0.0:
 				h.alive = true
 				h.hp = Defs.HERO_HP
