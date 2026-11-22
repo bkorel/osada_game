@@ -1,15 +1,15 @@
 # Сборка установщиков на раннерах GitHub. Локально не гоняется.
-# Готовые файлы лежат отдельным пререлизом main-build и заменяются следующим пушем.
+# Запускается только пушем тега build. Файлы заменяют вложения релиза с этим тегом.
 name: Сборка
 
 on:
-  workflow_dispatch:
   push:
-    branches: [main]
+    tags:
+      - build
 
-# Новый пуш не стоит в очереди за предыдущей сборкой: публикуем только последнюю.
+# Повторный пуш тега не стоит в очереди за предыдущей сборкой.
 concurrency:
-  group: build-main
+  group: build-tag
   cancel-in-progress: true
 
 jobs:
@@ -114,7 +114,7 @@ jobs:
   publish:
     name: Релиз на GitHub
     needs: package
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/tags/build'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -126,7 +126,7 @@ jobs:
           path: dist
           merge-multiple: true
 
-      - name: Обновить пререлиз main-build
+      - name: Обновить релиз тега build
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -134,11 +134,12 @@ jobs:
           set -euo pipefail
           test -f dist/Osada-Setup.exe
           test -f dist/Osada-macOS.dmg
+          TAG=build
           NOTES="Собрано из ${GITHUB_SHA}. Windows: Osada-Setup.exe. macOS: Osada-macOS.dmg, подписи Apple нет, первый запуск — правый клик «Открыть». Предыдущие файлы этого релиза заменяются."
-          if gh release view main-build >/dev/null 2>&1; then
-            gh release upload main-build dist/Osada-Setup.exe dist/Osada-macOS.dmg --clobber
-            gh release edit main-build --target "$GITHUB_SHA" --prerelease --title "Сборка с main" --notes "$NOTES"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/Osada-Setup.exe dist/Osada-macOS.dmg --clobber
+            gh release edit "$TAG" --target "$GITHUB_SHA" --latest --title "Сборка" --notes "$NOTES"
           else
-            gh release create main-build --target "$GITHUB_SHA" --prerelease --title "Сборка с main" --notes "$NOTES" \
+            gh release create "$TAG" --target "$GITHUB_SHA" --latest --title "Сборка" --notes "$NOTES" \
               dist/Osada-Setup.exe dist/Osada-macOS.dmg
           fi
