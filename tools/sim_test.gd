@@ -6,6 +6,12 @@ var _tick_worst_us := 0
 var _worst_fields_us := 0
 # Упавшие проверки. Их список печатается перед «SIM FAIL»: иначе ищи по всему журналу.
 var _fails: Array[String] = []
+# Пусто — один процесс, как раньше. Иначе кусок полного прогона, см. _initialize.
+var _part := ""
+var _shard_i := 0
+var _shard_n := 1
+var _seq := 0
+var _ran := 0
 
 
 ## Итог проверки с подписью. Проверку-функцию подписывай именем без подчёркивания:
@@ -64,13 +70,62 @@ func _run_picked(picked: String) -> void:
 	quit(0 if ok else 1)
 
 
-func _initialize() -> void:
-	# Имя приходит из окружения, список вызовов ниже не переписывается на каждый запуск.
-	# Пустая переменная — весь прогон, в том же порядке.
-	var picked := OS.get_environment("OSADA_CHECKS").strip_edges()
-	if picked != "":
-		_run_picked(picked)
-		return
+func _read_part() -> bool:
+	_part = OS.get_environment("OSADA_PART").strip_edges()
+	if _part != "" and _part != "prelude" and _part != "rules" and _part != "clocks":
+		print("неизвестная часть прогона: %s" % _part)
+		return false
+	var spec := OS.get_environment("OSADA_SHARD").strip_edges()
+	if spec == "":
+		return true
+	var bits := spec.split("/")
+	if bits.size() != 2:
+		print("непонятный кусок прогона: %s" % spec)
+		return false
+	var a := String(bits[0])
+	var b := String(bits[1])
+	if not a.is_valid_int() or not b.is_valid_int():
+		print("непонятный кусок прогона: %s" % spec)
+		return false
+	if a.begins_with("+") or a.begins_with("-") or b.begins_with("+") or b.begins_with("-"):
+		print("непонятный кусок прогона: %s" % spec)
+		return false
+	_shard_i = int(a)
+	_shard_n = int(b)
+	if _shard_n < 1 or _shard_i < 0 or _shard_i >= _shard_n:
+		print("непонятный кусок прогона: %s" % spec)
+		return false
+	return true
+
+
+## Часы меряют стену времени. В общем прогоне их вызывает только часть clocks,
+## когда остальные процессы уже кончились.
+func _take(what: String) -> bool:
+	var clock := what == "wood_slow" or what == "army_slow"
+	if _part == "clocks":
+		return clock
+	if _part != "rules":
+		return true
+	var mine := (not clock) and (_seq % _shard_n) == _shard_i
+	_seq += 1
+	return mine
+
+
+## Проверка в полном прогоне. На чужом куске функция не вызывается.
+## Новую строку пиши так: ok = _run("имя", _имя) and ok
+func _run(what: String, fn: Callable) -> bool:
+	if not _take(what):
+		return true
+	_ran += 1
+	var result: Variant = fn.call()
+	if typeof(result) != TYPE_BOOL:
+		print("проверка %s не вернула да или нет" % what)
+		_fails.append(what)
+		return false
+	return _pass(what, bool(result))
+
+
+func _opening() -> bool:
 	var t0 := Time.get_ticks_msec()
 	var map := WorldMap.new(7)
 	var st := GameState.new(map)
@@ -189,264 +244,300 @@ func _initialize() -> void:
 	infirmary.built = true
 	print("  лазарет, лечение: без %.2f, с лазаретом %.2f" % [heal_off, heal_on])
 	ok = ok and _pass("heal_on > heal_off and _near(heal_on / heal_off, Defs.INFIRMARY_REGEN_MUL)", heal_on > heal_off and _near(heal_on / heal_off, Defs.INFIRMARY_REGEN_MUL))
-	# залипание: в любую ночь каждый враг должен дойти до дела, а не стоять на месте
+	return ok
+
+
+func _suite() -> bool:
+	var ok := true
+	# Залипание: в любую ночь каждый враг должен дойти до дела, а не стоять на месте.
 	for day in Defs.NIGHTS:
-		ok = _pass("night_flow(%d)" % (day + 1), _night_flow(day + 1)) and ok
-	ok = _pass("late_nights", _late_nights()) and ok
-	ok = _pass("spider_off_wall", _spider_off_wall()) and ok
-	ok = _pass("spider_crests(1)", _spider_crests(1)) and ok
-	ok = _pass("spider_crests(2)", _spider_crests(2)) and ok
-	ok = _pass("bat_one_hit", _bat_one_hit()) and ok
-	ok = _pass("bat_swarm", _bat_swarm()) and ok
-	ok = _pass("shaman_heals", _shaman_heals()) and ok
-	ok = _pass("shaman_behind", _shaman_behind()) and ok
-	ok = _pass("shaman_alone", _shaman_alone()) and ok
-	ok = _pass("mage_over_wall", _mage_over_wall()) and ok
-	ok = _pass("mage_behind", _mage_behind()) and ok
-	ok = _pass("mage_lane", _mage_lane()) and ok
-	ok = _pass("resource_blocks", _resource_blocks()) and ok
-	ok = _pass("rock_edge", _rock_edge()) and ok
-	ok = _pass("build_eject", _build_eject()) and ok
-	ok = _pass("torch_columns", _torch_columns()) and ok
-	ok = _pass("necro_raisers", _necro_raisers()) and ok
-	ok = _pass("night_limit", _night_limit()) and ok
-	ok = _pass("wave_end", _wave_end()) and ok
-	ok = _pass("fire_burn", _fire_burn()) and ok
-	ok = _pass("fire_nostack", _fire_nostack()) and ok
-	ok = _pass("fire_stone", _fire_stone()) and ok
-	ok = _pass("fire_douse", _fire_douse()) and ok
-	ok = _pass("fire_bridge", _fire_bridge()) and ok
-	ok = _pass("wood_slow", _wood_slow()) and ok
-	ok = _pass("tower_docks", _tower_docks()) and ok
-	ok = _pass("wave_fill", _wave_fill()) and ok
-	ok = _pass("tower_pose", _tower_pose()) and ok
-	ok = _pass("tower_deploys", _tower_deploys()) and ok
-	ok = _pass("tower_wrecked", _tower_wrecked()) and ok
-	ok = _pass("tower_night", _tower_night()) and ok
-	ok = _pass("zeppelin_bomb", _zeppelin_bomb()) and ok
-	ok = _pass("zeppelin_lands", _zeppelin_lands()) and ok
-	ok = _pass("zeppelin_down", _zeppelin_down()) and ok
-	ok = _pass("own_boulder_wall", _own_boulder_wall()) and ok
-	ok = _pass("own_boulder_yard", _own_boulder_yard()) and ok
-	ok = _pass("own_boulder_people", _own_boulder_people()) and ok
-	ok = _pass("own_boulder_soul", _own_boulder_soul()) and ok
-	ok = _pass("own_boulder_orc", _own_boulder_orc()) and ok
-	ok = _pass("shot_wall", _shot_wall()) and ok
-	ok = _pass("shot_ballista_over", _shot_ballista_over()) and ok
-	ok = _pass("shot_ballista_tower", _shot_ballista_tower()) and ok
-	ok = _pass("shot_crossbow_wall", _shot_crossbow_wall()) and ok
-	ok = _pass("shot_crossbow_tower", _shot_crossbow_tower()) and ok
-	ok = _pass("army_produce", _army_produce()) and ok
-	ok = _pass("army_empty", _army_empty()) and ok
-	ok = _pass("army_replace", _army_replace()) and ok
-	ok = _pass("army_yard", _army_yard()) and ok
-	ok = _pass("army_orc_hits", _army_orc_hits()) and ok
-	ok = _pass("army_ranged", _army_ranged()) and ok
-	ok = _pass("army_gate", _army_gate()) and ok
-	ok = _pass("army_snap", _army_snap()) and ok
-	ok = _pass("north_gate", _north_gate()) and ok
-	ok = _pass("army_sortie", _army_sortie()) and ok
-	ok = _pass("army_at_wall", _army_at_wall()) and ok
-	ok = _pass("army_around", _army_around()) and ok
-	ok = _pass("army_pick", _army_pick()) and ok
-	ok = _pass("army_ranks", _army_ranks()) and ok
-	ok = _pass("army_leaderless", _army_leaderless()) and ok
-	ok = _pass("army_breach", _army_breach()) and ok
-	ok = _pass("army_dawn", _army_dawn()) and ok
-	ok = _pass("army_mend", _army_mend()) and ok
-	ok = _pass("worker_mend", _worker_mend()) and ok
-	ok = _pass("doctor_rules", _doctor_rules()) and ok
-	ok = _pass("army_keep_stone", _army_keep_stone()) and ok
-	ok = _pass("army_keep_in", _army_keep_in()) and ok
-	ok = _pass("army_keep_door", _army_keep_door()) and ok
-	ok = _pass("army_keep_home", _army_keep_home()) and ok
-	ok = _pass("army_leader_home", _army_leader_home()) and ok
-	ok = _pass("army_ring_troll", _army_ring_troll()) and ok
-	ok = _pass("army_ring_goblin", _army_ring_goblin()) and ok
-	ok = _pass("army_ring_still", _army_ring_still()) and ok
-	ok = _pass("army_ring_yard", _army_ring_yard()) and ok
-	ok = _pass("army_busy", _army_busy()) and ok
-	ok = _pass("field_same", _field_same()) and ok
-	ok = _pass("field_fresh", _field_fresh()) and ok
-	ok = _pass("field_pace", _field_pace()) and ok
-	ok = _pass("army_slow", _army_slow()) and ok
-	ok = _pass("worker_produce", _worker_produce()) and ok
-	ok = _pass("worker_wood", _worker_wood()) and ok
-	ok = _pass("worker_stone", _worker_stone()) and ok
-	ok = _pass("worker_even", _worker_even()) and ok
-	ok = _pass("worker_all", _worker_all()) and ok
-	ok = _pass("worker_mode", _worker_mode()) and ok
-	ok = _pass("worker_camp", _worker_camp()) and ok
-	ok = _pass("worker_night", _worker_night()) and ok
-	ok = _pass("worker_replace", _worker_replace()) and ok
-	ok = _pass("worker_repair", _worker_repair()) and ok
-	ok = _pass("worker_busy", _worker_busy()) and ok
-	ok = _pass("worker_day", _worker_day()) and ok
-	ok = _pass("worker_rock", _worker_rock()) and ok
-	ok = _pass("worker_dawn", _worker_dawn()) and ok
-	ok = _pass("worker_near", _worker_near()) and ok
-	ok = _pass("worker_haul_cell", _worker_haul_cell()) and ok
-	ok = _pass("worker_claim_fit", _worker_claim_fit()) and ok
-	ok = _pass("worker_cut_fresh", _worker_cut_fresh()) and ok
-	ok = _pass("worker_one_dial", _worker_one_dial()) and ok
-	ok = _pass("hut_buy", _hut_buy()) and ok
-	ok = _pass("hut_cap", _hut_cap()) and ok
-	ok = _pass("hut_wall", _hut_wall()) and ok
-	ok = _pass("hut_both", _hut_both()) and ok
-	ok = _pass("hut_spread", _hut_spread()) and ok
-	ok = _pass("hut_fix", _hut_fix()) and ok
-	ok = _pass("hut_day6", _hut_day6()) and ok
-	ok = _pass("hut_wide", _hut_wide()) and ok
-	ok = _pass("hut_stay", _hut_stay()) and ok
-	ok = _pass("forester", _forester()) and ok
-	ok = _pass("knife_buy", _knife_buy()) and ok
-	ok = _pass("knife_hit", _knife_hit()) and ok
-	ok = _pass("knife_seek", _knife_seek()) and ok
-	ok = _pass("knife_hp", _knife_hp()) and ok
-	ok = _pass("knife_night", _knife_night()) and ok
-	ok = _pass("forge_arms_buy", _forge_arms_buy()) and ok
-	ok = _pass("forge_arms_dmg", _forge_arms_dmg()) and ok
-	ok = _pass("forge_arms_keep", _forge_arms_keep()) and ok
-	ok = _pass("crystal_drop", _crystal_drop()) and ok
-	ok = _pass("crystal_hero", _crystal_hero()) and ok
-	ok = _pass("crystal_stay", _crystal_stay()) and ok
-	ok = _pass("crystal_haul", _crystal_haul()) and ok
-	ok = _pass("crystal_far", _crystal_far()) and ok
-	ok = _pass("crystal_night", _crystal_night()) and ok
-	ok = _pass("crystal_pair", _crystal_pair()) and ok
-	ok = _pass("crystal_net", _crystal_net()) and ok
-	ok = _pass("crystal_bag", _crystal_bag()) and ok
-	ok = _pass("crystal_waves", _crystal_waves()) and ok
-	ok = _pass("bow_produce", _bow_produce()) and ok
-	ok = _pass("bow_wall", _bow_wall()) and ok
-	ok = _pass("bow_arc", _bow_arc()) and ok
-	ok = _pass("bow_miss", _bow_miss()) and ok
-	ok = _pass("bow_friend", _bow_friend()) and ok
-	ok = _pass("bow_pad", _bow_pad()) and ok
-	ok = _pass("bow_kite", _bow_kite()) and ok
-	ok = _pass("bow_north", _bow_north()) and ok
-	ok = _pass("bow_snap", _bow_snap()) and ok
-	ok = _pass("musket_iron", _musket_iron()) and ok
-	ok = _pass("musket_line", _musket_line()) and ok
-	ok = _pass("musket_back", _musket_back()) and ok
-	ok = _pass("quarry_place", _quarry_place()) and ok
-	ok = _pass("quarry_build", _quarry_build()) and ok
-	ok = _pass("quarry_foes", _quarry_foes()) and ok
-	ok = _pass("quarry_mine", _quarry_mine()) and ok
-	ok = _pass("quarry_nearer", _quarry_nearer()) and ok
-	ok = _pass("quarry_unbuilt", _quarry_unbuilt()) and ok
-	ok = _pass("quarry_beast", _quarry_beast()) and ok
-	ok = _pass("quarry_hero", _quarry_hero()) and ok
-	ok = _pass("quarry_hint", _quarry_hint()) and ok
-	ok = _pass("mine_place", _mine_place()) and ok
-	ok = _pass("mine_build", _mine_build()) and ok
-	ok = _pass("mine_foes", _mine_foes()) and ok
-	ok = _pass("mine_modes", _mine_modes()) and ok
-	ok = _pass("mine_dig", _mine_dig()) and ok
-	ok = _pass("mine_cut", _mine_cut()) and ok
-	ok = _pass("mine_hero", _mine_hero()) and ok
-	ok = _pass("train_ring", _train_ring()) and ok
-	ok = _pass("sword_upgrade", _sword_upgrade()) and ok
-	ok = _pass("squad_train", _squad_train()) and ok
-	ok = _pass("squad_pads", _squad_pads()) and ok
-	ok = _pass("squad_dirs", _squad_dirs()) and ok
-	ok = _pass("squad_same", _squad_same()) and ok
-	ok = _pass("squad_back", _squad_back()) and ok
-	ok = _pass("squad_refill", _squad_refill()) and ok
-	ok = _pass("archer_split", _archer_split()) and ok
-	ok = _pass("bow_upgrade", _bow_upgrade()) and ok
-	ok = _pass("squad_snap", _squad_snap()) and ok
-	ok = _pass("crew_assign", _crew_assign()) and ok
-	ok = _pass("crew_recall", _crew_recall()) and ok
-	ok = _pass("crew_bolt", _crew_bolt()) and ok
-	ok = _pass("crew_boulder", _crew_boulder()) and ok
-	ok = _pass("crew_stone_shift", _crew_stone_shift()) and ok
-	ok = _pass("crew_stone_stuck", _crew_stone_stuck()) and ok
-	ok = _pass("crew_slow", _crew_slow()) and ok
-	ok = _pass("crew_day", _crew_day()) and ok
-	ok = _pass("crew_swap", _crew_swap()) and ok
-	ok = _pass("crew_death", _crew_death()) and ok
-	ok = _pass("crew_replace", _crew_replace()) and ok
-	ok = _pass("crew_net", _crew_net()) and ok
-	ok = _pass("watch_assign", _watch_assign()) and ok
-	ok = _pass("watch_shot", _watch_shot()) and ok
-	ok = _pass("watch_recall", _watch_recall()) and ok
-	ok = _pass("watch_replace", _watch_replace()) and ok
-	ok = _pass("scout_report", _scout_report()) and ok
-	ok = _pass("fly_hero_bolt", _fly_hero_bolt()) and ok
-	ok = _pass("fly_crew_bolt", _fly_crew_bolt()) and ok
-	ok = _pass("fly_archers", _fly_archers()) and ok
-	ok = _pass("fly_crossbow", _fly_crossbow()) and ok
-	ok = _pass("fly_catapult", _fly_catapult()) and ok
-	ok = _pass("fly_sword", _fly_sword()) and ok
-	ok = _pass("sight_sources", _sight_sources()) and ok
-	ok = _pass("sight_bolt", _sight_bolt()) and ok
-	ok = _pass("sight_stone", _sight_stone()) and ok
-	ok = _pass("sight_archers", _sight_archers()) and ok
-	ok = _pass("sight_hero", _sight_hero()) and ok
-	ok = _pass("yard_pass", _yard_pass()) and ok
-	ok = _pass("lead_archers_move", _lead_archers_move()) and ok
-	ok = _pass("lead_archers_still", _lead_archers_still()) and ok
-	ok = _pass("lead_bolt_move", _lead_bolt_move()) and ok
-	ok = _pass("lead_wall", _lead_wall()) and ok
-	ok = _pass("sword_flyer", _sword_flyer()) and ok
-	ok = _pass("dragon_breath", _dragon_breath()) and ok
-	ok = _pass("flyer_wall", _flyer_wall()) and ok
-	ok = _pass("lead_night3", _lead_night3()) and ok
-	ok = _pass("mage_produce", _mage_produce()) and ok
-	ok = _pass("mage_gate", _mage_gate()) and ok
-	ok = _pass("mage_spells", _mage_spells()) and ok
-	ok = _pass("cyclops_lob", _cyclops_lob()) and ok
-	ok = _pass("cyclops_club", _cyclops_club()) and ok
-	ok = _pass("cyclops_goblin", _cyclops_goblin()) and ok
-	ok = _pass("griffin_rules", _griffin_rules()) and ok
-	ok = _pass("griffin_nest", _griffin_nest()) and ok
-	ok = _pass("wall2_posts", _wall2_posts()) and ok
-	ok = _pass("archer_day", _archer_day()) and ok
-	ok = _pass("archer_night", _archer_night()) and ok
-	ok = _pass("wall2_pitch", _wall2_pitch()) and ok
-	ok = _pass("pitch_edge", _pitch_edge()) and ok
-	ok = _pass("pitch_side", _pitch_side()) and ok
-	ok = _pass("crater_block", _crater_block()) and ok
-	ok = _pass("crater_fill", _crater_fill()) and ok
-	ok = _pass("necro_nights", _necro_nights()) and ok
-	ok = _pass("corpse_lie", _corpse_lie()) and ok
-	ok = _pass("necro_raise", _necro_raise()) and ok
-	ok = _pass("vampire_bite", _vampire_bite()) and ok
-	ok = _pass("lich_cloud", _lich_cloud()) and ok
-	ok = _pass("ice_breath", _ice_breath()) and ok
-	ok = _pass("faction_bases", _faction_bases()) and ok
-	ok = _pass("map_wide", _map_wide()) and ok
-	ok = _pass("cliff_far", _cliff_far()) and ok
-	ok = _pass("haul_camps", _haul_camps()) and ok
-	ok = _pass("camp_slots", _camp_slots()) and ok
-	ok = _pass("camp_builds", _camp_builds()) and ok
-	ok = _pass("camp_wave", _camp_wave()) and ok
-	ok = _pass("camp_raid", _camp_raid()) and ok
-	ok = _pass("camp_rebuild", _camp_rebuild()) and ok
-	ok = _pass("map_belt", _map_belt()) and ok
-	ok = _pass("map_mills", _map_mills()) and ok
-	ok = _pass("node_block_local", _node_block_local()) and ok
-	ok = _pass("map_homesteads", _map_homesteads()) and ok
-	ok = _pass("house_dismantle", _house_dismantle()) and ok
-	ok = _pass("world_life_scatter", _world_life_scatter()) and ok
-	ok = _pass("world_life_water", _world_life_water()) and ok
-	ok = _pass("world_life_house", _world_life_house()) and ok
-	ok = _pass("world_life_mix", _world_life_mix()) and ok
-	ok = _pass("belt_heights", _belt_heights()) and ok
-	ok = _pass("castle_torches", _castle_torches()) and ok
-	ok = _pass("snap_parts", _snap_parts()) and ok
-	ok = _pass("hero_chill_net", _hero_chill_net()) and ok
-	ok = _pass("wave_spread", _wave_spread()) and ok
-	ok = _pass("wave_pace", _wave_pace()) and ok
-	ok = _pass("bell_once", _bell_once()) and ok
-	ok = _pass("wave_tail", _wave_tail()) and ok
-	ok = _pass("revive_near", _revive_near()) and ok
-	ok = _pass("revive_solo", _revive_solo()) and ok
-	ok = _pass("revive_far", _revive_far()) and ok
-	ok = _pass("zombie_tower", _zombie_tower()) and ok
-	ok = _pass("version_gate", _version_gate()) and ok
-	ok = _pass("version_newer", _version_newer()) and ok
+		var night := day + 1
+		ok = _run("night_flow(%d)" % night, _night_flow.bind(night)) and ok
+	ok = _run("late_nights", _late_nights) and ok
+	ok = _run("spider_off_wall", _spider_off_wall) and ok
+	ok = _run("spider_crests(1)", _spider_crests.bind(1)) and ok
+	ok = _run("spider_crests(2)", _spider_crests.bind(2)) and ok
+	ok = _run("bat_one_hit", _bat_one_hit) and ok
+	ok = _run("bat_swarm", _bat_swarm) and ok
+	ok = _run("shaman_heals", _shaman_heals) and ok
+	ok = _run("shaman_behind", _shaman_behind) and ok
+	ok = _run("shaman_alone", _shaman_alone) and ok
+	ok = _run("mage_over_wall", _mage_over_wall) and ok
+	ok = _run("mage_behind", _mage_behind) and ok
+	ok = _run("mage_lane", _mage_lane) and ok
+	ok = _run("resource_blocks", _resource_blocks) and ok
+	ok = _run("rock_edge", _rock_edge) and ok
+	ok = _run("build_eject", _build_eject) and ok
+	ok = _run("torch_columns", _torch_columns) and ok
+	ok = _run("necro_raisers", _necro_raisers) and ok
+	ok = _run("night_limit", _night_limit) and ok
+	ok = _run("wave_end", _wave_end) and ok
+	ok = _run("fire_burn", _fire_burn) and ok
+	ok = _run("fire_nostack", _fire_nostack) and ok
+	ok = _run("fire_stone", _fire_stone) and ok
+	ok = _run("fire_douse", _fire_douse) and ok
+	ok = _run("fire_bridge", _fire_bridge) and ok
+	ok = _run("wood_slow", _wood_slow) and ok
+	ok = _run("tower_docks", _tower_docks) and ok
+	ok = _run("wave_fill", _wave_fill) and ok
+	ok = _run("tower_pose", _tower_pose) and ok
+	ok = _run("tower_deploys", _tower_deploys) and ok
+	ok = _run("tower_wrecked", _tower_wrecked) and ok
+	ok = _run("tower_night", _tower_night) and ok
+	ok = _run("zeppelin_bomb", _zeppelin_bomb) and ok
+	ok = _run("zeppelin_lands", _zeppelin_lands) and ok
+	ok = _run("zeppelin_down", _zeppelin_down) and ok
+	ok = _run("own_boulder_wall", _own_boulder_wall) and ok
+	ok = _run("own_boulder_yard", _own_boulder_yard) and ok
+	ok = _run("own_boulder_people", _own_boulder_people) and ok
+	ok = _run("own_boulder_soul", _own_boulder_soul) and ok
+	ok = _run("own_boulder_orc", _own_boulder_orc) and ok
+	ok = _run("shot_wall", _shot_wall) and ok
+	ok = _run("shot_ballista_over", _shot_ballista_over) and ok
+	ok = _run("shot_ballista_tower", _shot_ballista_tower) and ok
+	ok = _run("shot_crossbow_wall", _shot_crossbow_wall) and ok
+	ok = _run("shot_crossbow_tower", _shot_crossbow_tower) and ok
+	ok = _run("army_produce", _army_produce) and ok
+	ok = _run("army_empty", _army_empty) and ok
+	ok = _run("army_replace", _army_replace) and ok
+	ok = _run("army_yard", _army_yard) and ok
+	ok = _run("army_orc_hits", _army_orc_hits) and ok
+	ok = _run("army_ranged", _army_ranged) and ok
+	ok = _run("army_gate", _army_gate) and ok
+	ok = _run("army_snap", _army_snap) and ok
+	ok = _run("north_gate", _north_gate) and ok
+	ok = _run("army_sortie", _army_sortie) and ok
+	ok = _run("army_at_wall", _army_at_wall) and ok
+	ok = _run("army_around", _army_around) and ok
+	ok = _run("army_pick", _army_pick) and ok
+	ok = _run("army_ranks", _army_ranks) and ok
+	ok = _run("army_leaderless", _army_leaderless) and ok
+	ok = _run("army_breach", _army_breach) and ok
+	ok = _run("army_dawn", _army_dawn) and ok
+	ok = _run("army_mend", _army_mend) and ok
+	ok = _run("worker_mend", _worker_mend) and ok
+	ok = _run("doctor_rules", _doctor_rules) and ok
+	ok = _run("army_keep_stone", _army_keep_stone) and ok
+	ok = _run("army_keep_in", _army_keep_in) and ok
+	ok = _run("army_keep_door", _army_keep_door) and ok
+	ok = _run("army_keep_home", _army_keep_home) and ok
+	ok = _run("army_leader_home", _army_leader_home) and ok
+	ok = _run("army_ring_troll", _army_ring_troll) and ok
+	ok = _run("army_ring_goblin", _army_ring_goblin) and ok
+	ok = _run("army_ring_still", _army_ring_still) and ok
+	ok = _run("army_ring_yard", _army_ring_yard) and ok
+	ok = _run("army_busy", _army_busy) and ok
+	ok = _run("field_same", _field_same) and ok
+	ok = _run("field_fresh", _field_fresh) and ok
+	ok = _run("field_pace", _field_pace) and ok
+	ok = _run("army_slow", _army_slow) and ok
+	ok = _run("worker_produce", _worker_produce) and ok
+	ok = _run("worker_wood", _worker_wood) and ok
+	ok = _run("worker_stone", _worker_stone) and ok
+	ok = _run("worker_even", _worker_even) and ok
+	ok = _run("worker_all", _worker_all) and ok
+	ok = _run("worker_mode", _worker_mode) and ok
+	ok = _run("worker_camp", _worker_camp) and ok
+	ok = _run("worker_night", _worker_night) and ok
+	ok = _run("worker_replace", _worker_replace) and ok
+	ok = _run("worker_repair", _worker_repair) and ok
+	ok = _run("worker_busy", _worker_busy) and ok
+	ok = _run("worker_day", _worker_day) and ok
+	ok = _run("worker_rock", _worker_rock) and ok
+	ok = _run("worker_dawn", _worker_dawn) and ok
+	ok = _run("worker_near", _worker_near) and ok
+	ok = _run("worker_haul_cell", _worker_haul_cell) and ok
+	ok = _run("worker_claim_fit", _worker_claim_fit) and ok
+	ok = _run("worker_cut_fresh", _worker_cut_fresh) and ok
+	ok = _run("worker_one_dial", _worker_one_dial) and ok
+	ok = _run("hut_buy", _hut_buy) and ok
+	ok = _run("hut_cap", _hut_cap) and ok
+	ok = _run("hut_wall", _hut_wall) and ok
+	ok = _run("hut_both", _hut_both) and ok
+	ok = _run("hut_spread", _hut_spread) and ok
+	ok = _run("hut_fix", _hut_fix) and ok
+	ok = _run("hut_day6", _hut_day6) and ok
+	ok = _run("hut_wide", _hut_wide) and ok
+	ok = _run("hut_stay", _hut_stay) and ok
+	ok = _run("forester", _forester) and ok
+	ok = _run("knife_buy", _knife_buy) and ok
+	ok = _run("knife_hit", _knife_hit) and ok
+	ok = _run("knife_seek", _knife_seek) and ok
+	ok = _run("knife_hp", _knife_hp) and ok
+	ok = _run("knife_night", _knife_night) and ok
+	ok = _run("forge_arms_buy", _forge_arms_buy) and ok
+	ok = _run("forge_arms_dmg", _forge_arms_dmg) and ok
+	ok = _run("forge_arms_keep", _forge_arms_keep) and ok
+	ok = _run("crystal_drop", _crystal_drop) and ok
+	ok = _run("crystal_hero", _crystal_hero) and ok
+	ok = _run("crystal_stay", _crystal_stay) and ok
+	ok = _run("crystal_haul", _crystal_haul) and ok
+	ok = _run("crystal_far", _crystal_far) and ok
+	ok = _run("crystal_night", _crystal_night) and ok
+	ok = _run("crystal_pair", _crystal_pair) and ok
+	ok = _run("crystal_net", _crystal_net) and ok
+	ok = _run("crystal_bag", _crystal_bag) and ok
+	ok = _run("crystal_waves", _crystal_waves) and ok
+	ok = _run("bow_produce", _bow_produce) and ok
+	ok = _run("bow_wall", _bow_wall) and ok
+	ok = _run("bow_arc", _bow_arc) and ok
+	ok = _run("bow_miss", _bow_miss) and ok
+	ok = _run("bow_friend", _bow_friend) and ok
+	ok = _run("bow_pad", _bow_pad) and ok
+	ok = _run("bow_kite", _bow_kite) and ok
+	ok = _run("bow_north", _bow_north) and ok
+	ok = _run("bow_snap", _bow_snap) and ok
+	ok = _run("musket_iron", _musket_iron) and ok
+	ok = _run("musket_line", _musket_line) and ok
+	ok = _run("musket_back", _musket_back) and ok
+	ok = _run("quarry_place", _quarry_place) and ok
+	ok = _run("quarry_build", _quarry_build) and ok
+	ok = _run("quarry_foes", _quarry_foes) and ok
+	ok = _run("quarry_mine", _quarry_mine) and ok
+	ok = _run("quarry_nearer", _quarry_nearer) and ok
+	ok = _run("quarry_unbuilt", _quarry_unbuilt) and ok
+	ok = _run("quarry_beast", _quarry_beast) and ok
+	ok = _run("quarry_hero", _quarry_hero) and ok
+	ok = _run("quarry_hint", _quarry_hint) and ok
+	ok = _run("mine_place", _mine_place) and ok
+	ok = _run("mine_build", _mine_build) and ok
+	ok = _run("mine_foes", _mine_foes) and ok
+	ok = _run("mine_modes", _mine_modes) and ok
+	ok = _run("mine_dig", _mine_dig) and ok
+	ok = _run("mine_cut", _mine_cut) and ok
+	ok = _run("mine_hero", _mine_hero) and ok
+	ok = _run("train_ring", _train_ring) and ok
+	ok = _run("sword_upgrade", _sword_upgrade) and ok
+	ok = _run("squad_train", _squad_train) and ok
+	ok = _run("squad_pads", _squad_pads) and ok
+	ok = _run("squad_dirs", _squad_dirs) and ok
+	ok = _run("squad_same", _squad_same) and ok
+	ok = _run("squad_back", _squad_back) and ok
+	ok = _run("squad_refill", _squad_refill) and ok
+	ok = _run("archer_split", _archer_split) and ok
+	ok = _run("bow_upgrade", _bow_upgrade) and ok
+	ok = _run("squad_snap", _squad_snap) and ok
+	ok = _run("crew_assign", _crew_assign) and ok
+	ok = _run("crew_recall", _crew_recall) and ok
+	ok = _run("crew_bolt", _crew_bolt) and ok
+	ok = _run("crew_boulder", _crew_boulder) and ok
+	ok = _run("crew_stone_shift", _crew_stone_shift) and ok
+	ok = _run("crew_stone_stuck", _crew_stone_stuck) and ok
+	ok = _run("crew_slow", _crew_slow) and ok
+	ok = _run("crew_day", _crew_day) and ok
+	ok = _run("crew_swap", _crew_swap) and ok
+	ok = _run("crew_death", _crew_death) and ok
+	ok = _run("crew_replace", _crew_replace) and ok
+	ok = _run("crew_net", _crew_net) and ok
+	ok = _run("watch_assign", _watch_assign) and ok
+	ok = _run("watch_shot", _watch_shot) and ok
+	ok = _run("watch_recall", _watch_recall) and ok
+	ok = _run("watch_replace", _watch_replace) and ok
+	ok = _run("scout_report", _scout_report) and ok
+	ok = _run("fly_hero_bolt", _fly_hero_bolt) and ok
+	ok = _run("fly_crew_bolt", _fly_crew_bolt) and ok
+	ok = _run("fly_archers", _fly_archers) and ok
+	ok = _run("fly_crossbow", _fly_crossbow) and ok
+	ok = _run("fly_catapult", _fly_catapult) and ok
+	ok = _run("fly_sword", _fly_sword) and ok
+	ok = _run("sight_sources", _sight_sources) and ok
+	ok = _run("sight_bolt", _sight_bolt) and ok
+	ok = _run("sight_stone", _sight_stone) and ok
+	ok = _run("sight_archers", _sight_archers) and ok
+	ok = _run("sight_hero", _sight_hero) and ok
+	ok = _run("yard_pass", _yard_pass) and ok
+	ok = _run("lead_archers_move", _lead_archers_move) and ok
+	ok = _run("lead_archers_still", _lead_archers_still) and ok
+	ok = _run("lead_bolt_move", _lead_bolt_move) and ok
+	ok = _run("lead_wall", _lead_wall) and ok
+	ok = _run("sword_flyer", _sword_flyer) and ok
+	ok = _run("dragon_breath", _dragon_breath) and ok
+	ok = _run("flyer_wall", _flyer_wall) and ok
+	ok = _run("lead_night3", _lead_night3) and ok
+	ok = _run("mage_produce", _mage_produce) and ok
+	ok = _run("mage_gate", _mage_gate) and ok
+	ok = _run("mage_spells", _mage_spells) and ok
+	ok = _run("cyclops_lob", _cyclops_lob) and ok
+	ok = _run("cyclops_club", _cyclops_club) and ok
+	ok = _run("cyclops_goblin", _cyclops_goblin) and ok
+	ok = _run("griffin_rules", _griffin_rules) and ok
+	ok = _run("griffin_nest", _griffin_nest) and ok
+	ok = _run("wall2_posts", _wall2_posts) and ok
+	ok = _run("archer_day", _archer_day) and ok
+	ok = _run("archer_night", _archer_night) and ok
+	ok = _run("wall2_pitch", _wall2_pitch) and ok
+	ok = _run("pitch_edge", _pitch_edge) and ok
+	ok = _run("pitch_side", _pitch_side) and ok
+	ok = _run("crater_block", _crater_block) and ok
+	ok = _run("crater_fill", _crater_fill) and ok
+	ok = _run("necro_nights", _necro_nights) and ok
+	ok = _run("corpse_lie", _corpse_lie) and ok
+	ok = _run("necro_raise", _necro_raise) and ok
+	ok = _run("vampire_bite", _vampire_bite) and ok
+	ok = _run("lich_cloud", _lich_cloud) and ok
+	ok = _run("ice_breath", _ice_breath) and ok
+	ok = _run("faction_bases", _faction_bases) and ok
+	ok = _run("map_wide", _map_wide) and ok
+	ok = _run("cliff_far", _cliff_far) and ok
+	ok = _run("haul_camps", _haul_camps) and ok
+	ok = _run("camp_slots", _camp_slots) and ok
+	ok = _run("camp_builds", _camp_builds) and ok
+	ok = _run("camp_wave", _camp_wave) and ok
+	ok = _run("camp_raid", _camp_raid) and ok
+	ok = _run("camp_rebuild", _camp_rebuild) and ok
+	ok = _run("map_belt", _map_belt) and ok
+	ok = _run("map_mills", _map_mills) and ok
+	ok = _run("node_block_local", _node_block_local) and ok
+	ok = _run("map_homesteads", _map_homesteads) and ok
+	ok = _run("house_dismantle", _house_dismantle) and ok
+	ok = _run("world_life_scatter", _world_life_scatter) and ok
+	ok = _run("world_life_water", _world_life_water) and ok
+	ok = _run("world_life_house", _world_life_house) and ok
+	ok = _run("world_life_mix", _world_life_mix) and ok
+	ok = _run("belt_heights", _belt_heights) and ok
+	ok = _run("castle_torches", _castle_torches) and ok
+	ok = _run("snap_parts", _snap_parts) and ok
+	ok = _run("hero_chill_net", _hero_chill_net) and ok
+	ok = _run("wave_spread", _wave_spread) and ok
+	ok = _run("wave_pace", _wave_pace) and ok
+	ok = _run("bell_once", _bell_once) and ok
+	ok = _run("wave_tail", _wave_tail) and ok
+	ok = _run("revive_near", _revive_near) and ok
+	ok = _run("revive_solo", _revive_solo) and ok
+	ok = _run("revive_far", _revive_far) and ok
+	ok = _run("zombie_tower", _zombie_tower) and ok
+	ok = _run("version_gate", _version_gate) and ok
+	ok = _run("version_newer", _version_newer) and ok
+	return ok
+
+
+func _initialize() -> void:
+	# Имя приходит из окружения, список вызовов ниже не переписывается на каждый запуск.
+	# Пустая переменная — весь прогон, в том же порядке.
+	# OSADA_PART режет его: prelude — начало партии, rules — проверки правил,
+	# clocks — только часы долгого тика. OSADA_SHARD=0/5 оставляет своему процессу каждый пятый.
+	var picked := OS.get_environment("OSADA_CHECKS").strip_edges()
+	if picked != "":
+		_run_picked(picked)
+		return
+	if not _read_part():
+		quit(1)
+		return
+	if _part != "":
+		var shard := OS.get_environment("OSADA_SHARD").strip_edges()
+		if shard == "":
+			print("часть %s" % _part)
+		else:
+			print("часть %s, кусок %s" % [_part, shard])
+	var ok := true
+	if _part == "" or _part == "prelude":
+		ok = _opening() and ok
+	if _part != "prelude":
+		ok = _suite() and ok
+	if _part == "rules" or _part == "clocks":
+		print("кусок: слотов %d, сделано %d" % [_seq, _ran])
+	if _part == "clocks" and _ran != 2:
+		ok = _pass("clocks", false) and ok
 	_say_fails()
 	print("SIM %s" % ("ok" if ok else "FAIL"))
 	quit(0 if ok else 1)
