@@ -511,6 +511,7 @@ func _suite() -> bool:
 	ok = _run("version_gate", _version_gate) and ok
 	ok = _run("version_newer", _version_newer) and ok
 	ok = _run("release_notes", _release_notes) and ok
+	ok = _run("release_patch", _release_patch) and ok
 	return ok
 
 
@@ -14149,3 +14150,151 @@ func _release_notes() -> bool:
 	print("  пустое тело: «%s»" % null_notes)
 	print("  игроку без маркера: %s" % hidden.replace("\n", " | "))
 	return newer and marked and not_same and null_ok and not bad and hide_ok
+
+
+## Патч, если он меньше половины zip и предыдущая выкладка — установленная. Иначе полный zip.
+## Предыдущая — второй элемент списка как пришёл, без сортировки. Сеть не нужна.
+func _release_patch() -> bool:
+	var local := "0.1"
+	var zip_url := "https://github.com/bkorel/osada_game/releases/download/build/Osada-windows.zip"
+	var patch_url := "https://github.com/bkorel/osada_game/releases/download/build/Osada-windows.patch"
+	var zip_name := "Osada-windows.zip"
+	# 0.9 новее 0.1, но в списке local стоит вторым: сортировка через version_newer взяла бы не его.
+	var releases: Array = [
+		{"name": "0.9"},
+		{"name": local},
+		{"name": "0.3"},
+	]
+	var assets: Array = [
+		{"name": zip_name, "size": 100, "browser_download_url": zip_url},
+		{"name": "Osada-windows.patch", "size": 49, "browser_download_url": patch_url},
+	]
+	var small: Dictionary = _GameUpdate.choose_download(assets, releases, local, zip_name)
+	var half_assets: Array = [
+		{"name": zip_name, "size": 100, "browser_download_url": zip_url},
+		{"name": "Osada-windows.patch", "size": 50, "browser_download_url": patch_url},
+	]
+	var half: Dictionary = _GameUpdate.choose_download(half_assets, releases, local, zip_name)
+	var zip_only: Array = [
+		{"name": zip_name, "size": 100, "browser_download_url": zip_url},
+	]
+	var no_patch: Dictionary = _GameUpdate.choose_download(zip_only, releases, local, zip_name)
+	var other: Dictionary = _GameUpdate.choose_download(assets, [{"name": "0.9"}, {"name": "0.2"}], local, zip_name)
+	var no_second: Dictionary = _GameUpdate.choose_download(assets, [{"name": "0.9"}], local, zip_name)
+	var picked_patch := String(small.get("url", "")) == patch_url
+	var picked_half := String(half.get("url", "")) == zip_url
+	var picked_none := String(no_patch.get("url", "")) == zip_url
+	var picked_other := String(other.get("url", "")) == zip_url
+	var picked_one := String(no_second.get("url", "")) == zip_url
+	var old := "ABCDEF".to_utf8_buffer()
+	var blob := PackedByteArray()
+	blob.append_array("OSDF".to_utf8_buffer())
+	blob.append(1)
+	blob.append(0)
+	blob.append_array(PackedByteArray([0, 0, 0, 0, 0, 0, 0, 0]))
+	blob.append(4)
+	blob.append_array(PackedByteArray([0, 0, 0, 0, 0, 0, 0]))
+	blob.append(1)
+	blob.append(1)
+	blob.append(0)
+	blob.append(0)
+	blob.append(0)
+	blob.append(90)
+	blob.append(2)
+	var ops: Dictionary = _GameUpdate.apply_ops(old, blob)
+	var got: Variant = ops.get("data", PackedByteArray())
+	var bytes_ok := false
+	if bool(ops.get("ok", false)) and typeof(got) == TYPE_PACKED_BYTE_ARRAY:
+		var data: PackedByteArray = got
+		bytes_ok = data == "ABCDZ".to_utf8_buffer()
+	var root := OS.get_temp_dir().path_join("osada-release-patch-%d" % Time.get_ticks_usec())
+	DirAccess.make_dir_recursive_absolute(root)
+	var outside := root.path_join("pwned.txt")
+	var canary := root.path_join("canary.txt")
+	_release_patch_file(canary, "stay".to_utf8_buffer())
+	var old_root := root.path_join("old")
+	DirAccess.make_dir_recursive_absolute(old_root)
+	_release_patch_file(old_root.path_join("note.txt"), old)
+	_release_patch_file(old_root.path_join("keep.txt"), "KEEP".to_utf8_buffer())
+	var dest_bad := root.path_join("bad-out")
+	DirAccess.make_dir_recursive_absolute(dest_bad)
+	_release_patch_file(dest_bad.path_join("keep.txt"), "keep".to_utf8_buffer())
+	var bad_magic := root.path_join("bad-magic.patch")
+	var magic_body := '{"format":"osada-bindiff-1","files":[{"path":"note.txt","op":"diff","blob":"blobs/0","mode":420}]}'
+	var packed := _release_patch_zip(bad_magic, {
+		"manifest.json": magic_body.to_utf8_buffer(),
+		"blobs/0": "NOPE".to_utf8_buffer(),
+	})
+	var magic_res: Dictionary = _GameUpdate.apply_patch(old_root, bad_magic, dest_bad, true)
+	var bad_path := root.path_join("bad-path.patch")
+	var path_body := '{"format":"osada-bindiff-1","files":[{"path":"../pwned.txt","op":"delete"}]}'
+	packed = packed and _release_patch_zip(bad_path, {"manifest.json": path_body.to_utf8_buffer()})
+	var path_res: Dictionary = _GameUpdate.apply_patch(old_root, bad_path, dest_bad, true)
+	var quiet := not FileAccess.file_exists(outside)
+	quiet = quiet and _release_patch_text(canary) == "stay"
+	quiet = quiet and _release_patch_text(dest_bad.path_join("keep.txt")) == "keep"
+	quiet = quiet and not FileAccess.file_exists(dest_bad.path_join("note.txt"))
+	var refused := packed and not bool(magic_res.get("ok", true)) and not bool(path_res.get("ok", true)) and quiet
+	var good := root.path_join("good.patch")
+	var good_body := '{"format":"osada-bindiff-1","files":[{"path":"note.txt","op":"diff","blob":"blobs/0","mode":420},{"path":"gone.txt","op":"delete"}]}'
+	var good_zip := _release_patch_zip(good, {
+		"manifest.json": good_body.to_utf8_buffer(),
+		"blobs/0": blob,
+	})
+	var dest_good := root.path_join("good-out")
+	var good_res: Dictionary = _GameUpdate.apply_patch(old_root, good, dest_good, true)
+	var wrote := good_zip and bool(good_res.get("ok", false))
+	wrote = wrote and _release_patch_text(dest_good.path_join("note.txt")) == "ABCDZ"
+	wrote = wrote and not FileAccess.file_exists(dest_good.path_join("keep.txt"))
+	wrote = wrote and not FileAccess.file_exists(outside)
+	var has_del := false
+	var dels: Variant = good_res.get("deletes", PackedStringArray())
+	if dels is PackedStringArray:
+		var rows: PackedStringArray = dels
+		has_del = rows.has("gone.txt")
+	_GameUpdate._wipe_dir(root)
+	print("  49/100: %s" % String(small.get("url", "")))
+	print("  50/100: %s" % String(half.get("url", "")))
+	print("  без патча: %s" % String(no_patch.get("url", "")))
+	print("  другое имя: %s" % String(other.get("url", "")))
+	print("  нет второй: %s" % String(no_second.get("url", "")))
+	print("  байты: %s, отказ: %s, файл: %s" % [str(bytes_ok), str(refused), str(wrote and has_del)])
+	return picked_patch and picked_half and picked_none and picked_other and picked_one and bytes_ok and refused and wrote and has_del
+
+
+func _release_patch_zip(path: String, files: Dictionary) -> bool:
+	var z := ZIPPacker.new()
+	if z.open(path) != OK:
+		print("  архив не открылся")
+		return false
+	for key in files.keys():
+		var body: Variant = files[key]
+		if typeof(body) != TYPE_PACKED_BYTE_ARRAY:
+			z.close()
+			return false
+		var bytes: PackedByteArray = body
+		if z.start_file(String(key)) != OK or z.write_file(bytes) != OK or z.close_file() != OK:
+			z.close()
+			return false
+	z.close()
+	return true
+
+
+func _release_patch_file(path: String, data: PackedByteArray) -> void:
+	DirAccess.make_dir_recursive_absolute(path.get_base_dir())
+	var f := FileAccess.open(path, FileAccess.WRITE)
+	if f == null:
+		return
+	f.store_buffer(data)
+	f.close()
+
+
+func _release_patch_text(path: String) -> String:
+	if not FileAccess.file_exists(path):
+		return ""
+	var f := FileAccess.open(path, FileAccess.READ)
+	if f == null:
+		return ""
+	var text := f.get_buffer(f.get_length()).get_string_from_utf8()
+	f.close()
+	return text
