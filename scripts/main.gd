@@ -240,6 +240,7 @@ func _open_pause() -> void:
 	box.add_child(_button("Настройки", func() -> void: _open_settings(hold, panel)))
 	box.add_child(_button("Заново", _replay))
 	box.add_child(_button("В главное меню", _to_menu))
+	box.add_child(_button("Выйти", _quit))
 	# Обзор (зажатый Z) держит курсор захваченным — меню мышью нужен видимый курсор.
 	_game.drop_look()
 	get_tree().paused = true
@@ -267,6 +268,11 @@ func _to_menu() -> void:
 	_close_pause()
 	_drop_game()
 	_build_menu()
+
+
+## Закрывает приложение. Паузу снимать не нужно: меню уже PROCESS_MODE_ALWAYS.
+func _quit() -> void:
+	get_tree().quit()
 
 
 func _drop_game() -> void:
@@ -447,6 +453,7 @@ func _build_menu() -> void:
 	box.add_child(_address)
 	box.add_child(_button("Присоединиться", func() -> void: _join(_address.text.strip_edges())))
 	box.add_child(_button("Настройки", func() -> void: _open_settings(_menu, panel)))
+	box.add_child(_button("Выйти", _quit))
 	_status = Label.new()
 	_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_status.add_theme_color_override("font_color", Color(1.0, 0.75, 0.45))
