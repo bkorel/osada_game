@@ -772,6 +772,9 @@ func _eject() -> void:
 	for u: GameState.Soldier in st.soldiers.values():
 		if not u.alive or u.hidden or st.hero_fits(u.pos.x, u.pos.z):
 			continue
+		# Площадка башни — клетка самой башни. Вынос принял бы её за плен и посадил расчёт на землю.
+		if st.on_platform(u):
+			continue
 		var spot := _eject_spot(u.pos)
 		if spot.y < -100.0:
 			continue
@@ -8495,6 +8498,9 @@ func _move_crew(u: GameState.Soldier, spec: Dictionary, dt: float) -> void:
 
 func _crew_reached(u: GameState.Soldier, tower: GameState.Struct) -> bool:
 	if u.pos.y >= tower.top - 0.75 and _xz(u.pos, tower.pos) < 3.0:
+		return true
+	# Под машиной земля непроходима: до внутреннего подножия шаг не доходит, орудие молчит.
+	if tower.weapon != "" and _xz(u.pos, tower.pos) <= 2.4:
 		return true
 	var foot := _crew_foot(tower)
 	if tower.kind == "watchtower":

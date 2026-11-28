@@ -427,6 +427,7 @@ func _suite() -> bool:
 	ok = _run("crew_stone_stuck", _crew_stone_stuck) and ok
 	ok = _run("crew_slow", _crew_slow) and ok
 	ok = _run("crew_day", _crew_day) and ok
+	ok = _run("crew_return", _crew_return) and ok
 	ok = _run("crew_swap", _crew_swap) and ok
 	ok = _run("crew_death", _crew_death) and ok
 	ok = _run("crew_replace", _crew_replace) and ok
@@ -4852,6 +4853,110 @@ func _crew_day() -> bool:
 		fires += _tick_count_fire(sim, tower.id)
 	print("  день: выстрелов %d, стоянка −%.0f, волна −%.0f" % [fires, beast0 - beast.hp, wave0 - wave.hp])
 	return fires == 0 and beast.hp == beast0 and wave.hp == wave0
+
+
+## Ночь назначения — на площадку. Дальше настоящие тики: рассвет, кусок дня, следующая ночь.
+## Назначение само не снимается, ноги снова на площадке, орудие стреляет.
+func _crew_return() -> bool:
+	var cat: Dictionary = _crew_return_one("catapult")
+	var bal: Dictionary = _crew_return_one("ballista")
+	print("  возврат расчёта: катапульта ночь %d день %.1f пост %d площадка %d выстрел %d вынос %d назад %d, баллиста ночь %d день %.1f пост %d площадка %d выстрел %d вынос %d назад %d" % [int(cat["up"]), float(cat["day_y"]), int(cat["post"]), int(cat["pad"]), int(cat["fire"]), int(cat["kept"]), int(cat["back"]), int(bal["up"]), float(bal["day_y"]), int(bal["post"]), int(bal["pad"]), int(bal["fire"]), int(bal["kept"]), int(bal["back"])])
+	return bool(cat["ok"]) and bool(bal["ok"])
+
+
+func _crew_return_one(weapon: String) -> Dictionary:
+	var fail := {"ok": false, "up": 0, "day_y": 0.0, "post": 0, "pad": 0, "fire": 0, "kept": 0, "back": 0}
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	if not _bow_fill(sim, st):
+		return fail
+	var tower := _crew_gate(st, weapon)
+	if tower == null:
+		return fail
+	_crew_hero_at(st, h, tower)
+	st.phase = "night"
+	st.night_time = 0.0
+	st.enemies.clear()
+	sim._queue.clear()
+	sim.command(1, ["crew"])
+	if tower.crew < 0:
+		return fail
+	var man: GameState.Soldier = st.soldiers.get(tower.crew)
+	if man == null:
+		return fail
+	var up := 0
+	var climb := int(round(22.0 / Defs.TICK))
+	for _i in climb:
+		if st.phase != "night":
+			break
+		_step_sim(sim)
+		if _aloft(man, tower):
+			up = 1
+			break
+	if up == 0:
+		fail["up"] = 0
+		return fail
+	var guard := int(round(40.0 / Defs.TICK))
+	while st.phase == "night" and guard > 0:
+		_step_sim(sim)
+		guard -= 1
+		if not _aloft(man, tower):
+			up = 0
+	if st.phase != "day" or up == 0:
+		fail["up"] = up
+		return fail
+	var day_y := man.pos.y
+	var day_n := int(round(12.0 / Defs.TICK))
+	for _j in day_n:
+		if st.phase != "day":
+			break
+		_step_sim(sim)
+		day_y = man.pos.y
+	var post_day := 1 if st.on_post(man) and tower.crew == man.id else 0
+	# Кусок дня уже прожит тиками. Остаток суток сжимаем, ночь включает сам ход симуляции.
+	st.phase_left = Defs.TICK * 0.5
+	_step_sim(sim)
+	if st.phase != "night":
+		fail["up"] = up
+		fail["day_y"] = day_y
+		fail["post"] = post_day
+		return fail
+	sim._queue.clear()
+	for e in st.enemies.values():
+		var foe0: GameState.Enemy = e
+		if foe0.camp < 0:
+			foe0.alive = false
+	var at := Vector3(tower.pos.x, 0.0, tower.pos.z + 16.0)
+	var foe := _plant(sim, "orc", at)
+	foe.max_hp = 4000.0
+	foe.hp = foe.max_hp
+	var fires := 0
+	var night_n := int(round(22.0 / Defs.TICK))
+	for _k in night_n:
+		_hold_enemy(st, foe, at)
+		fires += _tick_count_fire(sim, tower.id)
+		if fires > 0 and _aloft(man, tower):
+			break
+	var post := 1 if st.on_post(man) and tower.crew == man.id else 0
+	var pad := 1 if _aloft(man, tower) else 0
+	# Постройка стала преградой — тот же вынос, что у стройки и у рассвета лагеря.
+	sim._eject()
+	var kept := 1 if _aloft(man, tower) and st.on_post(man) and tower.crew == man.id else 0
+	var under := Vector3(tower.pos.x, st.ground(tower.pos.x, tower.pos.z), tower.pos.z)
+	man.pos = under
+	tower.cd = 0.0
+	var back := 0
+	var back_fire := 0
+	for _n in int(round(8.0 / Defs.TICK)):
+		_hold_enemy(st, foe, at)
+		back_fire += _tick_count_fire(sim, tower.id)
+		if _aloft(man, tower) and st.on_post(man) and tower.crew == man.id:
+			back = 1
+		if back == 1 and back_fire > 0:
+			break
+	var ok := up == 1 and post_day == 1 and post == 1 and pad == 1 and fires > 0 and kept == 1 and back == 1 and back_fire > 0
+	return {"ok": ok, "up": up, "day_y": day_y, "post": post, "pad": pad, "fire": fires, "kept": kept, "back": back}
 
 
 func _crew_swap() -> bool:
