@@ -1053,6 +1053,9 @@ func _sync_heroes(dt: float) -> void:
 				view.act("attack", 0.36)
 			elif h.act == "shoot":
 				view.act("shoot", 0.4)
+			elif h.act == "work":
+				# Удар кирки — кадр 17 из 32. Рубка через 0.14 с, весь клип подогнан под эту долю.
+				view.act("work", 0.14 * 32.0 / 17.0)
 		if h.working and not view.busy():
 			view.act("work", 0.55)
 		# Снаряжение показываем, только пока играет её анимация: меч — в замахе,

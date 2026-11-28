@@ -592,7 +592,10 @@ func command(id: int, cmd: Array) -> void:
 				h.swing = 0.14
 				h.swing_dir = _flat(cmd[1])
 				h.yaw = atan2(-h.swing_dir.x, -h.swing_dir.z)
-				h.act = "attack"
+				# Добыча в дуге того же удара — кирка. Меч, когда рубить нечего.
+				# Урон врагу считается в _sword_hit и от клипа не зависит.
+				var chop: Dictionary = st.gather_target(h, h.swing_dir)
+				h.act = "work" if not chop.is_empty() else "attack"
 				h.act_seq += 1
 		"shoot":
 			if h.alive and h.mount < 0 and h.shoot_cd <= 0.0:

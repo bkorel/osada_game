@@ -514,6 +514,7 @@ func _suite() -> bool:
 	ok = _run("release_notes", _release_notes) and ok
 	ok = _run("release_patch", _release_patch) and ok
 	ok = _run("roster_caps", _roster_caps) and ok
+	ok = _run("hero_work", _hero_work) and ok
 	return ok
 
 
@@ -583,6 +584,71 @@ func _castle_heal(sim: Sim, h: GameState.Hero) -> float:
 	for i in 30:
 		sim.tick(Defs.TICK)
 	return h.hp - before
+
+
+## Встать к востоку от залежи, если удар на запад попадает именно в неё, а не в соседнюю.
+func _work_face(st: GameState, h: GameState.Hero, kind: String) -> GameState.ResNode:
+	for n: GameState.ResNode in st.nodes:
+		if n.kind != kind or n.left <= 0:
+			continue
+		h.pos = n.pos + Vector3(1.5, 0, 0)
+		h.alive = true
+		h.mount = -1
+		h.attack_cd = 0.0
+		h.swing = -1.0
+		var got: Dictionary = st.gather_target(h, Vector3(-1, 0, 0))
+		if got.get("what") == "node" and got.get("node") == n:
+			return n
+	return null
+
+
+## Удар по дереву и камню играет работу, по врагу без залежи — меч. Добыча приходит.
+## На старом коде оба удара ставят attack, поэтому проверка падает.
+func _hero_work() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	var tree := _work_face(st, h, "tree")
+	if tree == null:
+		print("  работа: дерево не в дуге")
+		return false
+	var tree_left := tree.left
+	var wood0 := int(h.carry["wood"])
+	sim.command(h.id, ["atk", Vector3(-1, 0, 0)])
+	var tree_act := h.act
+	for _i in 8:
+		sim.tick(Defs.TICK)
+	var tree_got := tree.left < tree_left or int(h.carry["wood"]) > wood0
+	var stone := _work_face(st, h, "stone")
+	if stone == null:
+		print("  работа: камень не в дуге")
+		return false
+	var stone_left := stone.left
+	var stone0 := int(h.carry["stone"])
+	sim.command(h.id, ["atk", Vector3(-1, 0, 0)])
+	var stone_act := h.act
+	for _i in 8:
+		sim.tick(Defs.TICK)
+	var stone_got := stone.left < stone_left or int(h.carry["stone"]) > stone0
+	for n: GameState.ResNode in st.nodes:
+		n.left = 0
+	h.attack_cd = 0.0
+	h.swing = -1.0
+	h.alive = true
+	h.mount = -1
+	h.pos = Defs.HERO_SPAWN
+	var foe := sim.spawn_enemy("orc", h.pos + Vector3(1.6, 0, 0))
+	var dir := foe.pos - h.pos
+	var clear: Dictionary = st.gather_target(h, dir)
+	if not clear.is_empty():
+		print("  работа: рядом с врагом осталась залежь")
+		return false
+	sim.command(h.id, ["atk", dir])
+	var foe_act := h.act
+	print("  работа: дерево %s добыча %s, камень %s добыча %s, враг %s" % [
+		tree_act, "есть" if tree_got else "нет",
+		stone_act, "есть" if stone_got else "нет", foe_act])
+	return tree_act == "work" and tree_got and stone_act == "work" and stone_got and foe_act == "attack"
 
 
 ## Урон одного удара мечом по орку рядом. Орк не умирает с удара — снятое здоровье
