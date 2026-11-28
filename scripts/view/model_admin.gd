@@ -89,7 +89,19 @@ func _ready() -> void:
 	var window := get_window()
 	if window != null:
 		window.title = "Осада — модели"
+	_show_requested()
 	_arm_shot()
+
+
+## model=имя ставит эту модель в ряд сразу, не дожидаясь щелчка в списке.
+func _show_requested() -> void:
+	for raw in OS.get_cmdline_user_args():
+		var arg := String(raw).trim_prefix("--")
+		if not arg.begins_with("model="):
+			continue
+		var show_name := arg.trim_prefix("model=")
+		if _model_names.has(show_name):
+			_add_model(show_name)
 
 
 ## shot= и at= как у партии: иначе кадр админки не снять, не поднимая окно вручную.

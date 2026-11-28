@@ -19,6 +19,7 @@ var height := 2.0
 var walk_speed := 1.0
 
 var _busy := ""
+var _swing := "attack"
 var _pose := false
 var _frozen := false
 var _freeze_lock := false
@@ -778,7 +779,7 @@ func follow(pos: Vector3, yaw: float, moving: bool, dt: float) -> void:
 		_charge_grow = minf(_charge_grow + dt * 2.2, 1.0)
 		var s := lerpf(0.15, 1.0, _charge_grow)
 		_charge.scale = Vector3(s, s, s)
-		if _busy != "attack":
+		if not _is_swing(_busy):
 			_charge_clear()
 	if _flash > 0.0:
 		_flash -= dt
@@ -876,16 +877,42 @@ func _charge_clear() -> void:
 	_charge_hold = null
 
 
+## attack2, attack3 и death2, death3, если они есть у модели. Иначе одно имя.
+func _variant(base: String) -> String:
+	if player == null:
+		return base
+	var names: Array[String] = []
+	var candidate := base
+	var i := 1
+	while player.has_animation(candidate):
+		names.append(candidate)
+		i += 1
+		candidate = "%s%d" % [base, i]
+	if names.is_empty():
+		return base
+	return names[randi() % names.size()]
+
+
+func _is_swing(name: String) -> bool:
+	return name == "attack" or name.begins_with("attack")
+
+
 ## Разовая анимация. seconds > 0 растягивает её на заданное время.
 ## Пока фигура держит позу, повторный attack не сбрасывает уже опущенный кадр.
 func act(name: String, seconds: float = -1.0) -> void:
-	if _dead or player == null or not player.has_animation(name):
+	if _dead or player == null:
 		return
-	if _pose and name == "attack" and (_frozen or _busy == "attack"):
+	if name == "attack" or name == "work":
+		name = _variant(name)
+	if not player.has_animation(name):
+		return
+	if _pose and _is_swing(name) and (_frozen or _is_swing(_busy)):
 		return
 	var speed := 1.0
 	if seconds > 0.0:
 		speed = player.get_animation(name).length / seconds
+	if _is_swing(name):
+		_swing = name
 	_busy = name
 	_frozen = false
 	player.stop()
@@ -895,26 +922,26 @@ func act(name: String, seconds: float = -1.0) -> void:
 ## Держать позу удара: attack доигрывается и замирает на последнем кадре, пока признак стоит.
 func set_pose(hold: bool) -> void:
 	if hold == _pose:
-		if hold and not _frozen and _busy != "attack":
+		if hold and not _frozen and not _is_swing(_busy):
 			_freeze_attack()
 		return
 	_pose = hold
 	if not hold:
 		_frozen = false
-		if _busy == "attack":
+		if _is_swing(_busy):
 			_busy = ""
 		return
-	if _busy != "attack":
+	if not _is_swing(_busy):
 		_freeze_attack()
 
 
 func _freeze_attack() -> void:
-	if _freeze_lock or _dead or player == null or not player.has_animation("attack"):
+	if _freeze_lock or _dead or player == null or not player.has_animation(_swing):
 		return
 	_freeze_lock = true
-	var anim := player.get_animation("attack")
-	if player.current_animation != "attack":
-		player.play("attack", 0.0, 1.0)
+	var anim := player.get_animation(_swing)
+	if player.current_animation != _swing:
+		player.play(_swing, 0.0, 1.0)
 	var end := anim.length
 	if end > 0.001:
 		end -= 0.001
@@ -969,7 +996,7 @@ func die(bury: bool = true, ground_y: float = NAN, settled: bool = false) -> voi
 		_lie_still(ground_y)
 		return
 	if player != null and player.has_animation("death"):
-		player.play("death", 0.08, 1.15)
+		player.play(_variant("death"), 0.08, 1.15)
 	else:
 		var lean := create_tween()
 		lean.tween_property(_lean, "rotation:x", -PI / 2, 0.4)
@@ -1063,7 +1090,7 @@ func _play(name: String, speed: float) -> void:
 func _on_finished(name: StringName) -> void:
 	if _dead or _freeze_lock:
 		return
-	if _pose and String(name) == "attack":
+	if _pose and _is_swing(String(name)):
 		_freeze_attack()
 		return
 	_busy = ""

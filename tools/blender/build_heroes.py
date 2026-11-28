@@ -38,7 +38,8 @@ def hero_blue():
 def hero_red():
     reset()
     team, dark = P.cloth_red, "#7c1f1a"
-    b = Biped("hero_red", torso="#5d4a36", legs="#40342b", boots=P.leather_dark, hands=P.leather,
+    # Живая красная — adapt_hero_red.py (hero_red.glb). Это старая сборная, в тот файл не пишем.
+    b = Biped("hero_red_proc", torso="#5d4a36", legs="#40342b", boots=P.leather_dark, hands=P.leather,
               shoulder_w=0.24, torso_r=(0.16, 0.2, 0.18), skin="#e8b592")
     b.body().face(brow="#7a3b1c")
     b.hair("#b0502a", long=True)

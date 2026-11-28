@@ -110,7 +110,8 @@ func _build_parade() -> void:
 		blue_yaw = 0.08
 		lead_at = Vector3(1.95, 0.0, 1.25)
 		var red := _man("hero_red", Vector3(-0.68, 0.0, 0.08), -0.08)
-		_cheer(red, "work", 22.0, 9.0, 8.4, 0.4)
+		# Удар кирки красной — кадр 40 из 75, не 9 из 22 как у синего.
+		_cheer(red, "work", 75.0, 40.0, 8.4, 0.4)
 	var blue := _man("hero_blue", blue_at, blue_yaw)
 	_cheer(blue, "work", 22.0, 9.0, 9.0, 0.0)
 	var lead := _man("commander", lead_at, 1.35)

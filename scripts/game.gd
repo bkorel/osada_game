@@ -995,13 +995,15 @@ func _land_dust(at: Vector3) -> void:
 		fx.puff(at + Vector3(0, 0.35, 0), Color(0.5, 0.46, 0.4), 6, 1.0, 0.6)
 
 
-## Снаряжение героя: у модели hero_meshy предметы идут парами — в руке и в
-## укладке; показываем то, что соответствует текущему действию. У моделей без
-## таких узлов (hero_red) ничего не делает.
+## Снаряжение героя. У синего меч и кирка лежат парами: в руке на время
+## действия, иначе в укладке. У красной нет sword_belt — меч остаётся в руке
+## и прячется только когда в той же кисти кирка. Щит на спине не из этого
+## списка, его не прячем.
 func _set_hero_gear(view: UnitView, state: String) -> void:
+	var sword_stows := view.model.find_child("sword_belt", true, false) != null
 	var want := {
-		"sword_hand": state == "sword",
-		"sword_belt": state != "sword",
+		"sword_hand": state == "sword" or (not sword_stows and state != "pick" and state != "crossbow"),
+		"sword_belt": sword_stows and state != "sword",
 		"crossbow_hand": state == "crossbow",
 		"crossbow_back": state != "crossbow",
 		"pick_hand": state == "pick",
@@ -1063,11 +1065,11 @@ func _sync_heroes(dt: float) -> void:
 		var gear := "stow"
 		if view.player != null and view.player.is_playing():
 			var anim := view.player.current_animation
-			if anim == "attack":
+			if anim.begins_with("attack"):
 				gear = "sword"
 			elif anim == "shoot":
 				gear = "crossbow"
-			elif anim == "work":
+			elif anim.begins_with("work"):
 				gear = "pick"
 		elif h.working:
 			gear = "pick"
