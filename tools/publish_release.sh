@@ -94,34 +94,15 @@ done < <(python3 tools/release_plan.py field out/plan.json free)
 
 demote_line=$(python3 tools/release_plan.py field out/plan.json demote)
 if [ -n "$demote_line" ]; then
-	id=${demote_line%%	*}
 	rest=${demote_line#*	}
 	to=${rest%%	*}
 	rest=${rest#*	}
 	sha=${rest%%	*}
 	name=${rest#*	}
-	enc=$(python3 -c 'import urllib.parse,sys; print(urllib.parse.quote(sys.argv[1], safe=""))' "$to")
-	# Тег с именем версии указывает на коммит той сборки. Релиз переезжает на него
-	# и отпускает build: ссылка releases/tags/build достанется новой выкладке.
-	if gh api "repos/${GH_REPO}/git/ref/tags/${enc}" --jq .object.sha >/dev/null 2>&1; then
-		gh api --method PATCH "repos/${GH_REPO}/git/refs/tags/${enc}" -f sha="$sha" -F force=true >/dev/null
-	else
-		gh api --method POST "repos/${GH_REPO}/git/refs" -f ref="refs/tags/${to}" -f sha="$sha" >/dev/null
-	fi
-	gh api --method PATCH "repos/${GH_REPO}/releases/${id}" \
-		-f tag_name="$to" \
-		-f target_commitish="$sha" \
-		-f name="$name" \
-		-F draft=false \
-		-F prerelease=false >/dev/null
-fi
-
-# Смена tag_name иногда уносит ref build за старым релизом. Возвращаем его на этот коммит.
-cur=$(gh api "repos/${GH_REPO}/git/ref/tags/build" --jq .object.sha 2>/dev/null || true)
-if [ -z "$cur" ]; then
-	gh api --method POST "repos/${GH_REPO}/git/refs" -f ref="refs/tags/build" -f sha="$GITHUB_SHA" >/dev/null
-elif [ "$cur" != "$GITHUB_SHA" ]; then
-	gh api --method PATCH "repos/${GH_REPO}/git/refs/tags/build" -f sha="$GITHUB_SHA" -F force=true >/dev/null
+	# Git refs API из токена Actions отвечает 403. Релизы API тег создаёт сам,
+	# как прежняя выкладка. Тег build при этом не двигаем: он уже на этом коммите.
+	echo "прошлый релиз «$name» уходит на тег $to"
+	gh release edit build --tag "$to" --target "$sha" --title "$name" --verify-tag=false
 fi
 
 files=(
