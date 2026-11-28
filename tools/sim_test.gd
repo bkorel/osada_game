@@ -13,6 +13,8 @@ var _shard_n := 1
 var _seq := 0
 var _ran := 0
 
+const _GameUpdate := preload("res://scripts/game_update.gd")
+
 
 ## Итог проверки с подписью. Проверку-функцию подписывай именем без подчёркивания:
 ## по нему её перезапускает tools/check.sh.
@@ -508,6 +510,7 @@ func _suite() -> bool:
 	ok = _run("zombie_tower", _zombie_tower) and ok
 	ok = _run("version_gate", _version_gate) and ok
 	ok = _run("version_newer", _version_newer) and ok
+	ok = _run("release_notes", _release_notes) and ok
 	return ok
 
 
@@ -14081,3 +14084,61 @@ func _version_newer() -> bool:
 	var empty: bool = empty_r or empty_l or empty_both
 	print("  новее: 0.2 %s, 0.1.1 %s, та же %s, старее %s, пустая %s" % [str(minor), str(patch), str(same), str(older), str(empty)])
 	return minor and patch and ten and not same and not older and not tail and not pad and not empty
+
+
+## Текст выкладок без сети: имя из name, не из тега; в вопросе только более новые, сначала свежая.
+## В списке версий отмечена та, чей name совпал со строкой сборки. Словарь одной выкладки — не список.
+func _release_notes() -> bool:
+	var raw := """[
+		{"tag_name":"v0.1","name":"0.1","body":"Старое"},
+		{"tag_name":"9.9","name":"0.2","body":"Среднее"},
+		{"tag_name":"nightly","name":"0.3","body":" Новое "}
+	]"""
+	var parsed: Dictionary = _GameUpdate.parse_release_list(raw)
+	if not bool(parsed.get("ok", false)):
+		print("  список не разобран")
+		return false
+	var got: Variant = parsed.get("items", [])
+	if typeof(got) != TYPE_ARRAY:
+		print("  в списке не массив")
+		return false
+	var items: Array = got
+	if items.size() != 3:
+		print("  выкладок %d" % items.size())
+		return false
+	var first: Dictionary = items[0]
+	if String(first.get("name", "")) != "0.1":
+		print("  имя взято не из name: %s" % String(first.get("name", "")))
+		return false
+	var notes: String = _GameUpdate.notes_newer(items, "0.1")
+	var at3 := notes.find("0.3")
+	var at2 := notes.find("0.2")
+	var newer := at3 != -1 and at2 != -1 and at3 < at2
+	newer = newer and notes.find("Новое") != -1 and notes.find("Среднее") != -1
+	newer = newer and notes.find("Старое") == -1 and notes.find("✓") == -1
+	newer = newer and notes.find("9.9") == -1 and notes.find("nightly") == -1 and notes.find("v0.1") == -1
+	var shown: String = _GameUpdate.versions_text(items, "0.2")
+	var s3 := shown.find("0.3")
+	var s2 := shown.find("✓ 0.2")
+	var s1 := shown.find("0.1")
+	var marked := s3 != -1 and s2 != -1 and s1 != -1 and s3 < s2 and s2 < s1
+	marked = marked and shown.find("Новое") != -1 and shown.find("Среднее") != -1 and shown.find("Старое") != -1
+	marked = marked and shown.find("✓ 0.3") == -1 and shown.find("✓ 0.1") == -1
+	marked = marked and shown.find("9.9") == -1 and shown.find("nightly") == -1
+	var same_num: String = _GameUpdate.versions_text([{"name": "0.1.0", "body": "ноль"}], "0.1")
+	var not_same := same_num.find("✓") == -1 and same_num.find("ноль") != -1
+	var one: Dictionary = _GameUpdate.parse_release_list("{\"tag_name\":\"build\",\"name\":\"0.9\",\"body\":\"один\"}")
+	var junk: Dictionary = _GameUpdate.parse_release_list("это не json")
+	var empty: Dictionary = _GameUpdate.parse_release_list("[]")
+	var null_body: Dictionary = _GameUpdate.parse_release_list("[{\"name\":\"0.4\",\"tag_name\":\"build\",\"body\":null}]")
+	var null_items: Variant = null_body.get("items", [])
+	var null_notes := ""
+	if bool(null_body.get("ok", false)) and typeof(null_items) == TYPE_ARRAY:
+		var rows: Array = null_items
+		null_notes = _GameUpdate.notes_newer(rows, "0.1")
+	var null_ok := null_notes == "0.4"
+	var bad := bool(one.get("ok", true)) or bool(junk.get("ok", true)) or not bool(empty.get("ok", false))
+	print("  заметки новее 0.1: %s" % notes.replace("\n", " | "))
+	print("  версии при 0.2: %s" % shown.replace("\n", " | "))
+	print("  пустое тело: «%s»" % null_notes)
+	return newer and marked and not_same and null_ok and not bad

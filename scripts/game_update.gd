@@ -1,10 +1,12 @@
 extends Node
 ## Проверка выкладки и подмена папки установки.
 ## Ходит в сеть только собранная игра: редактор (check.sh, run.sh) сюда не попадает.
+## Список трёх выкладок — текст «что нового» и пункт «Версии». Разбор тела — без сети.
 ## Помощник в репозиторий не входит — пишется во временный каталог в момент обновления.
 ## Недокачанный архив удаляется и старую игру не трогает.
 
 const _API := "https://api.github.com/repos/bkorel/osada_game/releases/tags/build"
+const _LIST_API := "https://api.github.com/repos/bkorel/osada_game/releases?per_page=3"
 const _ASSET_WIN := "Osada-windows.zip"
 const _ASSET_MAC := "Osada-macos.zip"
 const FAIL_DOWNLOAD := "Обновление не скачалось"
@@ -12,10 +14,15 @@ const FAIL_APPLY := "Не удалось обновить"
 
 # Один запуск — один вопрос. Позже и сцена после партии не спрашивают снова.
 static var _done := false
+# Список живёт вместе с _done: после партии сцена меню собирается заново, узел уже другой.
+static var _list_pending := false
+static var _list_ok := false
+static var _items: Array = []
 
 signal offer(version: String, url: String)
 signal failed(reason: String)
 signal download_ready
+signal releases_ready
 
 var _client: HTTPRequest
 var _mode := ""
@@ -32,15 +39,60 @@ func start_check() -> void:
 	_done = true
 	if _asset_name() == "":
 		return
+	_request_list()
+
+
+func list_pending() -> bool:
+	return _list_pending
+
+
+func list_ok() -> bool:
+	return _list_ok
+
+
+func release_items() -> Array:
+	return _items
+
+
+func notes_text() -> String:
+	return notes_newer(_items, Defs.VERSION)
+
+
+func _exit_tree() -> void:
+	# Запрос оборвался вместе с узлом — не оставлять «смотрю» следующему меню.
+	if _list_pending:
+		_list_pending = false
+
+
+func _request_list() -> void:
+	_list_pending = true
+	_list_ok = false
+	_items = []
+	_mode = "list"
+	var http := _ensure_client()
+	_arm_api(http)
+	var err := http.request(_LIST_API, _api_headers())
+	if err != OK:
+		_list_pending = false
+		_mode = ""
+		releases_ready.emit()
+		_request_tag()
+
+
+func _request_tag() -> void:
 	_mode = "check"
 	var http := _ensure_client()
+	_arm_api(http)
+	var err := http.request(_API, _api_headers())
+	if err != OK:
+		_mode = ""
+
+
+func _arm_api(http: HTTPRequest) -> void:
 	http.timeout = 15.0
 	http.accept_gzip = true
 	http.body_size_limit = 1024 * 1024
 	http.download_file = ""
-	var err := http.request(_API, _api_headers())
-	if err != OK:
-		_mode = ""
 
 
 func start_download(url: String) -> void:
@@ -100,11 +152,36 @@ func _on_http(result: int, code: int, headers: PackedStringArray, body: PackedBy
 	if _cancelled:
 		_wipe(_zip)
 		return
-	if _mode == "check":
+	if _mode == "list":
+		_mode = ""
+		_apply_list(result, code, body)
+		_request_tag()
+	elif _mode == "check":
 		_mode = ""
 		_read_release(result, code, body)
 	elif _mode == "file":
 		_read_file(result, code, headers)
+
+
+func _apply_list(result: int, code: int, body: PackedByteArray) -> void:
+	var ok := result == HTTPRequest.RESULT_SUCCESS and code == 200
+	var items: Array = []
+	if ok:
+		var parsed: Dictionary = parse_release_list(body.get_string_from_utf8())
+		ok = bool(parsed.get("ok", false))
+		if ok:
+			var got: Variant = parsed.get("items", [])
+			if typeof(got) == TYPE_ARRAY:
+				items = got
+			else:
+				ok = false
+	_list_pending = false
+	_list_ok = ok
+	if ok:
+		_items = items
+	else:
+		_items = []
+	releases_ready.emit()
 
 
 func _read_release(result: int, code: int, body: PackedByteArray) -> void:
@@ -123,6 +200,100 @@ func _read_release(result: int, code: int, body: PackedByteArray) -> void:
 	if url == "":
 		return
 	offer.emit(remote, url)
+
+
+## Тело ответа GET /releases. Имя выкладки — поле name, текст для игрока — body.
+## Один объект (релиз тега) и мусор — не список. В сеть не ходит.
+static func parse_release_list(text: String) -> Dictionary:
+	# parse, не parse_string: битый ответ не должен печатать ошибку в журнал.
+	var json := JSON.new()
+	if json.parse(text) != OK:
+		return {"ok": false, "items": []}
+	var parsed: Variant = json.data
+	if typeof(parsed) != TYPE_ARRAY:
+		return {"ok": false, "items": []}
+	var items: Array = []
+	var rows: Array = parsed
+	for raw in rows:
+		if typeof(raw) != TYPE_DICTIONARY:
+			continue
+		var data: Dictionary = raw
+		items.append({
+			"name": _text_field(data, "name"),
+			"body": _text_field(data, "body"),
+		})
+	return {"ok": true, "items": items}
+
+
+## Описания выкладок новее local, сначала более новая. Тег релиза сюда не входит.
+static func notes_newer(items: Array, local: String) -> String:
+	var picked: Array = []
+	for raw in items:
+		if typeof(raw) != TYPE_DICTIONARY:
+			continue
+		var item: Dictionary = raw
+		var name := String(item.get("name", "")).strip_edges()
+		if Defs.version_newer(name, local):
+			picked.append(item)
+	return _format_items(_newest_first(picked), local, false)
+
+
+## Три последние выкладки. Установленная — та, чей name совпал с local.
+static func versions_text(items: Array, local: String) -> String:
+	var ordered := _newest_first(items)
+	var top: Array = []
+	var n := ordered.size()
+	if n > 3:
+		n = 3
+	for i in n:
+		top.append(ordered[i])
+	return _format_items(top, local, true)
+
+
+static func _text_field(data: Dictionary, key: String) -> String:
+	var v: Variant = data.get(key, "")
+	if typeof(v) != TYPE_STRING:
+		return ""
+	return String(v).strip_edges()
+
+
+static func _newest_first(items: Array) -> Array:
+	var out: Array = []
+	for raw in items:
+		if typeof(raw) != TYPE_DICTIONARY:
+			continue
+		var item: Dictionary = raw
+		var at := out.size()
+		var name := String(item.get("name", "")).strip_edges()
+		for i in out.size():
+			var have: Dictionary = out[i]
+			if Defs.version_newer(name, String(have.get("name", "")).strip_edges()):
+				at = i
+				break
+		out.insert(at, item)
+	return out
+
+
+static func _format_items(items: Array, local: String, mark: bool) -> String:
+	var chunks := PackedStringArray()
+	for raw in items:
+		if typeof(raw) != TYPE_DICTIONARY:
+			continue
+		var item: Dictionary = raw
+		var name := String(item.get("name", "")).strip_edges()
+		var body := String(item.get("body", "")).strip_edges()
+		if name == "" and body == "":
+			continue
+		var head := name
+		if mark and Defs.versions_match(name, local):
+			head = "✓ " + name
+		if body == "":
+			chunks.append(head)
+		elif head == "":
+			chunks.append(body)
+		else:
+			chunks.append(head + "\n" + body)
+	return "\n\n".join(chunks)
 
 
 func _read_file(result: int, code: int, headers: PackedStringArray) -> void:

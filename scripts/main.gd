@@ -48,6 +48,7 @@ var _home: Control
 var _offer: Control
 var _offer_text: Label
 var _offer_update: Button
+var _versions_panel: Control
 var _update: Node
 var _updating := false
 # Игрок уже ушёл из пустого меню: вопрос на партию и на «Подключаюсь…» не кладём.
@@ -248,6 +249,7 @@ func _close_pause() -> void:
 	get_tree().paused = false
 	if _pause == null:
 		return
+	_versions_panel = null
 	_pause.set_process(false)
 	_pause.set_process_input(false)
 	_pause.queue_free()
@@ -288,6 +290,7 @@ func _drop_menu() -> void:
 	_offer = null
 	_offer_text = null
 	_offer_update = null
+	_versions_panel = null
 	_updating = false
 	if _menu != null:
 		_menu.queue_free()
@@ -308,6 +311,7 @@ func _maybe_offer_update() -> void:
 	updater.connect("offer", _on_update_offer)
 	updater.connect("failed", _on_update_failed)
 	updater.connect("download_ready", _on_update_ready)
+	updater.connect("releases_ready", _on_releases_ready)
 	updater.call("start_check")
 
 
@@ -343,6 +347,12 @@ func _open_update_offer(version: String, url: String) -> void:
 	_menu_outline(sub, 5)
 	box.add_child(sub)
 	_offer_text = sub
+	var notes := ""
+	if _update != null:
+		notes = String(_update.call("notes_text"))
+	# Длинный текст уходит в прокрутку: кнопки остаются под ним.
+	if notes != "":
+		box.add_child(_notes_scroll(notes, 440, 190))
 	_offer_update = _button("Обновить", func() -> void: _begin_update(url))
 	box.add_child(_offer_update)
 	box.add_child(_button("Позже", _dismiss_update))
@@ -394,6 +404,7 @@ func _build_menu() -> void:
 	_offer = null
 	_offer_text = null
 	_offer_update = null
+	_versions_panel = null
 	_updating = false
 	_menu = Control.new()
 	_menu.set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -540,10 +551,105 @@ func _open_settings(host: Control, back_to: Control) -> void:
 	slider.custom_minimum_size = Vector2(0, 28)
 	slider.value_changed.connect(_on_music_volume)
 	box.add_child(slider)
+	box.add_child(_button("Версии", func() -> void: _open_versions(host, panel)))
 	box.add_child(_button("Назад", func() -> void:
 		panel.queue_free()
 		back_to.visible = true
 	))
+
+
+## Три последние выкладки на той же панели, что и графика. Назад — снова настройки.
+func _open_versions(host: Control, back_to: Control) -> void:
+	if _versions_panel != null and is_instance_valid(_versions_panel):
+		return
+	back_to.visible = false
+	var panel := _menu_panel()
+	_versions_panel = panel
+	host.add_child(panel)
+	var box := VBoxContainer.new()
+	box.name = "VersionsBox"
+	box.custom_minimum_size = Vector2(440, 0)
+	box.add_theme_constant_override("separation", 14)
+	panel.add_child(box)
+	var title := Label.new()
+	title.text = "Версии"
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	title.add_theme_font_size_override("font_size", 64)
+	title.add_theme_color_override("font_color", Color(0.96, 0.9, 0.76))
+	_menu_outline(title, 10)
+	box.add_child(title)
+	var slot := VBoxContainer.new()
+	slot.name = "Slot"
+	box.add_child(slot)
+	_fill_version_slot(slot)
+	box.add_child(_button("Назад", func() -> void:
+		_versions_panel = null
+		panel.queue_free()
+		if is_instance_valid(back_to):
+			back_to.visible = true
+	))
+
+
+func _on_releases_ready() -> void:
+	if _versions_panel == null:
+		return
+	if not is_instance_valid(_versions_panel):
+		_versions_panel = null
+		return
+	var slot := _versions_panel.get_node_or_null("VersionsBox/Slot")
+	if slot == null:
+		return
+	for child in slot.get_children():
+		slot.remove_child(child)
+		child.free()
+	_fill_version_slot(slot)
+
+
+func _fill_version_slot(slot: Node) -> void:
+	var text := _version_list_text()
+	if text == "Список версий не скачался." or text == "Смотрю выкладки…":
+		slot.add_child(_note_label(text, 420, true))
+		return
+	slot.add_child(_notes_scroll(text, 420, 220))
+
+
+func _version_list_text() -> String:
+	if _update == null or not bool(_update.call("list_ok")):
+		if _update != null and bool(_update.call("list_pending")):
+			return "Смотрю выкладки…"
+		return "Список версий не скачался."
+	var got: Variant = _update.call("release_items")
+	if typeof(got) != TYPE_ARRAY:
+		return "Список версий не скачался."
+	var items: Array = got
+	var text: String = _GameUpdate.versions_text(items, Defs.VERSION)
+	if text == "":
+		return "Список версий не скачался."
+	return text
+
+
+## Прокрутка фиксированной высоты: длинное описание не выталкивает кнопки.
+func _notes_scroll(text: String, width: float, height: float) -> ScrollContainer:
+	var scroll := ScrollContainer.new()
+	scroll.custom_minimum_size = Vector2(width, height)
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	scroll.add_child(_note_label(text, width - 20.0, false))
+	return scroll
+
+
+func _note_label(text: String, width: float, center: bool) -> Label:
+	var label := Label.new()
+	label.text = text
+	label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	label.custom_minimum_size = Vector2(width, 0)
+	label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	if center:
+		label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	label.add_theme_font_size_override("font_size", 18)
+	label.add_theme_color_override("font_color", Color(0.86, 0.82, 0.74))
+	_menu_outline(label, 5)
+	return label
 
 
 func _on_music_volume(value: float) -> void:
