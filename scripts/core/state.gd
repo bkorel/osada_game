@@ -707,6 +707,75 @@ func sword_squads() -> Array[int]:
 	return out
 
 
+## Числа панели состава. Командир и мечник не делят train_cap:
+## командиров столько, сколько отрядов у живой казармы, мечников — место в отряде без командира.
+## Лучники: своб, стена, оруд. Слово «вышка» есть только пока живая вышка построена.
+## Маг на площадке в эту строку не входит. Производство казарм эта функция не двигает.
+func roster_caps() -> Dictionary:
+	var squads := sword_squads().size()
+	var info: Dictionary = Defs.STRUCT["barracks_sword"]
+	var men := int(info["cap"]) - 1
+	var commanders := 0
+	var swords := 0
+	var free := 0
+	var on_wall := 0
+	var guns := 0
+	var towers := 0
+	for u: Soldier in soldiers.values():
+		if not u.alive:
+			continue
+		if u.kind == "commander":
+			commanders += 1
+			continue
+		if u.kind == "swordsman":
+			swords += 1
+			continue
+		if u.kind != "archer":
+			continue
+		# Пост забирает лучника из отряда ещё по дороге: ноги на земле — уже не «своб».
+		if on_post(u):
+			var post: Struct = structs[u.crew]
+			if post.weapon == "ballista" or post.weapon == "catapult":
+				guns += 1
+				continue
+			if post.kind == "watchtower":
+				towers += 1
+				continue
+		# Площадка второго яруса: высота яруса у живого сегмента, не двор и не путь по земле.
+		# Полметра и шаг до центра — тот же смысл, что у стояния на площадке.
+		var placed := false
+		if not inside_walls(u.pos):
+			var lift := u.pos.y - ground(u.pos.x, u.pos.z)
+			if absf(lift - Defs.WALL2_TOP) <= 0.45:
+				var reach := 1.25
+				for s: Struct in structs:
+					if s.kind != "wall" or s.tier < 2 or not s.alive():
+						continue
+					var dx := s.pos.x - u.pos.x
+					var dz := s.pos.z - u.pos.z
+					if dx * dx + dz * dz <= reach * reach:
+						placed = true
+						break
+		if placed:
+			on_wall += 1
+		else:
+			free += 1
+	var line := "%d своб · %d стена · %d оруд" % [free, on_wall, guns]
+	if has_building("watchtower"):
+		line += " · %d вышка" % towers
+	return {
+		"commander_n": commanders,
+		"commander_cap": squads,
+		"swordsman_n": swords,
+		"swordsman_cap": men * squads,
+		"archer_free": free,
+		"archer_wall": on_wall,
+		"archer_gun": guns,
+		"archer_tower": towers,
+		"archer_line": line,
+	}
+
+
 ## Кого лазарет готовит следующим. Пусто — нет улучшения, нет отряда или предел уже взят.
 ## Сначала добивается отряд 0, потом 1, в каждом не больше DOCTORS_PER_SQUAD.
 func _doctor_plan(s: Struct) -> Dictionary:

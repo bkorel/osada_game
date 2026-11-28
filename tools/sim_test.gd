@@ -513,6 +513,7 @@ func _suite() -> bool:
 	ok = _run("version_newer", _version_newer) and ok
 	ok = _run("release_notes", _release_notes) and ok
 	ok = _run("release_patch", _release_patch) and ok
+	ok = _run("roster_caps", _roster_caps) and ok
 	return ok
 
 
@@ -8695,6 +8696,95 @@ func _squad_snap() -> bool:
 		got = int(back[0].squad)
 	print("  снимок отряда: было %d, стало %d" % [int(man.squad), got])
 	return got == 1
+
+
+## Панель состава: командир — число отрядов, мечники — место без командира.
+## Лучник на орудии, на ярусе и во дворе — разные группы. «Вышка» только у построенной.
+func _roster_caps() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	if not st.has_method("roster_caps"):
+		print("  состав: функции нет")
+		return false
+	var sword := _army_arm(st)
+	var bow := _bow_arm(st)
+	var wall := _struct_near(st, "wall", Vector3(8.0, 0.0, Defs.WALL))
+	var other := _struct_near(st, "wall", Vector3(-8.0, 0.0, Defs.WALL))
+	var gate := _crew_gate(st, "ballista")
+	var mage_yard := _mage_arm(st)
+	if sword == null or bow == null or wall == null or other == null or gate == null or mage_yard == null:
+		print("  состав: нет казармы, стены или орудия")
+		return false
+	var squad := int(Defs.STRUCT["barracks_sword"]["cap"])
+	var men := squad - 1
+	sim._spawn_soldier(sword, "commander")
+	sim._spawn_soldier(sword, "swordsman")
+	sim._spawn_soldier(sword, "swordsman")
+	sim._spawn_soldier(sword, "swordsman")
+	var before: Dictionary = st.roster_caps()
+	sword.tier = 2
+	var after: Dictionary = st.roster_caps()
+	wall.tier = 2
+	other.tier = 2
+	var yard_a := sim._spawn_soldier(bow, "archer")
+	var walk_a := sim._spawn_soldier(bow, "archer")
+	var wall_a := sim._spawn_soldier(bow, "archer")
+	var gun_a := sim._spawn_soldier(bow, "archer")
+	var dead := sim._spawn_soldier(bow, "archer")
+	dead.alive = false
+	dead.hp = 0.0
+	var mage := sim._spawn_soldier(mage_yard, "mage")
+	var gy := st.ground(wall.pos.x, wall.pos.z)
+	wall_a.pos = Vector3(wall.pos.x, gy + Defs.WALL2_TOP, wall.pos.z)
+	# Ноги ещё на земле, хотя клетка уже сегмента: это свободный, не «стена».
+	walk_a.pos = Vector3(wall.pos.x, gy, wall.pos.z)
+	var inward := Vector3(wall.pos.x, 0.0, wall.pos.z - 4.0)
+	yard_a.pos = Vector3(inward.x, st.ground(inward.x, inward.z), inward.z)
+	var og := st.ground(other.pos.x, other.pos.z)
+	mage.pos = Vector3(other.pos.x, og + Defs.WALL2_TOP, other.pos.z)
+	gate.post = 1
+	gate.crew = gun_a.id
+	gate.post_kind = "archer"
+	gun_a.crew = gate.id
+	var approach := Vector3(gate.pos.x, 0.0, Defs.WALL - 6.0)
+	gun_a.pos = Vector3(approach.x, st.ground(approach.x, approach.z), approach.z)
+	var plain: Dictionary = st.roster_caps()
+	var plain_line := String(plain.get("archer_line", ""))
+	var watch := _watch_build(st)
+	if watch == null:
+		print("  состав: вышки нет на карте")
+		return false
+	var zero: Dictionary = st.roster_caps()
+	var zero_line := String(zero.get("archer_line", ""))
+	var scout := sim._spawn_soldier(bow, "archer")
+	watch.post = 1
+	watch.crew = scout.id
+	watch.post_kind = "archer"
+	scout.crew = watch.id
+	scout.pos = Vector3(watch.pos.x, watch.top, watch.pos.z)
+	var up: Dictionary = st.roster_caps()
+	var up_line := String(up.get("archer_line", ""))
+	var cap_ok := int(before.get("commander_cap", -1)) == 1 and int(before.get("swordsman_cap", -1)) == men
+	cap_ok = cap_ok and int(after.get("commander_cap", -1)) == 2 and int(after.get("swordsman_cap", -1)) == men * 2
+	cap_ok = cap_ok and int(before.get("commander_n", -1)) == 1 and int(before.get("swordsman_n", -1)) == 3
+	cap_ok = cap_ok and int(after.get("swordsman_cap", -1)) != st.train_cap(sword)
+	cap_ok = cap_ok and int(before.get("commander_cap", -1)) != st.train_cap(sword)
+	var want_plain := "2 своб · 1 стена · 1 оруд"
+	var want_zero := "2 своб · 1 стена · 1 оруд · 0 вышка"
+	var want_up := "2 своб · 1 стена · 1 оруд · 1 вышка"
+	var bow_ok := plain_line == want_plain and zero_line == want_zero and up_line == want_up
+	bow_ok = bow_ok and not plain_line.contains("вышка") and zero_line.contains("вышка")
+	bow_ok = bow_ok and int(up.get("archer_free", -1)) == 2 and int(up.get("archer_wall", -1)) == 1
+	bow_ok = bow_ok and int(up.get("archer_gun", -1)) == 1 and int(up.get("archer_tower", -1)) == 1
+	var living := 0
+	for u in st.soldiers.values():
+		var man: GameState.Soldier = u
+		if man.alive and man.kind == "archer":
+			living += 1
+	var sum := int(up.get("archer_free", 0)) + int(up.get("archer_wall", 0)) + int(up.get("archer_gun", 0)) + int(up.get("archer_tower", 0))
+	bow_ok = bow_ok and sum == living and living == 5
+	print("  состав: командир %d из %d, потом %d из %d; мечники %d из %d, потом %d из %d; «%s» | «%s» | «%s»" % [int(before.get("commander_n", -1)), int(before.get("commander_cap", -1)), int(after.get("commander_n", -1)), int(after.get("commander_cap", -1)), int(before.get("swordsman_n", -1)), int(before.get("swordsman_cap", -1)), int(after.get("swordsman_n", -1)), int(after.get("swordsman_cap", -1)), plain_line, zero_line, up_line])
+	return cap_ok and bow_ok and men == 5 and men * 2 == 10
 
 
 # ---------- круг подготовки ----------

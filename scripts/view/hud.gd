@@ -100,15 +100,20 @@ class WaveArrows:
 
 class Roster:
 	extends Control
-	## Состав своих под миникартой: знак роли и «живые из предел», не абзац.
-	## Предел — GameState.train_cap постройки, которая готовит этот вид.
-	## У казармы мечников командир и мечник делят этот предел: функции на один вид нет.
+	## Состав своих под миникартой: знак роли и короткая строка, не абзац.
+	## Командир, мечник и лучники читают GameState.roster_caps. Остальные — «живые из train_cap».
+	## Строка лучников длиннее, панель чуть шире миникарты; не влезла — вторая строка у той же иконки.
 	## Ярус в вид не копируется. Круг подготовки у постройки рисует она сама.
 	const GAP_BELOW_MAP := 10.0
 	const PAD_X := 14.0
 	const PAD_Y := 9.0
 	const ROW := 30.0
+	const EXTRA_LINE := 18.0
+	const PANEL_W := 292.0
 	const ICON := 22.0
+	const TEXT_X := PAD_X + ICON + 8.0
+	## Справа ромб «готовят»: текст до него не доезжает.
+	const TEXT_RIGHT := PAD_X + 18.0
 	const INK := Color(0.96, 0.92, 0.82)
 	const STEEL := Color(0.82, 0.87, 0.93)
 	const STEEL_EDGE := Color(0.26, 0.32, 0.4)
@@ -140,8 +145,11 @@ class Roster:
 		_show = _collect()
 		visible = not _show.is_empty()
 		# Якорь в точке справа: ширину и низ задаём смещениями, иначе панель схлопывается.
-		var h := PAD_Y * 2.0 + float(_show.size()) * ROW
-		offset_left = -236.0
+		var h := PAD_Y * 2.0
+		for item in _show:
+			var row: Dictionary = item
+			h += _row_span(PackedStringArray(row["lines"]))
+		offset_left = -20.0 - PANEL_W
 		offset_right = -20.0
 		offset_top = 244.0
 		offset_bottom = offset_top + h
@@ -155,18 +163,22 @@ class Roster:
 		var font_size := 16
 		var text_h := font.get_height(font_size)
 		var ascent := font.get_ascent(font_size)
+		var y := PAD_Y
 		for i in _show.size():
 			var row: Dictionary = _show[i]
-			var kind := String(row["kind"])
-			var top := PAD_Y + float(i) * ROW
-			var mid := top + ROW * 0.5
-			_draw_role(kind, Vector2(PAD_X + ICON * 0.5, mid))
-			var text := "%d из %d" % [int(row["n"]), int(row["cap"])]
-			var baseline := top + (ROW - text_h) * 0.5 + ascent
-			draw_string(font, Vector2(PAD_X + ICON + 8.0, baseline), text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, INK)
+			var lines := PackedStringArray(row["lines"])
+			var span := _row_span(lines)
+			var mid := y + span * 0.5
+			_draw_role(String(row["kind"]), Vector2(PAD_X + ICON * 0.5, mid))
+			var block := text_h * float(lines.size())
+			var top := mid - block * 0.5
+			for j in lines.size():
+				var baseline := top + float(j) * text_h + ascent
+				draw_string(font, Vector2(TEXT_X, baseline), lines[j], HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, INK)
 			if bool(row["training"]):
 				var pulse := 1.0 + 0.16 * sin(_t * 5.0)
 				_draw_mark(Vector2(size.x - PAD_X - 2.0, mid), pulse)
+			y += span
 
 	## Строка есть, если постройка роли стоит или кто-то этой роли жив.
 	## Порядок — ключи Defs.SOLDIERS, чтобы новый вид сам попал в список.
@@ -174,6 +186,7 @@ class Roster:
 		var out: Array = []
 		var alive := _alive_counts()
 		var yards := _yards_by_kind()
+		var caps: Dictionary = st.roster_caps()
 		var kinds: Array = Defs.SOLDIERS.keys()
 		for key in kinds:
 			var kind := String(key)
@@ -190,8 +203,51 @@ class Roster:
 				# Доля ноль — срок не начался; круг на земле при этом не трогаем.
 				var ring: Dictionary = st.train_ring(yard)
 				training = (not ring.is_empty()) and String(ring.get("kind", "")) == kind and float(ring.get("frac", 0.0)) > 0.0
-			out.append({"kind": kind, "n": n, "cap": cap, "training": training})
+			# Общий train_cap казармы мечников на панели не пишем: у командира и мечника свои пределы.
+			if kind == "commander":
+				n = int(caps["commander_n"])
+				cap = int(caps["commander_cap"])
+			elif kind == "swordsman":
+				n = int(caps["swordsman_n"])
+				cap = int(caps["swordsman_cap"])
+			var lines := PackedStringArray(["%d из %d" % [n, cap]])
+			if kind == "archer":
+				lines = _wrap_roster(String(caps["archer_line"]))
+			out.append({"kind": kind, "n": n, "cap": cap, "training": training, "lines": lines})
 		return out
+
+	func _row_span(lines: PackedStringArray) -> float:
+		if lines.size() <= 1:
+			return ROW
+		return ROW + EXTRA_LINE * float(lines.size() - 1)
+
+	## «своб · стена · оруд» держим одной строкой, «вышку» переносим, если не влезла.
+	func _wrap_roster(text: String) -> PackedStringArray:
+		var font: Font = ThemeDB.fallback_font
+		var font_size := 16
+		var width := PANEL_W - TEXT_X - TEXT_RIGHT
+		if font == null or font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x <= width:
+			return PackedStringArray([text])
+		var parts := text.split(" · ")
+		if parts.size() < 2:
+			return PackedStringArray([text])
+		var tail := String(parts[parts.size() - 1])
+		var head := ""
+		for i in parts.size() - 1:
+			if i > 0:
+				head += " · "
+			head += String(parts[i])
+		if font.get_string_size(head, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x <= width:
+			return PackedStringArray([head, tail])
+		if parts.size() >= 3:
+			var low := String(parts[parts.size() - 2]) + " · " + tail
+			var top := ""
+			for i in parts.size() - 2:
+				if i > 0:
+					top += " · "
+				top += String(parts[i])
+			return PackedStringArray([top, low])
+		return PackedStringArray([head, tail])
 
 	func _alive_counts() -> Dictionary:
 		var counts := {}
@@ -419,8 +475,8 @@ func setup(p_state: GameState, p_fog: FogView, p_id: int) -> void:
 	_roster = Roster.new()
 	_roster.st = st
 	_roster.set_anchors_preset(Control.PRESET_TOP_RIGHT)
-	_roster.position = Vector2(minimap.position.x, minimap.position.y + minimap.size.y + Roster.GAP_BELOW_MAP)
-	_roster.size = Vector2(minimap.size.x, 0)
+	_roster.position = Vector2(-20.0 - Roster.PANEL_W, minimap.position.y + minimap.size.y + Roster.GAP_BELOW_MAP)
+	_roster.size = Vector2(Roster.PANEL_W, 0)
 	_roster.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_roster.visible = false
 	root.add_child(_roster)
