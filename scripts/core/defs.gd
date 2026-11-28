@@ -10,6 +10,34 @@ static func versions_match(a: String, b: String) -> bool:
 	return a != "" and a == b
 
 
+# Удалённая новее местной. Куски через точку — числа, недостающий кусок как ноль:
+# «0.2» новее «0.1», «0.1.1» новее «0.1». Равные и пустая строка — не новее.
+static func version_newer(remote: String, local: String) -> bool:
+	if remote == "" or local == "":
+		return false
+	var ra := remote.split(".")
+	var la := local.split(".")
+	var n := maxi(ra.size(), la.size())
+	for i in n:
+		var rs := "0"
+		var ls := "0"
+		if i < ra.size():
+			rs = ra[i]
+		if i < la.size():
+			ls = la[i]
+		# «+1» и «2-beta» — не номер. Пустой кусок тоже.
+		if not rs.is_valid_int() or not ls.is_valid_int():
+			return false
+		if rs.begins_with("+") or rs.begins_with("-") or ls.begins_with("+") or ls.begins_with("-"):
+			return false
+		var rv := int(rs)
+		var lv := int(ls)
+		if rv == lv:
+			continue
+		return rv > lv
+	return false
+
+
 const CELL := 2.0          # размер клетки сетки, м
 const GRID := 192          # клеток по стороне карты
 const HALF := 192.0        # половина стороны карты, м

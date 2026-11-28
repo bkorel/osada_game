@@ -446,6 +446,7 @@ func _initialize() -> void:
 	ok = _pass("revive_far", _revive_far()) and ok
 	ok = _pass("zombie_tower", _zombie_tower()) and ok
 	ok = _pass("version_gate", _version_gate()) and ok
+	ok = _pass("version_newer", _version_newer()) and ok
 	_say_fails()
 	print("SIM %s" % ("ok" if ok else "FAIL"))
 	quit(0 if ok else 1)
@@ -13972,3 +13973,20 @@ func _version_gate() -> bool:
 	var empty: bool = empty_a or empty_b or empty_both
 	print("  версия «%s»: своя %s, чужая %s, пустая %s" % [Defs.VERSION, str(own), str(foreign), str(empty)])
 	return own and not foreign and not empty
+
+
+## Куски номера — числа. «0.2» и «0.1.1» новее «0.1», равные и пустая строка — нет.
+func _version_newer() -> bool:
+	var minor := Defs.version_newer("0.2", "0.1")
+	var patch := Defs.version_newer("0.1.1", "0.1")
+	var same := Defs.version_newer("0.1", "0.1")
+	var older := Defs.version_newer("0.1", "0.2")
+	var tail := Defs.version_newer("0.1", "0.1.1")
+	var pad := Defs.version_newer("0.1.0", "0.1")
+	var ten := Defs.version_newer("0.10", "0.9")
+	var empty_r := Defs.version_newer("", "0.1")
+	var empty_l := Defs.version_newer("0.1", "")
+	var empty_both := Defs.version_newer("", "")
+	var empty: bool = empty_r or empty_l or empty_both
+	print("  новее: 0.2 %s, 0.1.1 %s, та же %s, старее %s, пустая %s" % [str(minor), str(patch), str(same), str(older), str(empty)])
+	return minor and patch and ten and not same and not older and not tail and not pad and not empty

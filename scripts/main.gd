@@ -30,6 +30,7 @@ extends Node
 const _TitleScene := preload("res://scripts/view/title_scene.gd")
 const _VictoryScene := preload("res://scripts/view/victory_scene.gd")
 const _ModelAdmin := preload("res://scripts/view/model_admin.gd")
+const _GameUpdate := preload("res://scripts/game_update.gd")
 
 var _game: Game
 var _net: NetSession
@@ -43,6 +44,14 @@ var _victory: Node
 var _victory_time := 0.0
 var _victory_shot := false
 var _pause: CanvasLayer
+var _home: Control
+var _offer: Control
+var _offer_text: Label
+var _offer_update: Button
+var _update: Node
+var _updating := false
+# Игрок уже ушёл из пустого меню: вопрос на партию и на «Подключаюсь…» не кладём.
+var _left_menu := false
 
 
 func _ready() -> void:
@@ -71,6 +80,7 @@ func _ready() -> void:
 		_start("solo")
 	else:
 		_build_menu()
+		_maybe_offer_update()
 
 
 func _open_models() -> void:
@@ -91,9 +101,9 @@ func _make_net() -> void:
 
 
 func _start(mode: String) -> void:
+	_left_menu = true
 	if _menu != null:
-		_menu.queue_free()
-		_menu = null
+		_drop_menu()
 	if mode == "host" or mode == "server":
 		_make_net()
 		var err := _net.host()
@@ -120,6 +130,7 @@ func _start(mode: String) -> void:
 
 
 func _join(address: String) -> void:
+	_left_menu = true
 	_make_net()
 	if _net.join(address) != OK:
 		if _status != null:
@@ -135,8 +146,7 @@ func _join(address: String) -> void:
 
 func _on_welcome(full: Dictionary, id: int) -> void:
 	if _menu != null:
-		_menu.queue_free()
-		_menu = null
+		_drop_menu()
 	_game = Game.new()
 	_game.name = "Game"
 	_game.args = _args
@@ -273,17 +283,129 @@ func _drop_game() -> void:
 	old.queue_free()
 
 
+func _drop_menu() -> void:
+	_home = null
+	_offer = null
+	_offer_text = null
+	_offer_update = null
+	_updating = false
+	if _menu != null:
+		_menu.queue_free()
+		_menu = null
+
+
+## Вопрос только у собранной игры и только в главном меню без ключей запуска.
+## Редактор здесь true: tools/check.sh и tools/run.sh не должны ждать сеть.
+func _maybe_offer_update() -> void:
+	if OS.has_feature("editor") or not OS.has_feature("template"):
+		return
+	if not _args.is_empty():
+		return
+	var updater: Node = _GameUpdate.new()
+	updater.name = "GameUpdate"
+	add_child(updater)
+	_update = updater
+	updater.connect("offer", _on_update_offer)
+	updater.connect("failed", _on_update_failed)
+	updater.connect("download_ready", _on_update_ready)
+	updater.call("start_check")
+
+
+func _on_update_offer(version: String, url: String) -> void:
+	if _left_menu or _menu == null or _home == null or not _home.visible or _game != null:
+		return
+	_open_update_offer(version, url)
+
+
+func _open_update_offer(version: String, url: String) -> void:
+	_home.visible = false
+	var panel := _menu_panel()
+	_offer = panel
+	_menu.add_child(panel)
+	var box := VBoxContainer.new()
+	box.custom_minimum_size = Vector2(440, 0)
+	box.add_theme_constant_override("separation", 14)
+	panel.add_child(box)
+	var title := Label.new()
+	title.text = "Обновление"
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	title.add_theme_font_size_override("font_size", 64)
+	title.add_theme_color_override("font_color", Color(0.96, 0.9, 0.76))
+	_menu_outline(title, 10)
+	box.add_child(title)
+	var sub := Label.new()
+	sub.text = "Есть версия %s." % version
+	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	sub.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	sub.custom_minimum_size = Vector2(440, 0)
+	sub.add_theme_font_size_override("font_size", 18)
+	sub.add_theme_color_override("font_color", Color(0.86, 0.82, 0.74))
+	_menu_outline(sub, 5)
+	box.add_child(sub)
+	_offer_text = sub
+	_offer_update = _button("Обновить", func() -> void: _begin_update(url))
+	box.add_child(_offer_update)
+	box.add_child(_button("Позже", _dismiss_update))
+
+
+func _begin_update(url: String) -> void:
+	if _updating or _update == null:
+		return
+	_updating = true
+	if _offer_update != null:
+		_offer_update.disabled = true
+	_update.call("start_download", url)
+	# Отказ бывает сразу (папка только для чтения). Подпись тогда уже снята.
+	if _updating and _offer_text != null:
+		_offer_text.text = "Скачиваю обновление…"
+
+
+func _dismiss_update() -> void:
+	_close_offer()
+
+
+func _on_update_failed(reason: String) -> void:
+	_close_offer()
+	if _status != null:
+		_status.text = reason
+
+
+func _on_update_ready() -> void:
+	get_tree().quit()
+
+
+func _close_offer() -> void:
+	if _update != null and bool(_update.call("is_closing")):
+		return
+	if _update != null:
+		_update.call("cancel_download")
+	_updating = false
+	_offer_text = null
+	_offer_update = null
+	if _offer != null:
+		_offer.queue_free()
+		_offer = null
+	if _home != null:
+		_home.visible = true
+
+
 func _build_menu() -> void:
+	_home = null
+	_offer = null
+	_offer_text = null
+	_offer_update = null
+	_updating = false
 	_menu = Control.new()
 	_menu.set_anchors_preset(Control.PRESET_FULL_RECT)
 	add_child(_menu)
-	# Сцена — дочерняя меню: queue_free в _start и _on_welcome забирает её вместе с кнопками.
+	# Сцена — дочерняя меню: _drop_menu забирает её вместе с кнопками.
 	# _restart перезагружает сцену целиком, заставка собирается заново.
 	var scene: Node3D = _TitleScene.new()
 	scene.name = "TitleScene"
 	_menu.add_child(scene)
 	_menu.add_child(_menu_veil())
 	var panel := _menu_panel()
+	_home = panel
 	_menu.add_child(panel)
 	var box := VBoxContainer.new()
 	box.custom_minimum_size = Vector2(440, 0)
