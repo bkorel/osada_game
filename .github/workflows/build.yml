@@ -1,5 +1,7 @@
-# Сборка установщиков на раннерах GitHub. Локально не гоняется.
-# Запускается только пушем тега build. Файлы заменяют вложения релиза с этим тегом.
+# Сборка установщиков и архивов обновления на раннерах GitHub. Локально не гоняется.
+# Запускается только пушем тега build. Имя релиза — номер из Defs.VERSION.
+# Тег build остаётся на этом коммите, предыдущий релиз остаётся под своим именем.
+# На GitHub три последних релиза. Патч кладётся, только если он меньше половины zip.
 name: Сборка
 
 on:
@@ -78,8 +80,16 @@ jobs:
         shell: pwsh
         run: |
           choco install innosetup --no-progress -y
-          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" installer\osada.iss
+          $py = @("python", "py", "python3") | Where-Object { Get-Command $_ -ErrorAction SilentlyContinue } | Select-Object -First 1
+          if (-not $py) { throw "нет python, чтобы прочитать Defs.VERSION" }
+          $ver = (& $py tools/release_plan.py version scripts/core/defs.gd).Trim()
+          if ($LASTEXITCODE -ne 0 -or -not $ver) { throw "номер версии не прочитался" }
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVer=$ver" installer\osada.iss
           if (-not (Test-Path build\installer\Osada-Setup.exe)) { throw "установщик не собрался" }
+          New-Item -ItemType Directory -Force -Path build\upload-win | Out-Null
+          Copy-Item build\installer\Osada-Setup.exe build\upload-win\
+          Copy-Item build\windows\Osada.exe build\upload-win\
+          if (-not (Test-Path build\upload-win\Osada.exe)) { throw "нет Osada.exe" }
 
       - name: Образ диска macOS
         if: runner.os == 'macOS'
@@ -94,6 +104,11 @@ jobs:
           codesign --force --deep --sign - "$STAGE/Osada.app"
           hdiutil create -volname "Осада" -srcfolder "$STAGE" -ov -format UDZO build/Osada-macOS.dmg
           test -f build/Osada-macOS.dmg
+          mkdir -p build/upload-mac
+          cp build/Osada-macOS.dmg build/upload-mac/
+          # Без AppleDouble: в архив обновления не должны попасть файлы ._*
+          COPYFILE_DISABLE=1 tar -C "$STAGE" -cf build/upload-mac/Osada-app.tar Osada.app
+          test -f build/upload-mac/Osada-app.tar
 
       - name: Артефакт Windows
         if: runner.os == 'Windows'
@@ -101,7 +116,7 @@ jobs:
         with:
           name: osada-Windows
           if-no-files-found: error
-          path: build/installer/Osada-Setup.exe
+          path: build/upload-win
 
       - name: Артефакт macOS
         if: runner.os == 'macOS'
@@ -109,37 +124,29 @@ jobs:
         with:
           name: osada-macOS
           if-no-files-found: error
-          path: build/Osada-macOS.dmg
+          path: build/upload-mac
 
   publish:
     name: Релиз на GitHub
     needs: package
     if: github.ref == 'refs/tags/build'
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: write
     steps:
-      - name: Скачать установщики
+      - uses: actions/checkout@v4
+
+      - name: Скачать сборки
         uses: actions/download-artifact@v4
         with:
           pattern: osada-*
           path: dist
-          merge-multiple: true
+          merge-multiple: false
 
-      - name: Обновить релиз тега build
+      - name: Опубликовать релиз
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          test -f dist/Osada-Setup.exe
-          test -f dist/Osada-macOS.dmg
-          TAG=build
-          NOTES="Собрано из ${GITHUB_SHA}. Windows: Osada-Setup.exe. macOS: Osada-macOS.dmg, подписи Apple нет, первый запуск — правый клик «Открыть». Предыдущие файлы этого релиза заменяются."
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/Osada-Setup.exe dist/Osada-macOS.dmg --clobber
-            gh release edit "$TAG" --target "$GITHUB_SHA" --latest --title "Сборка" --notes "$NOTES"
-          else
-            gh release create "$TAG" --target "$GITHUB_SHA" --latest --title "Сборка" --notes "$NOTES" \
-              dist/Osada-Setup.exe dist/Osada-macOS.dmg
-          fi
+          GITHUB_EVENT_BEFORE: ${{ github.event.before }}
+        run: bash tools/publish_release.sh

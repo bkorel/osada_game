@@ -12,7 +12,7 @@ Godot 4.7. Как игра должна работать, записано в [C
 
 [github.com/bkorel/osada_game/releases/tag/build](https://github.com/bkorel/osada_game/releases/tag/build)
 
-- Windows: `Osada-Setup.exe`. Ставится в Program Files, ярлык «Осада», удаляется обычным способом.
+- Windows: `Osada-Setup.exe`. Ставится в выбранную папку, по умолчанию не в Program Files. Ярлык «Осада», удаляется обычным способом.
 - macOS: `Osada-macOS.dmg`. Подписи Apple нет. Первый запуск — правый клик по приложению, «Открыть».
 
 Пуш в `main` сборку не запускает. Пока тег `build` ни разу не пушили, страницы релиза нет.

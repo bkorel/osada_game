@@ -2,12 +2,18 @@
 ; Кодировка UTF-8 с BOM, чтобы «Осада» не побилась.
 
 #define AppExe "Osada.exe"
+#ifndef AppVer
+#define AppVer "0.1"
+#endif
 
 [Setup]
 AppName=Осада
-AppVersion=0.1
+AppVersion={#AppVer}
 AppPublisher=Osada
-DefaultDirName={autopf}\Osada
+; Не {autopf}: у администратора это Program Files, а права установщика низкие.
+; Страница выбора папки остаётся, игрок может указать другую.
+DefaultDirName={localappdata}\Osada
+DisableDirPage=no
 DefaultGroupName=Осада
 DisableProgramGroupPage=yes
 OutputDir=..\build\installer
