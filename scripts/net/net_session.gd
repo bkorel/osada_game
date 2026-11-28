@@ -6,11 +6,18 @@ extends Node
 
 const PORT := 24680
 const SNAP_EVERY := 1.0 / 15.0
+const VERSION_REASON := "Нужна та же версия, что у хоста"
 
 signal welcomed(full: Dictionary, id: int)
 signal failed(reason: String)
 
 var game: Game
+# Обрыв приходит раньше пакета с отказом. Текст можно подменить, сигнал — один, в конце кадра.
+var _fail_reason := ""
+var _fail_queued := false
+# Пиры, которых рвём не в том же кадре: иначе отказ не успевает уйти.
+var _drop: Array[int] = []
+var _drop_frames := 0
 
 
 func host(port: int = PORT) -> Error:
@@ -19,7 +26,6 @@ func host(port: int = PORT) -> Error:
 	if err != OK:
 		return err
 	multiplayer.multiplayer_peer = peer
-	multiplayer.peer_connected.connect(_peer_joined)
 	multiplayer.peer_disconnected.connect(_peer_left)
 	return OK
 
@@ -30,8 +36,9 @@ func join(address: String, port: int = PORT) -> Error:
 	if err != OK:
 		return err
 	multiplayer.multiplayer_peer = peer
-	multiplayer.connection_failed.connect(func() -> void: failed.emit("Не удалось подключиться"))
-	multiplayer.server_disconnected.connect(func() -> void: failed.emit("Связь с хостом потеряна"))
+	multiplayer.connection_failed.connect(_on_connection_failed)
+	multiplayer.server_disconnected.connect(_on_server_disconnected)
+	multiplayer.connected_to_server.connect(_report_version)
 	return OK
 
 
@@ -45,9 +52,38 @@ func close() -> void:
 		multiplayer.multiplayer_peer = null
 
 
+func _ready() -> void:
+	set_process(false)
+
+
+func _report_version() -> void:
+	report_version.rpc_id(1, Defs.VERSION)
+
+
+func _on_connection_failed() -> void:
+	_queue_fail("Не удалось подключиться")
+
+
+func _on_server_disconnected() -> void:
+	_queue_fail("Связь с хостом потеряна")
+
+
+func _queue_fail(reason: String, override: bool = false) -> void:
+	if override or _fail_reason == "":
+		_fail_reason = reason
+	if _fail_queued:
+		return
+	_fail_queued = true
+	_emit_fail.call_deferred()
+
+
+func _emit_fail() -> void:
+	failed.emit(_fail_reason)
+
+
 # ---------- сторона хоста ----------
 
-func _peer_joined(id: int) -> void:
+func _admit(id: int) -> void:
 	if game == null or game.sim == null:
 		return
 	game.sim.add_hero(id)
@@ -55,7 +91,33 @@ func _peer_joined(id: int) -> void:
 	print("Игрок %d подключился" % id)
 
 
+func _reject(id: int) -> void:
+	version_refused.rpc_id(id, VERSION_REASON)
+	_drop.append(id)
+	# Этот кадр пакет только кладёт в очередь. Следующий опрос его отдаёт, потом рвём связь.
+	_drop_frames = 2
+	process_mode = Node.PROCESS_MODE_ALWAYS
+	set_process(true)
+	print("Игрок %d отклонён: другая версия" % id)
+
+
+func _process(_dt: float) -> void:
+	if _drop_frames > 0:
+		_drop_frames -= 1
+	if _drop_frames > 0 or _drop.is_empty():
+		if _drop.is_empty():
+			set_process(false)
+		return
+	var peer := multiplayer.multiplayer_peer
+	while not _drop.is_empty():
+		var id: int = _drop.pop_back()
+		if peer != null:
+			peer.disconnect_peer(id)
+	set_process(false)
+
+
 func _peer_left(id: int) -> void:
+	_drop.erase(id)
 	if game != null and game.sim != null:
 		game.sim.remove_hero(id)
 	print("Игрок %d отключился" % id)
@@ -93,6 +155,24 @@ func command(cmd: Array) -> void:
 func move(pos: Vector3, yaw: float, moving: bool, aim: Vector3) -> void:
 	if is_host() and game != null and game.sim != null:
 		game.sim.command(multiplayer.get_remote_sender_id(), ["move", pos, yaw, moving, aim])
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func report_version(version: String) -> void:
+	if not is_host():
+		return
+	var id := multiplayer.get_remote_sender_id()
+	if Defs.versions_match(version, Defs.VERSION):
+		_admit(id)
+		return
+	_reject(id)
+
+
+@rpc("authority", "call_remote", "reliable")
+func version_refused(reason: String) -> void:
+	_queue_fail(reason, true)
+	# Хост ещё оборвёт пира. Закрываем свою сторону после сигнала, чтобы обрыв не затёр причину.
+	close.call_deferred()
 
 
 @rpc("authority", "call_remote", "reliable")

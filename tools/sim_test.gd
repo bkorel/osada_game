@@ -445,6 +445,7 @@ func _initialize() -> void:
 	ok = _pass("revive_solo", _revive_solo()) and ok
 	ok = _pass("revive_far", _revive_far()) and ok
 	ok = _pass("zombie_tower", _zombie_tower()) and ok
+	ok = _pass("version_gate", _version_gate()) and ok
 	_say_fails()
 	print("SIM %s" % ("ok" if ok else "FAIL"))
 	quit(0 if ok else 1)
@@ -13959,3 +13960,15 @@ func _gate_still_struck() -> float:
 		sim.tick(Defs.TICK)
 		sim.events.clear()
 	return hp0 - gate.hp
+
+
+## Сверка номера сборки без сети: своя строка совпадает, чужая и пустая — нет.
+func _version_gate() -> bool:
+	var own := Defs.versions_match(Defs.VERSION, Defs.VERSION)
+	var foreign := Defs.versions_match(Defs.VERSION, Defs.VERSION + "-другая")
+	var empty_a := Defs.versions_match("", Defs.VERSION)
+	var empty_b := Defs.versions_match(Defs.VERSION, "")
+	var empty_both := Defs.versions_match("", "")
+	var empty: bool = empty_a or empty_b or empty_both
+	print("  версия «%s»: своя %s, чужая %s, пустая %s" % [Defs.VERSION, str(own), str(foreign), str(empty)])
+	return own and not foreign and not empty
