@@ -14140,5 +14140,12 @@ func _release_notes() -> bool:
 	var bad := bool(one.get("ok", true)) or bool(junk.get("ok", true)) or not bool(empty.get("ok", false))
 	print("  заметки новее 0.1: %s" % notes.replace("\n", " | "))
 	print("  версии при 0.2: %s" % shown.replace("\n", " | "))
+	var hidden: String = _GameUpdate.notes_newer([{
+		"name": "0.2",
+		"body": "Собрано из abc.\nИгроку: Стены держат удар.\nWindows: Osada-Setup.exe",
+	}], "0.1")
+	var hide_ok := hidden.find("Игроку: Стены держат удар.") != -1
+	hide_ok = hide_ok and hidden.find("Собрано из") == -1 and hidden.find("Windows:") == -1
 	print("  пустое тело: «%s»" % null_notes)
-	return newer and marked and not_same and null_ok and not bad
+	print("  игроку без маркера: %s" % hidden.replace("\n", " | "))
+	return newer and marked and not_same and null_ok and not bad and hide_ok

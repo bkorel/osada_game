@@ -47,15 +47,31 @@ def _sha_ok(value: str) -> bool:
 	return bool(re.fullmatch(r"[0-9a-fA-F]{40}", value or "")) and set(value) != {"0"}
 
 
-def notes(sha: str) -> str:
+def player_lines(text: str) -> list[str]:
+	"""Строки `Игроку:` из сообщений коммитов, в том порядке, как пришли."""
+	out = []
+	for raw in text.splitlines():
+		line = raw.strip()
+		if not line.startswith("Игроку:"):
+			continue
+		rest = line[len("Игроку:") :].strip()
+		if rest:
+			out.append("Игроку: " + rest)
+	return out
+
+
+def notes(sha: str, players: list[str] | None = None) -> str:
 	# Первая строка — маркер повторного прогона: тот же коммит не должен
 	# переименовать уже опубликованный релиз и выпустить второй.
-	return (
-		"Собрано из %s.\n"
-		"Windows: Osada-Setup.exe для первой установки, Osada-windows.zip — файлы папки игры.\n"
-		"macOS: Osada-macOS.dmg для первой установки, Osada-macos.zip — содержимое приложения. "
-		"Подписи Apple нет, первый запуск — правый клик «Открыть».\n"
-	) % sha
+	# Дальше только фразы для игрока. Перечень файлов в тело не кладём.
+	lines = ["Собрано из %s." % sha]
+	for raw in players or []:
+		text = raw.strip()
+		if text.startswith("Игроку:"):
+			text = text[len("Игроку:") :].strip()
+		if text:
+			lines.append("Игроку: " + text)
+	return "\n".join(lines) + "\n"
 
 
 def _already(build: dict, version: str, sha: str) -> bool:
@@ -275,8 +291,18 @@ def main(argv: list[str]) -> int:
 		with open(argv[1], encoding="utf-8") as f:
 			print(parse_version(f.read()))
 		return 0
+	if argv[0] == "player-lines":
+		with open(argv[1], encoding="utf-8") as f:
+			text = f.read()
+		for line in player_lines(text):
+			print(line)
+		return 0
 	if argv[0] == "notes":
-		sys.stdout.write(notes(argv[1]))
+		players: list[str] = []
+		if len(argv) > 2:
+			with open(argv[2], encoding="utf-8") as f:
+				players = [ln.strip() for ln in f if ln.strip()]
+		sys.stdout.write(notes(argv[1], players))
 		return 0
 	if argv[0] == "from-api":
 		with open(argv[1], encoding="utf-8") as f:
@@ -423,7 +449,18 @@ def _self_test() -> int:
 	marker = notes(new).splitlines()[0]
 	if marker != "Собрано из %s." % new:
 		raise SystemExit("маркер заметок съехал")
-	print("заметки начинаются с номера коммита")
+	log = "fix\n\nИгроку: Стены держат удар.\n\nsubj\nИгроку:\nИгроку: Ворота чинятся.\n"
+	got = player_lines(log)
+	if got != ["Игроку: Стены держат удар.", "Игроку: Ворота чинятся."]:
+		raise SystemExit("строки игрока разобраны не так: %s" % got)
+	body = notes(new, got)
+	if body.splitlines()[0] != "Собрано из %s." % new:
+		raise SystemExit("маркер съехал, когда есть строки игрока")
+	if "Игроку: Стены держат удар." not in body or "Игроку: Ворота чинятся." not in body:
+		raise SystemExit("фразы игрока не попали в описание")
+	if "Windows:" in body or "macOS:" in body:
+		raise SystemExit("перечень файлов снова в описании")
+	print("заметки: маркер и строки игрока, без перечня файлов")
 	print("ПРОВЕРКА ПЛАНА OK")
 	return 0
 

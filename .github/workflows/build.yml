@@ -136,6 +136,9 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Нужна история: описание собирается из коммитов после прошлой сборки.
+          fetch-depth: 0
 
       - name: Скачать сборки
         uses: actions/download-artifact@v4

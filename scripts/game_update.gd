@@ -250,6 +250,19 @@ static func versions_text(items: Array, local: String) -> String:
 	return _format_items(top, local, true)
 
 
+## Тело релиза без маркера сборки и старого перечня файлов. Игроку остаются строки «Игроку:».
+static func _player_body(body: String) -> String:
+	var kept := PackedStringArray()
+	for raw in body.split("\n"):
+		var line := raw.strip_edges()
+		if line.begins_with("Собрано из "):
+			continue
+		if line.begins_with("Windows:") or line.begins_with("macOS:"):
+			continue
+		kept.append(raw)
+	return "\n".join(kept).strip_edges()
+
+
 static func _text_field(data: Dictionary, key: String) -> String:
 	var v: Variant = data.get(key, "")
 	if typeof(v) != TYPE_STRING:
@@ -281,7 +294,7 @@ static func _format_items(items: Array, local: String, mark: bool) -> String:
 			continue
 		var item: Dictionary = raw
 		var name := String(item.get("name", "")).strip_edges()
-		var body := String(item.get("body", "")).strip_edges()
+		var body := _player_body(String(item.get("body", "")))
 		if name == "" and body == "":
 			continue
 		var head := name

@@ -27,7 +27,6 @@ test -d work/mac/Osada.app/Contents
 python3 tools/make_patch.py zip --from work/mac/Osada.app --out out/Osada-macos.zip --contents
 cp dist/osada-Windows/Osada-Setup.exe out/Osada-Setup.exe
 cp dist/osada-macOS/Osada-macOS.dmg out/Osada-macOS.dmg
-python3 tools/release_plan.py notes "$GITHUB_SHA" > out/notes.txt
 
 gh api --paginate --slurp "repos/${GH_REPO}/releases?per_page=100" > out/releases_api.json
 python3 tools/release_plan.py from-api out/releases_api.json > out/releases.json
@@ -39,6 +38,21 @@ python3 tools/release_plan.py plan \
 	--releases out/releases.json \
 	> out/plan.json
 python3 tools/release_plan.py field out/plan.json summary
+
+# Описание: маркер коммита и строки «Игроку:» из коммитов после прошлой сборки.
+# Повтор того же коммита описание не переписывает — его уже записали в первый раз.
+: > out/players.txt
+demote_line=$(python3 tools/release_plan.py field out/plan.json demote || true)
+if [ -n "$demote_line" ]; then
+	rest=${demote_line#*	}
+	rest=${rest#*	}
+	prev=${rest%%	*}
+	if git cat-file -e "${prev}^{commit}" 2>/dev/null; then
+		git log --reverse --format=%B "${prev}..${GITHUB_SHA}" > out/commit-log.txt || true
+		python3 tools/release_plan.py player-lines out/commit-log.txt > out/players.txt
+	fi
+fi
+python3 tools/release_plan.py notes "$GITHUB_SHA" out/players.txt > out/notes.txt
 
 try_patch() {
 	local old="$1" new="$2" out="$3"
@@ -126,7 +140,7 @@ fi
 mode=$(python3 tools/release_plan.py field out/plan.json mode)
 if [ "$mode" = "replace" ]; then
 	gh release upload build --clobber "${files[@]}"
-	gh release edit build --target "$GITHUB_SHA" --latest --title "$VER" --notes-file out/notes.txt
+	gh release edit build --target "$GITHUB_SHA" --latest --title "$VER"
 elif [ "$mode" = "create" ]; then
 	gh release create build --target "$GITHUB_SHA" --latest --title "$VER" --notes-file out/notes.txt "${files[@]}"
 else
