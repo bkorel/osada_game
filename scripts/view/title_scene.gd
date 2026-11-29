@@ -345,7 +345,7 @@ func _build_horde() -> void:
 		_foe("orc", Vector3(-6.9, 0.0, z), false)
 	# Огр выше строя, но не у самого края: вплотную к камере его срезало рамкой.
 	# Циклоп ещё выше — стоит глубже, иначе рамка срезает голову.
-	_foe_model("ogre", "restyle_necro/ogre_meshy", Vector3(-7.2, 0.0, 4.7), false, _FACE_FOE + 0.5)
+	_foe_model("ogre", "ogre_afk", Vector3(-7.2, 0.0, 4.7), false, _FACE_FOE + 0.5)
 	_foe("troll", Vector3(-7.15, 0.0, 3.35), false)
 	_foe("shaman", Vector3(-7.7, 0.0, 6.5), false)
 	_foe_model("cyclops", "restyle_necro/cyclops_meshy", Vector3(-6.15, 0.0, 6.15), false)

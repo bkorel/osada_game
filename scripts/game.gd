@@ -298,7 +298,7 @@ func _build_view() -> void:
 	_warm.append("restyle_necro/mage_meshy")
 	_warm.append("restyle_necro/dark_mage_meshy")
 	_warm.append("restyle_necro/worker_meshy")
-	_warm.append("restyle_necro/ogre_meshy")
+	_warm.append("ogre_afk")
 	_warm.append("restyle_necro/cyclops_meshy")
 	sfx = Sfx.new()
 	add_child(sfx)
@@ -968,7 +968,7 @@ func _enemy_model(e: GameState.Enemy) -> String:
 		return "restyle_necro/ice_dragon_meshy"
 	# Рестайл огра и циклопа от Meshy: если не зайдёт, убрать этот блок.
 	if e.kind == "ogre":
-		return "restyle_necro/ogre_meshy"
+		return "ogre_afk"
 	if e.kind == "cyclops":
 		return "restyle_necro/cyclops_meshy"
 	return e.kind
@@ -983,6 +983,7 @@ func _make_enemy(e: GameState.Enemy, model_name: String) -> UnitView:
 	view.walk_speed = clampf(float(d["speed"]) / float(d.get("pace", 1.3 * pow(view.height, 0.7))), 0.45, 2.3)
 	view.set_meta("seq", e.act_seq)
 	view.set_meta("model", model_name)
+	view.reel(e.id)
 	if d.has("light"):
 		var light: Dictionary = d["light"]
 		view.add_light(light)

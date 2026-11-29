@@ -63,6 +63,8 @@ var _charge: Node3D                 # сгусток заклинания у к�
 var _charge_kind := ""
 var _charge_grow := 0.0
 var _charge_hold: BoneAttachment3D
+var _reel := -1                 # id фигуры: один и тот же набор клипов у обоих игроков
+var _gait := ""                 # походка выбирается один раз и не меняется на каждом шаге
 
 # Общие на всех факелы: меш, материал, цвет по жизни. Создаются один раз.
 static var _flame_mesh: QuadMesh
@@ -109,8 +111,9 @@ func setup(model_name: String, _tint: Color, bar_color: Color, fallback_height: 
 			height = fallback_height
 		if player != null and not _looped.has(model_name):
 			_looped[model_name] = true
-			for name in ["idle", "walk"]:
-				if player.has_animation(name):
+			for name in player.get_animation_list():
+				var clip := String(name).get_file()
+				if clip == "idle" or clip.begins_with("walk"):
 					player.get_animation(name).loop_mode = Animation.LOOP_LINEAR
 	else:
 		height = fallback_height
@@ -762,7 +765,12 @@ func follow(pos: Vector3, yaw: float, moving: bool, dt: float) -> void:
 		position = position.lerp(_goal, minf(dt * 16.0, 1.0))
 	rotation.y = lerp_angle(rotation.y, _goal_yaw, minf(dt * 14.0, 1.0))
 	if _busy == "":
-		_play("walk" if moving else "idle", walk_speed if moving else 1.0)
+		if moving:
+			if _gait == "":
+				_gait = _variant("walk")
+			_play(_gait, walk_speed)
+		else:
+			_play("idle", 1.0)
 	if _light != null:
 		if _light_hold != null:
 			# Смещение едет вместе с фигурой: у машины факелы на носу, и при развороте свет должен идти за ними.
@@ -877,7 +885,14 @@ func _charge_clear() -> void:
 	_charge_hold = null
 
 
-## attack2, attack3 и death2, death3, если они есть у модели. Иначе одно имя.
+## Какой клип из набора показывать. Без reel каждый раз наугад (герой, заставка).
+## С reel выбор считается из id, поэтому у обоих игроков один и тот же замах.
+func reel(n: int) -> void:
+	_reel = n
+	_gait = ""
+
+
+## walk2, attack2, death2, если они есть у модели. Иначе одно имя.
 func _variant(base: String) -> String:
 	if player == null:
 		return base
@@ -890,7 +905,16 @@ func _variant(base: String) -> String:
 		candidate = "%s%d" % [base, i]
 	if names.is_empty():
 		return base
-	return names[randi() % names.size()]
+	if names.size() == 1 or _reel < 0:
+		return names[randi() % names.size()] if names.size() > 1 else names[0]
+	var salt := _reel
+	if base == "attack" or base == "work":
+		salt = _reel + int(get_meta("seq", 0))
+	elif base == "death":
+		salt = _reel * 5 + 2
+	elif base == "walk":
+		salt = _reel * 3 + 1
+	return names[posmod(salt, names.size())]
 
 
 func _is_swing(name: String) -> bool:
@@ -1024,9 +1048,10 @@ func die(bury: bool = true, ground_y: float = NAN, settled: bool = false) -> voi
 
 
 func _lie_still(ground_y: float) -> void:
-	if player != null and player.has_animation("death"):
-		var anim := player.get_animation("death")
-		player.play("death", 0.0, 1.0)
+	var clip := _variant("death")
+	if player != null and player.has_animation(clip):
+		var anim := player.get_animation(clip)
+		player.play(clip, 0.0, 1.0)
 		var end := anim.length
 		if end > 0.001:
 			end -= 0.001
