@@ -180,6 +180,20 @@ func welcome(full: Dictionary, id: int) -> void:
 	welcomed.emit(full, id)
 
 
+## Друг на экране выбора нажал «В бой». Анимацию выбора по сети не шлём.
+@rpc("any_peer", "call_remote", "reliable")
+func lobby_ready() -> void:
+	if is_host() and game != null:
+		game.begin_match()
+
+
+## Хост пускает день: клиент тоже входит в партию.
+@rpc("authority", "call_remote", "reliable")
+func match_begin() -> void:
+	if game != null:
+		game.begin_match()
+
+
 @rpc("authority", "call_remote", "reliable")
 func events(evs: Array) -> void:
 	if game != null:

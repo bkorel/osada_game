@@ -49,7 +49,8 @@ class ResNode:
 
 class Hero:
 	var id := 1
-	var slot := 0                  # 0 — синий, 1 — красный
+	var slot := 0                  # место спавна, 0 или 1; облик от слота не зависит
+	var look := "hero_meshy"       # модель: hero_meshy рыцарь, hero_red следопытка
 	var pos := Vector3.ZERO
 	var yaw := 0.0
 	var moving := false
@@ -1692,7 +1693,8 @@ func pack_dynamic() -> Array:
 	var hs := []
 	for id in heroes:
 		var h: Hero = heroes[id]
-		hs.append([h.id, h.slot, h.pos, h.yaw, h.moving, h.hp, h.alive, h.respawn, h.carry, h.mount, h.aim, h.act, h.act_seq, h.attack_cd, h.shoot_cd, h.dodge_cd, h.dodge_left, h.working, h.slow, h.slow_mul])
+		# Облик в конце списка героя. Во вражеские 12 байт его не кладём.
+		hs.append([h.id, h.slot, h.pos, h.yaw, h.moving, h.hp, h.alive, h.respawn, h.carry, h.mount, h.aim, h.act, h.act_seq, h.attack_cd, h.shoot_cd, h.dodge_cd, h.dodge_left, h.working, h.slow, h.slow_mul, h.look])
 	var ss := []
 	for id in shots:
 		var s: Shot = shots[id]
@@ -1930,6 +1932,8 @@ func _unpack_heroes(list: Array, own_id: int) -> void:
 		if a.size() > 19:
 			h.slow = a[18]
 			h.slow_mul = a[19]
+		if a.size() > 20 and String(a[20]) != "":
+			h.look = String(a[20])
 	for id in heroes.keys():
 		if not seen.has(id):
 			heroes.erase(id)
@@ -1965,13 +1969,17 @@ func pack_full() -> Dictionary:
 			plants.append(["sprout", n.id, n.model, n.pos.x, n.pos.z, n.yaw, n.scale, n.left, n.kind, n.due])
 		else:
 			ns.append(n.left)
+	var hero_rows := []
+	for id in heroes:
+		var h: Hero = heroes[id]
+		hero_rows.append([h.id, h.slot, h.pos, h.yaw, h.hp, h.alive, h.look])
 	var bs := []
 	for id in bags:
 		var row := ["bag", id, bags[id].pos, bags[id].carry]
 		if String(bags[id].kind) != "":
 			row.append(bags[id].kind)
 		bs.append(row)
-	return {"seed": map.seed_value, "structs": ss, "nodes": ns, "plants": plants, "craters": craters, "orders": crater_orders.duplicate(), "stock": stock, "bases": base_stock.duplicate(true), "phase": ["phase", phase, day, phase_left], "wave": ["wave", wave_faction, wave_dirs, wave_total], "over": over, "bags": bs, "forge_arms": forge_arms_event(), "torches": ["torches", torch_lit.duplicate()]}
+	return {"seed": map.seed_value, "structs": ss, "nodes": ns, "plants": plants, "craters": craters, "orders": crater_orders.duplicate(), "stock": stock, "bases": base_stock.duplicate(true), "phase": ["phase", phase, day, phase_left], "wave": ["wave", wave_faction, wave_dirs, wave_total], "over": over, "bags": bs, "heroes": hero_rows, "forge_arms": forge_arms_event(), "torches": ["torches", torch_lit.duplicate()]}
 
 
 func unpack_full(data: Dictionary) -> void:
@@ -2008,3 +2016,17 @@ func unpack_full(data: Dictionary) -> void:
 		apply(ev)
 	if data.has("forge_arms"):
 		apply(data["forge_arms"])
+	for item in data.get("heroes", []):
+		var row: Array = item
+		if row.size() < 7:
+			continue
+		var hero := Hero.new()
+		hero.id = int(row[0])
+		hero.slot = int(row[1])
+		hero.pos = row[2]
+		hero.yaw = float(row[3])
+		hero.hp = float(row[4])
+		hero.alive = bool(row[5])
+		hero.look = String(row[6])
+		hero.mark = hero.pos
+		heroes[hero.id] = hero

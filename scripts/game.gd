@@ -5,10 +5,17 @@ extends Node3D
 ## client — подключён к хосту; server — выделенный сервер без графики.
 
 signal finished
+## Лобби выбора собрало вид партии: меню убирает экран фигур.
+signal entered
 
 var mode := "solo"
 var my_id := 1
 var args := {}
+## Пусто — как ключи запуска: первый герой рыцарь. Экран выбора пишет модель сам.
+var chosen_look := ""
+## Пока лобби ждёт «В бой» друга, сим есть, а день и картинка партии не идут.
+var _live := true
+var _shown := false
 var map: WorldMap
 var st: GameState
 var sim: Sim
@@ -75,7 +82,7 @@ var _victory_veil: ColorRect
 const ENEMY_SHADOW_LIGHTS := 4
 
 
-func start(p_mode: String, seed_value: int) -> void:
+func start(p_mode: String, seed_value: int, lobby: bool = false) -> void:
 	mode = p_mode
 	map = WorldMap.new(seed_value)
 	st = GameState.new(map)
@@ -149,22 +156,47 @@ func start(p_mode: String, seed_value: int) -> void:
 		my_id = 0
 		return
 	my_id = 1
-	var hero := sim.add_hero(1)
+	var hero := sim.add_hero(1, chosen_look)
 	if args.has("hero"):
 		var at: PackedStringArray = String(args["hero"]).split(",")
 		hero.pos = Vector3(float(at[0]), 0, float(at[1]))
 		if at.size() > 2:
 			_zoom = float(at[2])
+	# «Ждать друга»: порт уже слушает, фазу дня не запускаем, пока друг не нажмёт «В бой».
+	if lobby:
+		_live = false
+		return
 	_build_view()
 
 
-func start_client(full: Dictionary, id: int) -> void:
+func start_client(full: Dictionary, id: int, lobby: bool = false) -> void:
 	mode = "client"
 	my_id = id
 	map = WorldMap.new(int(full["seed"]))
 	st = GameState.new(map)
 	st.unpack_full(full)
+	if lobby:
+		_live = false
+		return
 	_build_view()
+
+
+## Друг нажал «В бой»: день идёт, оба входят в партию.
+## Если партия уже на экране (ключ host), только пускаем ждущего друга.
+func begin_match() -> void:
+	if mode == "server":
+		if net != null:
+			net.rpc("match_begin")
+		return
+	if _shown:
+		if net != null and mode == "host":
+			net.rpc("match_begin")
+		return
+	_live = true
+	_build_view()
+	entered.emit()
+	if net != null and mode == "host":
+		net.rpc("match_begin")
 
 
 # ---------- сборка сцены ----------
@@ -306,6 +338,7 @@ func _build_view() -> void:
 	music.name = "Music"
 	add_child(music)
 	music.start(st.phase)
+	_shown = true
 
 ## Поле уже на экране, а симуляция ещё не шагнула.
 ## Ключ pause ставит дерево на паузу сразу после сборки, и _process не придёт:
@@ -371,16 +404,19 @@ func _perf(dt: float) -> void:
 func _process(dt: float) -> void:
 	if st == null:
 		return
+	if mode == "server":
+		if _live and st.heroes.size() > 0:
+			_tick_sim(dt)
+		return
+	# Лобби: слушать можно, а день и поле не запускаются, пока друг не нажмёт «В бой».
+	if not _shown or not _live:
+		return
 	_clock += dt
 	if not _warm.is_empty():
 		Models.scene(_warm[0])
 		_warm.remove_at(0)
 	if args.has("perf"):
 		_perf(dt)
-	if mode == "server":
-		if st.heroes.size() > 0:
-			_tick_sim(dt)
-		return
 	_input_frame(dt)
 	if args.has("auto"):
 		_auto()
@@ -656,6 +692,8 @@ func _input_frame(dt: float) -> void:
 
 
 func _input(event: InputEvent) -> void:
+	if not _shown:
+		return
 	if event is InputEventMouseMotion or event is InputEventMouseButton:
 		_kb_aim = false
 	# Обзор: зажатая Z — движение мыши таскает камеру по земле, курсор захвачен в центре.
@@ -677,7 +715,7 @@ func drop_look() -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	if st == null or mode == "server":
+	if st == null or mode == "server" or not _shown:
 		return
 	if event is InputEventMouseButton and event.pressed:
 		if event.button_index == MOUSE_BUTTON_WHEEL_UP:
@@ -1016,6 +1054,13 @@ func _set_hero_gear(view: UnitView, state: String) -> void:
 			n.visible = want[node_name]
 
 
+## Модель с поля облика. Слот остаётся местом спавна и сюда не входит.
+func _hero_model(h: GameState.Hero) -> String:
+	if h.look == "hero_meshy" or h.look == "hero_red":
+		return h.look
+	return "hero_meshy" if h.slot == 0 else "hero_red"
+
+
 func _sync_heroes(dt: float) -> void:
 	for id in st.heroes:
 		var h: GameState.Hero = st.heroes[id]
@@ -1026,14 +1071,21 @@ func _sync_heroes(dt: float) -> void:
 			view = got as UnitView
 		elif _heroes.has(id):
 			_heroes.erase(id)
+		var model_name := _hero_model(h)
+		if view != null and String(view.get_meta("model", "")) != model_name:
+			view.queue_free()
+			_heroes.erase(id)
+			view = null
 		if view == null:
 			if not h.alive:
 				continue
 			view = UnitView.new()
 			add_child(view)
-			view.setup("hero_meshy" if h.slot == 0 else "hero_red", Color(0.3, 0.5, 0.9), Color(0.3, 0.8, 0.35), 1.9, Color(0.35, 0.65, 1.0, 0.7) if h.slot == 0 else Color(1.0, 0.45, 0.35, 0.7))
+			var knight := model_name == "hero_meshy"
+			view.setup(model_name, Color(0.3, 0.5, 0.9), Color(0.3, 0.8, 0.35), 1.9, Color(0.35, 0.65, 1.0, 0.7) if knight else Color(1.0, 0.45, 0.35, 0.7))
 			view.walk_speed = 2.0
 			view.set_meta("seq", h.act_seq)
+			view.set_meta("model", model_name)
 			_heroes[id] = view
 		var pos := h.pos
 		var yaw := h.yaw

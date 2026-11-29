@@ -19,6 +19,7 @@ extends Node
 ## nettest (клиент печатает полученное состояние и выходит).
 ## menu (показать меню даже вместе с shot= и at=, снять кадр и выйти).
 ## victory (сразу сцена победы без партии; вместе с shot= и at= снимает кадр и выходит).
+## pick (экран выбора героя без партии; вместе с shot= и at= снимает кадр и выходит).
 ## pause (в одиночной партии сразу меню паузы; вместе с shot= и at= снимает кадр и выходит).
 ## settings (в главном меню сразу панель графики; вместе с menu, shot= и at= снимает кадр и выходит).
 ## gfx=low|med|high (уровень графики на этот запуск, в настройках не запоминается).
@@ -28,6 +29,7 @@ extends Node
 ## models (просмотр моделей из assets/models без партии: ряд копий, обзор, свет, анимации; model=имя ставит её сразу; вместе с shot= и at= снимает кадр и выходит).
 
 const _TitleScene := preload("res://scripts/view/title_scene.gd")
+const _HeroPick := preload("res://scripts/view/hero_pick.gd")
 const _VictoryScene := preload("res://scripts/view/victory_scene.gd")
 const _ModelAdmin := preload("res://scripts/view/model_admin.gd")
 const _GameUpdate := preload("res://scripts/game_update.gd")
@@ -53,6 +55,12 @@ var _update: Node
 var _updating := false
 # Игрок уже ушёл из пустого меню: вопрос на партию и на «Подключаюсь…» не кладём.
 var _left_menu := false
+var _pick: Node
+var _pick_role := ""
+var _pick_time := 0.0
+var _pick_shot := false
+## Пусто — ключи запуска. Экран выбора записывает сюда модель перед стартом партии.
+var _chosen_look := ""
 
 
 func _ready() -> void:
@@ -69,6 +77,8 @@ func _ready() -> void:
 		_open_models()
 	elif _args.has("victory"):
 		_open_victory(false)
+	elif _args.has("pick"):
+		_open_pick("solo")
 	elif _args.has("menu"):
 		_build_menu()
 	elif _args.has("server"):
@@ -120,6 +130,7 @@ func _start(mode: String) -> void:
 	_game.name = "Game"
 	_game.args = _args
 	_game.net = _net
+	_game.chosen_look = _chosen_look
 	add_child(_game)
 	if _net != null:
 		_net.game = _game
@@ -145,7 +156,124 @@ func _join(address: String) -> void:
 	_net.failed.connect(_on_net_failed)
 
 
+func _open_pick(role: String, taken: String = "", mine: String = "") -> void:
+	_left_menu = true
+	_pick_role = role
+	if _menu != null:
+		_drop_menu()
+	_drop_pick()
+	var pick: Node3D = _HeroPick.new() as Node3D
+	pick.name = "HeroPick"
+	pick.call("setup", role, taken, mine)
+	add_child(pick)
+	_pick = pick
+	pick.connect("go", _on_pick_go)
+	pick.connect("wait_friend", _on_pick_wait)
+	pick.connect("cancelled", _on_pick_back)
+
+
+func _drop_pick() -> void:
+	if _pick == null:
+		return
+	var old := _pick
+	_pick = null
+	if is_instance_valid(old):
+		old.call("release")
+		old.queue_free()
+
+
+func _on_pick_go(look: String) -> void:
+	if _pick_role == "guest":
+		if _net != null:
+			_net.rpc_id(1, "lobby_ready")
+		if _pick != null:
+			_pick.call("hold_button")
+		return
+	_chosen_look = look
+	_drop_pick()
+	_start("solo")
+
+
+func _on_pick_wait(look: String) -> void:
+	if _net != null or _pick_role != "host":
+		return
+	_make_net()
+	var err := _net.host()
+	if err != OK:
+		if _pick != null:
+			_pick.call("show_error", "Не удалось открыть порт %d — возможно, игра уже запущена" % NetSession.PORT)
+		_net.queue_free()
+		_net = null
+		return
+	print("Сервер слушает порт %d" % NetSession.PORT)
+	_chosen_look = look
+	_game = Game.new()
+	_game.name = "Game"
+	_game.args = _args
+	_game.net = _net
+	_game.chosen_look = look
+	add_child(_game)
+	_net.game = _game
+	_game.finished.connect(_restart)
+	_game.entered.connect(_drop_pick)
+	# Порт слушает, день не идёт, пока друг не нажмёт «В бой».
+	_game.start("host", _seed(), true)
+	if _pick != null:
+		_pick.call("lock", _lan_address())
+
+
+func _on_pick_back() -> void:
+	_drop_pick()
+	# Свой обрыв не показываем как потерю связи: меню и так открывается.
+	if _net != null and _net.failed.is_connected(_on_net_failed):
+		_net.failed.disconnect(_on_net_failed)
+	_drop_game()
+	_left_menu = false
+	_chosen_look = ""
+	_pick_role = ""
+	_build_menu()
+
+
+## Адрес, который друг вписывает в «Присоединиться». Порт у поля свой.
+func _lan_address() -> String:
+	var other := ""
+	for raw in IP.get_local_addresses():
+		var addr := String(raw)
+		if not addr.is_valid_ip_address() or addr.contains(":"):
+			continue
+		if addr.begins_with("127."):
+			continue
+		if addr.begins_with("192.168.") or addr.begins_with("10.") or _private_172(addr):
+			return addr
+		if other == "":
+			other = addr
+	return other if other != "" else "127.0.0.1"
+
+
+func _private_172(addr: String) -> bool:
+	if not addr.begins_with("172."):
+		return false
+	var parts := addr.split(".")
+	if parts.size() < 2:
+		return false
+	var n := int(parts[1])
+	return n >= 16 and n <= 31
+
+
 func _on_welcome(full: Dictionary, id: int) -> void:
+	# Ключ join= входит в партию сразу. Из меню друг сначала видит выбор героя.
+	if _args.has("join"):
+		if _menu != null:
+			_drop_menu()
+		_game = Game.new()
+		_game.name = "Game"
+		_game.args = _args
+		_game.net = _net
+		add_child(_game)
+		_net.game = _game
+		_game.finished.connect(_restart)
+		_game.start_client(full, id)
+		return
 	if _menu != null:
 		_drop_menu()
 	_game = Game.new()
@@ -155,7 +283,17 @@ func _on_welcome(full: Dictionary, id: int) -> void:
 	add_child(_game)
 	_net.game = _game
 	_game.finished.connect(_restart)
-	_game.start_client(full, id)
+	_game.entered.connect(_drop_pick)
+	_game.start_client(full, id, true)
+	var taken := ""
+	var mine := ""
+	for hid in _game.st.heroes:
+		var h: GameState.Hero = _game.st.heroes[hid]
+		if int(hid) == id:
+			mine = h.look
+		elif taken == "":
+			taken = h.look
+	_open_pick("guest", taken, mine)
 
 
 func _on_net_failed(reason: String) -> void:
@@ -176,6 +314,12 @@ func _restart() -> void:
 
 
 func _process(dt: float) -> void:
+	if _pick != null and not _pick_shot and _args.has("pick") and _args.has("shot"):
+		_pick_time += dt
+		if _pick_time >= float(_args.get("at", "3")):
+			_pick_shot = true
+			await Game.save_shot(self, String(_args["shot"]))
+			return
 	if _menu != null and not _menu_shot and _args.has("menu") and _args.has("shot"):
 		_menu_time += dt
 		if _menu_time >= float(_args.get("at", "3")):
@@ -277,6 +421,8 @@ func _quit() -> void:
 
 func _drop_game() -> void:
 	if _net != null:
+		# Иначе обрыв в том же кадре ещё зовёт sim, который уже уходит.
+		_net.game = null
 		_net.close()
 		if _net.get_parent() == self:
 			remove_child(_net)
@@ -444,8 +590,8 @@ func _build_menu() -> void:
 	sub.add_theme_color_override("font_color", Color(0.86, 0.82, 0.74))
 	_menu_outline(sub, 5)
 	box.add_child(sub)
-	box.add_child(_button("Играть одному", func() -> void: _start("solo")))
-	box.add_child(_button("Создать игру на двоих", func() -> void: _start("host")))
+	box.add_child(_button("Играть одному", func() -> void: _open_pick("solo")))
+	box.add_child(_button("Создать игру на двоих", func() -> void: _open_pick("host")))
 	_address = LineEdit.new()
 	_address.placeholder_text = "адрес хоста, например 192.168.1.20"
 	_address.text = "127.0.0.1"

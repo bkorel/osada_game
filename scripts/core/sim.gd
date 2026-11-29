@@ -249,18 +249,32 @@ func _spend(cost: Dictionary) -> bool:
 
 # ---------- игроки ----------
 
-func add_hero(id: int) -> GameState.Hero:
+func add_hero(id: int, look: String = "") -> GameState.Hero:
 	var h := GameState.Hero.new()
 	h.id = id
 	var used := {}
 	for other: GameState.Hero in st.heroes.values():
 		used[other.slot] = true
 	h.slot = 0 if not used.has(0) else 1
+	# Слот — только точка спавна. Облик выбирают на экране, в ключах — рыцарь, потом следопытка.
+	h.look = _hero_look(look)
 	h.pos = _spawn_point(h.slot)
 	h.mark = h.pos
 	st.heroes[id] = h
 	players = maxi(st.heroes.size(), 1)
 	return h
+
+
+## Рыцарь, пока он свободен, иначе следопытка. Явный облик берём, только если его ещё нет.
+func _hero_look(want: String) -> String:
+	var used := {}
+	for other: GameState.Hero in st.heroes.values():
+		used[other.look] = true
+	if (want == "hero_meshy" or want == "hero_red") and not used.has(want):
+		return want
+	if not used.has("hero_meshy"):
+		return "hero_meshy"
+	return "hero_red"
 
 
 func remove_hero(id: int) -> void:

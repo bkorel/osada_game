@@ -943,6 +943,16 @@ func act(name: String, seconds: float = -1.0) -> void:
 	player.play(name, 0.06, speed)
 
 
+## Сразу простой. Экран выбора сбрасывает удар, когда курсор ушёл; бой сюда не зовёт.
+func show_idle() -> void:
+	if _dead or player == null:
+		return
+	_busy = ""
+	_frozen = false
+	_pose = false
+	_play("idle", 1.0)
+
+
 ## Держать позу удара: attack доигрывается и замирает на последнем кадре, пока признак стоит.
 func set_pose(hold: bool) -> void:
 	if hold == _pose:

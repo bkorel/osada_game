@@ -515,6 +515,7 @@ func _suite() -> bool:
 	ok = _run("release_patch", _release_patch) and ok
 	ok = _run("roster_caps", _roster_caps) and ok
 	ok = _run("hero_work", _hero_work) and ok
+	ok = _run("hero_look", _hero_look) and ok
 	return ok
 
 
@@ -2947,6 +2948,46 @@ func _hero_chill_net() -> bool:
 		c1.slow, c1.slow_mul, "своё" if own_pos else "сбито",
 		c2.slow, c2.slow_mul, "хоста" if other_pos else "мимо"])
 	return own_chill and own_pos and other_chill and other_pos
+
+
+## Облик не выводится из слота и доезжает в снимке героев. Вражеская запись остаётся 12 байт.
+func _hero_look() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var first := sim.add_hero(1)
+	var second := sim.add_hero(2)
+	var defaults := first.slot == 0 and second.slot == 1 and first.look == "hero_meshy" and second.look == "hero_red"
+	sim.remove_hero(1)
+	sim.remove_hero(2)
+	var host := sim.add_hero(1, "hero_red")
+	var guest := sim.add_hero(2)
+	var swapped := host.slot == 0 and guest.slot == 1 and host.look == "hero_red" and guest.look == "hero_meshy"
+	var client := GameState.new(WorldMap.new(7))
+	for packet in st.pack_dynamic():
+		client.unpack_dynamic(packet, -1)
+	var c1: GameState.Hero = client.heroes.get(1)
+	var c2: GameState.Hero = client.heroes.get(2)
+	var dyn := c1 != null and c2 != null and c1.look == "hero_red" and c2.look == "hero_meshy" and c1.slot == 0 and c2.slot == 1
+	var full_st := GameState.new(WorldMap.new(7))
+	full_st.unpack_full(st.pack_full())
+	var f1: GameState.Hero = full_st.heroes.get(1)
+	var f2: GameState.Hero = full_st.heroes.get(2)
+	var full := f1 != null and f2 != null and f1.look == "hero_red" and f2.look == "hero_meshy" and f1.slot == host.slot and f2.slot == guest.slot and f1.pos.distance_to(host.pos) < 0.01 and f2.pos.distance_to(guest.pos) < 0.01
+	var before: Array = st.pack_dynamic()
+	var before_raw: PackedByteArray = before[0][7]
+	var foe := GameState.Enemy.new()
+	foe.id = 9001
+	foe.kind = "orc"
+	foe.alive = true
+	foe.hp = 1.0
+	foe.max_hp = 1.0
+	st.enemies[9001] = foe
+	var packets: Array = st.pack_dynamic()
+	var raw: PackedByteArray = packets[0][7]
+	# Запись врага 12 байт: новый орк добавляет ровно столько, облик героя туда не влез.
+	var enemy_bytes := raw.size() == before_raw.size() + 12
+	print("  облик: по умолчанию %s, слот не модель %s, снимок %s, полный %s, враг +%d байт" % ["да" if defaults else "нет", "да" if swapped else "нет", "да" if dyn else "нет", "да" if full else "нет", raw.size() - before_raw.size()])
+	return defaults and swapped and dyn and full and enemy_bytes
 
 
 ## Лежащего, живой держит E рядом: остаток уходит в REVIVE_MUL раз быстрее обычного тика.
