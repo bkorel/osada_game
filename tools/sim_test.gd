@@ -476,6 +476,7 @@ func _suite() -> bool:
 	ok = _run("necro_nights", _necro_nights) and ok
 	ok = _run("corpse_lie", _corpse_lie) and ok
 	ok = _run("necro_raise", _necro_raise) and ok
+	ok = _run("necro_hp", _necro_hp) and ok
 	ok = _run("vampire_bite", _vampire_bite) and ok
 	ok = _run("lich_cloud", _lich_cloud) and ok
 	ok = _run("ice_breath", _ice_breath) and ok
@@ -12368,6 +12369,35 @@ func _necro_nights() -> bool:
 	var faction5 := String(n5["faction"]) == "all"
 	print("  ночи: круг %s, ночь 4 %s, ночь 5 %s, без дракона %s, веса %s" % [cycle_ok, faction4 and early, faction5 and all4, no_ice, ice and cyc and drag and zep and mid_ok and late_ok])
 	return cycle_ok and faction4 and early and faction5 and all4 and no_ice and ice and cyc and drag and zep and mid_ok and late_ok
+
+
+## Новый запас скелета, лучника и зомби. Удар, от которого падал старый, их не убивает;
+## удар ровно в новый запас — убивает. Поднятый идёт тем же spawn_enemy.
+func _necro_hp() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var one := sim.players == 1
+	var skel := _plant(sim, "skeleton", Vector3(40, 0, 40))
+	var arch := _plant(sim, "skel_archer", Vector3(44, 0, 40))
+	var zomb := _plant(sim, "zombie", Vector3(48, 0, 40))
+	var full := skel.max_hp == 45.0 and skel.hp == 45.0
+	full = full and arch.max_hp == 36.0 and arch.hp == 36.0
+	full = full and zomb.max_hp == 320.0 and zomb.hp == 320.0
+	sim._damage_enemy(skel, 30.0, "sword")
+	sim._damage_enemy(arch, 20.0, "sword")
+	sim._damage_enemy(zomb, 250.0, "sword")
+	var held := skel.alive and skel.hp == 15.0
+	held = held and arch.alive and arch.hp == 16.0
+	held = held and zomb.alive and zomb.hp == 70.0
+	var skel2 := _plant(sim, "skeleton", Vector3(40, 0, 46))
+	var arch2 := _plant(sim, "skel_archer", Vector3(44, 0, 46))
+	var zomb2 := _plant(sim, "zombie", Vector3(48, 0, 46))
+	sim._damage_enemy(skel2, 45.0, "sword")
+	sim._damage_enemy(arch2, 36.0, "sword")
+	sim._damage_enemy(zomb2, 320.0, "sword")
+	var dead := not skel2.alive and not arch2.alive and not zomb2.alive
+	print("  запас некрополя: полный %s, после старого удара %s (%.0f %.0f %.0f), точный %s, игроков %d" % [full, held, skel.hp, arch.hp, zomb.hp, dead, sim.players])
+	return one and full and held and dead
 
 
 ## Труп лежит 30 секунд, в том числе скелет и ледяной дракон, которые не встают.
