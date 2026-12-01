@@ -464,6 +464,7 @@ func _suite() -> bool:
 	ok = _run("cyclops_club", _cyclops_club) and ok
 	ok = _run("cyclops_goblin", _cyclops_goblin) and ok
 	ok = _run("griffin_rules", _griffin_rules) and ok
+	ok = _run("griffin_soft", _griffin_soft) and ok
 	ok = _run("griffin_nest", _griffin_nest) and ok
 	ok = _run("wall2_posts", _wall2_posts) and ok
 	ok = _run("archer_day", _archer_day) and ok
@@ -11969,6 +11970,18 @@ func _griffin_rules() -> bool:
 	var one := _griffin_one()
 	var flyby := _griffin_pass()
 	return sky and dive and one and flyby
+
+
+# Ослабление по постановке игрока: грифон 36/1.2 с не пускал осаду. Удар 22, пауза 2.4 с,
+# жизни прежние 480. Порядок целей (летуны, потом машины и стрелки) и остальные числа не тронуты.
+func _griffin_soft() -> bool:
+	var info: Dictionary = Defs.SOLDIERS["griffin"]
+	var dmg := float(info["dmg"])
+	var cd := float(info["cd"])
+	var hp := float(info["hp"])
+	var good := dmg == 22.0 and cd == 2.4 and hp == 480.0
+	print("  грифон, ослабление: удар %.1f, пауза %.1f, жизни %.0f (ждали 22, 2.4, 480)" % [dmg, cd, hp])
+	return good
 
 
 ## На замахе не зависает: смещается вперёд и всё равно бьёт машину.

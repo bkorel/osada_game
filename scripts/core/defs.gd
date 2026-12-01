@@ -430,7 +430,7 @@ const SOLDIERS := {
 	# Залп — кадр 14 из 30. dmg 0: в упор беспомощен, прикладом не бьёт.
 	"musketeer": {"name": "Мушкетёр", "hp": 55.0, "speed": 4.6, "dmg": 0.0, "cd": 2.8, "reach": 0.0, "r": 0.45, "h": 1.9, "cost": {"wood": 4, "iron": 4}, "hit": 14.0 / 30.0, "alen": 1.0, "march": true, "range": 18.0, "shot": 22.0, "pierce": 3, "line": true},
 	# Удар атаки — 12-й кадр из 24, клип 0.8 с.
-	"griffin": {"name": "Грифон", "hp": 480.0, "speed": 9.2, "dmg": 36.0, "cd": 1.2, "reach": 2.6, "r": 1.15, "h": 2.6, "cost": {"crystal": 4, "iron": 16}, "hit": 0.5, "alen": 0.8, "march": false, "alt": 9.0, "dive": 12.0, "talon": 1.4},
+	"griffin": {"name": "Грифон", "hp": 480.0, "speed": 9.2, "dmg": 22.0, "cd": 2.4, "reach": 2.6, "r": 1.15, "h": 2.6, "cost": {"crystal": 4, "iron": 16}, "hit": 0.5, "alen": 0.8, "march": false, "alt": 9.0, "dive": 12.0, "talon": 1.4},
 }
 
 # Работяги. Удар по залежи — как у героя, только реже; починка — то же правило, вдвое медленнее.
