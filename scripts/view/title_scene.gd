@@ -1,6 +1,8 @@
 class_name TitleScene
 extends Node3D
-## Живая заставка меню: защитники у стены и осаждающие через пустую полосу поля.
+## Живая заставка меню: защитники у стены, напротив — одна фракция врага за раз.
+## Фракции идут по кругу, _FOE_PERIOD секунд на каждую: орда (без летуна), чудовища
+## с драконом, осаждающие с цеппелином, некрополис с ледяным драконом.
 ## Партию не ведёт — ни GameState, ни Sim. Фигуры и огонь те же, что в игре (UnitView, Models).
 ## Земля, постановка фигуры, огонь и небо общие со сценой победы: та подменяет числа и _compose.
 
@@ -37,6 +39,9 @@ var _FOG_HEIGHT := 0.9
 var _FOG_HEIGHT_DENSITY := 0.045
 # Столько же точечных теней, сколько партия включает у врагов (Game.ENEMY_SHADOW_LIGHTS).
 const _SHADOW_CAP := 4
+# Круг фракций напротив защитников: 9 секунд на фракцию, порядок задан постановкой.
+const _FOE_PERIOD := 9.0
+const _FOE_COUNT := 4
 
 var _rng := RandomNumberGenerator.new()
 var _cam: Camera3D
@@ -45,6 +50,12 @@ var _sun: DirectionalLight3D
 var _time := 0.0
 var _shadows := 0
 var _figures: Array[UnitView] = []
+# Текущая фракция врага: контейнер для сноса, таймер круга, приёмник узлов на время сборки.
+# У сцены победы _foe_root всегда null — круг не крутится.
+var _foe_root: Node3D
+var _foe_home: Node3D
+var _foe_i := -1
+var _foe_t := 0.0
 var _acts: Array = []
 var _bolts: Array = []
 var _bolt_wait: Array = []
@@ -92,15 +103,88 @@ func _compose() -> void:
 	_build_ground()
 	_build_castle()
 	_build_defenders()
-	_build_horde()
-	_build_besiegers()
-	_build_necropolis()
+	_swap_foes(0)
 	_build_horizon()
 	_build_lawn()
 
 
+## Вражеская сторона меняется по кругу: старая фракция уходит целиком,
+## новая собирается с нуля — фигуры поверх старых не копятся.
+func _swap_foes(i: int) -> void:
+	_clear_foes()
+	_foe_i = i
+	_foe_t = 0.0
+	_shadows = 0
+	# Свой жребий на фракцию: постановка не зависит от того, сколько кадров прошло.
+	_rng.seed = _scene_seed() + 77 * (i + 1)
+	_foe_root = Node3D.new()
+	_foe_root.name = "Foes"
+	add_child(_foe_root)
+	_foe_home = _foe_root
+	match i:
+		0:
+			_build_horde()
+		1:
+			_build_beasts()
+		2:
+			_build_besiegers()
+		3:
+			_build_necropolis()
+	_foe_home = null
+
+
+## У фракции уходят её узлы и все записи кадра, которые на них ссылаются.
+func _clear_foes() -> void:
+	if _foe_root == null:
+		return
+	var figures: Array[UnitView] = []
+	for v in _figures:
+		if not _foe_root.is_ancestor_of(v):
+			figures.append(v)
+	_figures = figures
+	var acts: Array = []
+	for rec: Dictionary in _acts:
+		var actor: UnitView = rec["view"]
+		if not _foe_root.is_ancestor_of(actor):
+			acts.append(rec)
+	_acts = acts
+	var air: Array = []
+	for rec: Dictionary in _air:
+		var flier: UnitView = rec["view"]
+		if not _foe_root.is_ancestor_of(flier):
+			air.append(rec)
+	_air = air
+	var waiting: Array = []
+	for rec: Dictionary in _bolt_wait:
+		var caster: UnitView = rec["view"]
+		if not _foe_root.is_ancestor_of(caster):
+			waiting.append(rec)
+	_bolt_wait = waiting
+	var lamps: Array[OmniLight3D] = []
+	var energy: Array[float] = []
+	var phase: Array[float] = []
+	var flick: Array[bool] = []
+	for i in _lamps.size():
+		if _foe_root.is_ancestor_of(_lamps[i]):
+			continue
+		lamps.append(_lamps[i])
+		energy.append(_lamp_energy[i])
+		phase.append(_lamp_phase[i])
+		flick.append(_lamp_flick[i])
+	_lamps = lamps
+	_lamp_energy = energy
+	_lamp_phase = phase
+	_lamp_flick = flick
+	_foe_root.queue_free()
+	_foe_root = null
+
+
 func _process(dt: float) -> void:
 	_time += dt
+	if _foe_root != null:
+		_foe_t += dt
+		if _foe_t >= _FOE_PERIOD:
+			_swap_foes((_foe_i + 1) % _FOE_COUNT)
 	_drift_camera()
 	_tick_acts(dt)
 	_tick_bolt_wait(dt)
@@ -331,13 +415,14 @@ func _build_defenders() -> void:
 	for at in archer_at:
 		_ally("archer", at)
 	_ally_model("mage", "restyle_necro/mage_meshy", Vector3(3.35, 0.0, -3.4))
-	# В воздухе слева, на той же высоте, где справа кружат нетопыри.
+	# В воздухе слева, на той же высоте, где справа кружит летун фракции.
 	var griffin_at := Vector3(6.4, 4.6, -0.4)
 	var griffin_h := float(Defs.SOLDIERS["griffin"]["h"])
 	_keep(Vector2(griffin_at.x, griffin_at.z))
 	_actor("restyle_necro/griffin_meshy", griffin_at, _FACE_DEF, griffin_h, "attack", {}, false, true, false)
 
 
+## Орда — первая фракция круга. Летуна у неё нет: небо над строем пустое.
 func _build_horde() -> void:
 	var gz: Array[float] = [0.15, 1.55, 2.95, 4.35]
 	for i in 4:
@@ -351,8 +436,32 @@ func _build_horde() -> void:
 	_foe("troll", Vector3(-7.15, 0.0, 3.35), false)
 	_foe("shaman", Vector3(-7.7, 0.0, 6.5), false)
 	_foe_model("cyclops", "restyle_necro/cyclops_meshy", Vector3(-6.15, 0.0, 6.15), false)
+	# Второй эшелон с костром в тылу: без лагеря осаждающих глубина поля пустела.
+	_foe("goblin", Vector3(-8.7, 0.0, 8.4), false)
+	_foe("orc", Vector3(-9.6, 0.0, 9.9), false)
+	_foe("goblin", Vector3(-8.3, 0.0, 11.1), false)
+	_prop("banner_red", Vector3(-9.1, 0.0, 7.5), 0.45)
+	_keep(Vector2(-9.1, 7.5))
+	_campfire(Vector3(-10.6, 0.0, 8.9))
+	_smoke(Vector3(-12.2, 1.5, 11.0))
 
 
+## Чудовища — зверьё без лагеря и знамён, над строем кружит дракон.
+func _build_beasts() -> void:
+	var wz: Array[float] = [0.3, 1.5, 2.7, 3.9, 5.1]
+	for i in wz.size():
+		_foe("wolf", Vector3(-5.6 - float(i % 2) * 0.8, 0.0, wz[i]), i < 2)
+	_foe("spider", Vector3(-7.5, 0.0, 1.1), false)
+	_foe("spider", Vector3(-8.2, 0.0, 3.4), false)
+	_foe("spider", Vector3(-7.7, 0.0, 5.8), false)
+	_foe("wolf", Vector3(-9.3, 0.0, 7.6), false)
+	_foe("spider", Vector3(-9.9, 0.0, 9.2), false)
+	_foe("wolf", Vector3(-8.6, 0.0, 10.6), false)
+	# Выше 7 м летун уходит за верх кадра: в небе оставалась только лапа.
+	_flyer("dragon", "restyle_necro/dragon_meshy", Vector3(-8.5, 5.0, 6.5), 4.5, 0.22)
+
+
+## Осаждающие — лагерь с осадной техникой, над ним дрейфует цеппелин.
 func _build_besiegers() -> void:
 	var z0 := 4.1
 	for i in 3:
@@ -382,19 +491,31 @@ func _build_besiegers() -> void:
 	_prop("trebuchet", trebuchet_at, _FACE_FOE + 0.25)
 	_keep(Vector2(trebuchet_at.x, trebuchet_at.z))
 	_smoke(Vector3(-14.8, 1.6, 16.5))
-	_bat(Vector3(-11.5, 8.2, 9.0), 3.2, 0.42)
-	_bat(Vector3(-8.4, 10.6, 15.5), 4.0, 0.28)
+	# Один летун фракции. Нетопыри ушли вместе с общей толпой: круг над лагерем
+	# уже, чем у дракона, — цеппелин длинный и у края кадра цеплял рамку.
+	_flyer("zeppelin", "zeppelin", Vector3(-11.0, 6.5, 12.0), 4.5, 0.07)
 
 
-## Некрополис дальше осаждающих: читается отдельной группой, не толпой в первом ряду.
+## Некрополис — мертвечина у руин, над ней кружит ледяной дракон.
 func _build_necropolis() -> void:
-	# Нижний правый план, перед гоблинами: вдали их закрывали башня и панель.
+	# Передний ряд у пустой полосы: низкие фигуры, крупные — глубже, иначе слипаются.
 	_foe_model("skeleton", "restyle_necro/skeleton_meshy", Vector3(-7.7, 0.0, -1.7), false)
 	_foe_model("skeleton", "restyle_necro/skeleton_meshy", Vector3(-8.55, 0.0, -0.45), false)
 	_foe_model("skel_archer", "restyle_necro/skel_archer_meshy", Vector3(-7.35, 0.0, 0.35), false)
 	_foe_model("zombie", "zombie_meshy", Vector3(-8.85, 0.0, 1.05), false)
 	_foe_model("vampire", "restyle_necro/vampire_meshy", Vector3(-7.55, 0.0, 1.7), false)
 	_foe("lich", Vector3(-8.7, 0.0, 2.45), false)
+	# Глубина: некромант с охраной у руин.
+	_foe_model("zombie", "zombie_meshy", Vector3(-9.4, 0.0, 4.6), false)
+	_foe_model("skeleton", "restyle_necro/skeleton_meshy", Vector3(-8.5, 0.0, 5.6), false)
+	_foe_model("necromancer", "restyle_necro/necromancer_meshy", Vector3(-9.8, 0.0, 6.7), false)
+	_prop("ruin_pillar", Vector3(-10.9, 0.0, 5.5), 0.5)
+	_prop("ruin_arch", Vector3(-11.8, 0.0, 7.8), -0.4)
+	_prop("ruin_wall", Vector3(-10.2, 0.0, 8.9), 0.9)
+	_keep(Vector2(-10.9, 5.5))
+	_keep(Vector2(-11.8, 7.8))
+	_keep(Vector2(-10.2, 8.9))
+	_flyer("ice_dragon", "restyle_necro/ice_dragon_meshy", Vector3(-8.5, 5.2, 6.0), 4.5, 0.2)
 
 
 func _build_horizon() -> void:
@@ -622,11 +743,15 @@ func _hastening_title_cast(view: UnitView, when: float) -> void:
 			return
 
 
-func _bat(center: Vector3, radius: float, speed: float) -> void:
-	var spec: Dictionary = Defs.ENEMIES["bat"]
+## Летун фракции — один над строем, кружит тем же приёмом, что нетопыри над лагерем.
+func _flyer(kind: String, model: String, center: Vector3, radius: float, speed: float) -> void:
+	var spec: Dictionary = Defs.ENEMIES[kind]
+	var light: Dictionary = {}
+	if spec.has("light"):
+		light = spec["light"]
 	var ph := _rng.randf() * TAU
 	var pos := Vector3(center.x + cos(ph) * radius, center.y, center.z + sin(ph) * radius * 0.55)
-	var view := _actor("bat", pos, _air_yaw(ph), float(spec["h"]), "attack", {}, false, true, false)
+	var view := _actor(model, pos, _air_yaw(ph), float(spec["h"]), "attack", light, false, true, false)
 	_air.append({
 		"view": view,
 		"c": center,
@@ -641,7 +766,7 @@ func _bat(center: Vector3, radius: float, speed: float) -> void:
 func _actor(model_name: String, at: Vector3, yaw: float, height: float, attack: String, light: Dictionary, shadow: bool, air: bool, jitter: bool = true) -> UnitView:
 	var view := UnitView.new()
 	view.name = model_name
-	add_child(view)
+	_attach(view, null)
 	view.setup(model_name, Color(0.65, 0.65, 0.65), Color(0.8, 0.2, 0.15), height, Color(0, 0, 0, 0), true)
 	if not light.is_empty():
 		view.add_light(light)
@@ -721,8 +846,14 @@ func _lamp(at: Vector3, color: Color, energy: float, reach: float, flick: bool, 
 	_lamp_flick.append(flick)
 
 
+## Пока собирается фракция (_foe_home задан), узлы без явного родителя идут в её контейнер.
 func _attach(node: Node, parent: Node) -> void:
-	(self if parent == null else parent).add_child(node)
+	if parent != null:
+		parent.add_child(node)
+	elif _foe_home != null:
+		_foe_home.add_child(node)
+	else:
+		add_child(node)
 
 
 func _smoke(at: Vector3) -> void:
@@ -750,7 +881,7 @@ func _smoke(at: Vector3) -> void:
 	p.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	p.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
 	p.position = at
-	add_child(p)
+	_attach(p, null)
 	p.emitting = true
 	p.restart()
 
