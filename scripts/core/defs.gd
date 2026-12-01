@@ -330,6 +330,8 @@ const PLANT_MODELS := ["tree_oak_a", "tree_oak_b", "tree_birch", "tree_pine_a", 
 #          fire — необязательный огонь в тех же осях, что off. kind: "flame" — языки и искры, "sparks" — только искры (фитиль).
 #          at — точки, где горит.
 #  bar — полоска здоровья видна всегда, ещё до первого попадания.
+#  big — крупный: на подходе держит боковой зазор WAVE_SEP_BIG, чтобы валун катапульты
+#        не накрывал двоих сразу. У стены и во дворе строй гаснет, зазор не держится.
 #  struct — урон строениям за удар, dmg — урон героям, hit — доля анимации атаки, когда наносится удар.
 #  swarm — радиус круга стаи вокруг цели, м. Нет ключа — летун идёт прямо в цель.
 #        Виверна этот ключ не берёт: круг у цели съел бы удар. Её разводит WYVERN_GAP.
@@ -365,6 +367,10 @@ const SIEGE_STALL := 3.0
 # Подход волны. Пешие melee/shooter/incendiary (не machine) держат зазор больше тела,
 # чтобы взмах меча и валун не накрывали всю пачку. Машины, летуны и тыл (rear) — как раньше.
 const WAVE_SEP := 2.2          # желаемый зазор между центрами пеших соседей сбоку, м
+# Зазор крупных (ключ big) на подходе, тоже боковой. Радиус взрыва катапульты 4.6:
+# больше — и валун, упавший по одному, центр соседа не цепляет. Строй на подходе
+# тянет к воротам, держим равновесие с запасом.
+const WAVE_SEP_BIG := 6.5
 const WAVE_PACE_RAD := 28.0    # радиус, в котором «свои» считаются для темпа, м
 const WAVE_PACE_LEAD := 8.0    # опережение хвоста, с которого передний тормозит, м
 const WAVE_PACE_MIN := 0.55    # доля скорости при полном опережении (не ноль)
@@ -378,9 +384,9 @@ const WYVERN_GAP := 4.5
 const ENEMIES := {
 	"goblin": {"h": 1.3, "name": "Гоблин", "faction": "horde", "hp": 34.0, "speed": 5.4, "r": 0.4, "dmg": 6.0, "struct": 5.0, "cd": 0.85, "reach": 1.5, "hit": 0.43, "alen": 0.45, "pace": 2.0, "move": "ground", "role": "melee", "cost": 1.0, "wood_bonus": 1.6, "light": {"bone": "hand_l", "off": Vector3(0, 0.45, 0), "color": TORCH_COLOR, "range": 9.0, "atten": 1.3, "day": 0.5, "night": 2.4, "flick": TORCH_FLICK, "fire": {"kind": "flame", "at": [Vector3(0, 0.45, 0)]}}},
 	"orc": {"h": 2.1, "name": "Орк", "faction": "horde", "hp": 100.0, "speed": 3.5, "r": 0.55, "dmg": 14.0, "struct": 16.0, "cd": 1.2, "reach": 1.9, "hit": 0.5, "alen": 0.67, "pace": 1.7, "move": "ground", "role": "melee", "cost": 2.5},
-	"troll": {"h": 3.0, "name": "Тролль", "faction": "horde", "hp": 280.0, "speed": 2.5, "r": 0.9, "dmg": 26.0, "struct": 60.0, "cd": 4.2, "reach": 2.6, "hit": 0.5, "alen": 1.27, "pace": 2.07, "move": "ground", "role": "siege", "range": 24.0, "shot": "boulder", "splash": 2.6, "cost": 8.0, "anim_attack": "throw", "bar": true, "crystals": 1},
-	"ogre": {"h": 3.9, "name": "Огр", "faction": "horde", "hp": 560.0, "speed": 2.0, "r": 1.2, "dmg": 40.0, "struct": 95.0, "cd": 2.3, "reach": 3.0, "hit": 0.5, "alen": 1.13, "pace": 1.48, "move": "ground", "role": "melee", "cost": 14.0, "bar": true, "crystals": 2},
-	"cyclops": {"h": 5.5, "name": "Циклоп", "faction": "horde", "hp": 900.0, "speed": 1.6, "r": 1.35, "dmg": 34.0, "struct": 100.0, "cd": 5.0, "reach": 3.5, "hit": 32.0 / 48.0, "alen": 1.6, "pace": 1.2, "move": "ground", "role": "siege", "range": 36.0, "shot": "boulder", "splash": 3.2, "lob": true, "cost": 26.0, "anim_attack": "throw", "bar": true, "crystals": 3},
+	"troll": {"h": 3.0, "name": "Тролль", "faction": "horde", "hp": 280.0, "speed": 2.5, "r": 0.9, "dmg": 26.0, "struct": 60.0, "cd": 4.2, "reach": 2.6, "hit": 0.5, "alen": 1.27, "pace": 2.07, "move": "ground", "role": "siege", "range": 24.0, "shot": "boulder", "splash": 2.6, "cost": 8.0, "big": true, "anim_attack": "throw", "bar": true, "crystals": 1},
+	"ogre": {"h": 3.9, "name": "Огр", "faction": "horde", "hp": 560.0, "speed": 2.0, "r": 1.2, "dmg": 40.0, "struct": 95.0, "cd": 2.3, "reach": 3.0, "hit": 0.5, "alen": 1.13, "pace": 1.48, "move": "ground", "role": "melee", "cost": 14.0, "big": true, "bar": true, "crystals": 2},
+	"cyclops": {"h": 5.5, "name": "Циклоп", "faction": "horde", "hp": 900.0, "speed": 1.6, "r": 1.35, "dmg": 34.0, "struct": 100.0, "cd": 5.0, "reach": 3.5, "hit": 32.0 / 48.0, "alen": 1.6, "pace": 1.2, "move": "ground", "role": "siege", "range": 36.0, "shot": "boulder", "splash": 3.2, "lob": true, "cost": 26.0, "big": true, "anim_attack": "throw", "bar": true, "crystals": 3},
 	"shaman": {"h": 1.9, "name": "Шаман", "faction": "horde", "hp": 70.0, "speed": 3.4, "r": 0.45, "dmg": 8.0, "struct": 4.0, "cd": 1.2, "reach": 1.7, "hit": 0.5, "alen": 0.67, "pace": 1.7, "move": "ground", "role": "healer", "cost": 5.0, "heal": {"hp": 16.0, "range": 7.0, "every": 3.0}, "rear": 10.0, "gap": 4.0, "lone": 8.0, "light": {"bone": "hand_r", "shadow": false, "off": Vector3(0, 1.05, -0.2), "color": Color(0.28, 0.95, 0.38), "range": 7.0, "atten": 1.6, "day": 0.3, "night": 1.6, "flick": {"hz": 1.6, "base": 0.92, "a": 0.08, "b": 0.0, "k": 2.0}}},
 	"wolf": {"h": 1.3, "name": "Лютоволк", "faction": "beasts", "hp": 48.0, "speed": 7.6, "r": 0.55, "dmg": 9.0, "struct": 3.0, "cd": 0.85, "reach": 1.8, "hit": 0.6, "alen": 0.55, "pace": 3.5, "move": "ground", "role": "hunter", "cost": 1.5},
 	"spider": {"h": 1.5, "name": "Паук", "faction": "beasts", "hp": 75.0, "speed": 4.8, "r": 0.8, "dmg": 12.0, "struct": 10.0, "cd": 1.1, "reach": 2.1, "hit": 0.58, "alen": 0.7, "pace": 2.0, "move": "climb", "role": "melee", "cost": 3.0},

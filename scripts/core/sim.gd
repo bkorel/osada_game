@@ -4675,14 +4675,26 @@ func _steer(e: GameState.Enemy, d: Dictionary, target: Vector3, dt: float, mul: 
 	# У стены и во дворе — только тело и боковой шаг: иначе WAVE_SEP держит
 	# второго вне удара, а темп с хвостом оставляет обоих без движения на 25 с.
 	var form := wave and _wave_form_ok(e)
+	# Крупные держат широкий зазор там же, где пеший строй, — на подходе.
+	var big_form := bool(d.get("big", false)) and _wave_form_ok(e)
 	var push := Vector3.ZERO
+	var squeeze := 0.0
 	var r := float(d["r"])
 	var g := Defs.GRID
 	var cell := WorldMap.cell_of(e.pos.x, e.pos.z)
 	var cx := cell % g
 	var cz := cell / g
-	for dz in [-1, 0, 1]:
-		for dx in [-1, 0, 1]:
+	# Ось подхода — на замок. Центр следующей клетки часто лежит в сторону соседа,
+	# и проверка «сбоку» по этому шагу гасила широкий зазор: крупные сходились до тела.
+	var approach := -_outward(e.pos)
+	var lat := Vector3(-approach.z, 0.0, approach.x)
+	# 6.5 м — четыре клетки. Окно в две теряло соседа раньше радиуса катапульты,
+	# толчок пропадал, и путь к воротам снова сдвигал центры ближе 4.6 м.
+	var scan := 1
+	if big_form:
+		scan = int(ceil(Defs.WAVE_SEP_BIG / Defs.CELL))
+	for dz in range(-scan, scan + 1):
+		for dx in range(-scan, scan + 1):
 			var nx: int = cx + dx
 			var nz: int = cz + dz
 			if nx < 0 or nz < 0 or nx >= g or nz >= g:
@@ -4697,35 +4709,57 @@ func _steer(e: GameState.Enemy, d: Dictionary, target: Vector3, dt: float, mul: 
 				var gap := r + float(od["r"])
 				# Расширенный зазор — только сбоку/сзади: впереди тело, иначе второй
 				# так и стоит за спиной вне удара по стене.
-				if form and _wave_peer(od) and dd > 0.001 and away.dot(dir) / dd > -0.55:
-					gap = maxf(gap, Defs.WAVE_SEP)
+				if dd > 0.001 and away.dot(dir) / dd > -0.55:
+					if form and _wave_peer(od):
+						gap = maxf(gap, Defs.WAVE_SEP)
 				if dd < gap and dd > 0.001:
 					push += away / dd * ((gap - dd) / gap)
+				# Бок копим отдельно: прибавка к единичному шагу после нормализации
+				# уравновешивалась около 3 м, и валун всё ещё накрывал двоих.
+				if big_form and bool(od.get("big", false)) and dd > 0.001 and dd < Defs.WAVE_SEP_BIG:
+					var side := away.dot(lat)
+					var side_sign := signf(side)
+					if absf(side) <= 0.05:
+						side_sign = 1.0 if e.id > o.id else -1.0
+					var deficit := (Defs.WAVE_SEP_BIG - absf(side)) / Defs.WAVE_SEP_BIG
+					squeeze += deficit * side_sign
 	var v := dir + push * 1.3
-	# Чужая спина погасила шаг вперёд — уходим вбок. Иначе второй так и стоит
-	# в шаге от стены, не дотягиваясь ударить и не сдвигаясь больше чем на метр.
-	# Сторону не меняем, пока не пройден метр с лишним: иначе на границе клеток
-	# тело качается туда-сюда и за двадцать пять секунд не сдвигается на метр.
-	var crowded := push.length_squared() > 0.04 and v.dot(dir) < 0.2
-	var hold := unstick and _jam_holding(e)
-	if unstick and (crowded or hold):
-		var aside := _jam_side(e, dir)
-		if aside.length_squared() > 0.01:
-			v = aside
-			_slid = true
+	# Пока крупный сосед ближе зазора, бок важнее шага в клетку и обхода толпы.
+	# Единичный шаг к центру клетки после нормализации тянул строй внутрь сильнее
+	# толчка: равновесие было около 3 м, валун накрывал двоих. У стены big_form выключен.
+	var spreading := big_form and absf(squeeze) > 0.001
+	if spreading:
+		_jam.erase(e.id)
+		var side_w := clampf(absf(squeeze), 0.0, 1.0)
+		var along := clampf(dir.dot(approach), 0.0, 1.0)
+		# Хвост вперёд оставляем, чтобы у скалы не встать насовсем.
+		along = maxf(along * (1.0 - 0.65 * side_w), 0.2)
+		v = approach * along + lat * signf(squeeze) * side_w + push * 0.45
+	else:
+		# Чужая спина погасила шаг вперёд — уходим вбок. Иначе второй так и стоит
+		# в шаге от стены, не дотягиваясь ударить и не сдвигаясь больше чем на метр.
+		# Сторону не меняем, пока не пройден метр с лишним: иначе на границе клеток
+		# тело качается туда-сюда и за двадцать пять секунд не сдвигается на метр.
+		var crowded := push.length_squared() > 0.04 and v.dot(dir) < 0.2
+		var hold := unstick and _jam_holding(e)
+		if unstick and (crowded or hold):
+			var aside := _jam_side(e, dir)
+			if aside.length_squared() > 0.01:
+				v = aside
+				_slid = true
+			elif crowded:
+				var side := Vector3(-dir.z, 0.0, dir.x)
+				if e.id % 2 == 1:
+					side = -side
+				v += side
 		elif crowded:
-			var side := Vector3(-dir.z, 0.0, dir.x)
+			var side2 := Vector3(-dir.z, 0.0, dir.x)
 			if e.id % 2 == 1:
-				side = -side
-			v += side
-	elif crowded:
-		var side2 := Vector3(-dir.z, 0.0, dir.x)
-		if e.id % 2 == 1:
-			side2 = -side2
-		v += side2
-		_jam.erase(e.id)
-	elif _jam.has(e.id):
-		_jam.erase(e.id)
+				side2 = -side2
+			v += side2
+			_jam.erase(e.id)
+		elif _jam.has(e.id):
+			_jam.erase(e.id)
 	if v.length() > 1.0:
 		v = v.normalized()
 	var speed := float(d["speed"]) * mul * _slow_mul(e)

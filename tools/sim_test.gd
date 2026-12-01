@@ -507,6 +507,7 @@ func _suite() -> bool:
 	ok = _run("snap_parts", _snap_parts) and ok
 	ok = _run("hero_chill_net", _hero_chill_net) and ok
 	ok = _run("wave_spread", _wave_spread) and ok
+	ok = _run("big_gap", _big_gap) and ok
 	ok = _run("wave_pace", _wave_pace) and ok
 	ok = _run("bell_once", _bell_once) and ok
 	ok = _run("wave_tail", _wave_tail) and ok
@@ -14298,6 +14299,61 @@ func _wave_spread() -> bool:
 	var sep_ok := measured and mid > body + 0.25
 	print("  подход волны: медиана %.2f (тело %.2f), в дуге %d, таран Δx=%.2f" % [mid, body, hit, ram_drift])
 	return sep_ok and hit <= 3 and hit >= 1 and ram_ok
+
+
+## Крупные (тролль, огр, циклоп — ключ big) на подходе расходятся сбоку шире радиуса
+## взрыва катапульты: валун по одному не накрывает центр соседа. Мелочь в том же
+## построении держит прежний зазор WAVE_SEP. На старом коде с одним WAVE_SEP огры
+## теснятся на ширину тела и проверка падает.
+func _big_gap() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var gate := _south_gate(st)
+	var z0 := gate.pos.z + 35.0
+	var catapult_r: float = Defs.WEAPONS["catapult"]["radius"]
+	var ogres: Array[GameState.Enemy] = []
+	for i in 3:
+		var e := sim.spawn_enemy("ogre", Vector3(-2.0 + float(i) * 2.0, 0.0, z0))
+		e.lane = 0
+		ogres.append(e)
+	# Огры медленные: строй собирается не сразу, поэтому минимум меряем по окну,
+	# пока все трое на подходе (дальше WAVE_FORM_RING от стены).
+	var ogre_min := 1.0e9
+	for i in int(9.0 / Defs.TICK):
+		sim.tick(Defs.TICK)
+		sim.events.clear()
+		if i >= int(5.0 / Defs.TICK):
+			ogre_min = minf(ogre_min, _pair_min(ogres))
+	for e: GameState.Enemy in ogres:
+		sim._forget_enemy(e)
+	var goblins: Array[GameState.Enemy] = []
+	for i in 3:
+		var e := sim.spawn_enemy("goblin", Vector3(-2.0 + float(i) * 2.0, 0.0, z0))
+		e.lane = 0
+		goblins.append(e)
+	var goblin_min := 1.0e9
+	for i in int(3.0 / Defs.TICK):
+		sim.tick(Defs.TICK)
+		sim.events.clear()
+		if i >= int(1.0 / Defs.TICK):
+			goblin_min = minf(goblin_min, _pair_min(goblins))
+	var ogre_ok := ogre_min > catapult_r
+	var goblin_ok := goblin_min < 3.5
+	print("  зазор крупных: огры мин. %.2f (катапульта %.1f), гоблины мин. %.2f (WAVE_SEP %.1f)" % [ogre_min, catapult_r, goblin_min, Defs.WAVE_SEP])
+	return ogre_ok and goblin_ok
+
+
+## Ближайшая пара из списка: минимум расстояния между центрами.
+func _pair_min(list: Array[GameState.Enemy]) -> float:
+	var best := 1.0e9
+	for i in list.size():
+		for j in range(i + 1, list.size()):
+			var a: GameState.Enemy = list[i]
+			var b: GameState.Enemy = list[j]
+			var dist := Vector2(a.pos.x - b.pos.x, a.pos.z - b.pos.z).length()
+			if dist < best:
+				best = dist
+	return best
 
 
 ## Кто вырвался вперёд по направлению, придерживает шаг, пока хвост далеко;
