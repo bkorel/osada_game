@@ -62,6 +62,7 @@ var _burn_phase := 0.0
 var _pitch_root: Node3D
 var _pitch_light: OmniLight3D
 var _pitch_phase := 0.0
+var _watch_bow: Node3D
 var _gate_ready := false
 var _ring: Node3D
 var _ring_track: MeshInstance3D
@@ -141,6 +142,7 @@ func refresh() -> void:
 	_sync_burn()
 	_sync_pitch(0.0)
 	_sync_forge_arms()
+	_sync_watch_bow()
 	set_process(_wants_process())
 
 
@@ -723,6 +725,51 @@ func _douse_pitch() -> void:
 		_pitch_root.queue_free()
 	_pitch_root = null
 	_pitch_light = null
+
+
+## Лёгкий самострел на площадке. Готовой модели нет — фигура из брусков, как колья площадки.
+## Смотрит наружу, от замка вдоль дороги. Покупка в ярусе: руины фигуру прячут, починка возвращает.
+func _sync_watch_bow() -> void:
+	var on := s.kind == "watchtower" and s.built and s.alive() and s.tier >= 2
+	if on == (_watch_bow != null):
+		return
+	if _watch_bow != null:
+		_watch_bow.queue_free()
+		_watch_bow = null
+	if not on:
+		return
+	_watch_bow = _make_watch_bow()
+	add_child(_watch_bow)
+
+
+func _make_watch_bow() -> Node3D:
+	var root := Node3D.new()
+	root.position = Vector3(0.0, s.top + 0.02, 0.0)
+	var away := Vector2(s.pos.x, s.pos.z)
+	if away.length() < 0.1:
+		away = Vector2(0.0, 1.0)
+	away = away.normalized()
+	# Модель смотрит в −Z. Поворот кладёт нос вдоль дороги, прочь от замка.
+	root.rotation.y = atan2(away.x, -away.y)
+	var wood := StandardMaterial3D.new()
+	wood.albedo_color = Color(0.42, 0.28, 0.16)
+	var iron := StandardMaterial3D.new()
+	iron.albedo_color = Color(0.45, 0.48, 0.52)
+	# Ложа, плечи и болт в жёлобе. Нос — в −Z, чуть впереди ног дозорного.
+	_bow_bar(root, Vector3(0.2, 0.14, 1.15), Vector3(0.0, 0.32, -0.35), wood)
+	_bow_bar(root, Vector3(1.55, 0.1, 0.12), Vector3(0.0, 0.42, -0.72), wood)
+	_bow_bar(root, Vector3(0.06, 0.06, 0.85), Vector3(0.0, 0.46, -0.95), iron)
+	return root
+
+
+func _bow_bar(parent: Node3D, size: Vector3, at: Vector3, mat: Material) -> void:
+	var mi := MeshInstance3D.new()
+	var box := BoxMesh.new()
+	box.size = size
+	mi.mesh = box
+	mi.material_override = mat
+	mi.position = at
+	parent.add_child(mi)
 
 
 ## Внешняя кромка в осях сегмента. wx/wz — мировое смещение наружу, в локальные оси

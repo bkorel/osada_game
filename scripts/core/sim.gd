@@ -8612,15 +8612,23 @@ func _move_crew(u: GameState.Soldier, spec: Dictionary, dt: float) -> void:
 			u.hit_done = true
 			if u.kind == "mage":
 				_loose_mage(u, spec)
+			elif tower.kind == "watchtower" and tower.tier >= 2:
+				# Самострел куплен: лук молчит, даже если вышка в этот миг уже не цела.
+				if st.watch_bow(tower):
+					_loose_watch_bow(u, tower)
 			else:
 				_loose_archer(u, spec)
 		if u.attack_t >= alen:
 			u.attack_t = -1.0
 			u.hit_done = false
 			u.target = -1
-			# На вышке — обычная перезарядка лучника/мага. У орудия рядом с героем cd не ставим, как раньше.
+			# На вышке — обычная перезарядка лучника/мага. У самострела своя пауза.
+			# У орудия рядом с героем cd не ставим, как раньше.
 			if watch:
-				u.cd = float(spec["cd"])
+				if u.kind != "mage" and tower.tier >= 2:
+					u.cd = Defs.WATCH_BOW_CD
+				else:
+					u.cd = float(spec["cd"])
 		u.pos = _crew_perch(tower, beside)
 		return
 	if u.attack_t >= 0.0:
@@ -8633,6 +8641,8 @@ func _move_crew(u: GameState.Soldier, spec: Dictionary, dt: float) -> void:
 		if watch:
 			if u.kind == "mage":
 				_crew_mage(u, spec)
+			elif st.watch_bow(tower):
+				_crew_watch_bow(u, tower)
 			else:
 				_crew_bow(u, spec)
 		elif beside:
@@ -8721,6 +8731,83 @@ func _crew_perch(tower: GameState.Struct, aside: bool) -> Vector3:
 	else:
 		p.z += Defs.CREW_ASIDE * along
 	return p
+
+
+## Лучник на вышке с самострелом. Маг сюда не заходит: он колдует своим кодом.
+func _crew_watch_bow(u: GameState.Soldier, tower: GameState.Struct) -> void:
+	if u.cd > 0.0 or u.attack_t >= 0.0:
+		return
+	var foe := _watch_bow_target(tower)
+	if foe == null:
+		return
+	u.target = foe.id
+	u.attack_t = 0.0
+	u.hit_done = false
+	_face_soldier(u, foe.pos, 1.0)
+
+
+## Живой враг волны с самым большим запасом жизней на дороге этой вышки, в обзоре и в дальности.
+## Равный запас — ближний. Чужая дорога, лагерь и туман не цель.
+func _watch_bow_target(tower: GameState.Struct) -> GameState.Enemy:
+	var best: GameState.Enemy = null
+	var best_hp := -1.0
+	var best_d := 1.0e9
+	var night := 1.0 if st.is_night() else 0.0
+	for e: GameState.Enemy in st.enemies.values():
+		if not _watch_bow_fits(tower, e, night):
+			continue
+		var dist := _xz(tower.pos, e.pos)
+		var take := best == null or e.hp > best_hp + 0.01
+		if not take and absf(e.hp - best_hp) <= 0.01 and dist < best_d:
+			take = true
+		if not take:
+			continue
+		best = e
+		best_hp = e.hp
+		best_d = dist
+	return best
+
+
+func _watch_bow_fits(tower: GameState.Struct, e: GameState.Enemy, night: float) -> bool:
+	if e == null or not e.alive or e.camp >= 0:
+		return false
+	if not st.on_watch_road(tower, e.pos.x, e.pos.z):
+		return false
+	if not st.sight_at(e.pos.x, e.pos.z, night):
+		return false
+	return _xz(tower.pos, e.pos) <= Defs.WATCH_BOW_RANGE
+
+
+## Один прямой болт. Упреждение по своей скорости, не по баллисте замка. Пробивания и разлёта нет.
+func _loose_watch_bow(u: GameState.Soldier, tower: GameState.Struct) -> void:
+	var night := 1.0 if st.is_night() else 0.0
+	var foe: GameState.Enemy = st.enemies.get(u.target)
+	if not _watch_bow_fits(tower, foe, night):
+		foe = _watch_bow_target(tower)
+	if foe == null:
+		return
+	var origin := u.pos + Vector3(0.0, 1.45, 0.0)
+	var guess := maxf(_xz(origin, foe.pos), 0.5) / Defs.WATCH_BOW_SPEED
+	var ahead := _lead_point(foe, guess)
+	guess = maxf(_xz(origin, ahead), 0.5) / Defs.WATCH_BOW_SPEED
+	ahead = _lead_point(foe, guess)
+	var aim := Vector3(ahead.x, st.ground(ahead.x, ahead.z) + 1.0, ahead.z)
+	if _flies(foe) and Defs.shot_air("bolt"):
+		aim.y = st.ground(ahead.x, ahead.z) + 1.0 + foe.lift
+	var dir := aim - origin
+	if dir.length() < 0.2:
+		return
+	dir = dir.normalized()
+	var shot := _shot("bolt", origin)
+	shot.dir = dir
+	shot.speed = Defs.WATCH_BOW_SPEED
+	shot.dur = Defs.WATCH_BOW_RANGE / Defs.WATCH_BOW_SPEED
+	shot.dmg = Defs.WATCH_BOW_DMG
+	shot.pierce = 1
+	shot.radius = 0.0
+	shot.foe = false
+	shot.launch = tower.id
+	shot.owner = -1
 
 
 func _crew_bow(u: GameState.Soldier, spec: Dictionary) -> void:

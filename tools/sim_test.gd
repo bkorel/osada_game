@@ -440,6 +440,7 @@ func _suite() -> bool:
 	ok = _run("watch_shot", _watch_shot) and ok
 	ok = _run("watch_recall", _watch_recall) and ok
 	ok = _run("watch_replace", _watch_replace) and ok
+	ok = _run("watch_bow", _watch_bow) and ok
 	ok = _run("scout_report", _scout_report) and ok
 	ok = _run("fly_hero_bolt", _fly_hero_bolt) and ok
 	ok = _run("fly_crew_bolt", _fly_crew_bolt) and ok
@@ -5760,6 +5761,209 @@ func _watch_replace() -> bool:
 	var up := 1 if born != null else 0
 	print("  замена дозора: пост %d, вид %s, наверху %d, ждёт %d, тот же %d" % [post, kind, up, 1 if wait_ok else 0, same])
 	return post > 0 and wait_ok and up == 1 and same == 1 and tower.post_kind == kind
+
+
+## Радиус источника обзора ровно в этой точке. Солдат на площадке сюда не попадает, если его ещё нет.
+func _sight_mark(src: PackedVector3Array, x: float, z: float) -> float:
+	var best := -1.0
+	for i in src.size():
+		var s := src[i]
+		if absf(s.x - x) > 0.25 or absf(s.y - z) > 0.25:
+			continue
+		if s.z > best:
+			best = s.z
+	return best
+
+
+func _watch_shop(st: GameState, alive: bool) -> void:
+	var shop := _of_kind(st, "workshop")
+	if shop == null:
+		return
+	shop.built = true
+	shop.blocks = true
+	shop.hp = shop.max_hp if alive else 0.0
+
+
+## Лёгкий самострел на вышке. Без живой мастерской игрока не купить.
+## После покупки лучник бьёт болтом крупного на своей дороге и молчит луком.
+## Маг самострел не выпускает.
+func _watch_bow() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	var tower := _watch_build(st)
+	if tower == null or not _bow_fill(sim, st):
+		print("  самострел: вышки нет")
+		return false
+	_watch_hero_at(st, h, tower)
+	st.stock["wood"] = 40
+	st.stock["iron"] = 10
+	st.stock["stone"] = 20
+	var camp := _of_kind(st, "camp_workshop")
+	if camp != null:
+		camp.built = true
+		camp.blocks = true
+		camp.hp = camp.max_hp
+	var wood0 := int(st.stock["wood"])
+	var iron0 := int(st.stock["iron"])
+	var bare: Dictionary = st.upgrade_offer(h)
+	sim.command(1, ["upgrade"])
+	var camp_blocked := String(bare.get("what", "")) != "watch" and tower.tier == 1 and int(st.stock["wood"]) == wood0 and int(st.stock["iron"]) == iron0
+	_watch_shop(st, false)
+	var ruins: Dictionary = st.upgrade_offer(h)
+	sim.command(1, ["upgrade"])
+	var ruins_blocked := String(ruins.get("what", "")) != "watch" and tower.tier == 1 and int(st.stock["wood"]) == wood0 and int(st.stock["iron"]) == iron0
+	_watch_shop(st, true)
+	var offer: Dictionary = st.upgrade_offer(h)
+	var cost: Dictionary = offer.get("cost", {})
+	var hinted := String(offer.get("what", "")) == "watch" and String(offer.get("text", "")).find("самострел") >= 0
+	var price := int(cost.get("wood", -1)) == 20 and int(cost.get("iron", -1)) == 10
+	var same: GameState.Struct = offer.get("s")
+	hinted = hinted and price and same == tower
+	sim.command(1, ["upgrade"])
+	var bought := tower.tier == 2 and tower.weapon == "" and int(st.stock["wood"]) == wood0 - 20 and int(st.stock["iron"]) == iron0 - 10
+	var wood1 := int(st.stock["wood"])
+	var iron1 := int(st.stock["iron"])
+	sim.command(1, ["upgrade"])
+	var once := bought and tower.tier == 2 and int(st.stock["wood"]) == wood1 and int(st.stock["iron"]) == iron1
+	var tough := is_equal_approx(tower.max_hp, 350.0) and is_equal_approx(float(Defs.STRUCT["watchtower"]["hp"]), 350.0)
+	var ghost := GameState.new(WorldMap.new(7))
+	ghost.apply(st.struct_event(tower))
+	var echoed: GameState.Struct = ghost.structs[tower.id]
+	var net_buy := echoed.tier == 2 and is_equal_approx(echoed.max_hp, tower.max_hp)
+	var other := _struct_near(st, "watchtower", Vector3(-47.0, 0.0, 41.0))
+	if other != null and other != tower:
+		other.built = true
+		other.blocks = true
+		other.hp = other.max_hp
+	st.phase = "day"
+	st.phase_left = 100000.0
+	var day := st.sight_sources(0.0)
+	var sight_here := _sight_mark(day, tower.pos.x, tower.pos.z)
+	var sight_there := -1.0
+	if other != null and other != tower:
+		sight_there = _sight_mark(day, other.pos.x, other.pos.z)
+	var sight_ok := absf(sight_here - 40.0) < 0.1 and absf(sight_there - 30.0) < 0.1
+	var half := tower.hp * 0.5
+	tower.hp = half
+	for _i in 24:
+		st.phase = "day"
+		st.phase_left = 100000.0
+		sim.command(1, ["repair"])
+		_step_sim(sim)
+	var fixed := tower.tier == 2 and tower.hp > half + 20.0 and tower.alive()
+	var man := st.crew_man(tower)
+	if man == null:
+		_watch_hero_at(st, h, tower)
+		sim.command(1, ["crew"])
+		man = st.crew_man(tower)
+	var posted := false
+	if man != null and man.kind == "archer":
+		_watch_put(sim, tower, man)
+		posted = _aloft(man, tower) and st.on_post(man)
+	var big_at := tower.pos + Vector3(0.0, 0.0, 34.0)
+	var small_at := tower.pos + Vector3(3.0, 0.0, 10.0)
+	var foreign_at := Vector3(-22.0, 0.0, 44.0)
+	var big := _plant(sim, "ogre", big_at)
+	var small := _plant(sim, "goblin", small_at)
+	var foreign := _plant(sim, "cyclops", foreign_at)
+	var big0 := big.hp
+	var small0 := small.hp
+	var foreign0 := foreign.hp
+	var saw_bolt := false
+	var arrows := 0
+	var cd_seen := -1.0
+	var net_shot := false
+	if posted:
+		for _i in int(round(8.0 / Defs.TICK)):
+			_hold_enemy(st, big, big_at)
+			_hold_enemy(st, small, small_at)
+			_hold_enemy(st, foreign, foreign_at)
+			st.phase = "day"
+			st.phase_left = 100000.0
+			_step_sim(sim)
+			for s in st.shots.values():
+				var shot: GameState.Shot = s
+				if shot.foe:
+					continue
+				if shot.kind == "arrow":
+					arrows += 1
+				elif shot.kind == "bolt":
+					saw_bolt = true
+					if not net_shot:
+						for packet in st.pack_dynamic():
+							ghost.unpack_dynamic(packet, 1)
+						for g in ghost.shots.values():
+							var got: GameState.Shot = g
+							if got.kind == "bolt":
+								net_shot = true
+			if saw_bolt:
+				cd_seen = maxf(cd_seen, man.cd)
+			if big0 - big.hp > 0.5:
+				break
+	var hurt_big := big0 - big.hp
+	var hurt_small := small0 - small.hp
+	var hurt_foreign := foreign0 - foreign.hp
+	var hit_ok := absf(hurt_big - 40.0) < 1.0 and hurt_small < 0.5 and hurt_foreign < 0.5
+	var bow_quiet := arrows == 0 and saw_bolt
+	var pause_ok := absf(cd_seen - 2.4) < 0.05
+	var mage_ok := _watch_bow_mage()
+	print("  самострел: лагерь %d, руины %d, покупка %d, раз %d, ярус %d, прочность %.0f, обзор %.0f/%.0f, огр −%.0f, гоблин −%.0f, чужой −%.0f, болт %d, стрела %d, пауза %.2f, чинка %d, сеть %d/%d, маг %d" % [
+		1 if camp_blocked else 0, 1 if ruins_blocked else 0, 1 if hinted and bought else 0, 1 if once else 0,
+		tower.tier, tower.max_hp, sight_here, sight_there, hurt_big, hurt_small, hurt_foreign,
+		1 if saw_bolt else 0, arrows, cd_seen, 1 if fixed else 0, 1 if net_buy else 0, 1 if net_shot else 0, 1 if mage_ok else 0
+	])
+	return camp_blocked and ruins_blocked and hinted and bought and once and tough and sight_ok and fixed and posted and hit_ok and bow_quiet and pause_ok and net_buy and net_shot and mage_ok
+
+
+## Маг на вышке с самострелом колдует как раньше и болт не выпускает.
+func _watch_bow_mage() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	var tower := _watch_build(st)
+	if tower == null or not _mage_fill(sim, st):
+		return false
+	_watch_hero_at(st, h, tower)
+	st.stock["wood"] = 40
+	st.stock["iron"] = 10
+	_watch_shop(st, true)
+	sim.command(1, ["upgrade"])
+	var mage: GameState.Soldier = null
+	for u in st.soldiers.values():
+		var body: GameState.Soldier = u
+		if body.alive and body.kind == "mage":
+			mage = body
+			break
+	if mage == null:
+		return false
+	tower.post = 1
+	sim._bind_crew(tower, mage)
+	_watch_put(sim, tower, mage)
+	if not _aloft(mage, tower):
+		return false
+	var at := tower.pos + Vector3(0.0, 0.0, 12.0)
+	var orc := _plant(sim, "orc", at)
+	var bolts := 0
+	var spell := false
+	st.phase = "day"
+	st.phase_left = 100000.0
+	for _i in int(round(3.0 / Defs.TICK)):
+		_hold_enemy(st, orc, at)
+		st.phase = "day"
+		st.phase_left = 100000.0
+		_step_sim(sim)
+		if orc.slow > 0.0:
+			spell = true
+		for s in st.shots.values():
+			var shot: GameState.Shot = s
+			if shot.foe:
+				continue
+			if shot.kind == "bolt":
+				bolts += 1
+			elif shot.kind == "frost" or shot.kind == "fireball":
+				spell = true
+	return tower.tier == 2 and bolts == 0 and spell
 
 
 ## Под вечер доклад: с дозорным — стороны и фракция как у wave; без дозора — только фракция.

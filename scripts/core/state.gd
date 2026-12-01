@@ -596,6 +596,11 @@ func crew_man(s: Struct) -> Soldier:
 	return u
 
 
+## Лёгкий самострел куплен, вышка цела. Ярус лежит на строении и починка его не снимает.
+func watch_bow(s: Struct) -> bool:
+	return s.kind == "watchtower" and s.built and s.alive() and s.tier >= 2
+
+
 ## Башня с орудием или целая дозорная вышка — у обеих один ключ C.
 func crew_tower(s: Struct) -> bool:
 	if not s.alive():
@@ -1192,7 +1197,10 @@ func _fill_sight(night: float) -> void:
 			_sight_src[i] = Vector3(s.pos.x, s.pos.z, Defs.TOWER_SIGHT)
 			i += 1
 		elif s.kind == "watchtower" and s.built and s.alive():
-			_sight_src[i] = Vector3(s.pos.x, s.pos.z, Defs.WATCH_SIGHT)
+			var sight := Defs.WATCH_SIGHT
+			if s.tier >= 2:
+				sight = Defs.WATCH_BOW_SIGHT
+			_sight_src[i] = Vector3(s.pos.x, s.pos.z, sight)
 			i += 1
 	var troop := Defs.SOLDIER_SIGHT
 	for id in soldiers:
@@ -1234,9 +1242,51 @@ func _use_reach(s: Struct) -> float:
 	return Defs.REACH
 
 
-## Ближайшее, что берёт клавиша F: стена первого яруса, целая хижина, лесник, целая кузница или целый лазарет.
+## Расстояние до ломаной дороги. Чужая дорога вышке не нужна: сравнивают с её собственной.
+func watch_road_gap(x: float, z: float, index: int) -> float:
+	var roads: Array = WorldMap.ROADS
+	if index < 0 or index >= roads.size():
+		return 1.0e9
+	var road: Array = roads[index]
+	var p := Vector2(x, z)
+	var best := 1.0e9
+	for i in range(road.size() - 1):
+		var a: Vector2 = road[i]
+		var b: Vector2 = road[i + 1]
+		var ab := b - a
+		var den := ab.length_squared()
+		var t := 0.0
+		if den > 0.0001:
+			t = clampf((p - a).dot(ab) / den, 0.0, 1.0)
+		best = minf(best, p.distance_to(a + ab * t))
+	return best
+
+
+## Какая дорога ближе к точке. Вышка стоит на одной из них.
+func watch_road_index(x: float, z: float) -> int:
+	var best := 0
+	var best_d := 1.0e9
+	var roads: Array = WorldMap.ROADS
+	for i in roads.size():
+		var d := watch_road_gap(x, z, i)
+		if d < best_d:
+			best_d = d
+			best = i
+	return best
+
+
+## Враг на дороге этой вышки, а не на соседней. Стык двух дорог принадлежит обеим.
+func on_watch_road(tower: Struct, x: float, z: float) -> bool:
+	if tower == null or tower.kind != "watchtower":
+		return false
+	var index := watch_road_index(tower.pos.x, tower.pos.z)
+	return watch_road_gap(x, z, index) <= Defs.WATCH_ROAD
+
+
+## Ближайшее, что берёт клавиша F: стена первого яруса, целая хижина, лесник, целая кузница, целый лазарет или целая вышка без самострела.
 ## Пустой словарь — не у чего. Текст и выбор одни для сервера и для подсказки.
 ## Кузница стене по-прежнему нужна, но это проверяет уже Sim: здесь стена остаётся кандидатом.
+## Самострел без живой мастерской игрока в список не попадает: подсказка его не обещает.
 func upgrade_offer(h: Hero) -> Dictionary:
 	if not h.alive or h.mount >= 0:
 		return {}
@@ -1271,6 +1321,10 @@ func upgrade_offer(h: Hero) -> Dictionary:
 			best_d = d
 			best = s
 			best_what = "infirmary"
+		elif s.kind == "watchtower" and s.built and s.alive() and s.tier < 2 and has_building("workshop"):
+			best_d = d
+			best = s
+			best_what = "watch"
 	if best == null:
 		return {}
 	if best_what == "wall":
@@ -1291,6 +1345,10 @@ func upgrade_offer(h: Hero) -> Dictionary:
 		var inf_info: Dictionary = Defs.STRUCT["infirmary"]
 		var inf_cost: Dictionary = inf_info["upgrade"]
 		return {"s": best, "what": "infirmary", "cost": inf_cost, "text": "Улучшить лазарет: доктора с отрядами мечников (%s)" % Defs.cost_text(inf_cost)}
+	if best_what == "watch":
+		var watch_info: Dictionary = Defs.STRUCT["watchtower"]
+		var watch_cost: Dictionary = watch_info["upgrade"]
+		return {"s": best, "what": "watch", "cost": watch_cost, "text": "Улучшить вышку: лёгкий самострел (%s)" % Defs.cost_text(watch_cost)}
 	var info: Dictionary = Defs.STRUCT["forge"]
 	var cost: Dictionary = info["upgrade"]
 	return {"s": best, "what": "forge", "cost": cost, "text": "Ножи работягам: дают отпор, когда на них нападают (%s)" % Defs.cost_text(cost)}
