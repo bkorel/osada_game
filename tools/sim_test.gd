@@ -331,6 +331,7 @@ func _suite() -> bool:
 	ok = _run("army_ring_still", _army_ring_still) and ok
 	ok = _run("army_ring_yard", _army_ring_yard) and ok
 	ok = _run("army_busy", _army_busy) and ok
+	ok = _run("army_sword_near", _army_sword_near) and ok
 	ok = _run("field_same", _field_same) and ok
 	ok = _run("field_fresh", _field_fresh) and ok
 	ok = _run("field_pace", _field_pace) and ok
@@ -4213,6 +4214,159 @@ func _army_ring_yard() -> bool:
 	var gap := float(got["gap"])
 	print("  толпа, площадка: в ударе %d, между %.2f м" % [near, gap])
 	return gap >= 0.9 and near >= 3
+
+
+## Вылазка на месте. Орк в агро командира, но дальше удара и дальше поводка поста.
+## Гоблин уже в ударе. Оба держат орка и должны бить гоблина, а не стоять.
+func _army_sword_near() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var yard := _army_arm(st)
+	if yard == null:
+		print("  в ударе: нет казармы")
+		return false
+	st.stock = {"wood": 0, "stone": 0, "iron": 0, "crystal": 0}
+	st.phase = "night"
+	st.night_time = 1.0
+	st.phase_left = 100000.0
+	st.wave_dirs = [0]
+	var leader := sim._spawn_soldier(yard, "commander")
+	var man := sim._spawn_soldier(yard, "swordsman")
+	leader.hp = 5000.0
+	leader.max_hp = 5000.0
+	man.hp = 5000.0
+	man.max_hp = 5000.0
+	_queue_lane(sim, "orc", 0, 1)
+	var met := false
+	var prev := leader.pos
+	var still := 0.0
+	var steps := int(round(40.0 / Defs.TICK))
+	for _i in steps:
+		_step_sim(sim)
+		if not leader.alive:
+			break
+		var moved := _xy(leader.pos, prev)
+		prev = leader.pos
+		if _south_meet(leader.pos) and not st.inside_walls(leader.pos) and moved < 0.08:
+			still += Defs.TICK
+		else:
+			still = 0.0
+		if still >= 0.5:
+			met = true
+			break
+	if not met:
+		print("  в ударе: не дошёл (%.1f, %.1f)" % [leader.pos.x, leader.pos.z])
+		return false
+	var away := leader.pos - st.sanctuary.pos
+	away.y = 0.0
+	if away.length() < 0.5:
+		away = Vector3(0.0, 0.0, 1.0)
+	away = away.normalized()
+	var ring0 := sim._ring_at(leader.pos)
+	var dist := 11.0
+	var edge := Defs.SORTIE_MEET + 4.0 + 0.5
+	if ring0 + dist <= edge:
+		dist = edge - ring0 + 0.3
+	if dist < 7.0 or dist >= Defs.SORTIE_AGGRO - 0.2:
+		print("  в ударе: орка некуда ставить, кольцо %.1f, дистанция %.1f" % [ring0, dist])
+		return false
+	var orc := _plant(sim, "orc", leader.pos + away * dist)
+	orc.max_hp = 100000.0
+	orc.hp = orc.max_hp
+	orc.lane = 0
+	var orc_at := orc.pos
+	var locked := false
+	var oreach := float(Defs.SOLDIERS["commander"]["reach"]) + float(Defs.ENEMIES["orc"]["r"])
+	prev = leader.pos
+	still = 0.0
+	var gap := 0.0
+	steps = int(round(8.0 / Defs.TICK))
+	for _i in steps:
+		_hold_enemy(st, orc, orc_at)
+		_step_sim(sim)
+		gap = _xy(leader.pos, orc.pos)
+		var stepped := _xy(leader.pos, prev)
+		prev = leader.pos
+		if leader.target == orc.id and gap > oreach + 0.35 and stepped < 0.08:
+			still += Defs.TICK
+		else:
+			still = 0.0
+		if still >= 0.4:
+			locked = true
+			break
+	var band: Sim.Band = sim._bands.get(leader.squad) as Sim.Band
+	var mode := ""
+	var arrived := false
+	var intr := -1
+	if band != null:
+		mode = band.mode
+		arrived = band.arrived
+		intr = band.intruder
+	if not locked or band == null or mode != "out" or not arrived or intr >= 0 or man.target != orc.id:
+		print("  в ударе: не взял дальнего, режим %s прибыл %s прорыв %d, до орка %.1f, командир %d, мечник %d" % [mode, arrived, intr, gap, leader.target, man.target])
+		return false
+	away = orc.pos - leader.pos
+	away.y = 0.0
+	away = away.normalized()
+	var gpos := Vector3.ZERO
+	var spos := Vector3.ZERO
+	var placed := false
+	for k in 8:
+		var ang := float(k) * TAU / 8.0
+		var sdir := Vector3(cos(ang), 0.0, sin(ang))
+		if sdir.dot(away) > 0.45:
+			continue
+		var gp := leader.pos + sdir * 0.85
+		var sp := leader.pos - sdir * 0.7
+		if not st.hero_fits(sp.x, sp.z):
+			continue
+		gpos = gp
+		spos = sp
+		placed = true
+		break
+	if not placed:
+		print("  в ударе: рядом нет места")
+		return false
+	var gob := _plant(sim, "goblin", gpos)
+	gob.max_hp = 100000.0
+	gob.hp = gob.max_hp
+	gob.lane = 0
+	var gob_at := gob.pos
+	spos.y = st.ground(spos.x, spos.z)
+	man.pos = spos
+	man.target = orc.id
+	man.ring_foe = -1
+	man.attack_t = -1.0
+	man.hit_done = false
+	man.cd = 0.0
+	man.moving = false
+	leader.ring_foe = -1
+	leader.attack_t = -1.0
+	leader.hit_done = false
+	leader.cd = 0.0
+	leader.moving = false
+	var creach := float(Defs.SOLDIERS["commander"]["reach"]) + float(Defs.ENEMIES["goblin"]["r"])
+	var sreach := float(Defs.SOLDIERS["swordsman"]["reach"]) + float(Defs.ENEMIES["goblin"]["r"])
+	var soreach := float(Defs.SOLDIERS["swordsman"]["reach"]) + float(Defs.ENEMIES["orc"]["r"])
+	var cg := _xy(leader.pos, gob_at)
+	var sg := _xy(man.pos, gob_at)
+	var so := _xy(man.pos, orc_at)
+	if cg > creach or sg > sreach or so <= soreach + 0.2 or gap <= oreach + 0.35:
+		print("  в ударе: расстановка командир–гоблин %.2f, мечник–гоблин %.2f, мечник–орк %.2f, командир–орк %.2f" % [cg, sg, so, gap])
+		return false
+	var cseq := leader.act_seq
+	var mseq := man.act_seq
+	var hp0 := gob.hp
+	steps = int(round(3.0 / Defs.TICK))
+	for _i in steps:
+		_hold_enemy(st, orc, orc_at)
+		_hold_enemy(st, gob, gob_at)
+		_step_sim(sim)
+	var hurt := hp0 - gob.hp
+	var cstay := _xy(leader.pos, gob_at)
+	var mstay := _xy(man.pos, gob_at)
+	print("  в ударе: орк %.1f м, гоблин −%.0f, командир взмах %d→%d (%.2f м), мечник %d→%d (%.2f м)" % [gap, hurt, cseq, leader.act_seq, cstay, mseq, man.act_seq, mstay])
+	return hurt > 8.0 and leader.act_seq > cseq and man.act_seq > mseq and cstay <= creach + 0.45 and mstay <= sreach + 0.45
 
 
 ## Пока на выбранной стороне есть живые враги, отряд не стоит дольше 25 с без шага и без удара.

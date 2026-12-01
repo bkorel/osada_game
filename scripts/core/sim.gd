@@ -8088,19 +8088,32 @@ func _soldier_hit(u: GameState.Soldier, spec: Dictionary) -> void:
 		_damage_enemy(foe, float(spec["dmg"]) * _arms_mul(u.kind), "sword")
 
 
-## Враг ближе aggro к якорю — цель. Уже взятого держат, пока он внутри leash. Стоянки сами не ищем.
-## Без радиусов — охрана двора: якорь это площадка.
+## Меч достаёт. Тот же радиус, с которым солдат начинает замах, без допуска кадра удара.
+func _sword_reaches(u: GameState.Soldier, foe: GameState.Enemy) -> bool:
+	var reach := float(Defs.SOLDIERS[u.kind]["reach"]) + float(Defs.ENEMIES[foe.kind]["r"])
+	return _xz(u.pos, foe.pos) <= reach
+
+
+## Враг ближе aggro к якорю — цель. Уже взятого держат, пока он внутри leash.
+## Дальнего не держат, если в агро уже есть враг под мечом: иначе командир на поводке
+## места встречи стоит, а мечник уходит к дальней цели мимо того, кто уже в ударе.
+## Стоянки сами не ищем. Без радиусов — охрана двора: якорь это площадка.
 func _soldier_foe(u: GameState.Soldier, anchor: Vector3, aggro: float = -1.0, leash_r: float = -1.0) -> GameState.Enemy:
 	if aggro < 0.0:
 		aggro = Defs.YARD_AGGRO
 	if leash_r < 0.0:
 		leash_r = Defs.YARD_LEASH
 	var current: GameState.Enemy = st.enemies.get(u.target) if u.target >= 0 else null
+	var held: GameState.Enemy = null
 	if current != null and current.alive and current.camp < 0 and not _sword_high(current) and _xz(current.pos, anchor) <= leash_r:
-		return current
+		if _sword_reaches(u, current):
+			return current
+		held = current
 	u.target = -1
 	var best: GameState.Enemy = null
 	var best_d := 1.0e9
+	var close: GameState.Enemy = null
+	var close_d := 1.0e9
 	var g := Defs.GRID
 	var reach := int(ceil(aggro / Defs.CELL)) + 1
 	var cell := WorldMap.cell_of(anchor.x, anchor.z)
@@ -8121,13 +8134,21 @@ func _soldier_foe(u: GameState.Soldier, anchor: Vector3, aggro: float = -1.0, le
 				if _xz(e.pos, anchor) >= aggro:
 					continue
 				var dist := _xz(e.pos, u.pos)
-				if dist >= best_d:
-					continue
-				best_d = dist
-				best = e
-	if best != null:
-		u.target = best.id
-	return best
+				if dist < best_d:
+					best_d = dist
+					best = e
+				if held != null and dist < close_d and _sword_reaches(u, e):
+					close_d = dist
+					close = e
+	if held != null and close == null:
+		u.target = held.id
+		return held
+	var pick: GameState.Enemy = best
+	if held != null:
+		pick = close
+	if pick != null:
+		u.target = pick.id
+	return pick
 
 
 func _step_soldier(u: GameState.Soldier, target: Vector3, speed: float, dt: float, anchor: Vector3, leash: bool, leash_r: float = -1.0) -> void:
