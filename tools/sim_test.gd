@@ -525,6 +525,7 @@ func _suite() -> bool:
 	ok = _run("roster_caps", _roster_caps) and ok
 	ok = _run("hero_work", _hero_work) and ok
 	ok = _run("hero_look", _hero_look) and ok
+	ok = _run("ring_moat", _ring_moat) and ok
 	return ok
 
 
@@ -15400,3 +15401,157 @@ func _release_patch_text(path: String) -> String:
 	var text := f.get_buffer(f.get_length()).get_string_from_utf8()
 	f.close()
 	return text
+
+
+## Внешнее кольцо: секция встаёт сразу и слабее стены, ров тормозит пешего, пустая сторона — дыра.
+func _ring_moat() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var walls := 0
+	var gates := 0
+	for s: GameState.Struct in st.structs:
+		if s.kind == "rwall":
+			walls += 1
+		elif s.kind == "rgate":
+			gates += 1
+	var sec := _struct_near(st, "rwall", Vector3(12, 0, Defs.RING))
+	if sec == null or walls != 8 or gates != 4:
+		print("  кольцо: секции %d, ворота %d" % [walls, gates])
+		return false
+	if sec.built or absf(sec.pos.z - Defs.RING) > 0.1 or sec.pos.x < 1.0:
+		print("  кольцо: южная секция не на своём месте")
+		return false
+	var h := sim.add_hero(1)
+	h.pos = sec.pos + Vector3(0, 0, 5.2)
+	h.pos.y = st.ground(h.pos.x, h.pos.z)
+	st.stock["stone"] = 200
+	st.stock["wood"] = 200
+	if st.day != 1 or st.phase != "day" or st.has_building("forge"):
+		print("  кольцо: меню заперто днём или кузницей")
+		return false
+	var opt: Dictionary = st.options_for(h).get("use", {})
+	if opt.is_empty() or String(opt.get("what", "")) != "build":
+		print("  кольцо: в меню нет стройки")
+		return false
+	var target: GameState.Struct = opt["s"]
+	if target != sec:
+		print("  кольцо: строит не ту секцию")
+		return false
+	var cost: Dictionary = opt["cost"]
+	var stone := int(cost["stone"])
+	var wood := int(cost["wood"])
+	sim.command(h.id, ["use"])
+	var gate := _struct_near(st, "rgate", Vector3(0, 0, Defs.RING))
+	var north := _struct_near(st, "rgate", Vector3(0, 0, -Defs.RING))
+	var step := st.ring_out_step(st.ring_side(sec))
+	var mid := WorldMap.cell_of(sec.pos.x, sec.pos.z)
+	var moat_cell := mid + step * Defs.RING_MOAT_DEPTH
+	var gate_cell := WorldMap.cell_of(gate.pos.x, gate.pos.z)
+	var gate_moat := gate_cell + st.ring_out_step(st.ring_side(gate))
+	var north_cell := WorldMap.cell_of(north.pos.x, north.pos.z)
+	var instant := st.time < Defs.TICK and sec.built and sec.blocks and sec.hp == sec.max_hp and sec.max_hp < 900.0
+	var paid := int(st.stock["stone"]) == 200 - stone and int(st.stock["wood"]) == 200 - wood and stone > 30
+	var gate_ok := gate.built and gate.blocks and gate.hp == gate.max_hp and gate.max_hp < sec.max_hp
+	var gate_wood := String(Defs.STRUCT["rgate"]["repair"]) == "wood" and String(Defs.STRUCT["rwall"]["repair"]) == "stone"
+	var ditch := st.moat_at(moat_cell) and st.moat_at(gate_moat) and not st.moat_at(north_cell + st.ring_out_step(st.ring_side(north)))
+	var walk := sim._enemy_can_enter(moat_cell, false) and st.hero_can_enter(gate_cell) and not sim._enemy_can_enter(gate_cell, false)
+	var hole := sim._enemy_can_enter(north_cell, false) and not sim._enemy_can_enter(mid, false) and not north.built
+	var grid := sim._open_grid()
+	var friends := grid[gate_cell] == 1
+	sec.hp = sec.max_hp - 40.0
+	var rep = st.options_for(h).get("repair")
+	var stone_fix: bool = rep == sec
+	sec.hp = sec.max_hp
+	var up: Dictionary = st.upgrade_offer(h)
+	var no_tier: bool = up.is_empty() or up.get("s") != sec
+	var client := GameState.new(WorldMap.new(7))
+	for ev in sim.events:
+		var row: Array = ev
+		if String(row[0]) == "struct":
+			client.apply(row)
+	var mirrored := client.structs[sec.id].built and client.structs[gate.id].built and client.moat_at(moat_cell) and client.moat_at(gate_moat)
+	h.pos = Defs.SANCTUARY
+	h.moving = false
+	sim._rebuild_fields()
+	var orc_at := WorldMap.cell_center(moat_cell)
+	var bat_at := orc_at + Vector3(4, 0, 0)
+	var north_at := WorldMap.cell_center(north_cell + st.ring_out_step(st.ring_side(north)) * (Defs.RING_MOAT_DEPTH + 1))
+	var orc := _plant(sim, "orc", orc_at)
+	var bat := _plant(sim, "bat", bat_at)
+	var foe := _plant(sim, "orc", north_at)
+	var orc0 := orc.pos
+	var bat0 := bat.pos
+	var foe0 := foe.pos
+	var held := true
+	var seconds := 2.4
+	for _i in int(round(seconds / Defs.TICK)):
+		sim.tick(Defs.TICK)
+		var here := st.struct_at(WorldMap.cell_of(orc.pos.x, orc.pos.z))
+		if here == sec:
+			held = false
+	var foot := Vector2(orc.pos.x - orc0.x, orc.pos.z - orc0.z).length()
+	var fly := Vector2(bat.pos.x - bat0.x, bat.pos.z - bat0.z).length()
+	var orc_speed := float(Defs.ENEMIES["orc"]["speed"])
+	var bat_speed := float(Defs.ENEMIES["bat"]["speed"])
+	var slow_ok := foot > 1.2 and foot < orc_speed * seconds * (Defs.RING_MOAT_SLOW + 0.22) and st.moat_at(WorldMap.cell_of(orc.pos.x, orc.pos.z))
+	var fly_ok := fly > bat_speed * seconds * 0.75 and bat.lift > 2.0
+	var crossed := foe.pos.z > foe0.z + 5.0 and foe.pos.z > -28.0
+	var stood := sec.hp == sec.max_hp and held
+	for old: GameState.Enemy in st.enemies.values():
+		old.alive = false
+	st.stock["stone"] = 4000
+	st.stock["wood"] = 4000
+	var bought := 0
+	for s2: GameState.Struct in st.structs:
+		if s2.kind != "rwall":
+			continue
+		if not s2.built:
+			var side_step := st.ring_out_step(st.ring_side(s2))
+			var at := WorldMap.cell_of(s2.pos.x, s2.pos.z)
+			var stand := WorldMap.cell_center(at + side_step * 2)
+			h.pos = Vector3(stand.x, st.ground(stand.x, stand.z), stand.z)
+			h.moving = false
+			sim.command(h.id, ["use"])
+		if s2.built:
+			bought += 1
+	h.pos = Defs.SANCTUARY
+	h.moving = false
+	# Точка (26, 26) — край угловой башни, центр клетки (27, 27). Она уже чужая, не дыра кольца.
+	# Дыра — линия 29: южная секция кончается на x=21, восточная на z=21. Угол (29, 29) ничей.
+	# Север и юг забирают сам угол, восток и запад доходят до соседней клетки и клетку угла не делят.
+	var corner := bought == 8
+	var told := ""
+	var signs: Array[Vector2] = [Vector2(1, 1), Vector2(-1, 1), Vector2(1, -1), Vector2(-1, -1)]
+	for sv: Vector2 in signs:
+		var cap := WorldMap.cell_of(sv.x * 29.0, sv.y * 29.0)
+		var arm := WorldMap.cell_of(sv.x * 27.0, sv.y * 29.0)
+		var flank := WorldMap.cell_of(sv.x * 29.0, sv.y * 27.0)
+		var cells: Array[int] = [cap, arm, flank]
+		for c: int in cells:
+			var n := 0
+			for s3: GameState.Struct in st.structs:
+				if s3.kind == "rwall" and s3.cells.has(c):
+					n += 1
+			var owner := st.struct_at(c)
+			var shut: bool = owner != null and owner.kind == "rwall" and owner.built and owner.alive() and not sim._enemy_can_enter(c, false) and n == 1
+			if not shut:
+				corner = false
+		var cap_s := st.struct_at(cap)
+		var arm_s := st.struct_at(arm)
+		var flank_s := st.struct_at(flank)
+		if cap_s == null or arm_s != cap_s or flank_s == null or flank_s == cap_s:
+			corner = false
+		var who := "никто"
+		if cap_s != null:
+			who = cap_s.kind
+		var ctr := WorldMap.cell_center(cap)
+		told += " (%.0f,%.0f) %s" % [ctr.x, ctr.z, who]
+	var tower_cell := WorldMap.cell_of(26.0, 26.0)
+	var tower_s := st.struct_at(tower_cell)
+	var tower_ctr := WorldMap.cell_center(tower_cell)
+	var tower_who := "никто"
+	if tower_s != null:
+		tower_who = tower_s.kind
+	print("  кольцо: hp %.0f, ворота %.0f, камень %d дерево %d, пеший %.1f м, летун %.1f м, север z %.1f" % [sec.max_hp, gate.max_hp, stone, wood, foot, fly, foe.pos.z])
+	print("  угол: секций %d%s; точка (26,26) центр (%.0f,%.0f) %s" % [bought, told, tower_ctr.x, tower_ctr.z, tower_who])
+	return instant and paid and gate_ok and gate_wood and ditch and walk and hole and friends and stone_fix and no_tier and mirrored and slow_ok and fly_ok and crossed and stood and corner

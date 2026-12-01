@@ -227,6 +227,7 @@ var forge_musket := 0
 
 var block := PackedInt32Array()    # клетка -> id строения + 1, если оно стоит на клетке
 var bridge_at := PackedInt32Array()
+var moat := PackedByteArray()      # 1 — ров перед купленной секцией кольца; не стена и не вода
 var sanctuary: Struct
 var node_block := PackedByteArray() # клетка закрыта живой залежью: для врагов
 var node_fit := PackedByteArray()   # в центре клетки герой уже задевает круг залежи: для путей своих
@@ -283,6 +284,8 @@ func _init(p_map: WorldMap) -> void:
 	torch_lit.resize(Defs.CASTLE_TORCHES.size())
 	for i in torch_lit.size():
 		torch_lit[i] = 0
+	moat.resize(Defs.GRID * Defs.GRID)
+	_fill_moat()
 
 
 # ---------- вопросы к состоянию ----------
@@ -313,7 +316,69 @@ func hero_can_enter(cell: int) -> bool:
 	var s := struct_at(cell)
 	if s == null or not s.blocks or not s.alive():
 		return true
-	return s.kind == "gate" or s.kind == "cdoor"
+	return s.kind == "gate" or s.kind == "cdoor" or s.kind == "rgate"
+
+
+## Юг 0, север 1, восток 2, запад 3. Так же, как сторона стены по знаку координаты.
+func ring_side(s: Struct) -> int:
+	if absf(s.pos.z) >= absf(s.pos.x):
+		return 0 if s.pos.z > 0.0 else 1
+	return 2 if s.pos.x > 0.0 else 3
+
+
+## Шаг клетки наружу от замка. Ров лежит в эту сторону от секции.
+func ring_out_step(side: int) -> int:
+	match side:
+		0:
+			return Defs.GRID
+		1:
+			return -Defs.GRID
+		2:
+			return 1
+	return -1
+
+
+func moat_at(cell: int) -> bool:
+	return cell >= 0 and cell < moat.size() and moat[cell] != 0
+
+
+## Пешие и машины во рву. Летуны ров не замечают. Правило одно для хода и для подсказки скорости.
+func moat_mul(x: float, z: float, flying: bool) -> float:
+	if flying or not moat_at(WorldMap.cell_of(x, z)):
+		return 1.0
+	return Defs.RING_MOAT_SLOW
+
+
+## Ров выводится из купленных секций, в событие отдельным полем не входит.
+## С первой секции стороны он закрывает и подход к воротам этой стороны.
+func _fill_moat() -> void:
+	var n := Defs.GRID * Defs.GRID
+	if moat.size() != n:
+		moat.resize(n)
+	moat.fill(0)
+	var gate_side := [false, false, false, false]
+	for s: Struct in structs:
+		if s.kind == "rwall" and s.built:
+			_moat_stamp(s)
+			gate_side[ring_side(s)] = true
+	for s: Struct in structs:
+		if s.kind == "rgate" and gate_side[ring_side(s)]:
+			_moat_stamp(s)
+
+
+func _moat_stamp(s: Struct) -> void:
+	var step := ring_out_step(ring_side(s))
+	var n := moat.size()
+	var g := Defs.GRID
+	for raw in s.cells:
+		var c := int(raw)
+		for d in Defs.RING_MOAT_DEPTH:
+			var m := c + step * (d + 1)
+			if m < 0 or m >= n:
+				continue
+			if absi(step) == 1 and int(m / g) != int(c / g):
+				continue
+			moat[m] = 1
 
 
 ## Помещается ли герой в точке целиком: четыре угла следа и круги живых залежей.
@@ -1494,9 +1559,11 @@ func options_for(h: Hero) -> Dictionary:
 			var site := nest_offer(s)
 			if site.is_empty():
 				var info: Dictionary = Defs.STRUCT[s.kind]
-				var cost: Dictionary = info["cost"]
-				site = {"what": "build", "s": s, "cost": cost, "text": "Построить: %s (%s) — %s" % [info["name"], Defs.cost_text(cost), info["hint"]]}
-			if d < best_use:
+				# Ворота кольца без цены: их ставит первая секция стороны, а не отдельная покупка.
+				if info.has("cost"):
+					var cost: Dictionary = info["cost"]
+					site = {"what": "build", "s": s, "cost": cost, "text": "Построить: %s (%s) — %s" % [info["name"], Defs.cost_text(cost), info["hint"]]}
+			if not site.is_empty() and d < best_use:
 				best_use = d
 				out["use"] = site
 		elif s.kind == "bridge" and not s.alive():
@@ -1616,6 +1683,8 @@ func apply(ev: Array) -> void:
 			# Клетки в событие не входят: и хост, и клиент достраивают их из яруса.
 			if s.kind == "hut" and s.tier >= 2:
 				_widen_hut(s)
+			if s.kind == "rwall" or s.kind == "rgate":
+				_fill_moat()
 		"node":
 			nodes[ev[1]].left = ev[2]
 			_reblock_near(nodes[ev[1]])

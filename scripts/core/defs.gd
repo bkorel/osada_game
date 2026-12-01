@@ -53,6 +53,17 @@ const WALL := 25.0
 const KEEP := 11.0
 const WALL_TOP := 4.44
 const WALL2_TOP := 6.66
+# Внешнее кольцо. Линия дальше башен (их клетки доходят до 27) и внутри круга,
+# который замок уже очистил: места не зависят от зерна и не сдвигают рощи.
+const RING := 29.0
+const RING_HP := 640.0
+const RING_GATE_HP := 260.0
+# Дороже целого сегмента нынешней стены: тот чинится тридцатью камнями (900 / 30).
+const RING_COST := {"stone": 80, "wood": 40}
+const RING_MOAT_SLOW := 0.5
+const RING_MOAT_DEPTH := 2
+# Выше обхода к пустой стороне: иначе враг бьёт ворота кольца, хотя сбоку дыра.
+const RING_GATE_PEN := 1400
 const TOWER_TOP := 8.5
 const GATE_TOWER_TOP := 9.92
 const SANCTUARY := Vector3(0, 0, 2)
@@ -181,6 +192,9 @@ const AIM_LEAD := 1.0            # доля упреждения своих ст
 const STRUCT := {
 	"wall": {"name": "Стена", "hp": 900.0, "repair": "stone"},
 	"cwall": {"name": "Стена цитадели", "hp": 1000.0, "repair": "stone"},
+	# Слабее наружной стены. Второго яруса нет: это не kind wall, смола и площадки сюда не цепляются.
+	"rwall": {"name": "Секция кольца", "hp": RING_HP, "repair": "stone", "cost": RING_COST, "hint": "секция внешнего кольца и ров перед ней", "top": WALL_TOP},
+	"rgate": {"name": "Ворота кольца", "hp": RING_GATE_HP, "repair": "wood", "top": 4.2},
 	"gate": {"name": "Ворота", "hp": 1500.0, "repair": "wood", "top": 4.7},
 	"cdoor": {"name": "Врата цитадели", "hp": 1100.0, "repair": "wood", "top": 4.44},
 	"tower": {"name": "Башня", "hp": 0.0},

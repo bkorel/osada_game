@@ -634,6 +634,8 @@ func _input_frame(dt: float) -> void:
 		var speed := Defs.HERO_SPEED
 		if h.slow > 0.0:
 			speed = Defs.HERO_SPEED * maxf(h.slow_mul, 0.05)
+		# Хост принимает уже посчитанный шаг. Ров режет и клиента, и хоста одной функцией.
+		speed *= st.moat_mul(h.pos.x, h.pos.z, false)
 		var move := dir * speed
 		if _dodge > 0.0:
 			_dodge -= dt
@@ -641,6 +643,7 @@ func _input_frame(dt: float) -> void:
 			var dodge_speed := Defs.DODGE_SPEED
 			if h.slow > 0.0:
 				dodge_speed = Defs.HERO_SPEED * maxf(h.slow_mul, 0.05)
+			dodge_speed *= st.moat_mul(h.pos.x, h.pos.z, false)
 			move = _dodge_dir * dodge_speed
 		var pos := _slide(h.pos, move * dt)
 		h.pos = Vector3(pos.x, st.ground(pos.x, pos.z), pos.z)

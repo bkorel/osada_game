@@ -463,6 +463,32 @@ func _build_castle() -> void:
 		_taken.append(Vector3(p2.x, p2.y, 5))
 	for s in Defs.SPAWNS:
 		_taken.append(Vector3(s.x, s.z, 9))
+	# Кольцо фиксировано относительно стены. Генератор и _taken не трогаем: карта из зерна та же.
+	_build_ring()
+
+
+# Восемь секций, по две на сторону, и ворота посередине каждой стороны. Пока не куплены.
+func _build_ring() -> void:
+	var line := Defs.RING
+	_ring_face(Vector3(0, 0, line), PI, true)
+	_ring_face(Vector3(0, 0, -line), 0.0, true)
+	_ring_face(Vector3(line, 0, 0), -PI / 2.0, false)
+	_ring_face(Vector3(-line, 0, 0), PI / 2.0, false)
+
+
+func _ring_face(gate_at: Vector3, yaw: float, along_x: bool) -> void:
+	# Сторона вдоль X доходит до угла линии кольца (±29). Сторона вдоль Z останавливается
+	# на соседней клетке (±27): угол принадлежит одной секции, ворота посередине не сдвигаются.
+	if along_x:
+		var z := gate_at.z
+		_add("rwall", Vector3(-12, 0, z), yaw, _cells_rect(-30, -2, z - 1, z + 1), {"built": false, "blocks": false})
+		_add("rwall", Vector3(12, 0, z), yaw, _cells_rect(2, 30, z - 1, z + 1), {"built": false, "blocks": false})
+		_add("rgate", Vector3(0, 0, z), yaw, _cells_rect(-2, 2, z - 1, z + 1), {"built": false, "blocks": false})
+	else:
+		var x := gate_at.x
+		_add("rwall", Vector3(x, 0, -12), yaw, _cells_rect(x - 1, x + 1, -28, -2), {"built": false, "blocks": false})
+		_add("rwall", Vector3(x, 0, 12), yaw, _cells_rect(x - 1, x + 1, 2, 28), {"built": false, "blocks": false})
+		_add("rgate", Vector3(x, 0, 0), yaw, _cells_rect(x - 1, x + 1, -2, 2), {"built": false, "blocks": false})
 
 
 # ---------- ресурсы и украшения ----------

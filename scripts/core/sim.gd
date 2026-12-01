@@ -5,7 +5,7 @@ extends RefCounted
 ## складывает в events всё, что должно увидеть представление или уйти по сети.
 
 const INF := 1 << 28
-const WALLISH := ["wall", "cwall", "gate", "cdoor"]
+const WALLISH := ["wall", "cwall", "gate", "cdoor", "rwall", "rgate"]
 const _DIAL_W := 512
 const _OLD_RIM := 88.0        # прежняя скала. Внутри обход как раньше, снаружи пояс дописывается отдельно.
 const _BELT_STEP := 7000      # клеток пояса за тик: целиком пояс не влезает в долгий тик
@@ -235,6 +235,30 @@ func _pay(hero_id: int, cost: Dictionary) -> bool:
 		_say(hero_id, "Не хватает: " + Defs.cost_text(cost))
 		return false
 	return true
+
+
+## Первая секция стороны ставит деревянные ворота вместе с собой. Вторая их не чинит заново.
+func _open_ring_gate(sec: GameState.Struct) -> void:
+	var side := st.ring_side(sec)
+	var others := 0
+	var gate: GameState.Struct = null
+	for s: GameState.Struct in st.structs:
+		if s == sec:
+			continue
+		if st.ring_side(s) != side:
+			continue
+		if s.kind == "rwall" and s.built:
+			others += 1
+		elif s.kind == "rgate":
+			gate = s
+	if others > 0 or gate == null or gate.built:
+		return
+	gate.built = true
+	gate.blocks = gate.breakable()
+	gate.hp = gate.max_hp
+	_dirty = true
+	_struct_changed(gate)
+	_fx("built", gate.pos, gate.id)
 
 
 func _spend(cost: Dictionary) -> bool:
@@ -737,6 +761,8 @@ func _use(h: GameState.Hero) -> void:
 				s.hp = s.max_hp
 				_dirty = true
 				_struct_changed(s)
+				if s.kind == "rwall":
+					_open_ring_gate(s)
 				_eject()
 				_fx("built", s.pos, s.id)
 		"bridge":
@@ -4404,7 +4430,7 @@ func _living_wall(cell: int) -> GameState.Struct:
 ## Живая кладка стены или цитадели под точкой — без ворот и двери.
 func _masonry_under(at: Vector3) -> GameState.Struct:
 	var s := st.struct_at(WorldMap.cell_of(at.x, at.z))
-	if s != null and s.blocks and s.alive() and (s.kind == "wall" or s.kind == "cwall"):
+	if s != null and s.blocks and s.alive() and (s.kind == "wall" or s.kind == "cwall" or s.kind == "rwall"):
 		return s
 	return null
 
@@ -4436,10 +4462,12 @@ func _climb_lift(e: GameState.Enemy, dt: float) -> void:
 
 func _wall_top(s: GameState.Struct) -> float:
 	match s.kind:
-		"wall":
-			return Defs.WALL2_TOP + 1.6 if s.tier == 2 else Defs.WALL_TOP
+		"wall", "rwall":
+			return Defs.WALL2_TOP + 1.6 if s.kind == "wall" and s.tier == 2 else Defs.WALL_TOP
 		"cwall":
 			return 3.7
+		"rgate":
+			return float(Defs.STRUCT["rgate"]["top"])
 	return 5.0
 
 
@@ -4808,6 +4836,7 @@ func _steer(e: GameState.Enemy, d: Dictionary, target: Vector3, dt: float, mul: 
 		speed *= _wave_pace_mul(e)
 	if map.cells[cell] == WorldMap.FORD:
 		speed *= 0.55
+	speed *= st.moat_mul(e.pos.x, e.pos.z, String(d["move"]) == "fly")
 	var step := v * speed * dt
 	var np := e.pos + step
 	# Упор в преграду. Если враг уже стоит в запретной клетке (мост рухнул под ногами,
@@ -5981,7 +6010,7 @@ func _cell_shot_hit(cell: int, a: Vector3, b: Vector3, t0: float, t1: float, lau
 
 ## Верх строения для прямого выстрела. Стена — уже посчитанный ярус, башня — площадка.
 func _shot_top(s: GameState.Struct) -> float:
-	if s.kind == "wall" or s.kind == "cwall":
+	if s.kind == "wall" or s.kind == "cwall" or s.kind == "rwall":
 		return _wall_top(s)
 	if s.kind == "tower" or s.kind == "gatetower":
 		return s.top
@@ -6727,7 +6756,7 @@ func _worker_fix_target() -> GameState.Struct:
 
 
 func _worker_fixable(s: GameState.Struct) -> bool:
-	if s.kind != "wall" and s.kind != "cwall" and s.kind != "gate" and s.kind != "cdoor":
+	if s.kind != "wall" and s.kind != "cwall" and s.kind != "gate" and s.kind != "cdoor" and s.kind != "rwall" and s.kind != "rgate":
 		return false
 	if not s.built or not s.breakable() or s.hp >= s.max_hp:
 		return false
@@ -8165,6 +8194,7 @@ func _soldier_foe(u: GameState.Soldier, anchor: Vector3, aggro: float = -1.0, le
 func _step_soldier(u: GameState.Soldier, target: Vector3, speed: float, dt: float, anchor: Vector3, leash: bool, leash_r: float = -1.0) -> void:
 	if u.slow > 0.0:
 		speed *= maxf(u.slow_mul, 0.05)
+	speed *= st.moat_mul(u.pos.x, u.pos.z, false)
 	var to := Vector3(target.x - u.pos.x, 0.0, target.z - u.pos.z)
 	var dist := to.length()
 	if dist < 0.04:
@@ -9514,6 +9544,7 @@ func _inside_stand(x: float, z: float) -> bool:
 func _step_inside(u: GameState.Soldier, target: Vector3, speed: float, dt: float) -> void:
 	if u.slow > 0.0:
 		speed *= maxf(u.slow_mul, 0.05)
+	speed *= st.moat_mul(u.pos.x, u.pos.z, false)
 	var to := Vector3(target.x - u.pos.x, 0.0, target.z - u.pos.z)
 	var dist := to.length()
 	if dist < 0.28:
@@ -10435,7 +10466,7 @@ func _open_grid() -> PackedByteArray:
 			var sb := block[c]
 			if sb > 0:
 				var s := st.structs[sb - 1]
-				if s.blocks and s.alive() and s.kind != "gate" and s.kind != "cdoor":
+				if s.blocks and s.alive() and s.kind != "gate" and s.kind != "cdoor" and s.kind != "rgate":
 					blocked = true
 		# Залежь может не достать до центра клетки, но достать до вставшего в ней:
 		# по такой клетке путь строить нельзя, иначе работяга вечно упирался в камень.
@@ -10759,6 +10790,12 @@ func _penalty(s: GameState.Struct) -> int:
 			p = 260
 		"gate", "cdoor":
 			p = 150
+		"rwall":
+			# Не клетка пути. Иначе у рва сосед с меньшей ценой — сама секция, и враг бьёт её,
+			# хотя пустая сторона дешевле. Дыра и деревянные ворота в поле остаются.
+			p = -1
+		"rgate":
+			p = Defs.RING_GATE_PEN
 		"watchtower":
 			p = 60
 	if s.hp < s.max_hp * 0.4:

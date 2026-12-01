@@ -78,6 +78,9 @@ var _ring_track_mesh: ImmediateMesh
 var _ring_arc_mesh: ImmediateMesh
 var _ring_track_mat: StandardMaterial3D
 var _ring_arc_mat: StandardMaterial3D
+var _outer: Array[Node3D] = []
+var _outer_up := false
+var _moat: Node3D
 
 
 func setup(p_struct: GameState.Struct, p_state: GameState, p_fx: Fx) -> void:
@@ -132,6 +135,8 @@ func refresh() -> void:
 			_apply_chunks()
 		"gate", "cdoor":
 			_apply_planks()
+		"rwall", "rgate":
+			_sync_outer()
 		"bridge":
 			var alive := s.alive()
 			if _static == null or alive != _alive:
@@ -188,7 +193,7 @@ func _drop_spire() -> void:
 ## Площадка, которую ставят сами: у неё есть цена. Стены, ворота и мост сюда не входят.
 ## Гнездо тоже покупают, но чаша на крыше: колья двора там не к месту.
 func _is_yard() -> bool:
-	if s.kind == "griffin_nest":
+	if s.kind == "griffin_nest" or s.kind == "rwall" or s.kind == "rgate":
 		return false
 	var info: Dictionary = Defs.STRUCT.get(s.kind, {})
 	return info.has("cost")
@@ -657,10 +662,135 @@ func _paint_ring(mesh: ImmediateMesh, frac: float, lift: float) -> void:
 	mesh.surface_end()
 
 
+## Секция кольца — куски нынешней стены, ворота — те же створки. Ров рисуется сам, без модели.
+func _sync_outer() -> void:
+	if not s.built:
+		if s.kind == "rwall" and _static == null:
+			_static = _make_plot()
+		return
+	if _static != null:
+		_static.queue_free()
+		_static = null
+	if s.kind == "rwall" and not _outer_up:
+		_build_outer_wall()
+		_outer_up = true
+	if s.kind == "rgate" and not _gate_ready:
+		_make_doors("gate", Vector3(0, 0, -0.6))
+		_gate_ready = true
+	if s.kind == "rgate":
+		_apply_planks()
+	_show_outer_hp()
+	if _moat == null:
+		_build_moat()
+
+
+func _cell_local(cell: int) -> Vector3:
+	var c := WorldMap.cell_center(cell)
+	return (c - s.pos).rotated(Vector3.UP, -s.yaw)
+
+
+func _build_outer_wall() -> void:
+	var pts: Array[Vector3] = []
+	for raw in s.cells:
+		pts.append(_cell_local(int(raw)))
+	pts.sort_custom(func(a: Vector3, b: Vector3) -> bool: return a.x < b.x)
+	var i := 0
+	while i < pts.size():
+		var mid := pts[i]
+		if i + 1 < pts.size():
+			mid = (pts[i] + pts[i + 1]) * 0.5
+			i += 2
+		else:
+			# Нечётное число клеток: последний кусок на оставшейся, иначе у угла дыра в кладке.
+			i += 1
+		# Целая кладка — узел whole. Куски chunks — это уже обломки, их не показываем.
+		var piece := Models.make("wall_t1")
+		var chunks := piece.find_child("chunks", true, false)
+		if chunks != null:
+			chunks.visible = false
+		piece.position = mid
+		add_child(piece)
+		_outer.append(piece)
+
+
+func _show_outer_hp() -> void:
+	if _outer.is_empty():
+		return
+	var frac := 1.0
+	if s.max_hp > 0.0:
+		frac = clampf(s.hp / s.max_hp, 0.0, 1.0)
+	var show := _outer.size()
+	if not s.alive():
+		show = 0
+	else:
+		show = mini(_outer.size(), maxi(1, int(round(frac * float(_outer.size())))))
+	for i in _outer.size():
+		_outer[i].visible = i < show
+
+
+func _build_moat() -> void:
+	var step := st.ring_out_step(st.ring_side(s))
+	var n := Defs.GRID * Defs.GRID
+	var g := Defs.GRID
+	var pts: Array[Vector3] = []
+	for raw in s.cells:
+		var c := int(raw)
+		for d in Defs.RING_MOAT_DEPTH:
+			var m := c + step * (d + 1)
+			if m < 0 or m >= n or not st.moat_at(m):
+				continue
+			if absi(step) == 1 and int(m / g) != int(c / g):
+				continue
+			pts.append(_cell_local(m))
+	if pts.is_empty():
+		return
+	var min_x := pts[0].x
+	var max_x := pts[0].x
+	var min_z := pts[0].z
+	var max_z := pts[0].z
+	for p: Vector3 in pts:
+		min_x = minf(min_x, p.x)
+		max_x = maxf(max_x, p.x)
+		min_z = minf(min_z, p.z)
+		max_z = maxf(max_z, p.z)
+	var half := Defs.CELL * 0.5
+	min_x -= half
+	max_x += half
+	min_z -= half
+	max_z += half
+	var root := Node3D.new()
+	root.position = Vector3((min_x + max_x) * 0.5, 0.0, (min_z + max_z) * 0.5)
+	add_child(root)
+	var size := Vector3(max_x - min_x, 0.22, max_z - min_z)
+	var lip := MeshInstance3D.new()
+	var lip_box := BoxMesh.new()
+	lip_box.size = Vector3(size.x + 0.5, 0.1, size.z + 0.5)
+	lip.mesh = lip_box
+	lip.position.y = 0.04
+	var dirt := StandardMaterial3D.new()
+	dirt.albedo_color = Color(0.32, 0.26, 0.18)
+	dirt.roughness = 0.95
+	dirt.transparency = BaseMaterial3D.TRANSPARENCY_DISABLED
+	lip.material_override = dirt
+	root.add_child(lip)
+	var water := MeshInstance3D.new()
+	var box := BoxMesh.new()
+	box.size = size
+	water.mesh = box
+	water.position.y = 0.12
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color(0.16, 0.34, 0.36)
+	mat.roughness = 0.18
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_DISABLED
+	water.material_override = mat
+	root.add_child(water)
+	_moat = root
+
+
 func _wants_process() -> bool:
 	var info: Dictionary = Defs.STRUCT.get(s.kind, {})
 	var pitch := s.kind == "wall" and s.tier >= 2
-	return s.kind in ["gate", "cdoor", "sanctuary"] or s.slot or _burn_root != null or info.has("train") or pitch
+	return s.kind in ["gate", "cdoor", "rgate", "sanctuary"] or s.slot or _burn_root != null or info.has("train") or pitch
 
 
 func _sync_burn() -> void:
