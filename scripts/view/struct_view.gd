@@ -20,6 +20,11 @@ const TRAIN_WAIT_TRACK := Color(0.32, 0.32, 0.32)
 const TRAIN_FONT := 56
 const TRAIN_PIXEL := 0.012
 const TRAIN_LABEL_Y := 1.55
+# Кончик кристалла в сырой модели башни. Отдельного шпиля нет — узкая копия башни
+# растёт из крыши, и маг стоит на этом кончике, а не внутри него.
+const _SPIRE_TIP := 5.69
+const _SPIRE_SY := 0.51
+const _SPIRE_S := 0.34
 
 var s: GameState.Struct
 var st: GameState
@@ -63,6 +68,7 @@ var _pitch_root: Node3D
 var _pitch_light: OmniLight3D
 var _pitch_phase := 0.0
 var _watch_bow: Node3D
+var _spire: Node3D
 var _gate_ready := false
 var _ring: Node3D
 var _ring_track: MeshInstance3D
@@ -143,6 +149,7 @@ func refresh() -> void:
 	_sync_pitch(0.0)
 	_sync_forge_arms()
 	_sync_watch_bow()
+	_sync_spire()
 	set_process(_wants_process())
 
 
@@ -156,6 +163,26 @@ func _sync_forge_arms() -> void:
 			var node: Node3D = _static.find_child("flag_%s_%d" % [branch, step], true, false) as Node3D
 			if node != null:
 				node.visible = level >= step
+
+
+## Отдельной модели шпиля нет: узкая копия самой башни растёт из крыши.
+func _sync_spire() -> void:
+	var show := s.kind == "mage_tower" and _form == "house" and s.tier >= 2 and s.alive()
+	if show and _spire != null and is_instance_valid(_spire):
+		return
+	_drop_spire()
+	if not show:
+		return
+	_spire = Models.make("mage_tower")
+	_spire.scale = Vector3(_SPIRE_S, _SPIRE_SY, _SPIRE_S)
+	_spire.position = Vector3(0.0, Defs.MAGE_SPIRE_TOP - _SPIRE_TIP * _SPIRE_SY, 0.0)
+	add_child(_spire)
+
+
+func _drop_spire() -> void:
+	if _spire != null and is_instance_valid(_spire):
+		_spire.queue_free()
+	_spire = null
 
 
 ## Площадка, которую ставят сами: у неё есть цена. Стены, ворота и мост сюда не входят.

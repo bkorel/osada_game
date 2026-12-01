@@ -565,7 +565,7 @@ func carry_cap() -> int:
 	return Defs.HERO_CARRY_STORE if has_building("storehouse") else Defs.HERO_CARRY
 
 
-## Боец закреплён за живой башней с орудием или за дозорной вышкой. Пока так — не в отряде, даже по пути наверх.
+## Боец закреплён за живой башней с орудием, дозорной вышкой или шпилем магов. Пока так — не в отряде, даже по пути наверх.
 func on_post(u: Soldier) -> bool:
 	if u == null or not u.alive or u.crew < 0 or u.crew >= structs.size():
 		return false
@@ -574,6 +574,8 @@ func on_post(u: Soldier) -> bool:
 		return false
 	if tower.weapon != "":
 		return true
+	if tower.kind == "mage_tower":
+		return tower.tier >= 2 and tower.built
 	return tower.kind == "watchtower" and tower.built
 
 
@@ -601,19 +603,23 @@ func watch_bow(s: Struct) -> bool:
 	return s.kind == "watchtower" and s.built and s.alive() and s.tier >= 2
 
 
-## Башня с орудием или целая дозорная вышка — у обеих один ключ C.
+## Башня с орудием, целая дозорная вышка или купленный шпиль — у всех один ключ C.
 func crew_tower(s: Struct) -> bool:
 	if not s.alive():
 		return false
 	if s.weapon != "":
 		return true
+	if s.kind == "mage_tower":
+		return s.built and s.tier >= 2
 	return s.kind == "watchtower" and s.built
 
 
-## Подсказка у башни с орудием или у дозорной вышки. Та же запись решает, что сделает команда crew.
+## Подсказка у башни с орудием, у дозорной вышки или у шпиля. Та же запись решает, что сделает команда crew.
 func crew_prompt(s: Struct) -> Dictionary:
 	if s.kind == "watchtower":
 		return _watch_crew_prompt(s)
+	if s.kind == "mage_tower":
+		return _spire_crew_prompt(s)
 	if not has_building("barracks_bow"):
 		return {"what": "need", "s": s, "text": "Для расчёта нужна казарма лучников", "key": ""}
 	if s.post > 0:
@@ -639,6 +645,15 @@ func _watch_crew_prompt(s: Struct) -> Dictionary:
 			who = "мага из башни магов"
 		return {"what": "wait", "s": s, "text": "Дозор ждёт %s — отозвать" % who, "key": "C"}
 	return {"what": "assign", "s": s, "text": "Поставить дозор: лучник или маг", "key": "C"}
+
+
+## Шпиль башни магов: только маг. Мечник, лучник и мушкетёр сюда не встают.
+func _spire_crew_prompt(s: Struct) -> Dictionary:
+	if s.post > 0:
+		if crew_man(s) != null:
+			return {"what": "recall", "s": s, "text": "Снять мага со шпиля", "key": "C"}
+		return {"what": "wait", "s": s, "text": "Шпиль ждёт мага — снять", "key": "C"}
+	return {"what": "assign", "s": s, "text": "Поставить мага на шпиль", "key": "C"}
 
 
 func soldiers_alive(home: int) -> int:
@@ -1283,7 +1298,7 @@ func on_watch_road(tower: Struct, x: float, z: float) -> bool:
 	return watch_road_gap(x, z, index) <= Defs.WATCH_ROAD
 
 
-## Ближайшее, что берёт клавиша F: стена первого яруса, целая хижина, лесник, целая кузница, целый лазарет или целая вышка без самострела.
+## Ближайшее, что берёт клавиша F: стена, хижина, лесник, кузница, лазарет, вышка без самострела или шпиль башни магов.
 ## Пустой словарь — не у чего. Текст и выбор одни для сервера и для подсказки.
 ## Кузница стене по-прежнему нужна, но это проверяет уже Sim: здесь стена остаётся кандидатом.
 ## Самострел без живой мастерской игрока в список не попадает: подсказка его не обещает.
@@ -1325,6 +1340,10 @@ func upgrade_offer(h: Hero) -> Dictionary:
 			best_d = d
 			best = s
 			best_what = "watch"
+		elif s.kind == "mage_tower" and s.built and s.alive() and s.tier < 2:
+			best_d = d
+			best = s
+			best_what = "spire"
 	if best == null:
 		return {}
 	if best_what == "wall":
@@ -1349,6 +1368,10 @@ func upgrade_offer(h: Hero) -> Dictionary:
 		var watch_info: Dictionary = Defs.STRUCT["watchtower"]
 		var watch_cost: Dictionary = watch_info["upgrade"]
 		return {"s": best, "what": "watch", "cost": watch_cost, "text": "Улучшить вышку: лёгкий самострел (%s)" % Defs.cost_text(watch_cost)}
+	if best_what == "spire":
+		var spire_info: Dictionary = Defs.STRUCT["mage_tower"]
+		var spire_cost: Dictionary = spire_info["upgrade"]
+		return {"s": best, "what": "spire", "cost": spire_cost, "text": "Шпиль: один маг бьёт дальше (%s)" % Defs.cost_text(spire_cost)}
 	var info: Dictionary = Defs.STRUCT["forge"]
 	var cost: Dictionary = info["upgrade"]
 	return {"s": best, "what": "forge", "cost": cost, "text": "Ножи работягам: дают отпор, когда на них нападают (%s)" % Defs.cost_text(cost)}

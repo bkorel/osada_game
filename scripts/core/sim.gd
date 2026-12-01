@@ -972,6 +972,14 @@ func _assign_post(tower: GameState.Struct) -> void:
 				tower.post_kind = "archer"
 			_struct_changed(tower)
 			return
+	elif tower.kind == "mage_tower":
+		# Шпиль берёт только мага. Мечник, лучник и мушкетёр остаются внизу.
+		man = _free_crew_kind(tower.pos, "mage")
+		if man == null:
+			tower.crew = -1
+			tower.post_kind = "mage"
+			_struct_changed(tower)
+			return
 	else:
 		man = _free_crew_kind(tower.pos, "archer")
 		if man == null:
@@ -1035,7 +1043,7 @@ func _free_crew_kind(near: Vector3, kind: String) -> GameState.Soldier:
 	return best
 
 
-## Пустой пост, который ждёт именно этот вид. Орудие — только лучник; вышка — post_kind.
+## Пустой пост, который ждёт именно этот вид. Орудие — только лучник; вышка — post_kind; шпиль — маг.
 func _waiting_post_for(kind: String) -> GameState.Struct:
 	var best: GameState.Struct = null
 	for s: GameState.Struct in st.structs:
@@ -1049,6 +1057,9 @@ func _waiting_post_for(kind: String) -> GameState.Struct:
 				continue
 		elif s.kind == "watchtower" and s.built:
 			if kind != want:
+				continue
+		elif s.kind == "mage_tower" and s.built and s.tier >= 2:
+			if kind != "mage" or want != "mage":
 				continue
 		else:
 			continue
@@ -8598,12 +8609,13 @@ func _land_archer(s: GameState.Shot) -> void:
 		_fx("stick", s.to, "arrow")
 
 
-## Пост: до подножия, дальше площадка. Орудие — по двору; вышка — полем к основанию снаружи.
+## Пост: до подножия, дальше площадка. Орудие — по двору; вышка — полем к основанию снаружи; шпиль — как вышка, но из двора.
 func _move_crew(u: GameState.Soldier, spec: Dictionary, dt: float) -> void:
 	var tower := st.structs[u.crew]
 	var watch := tower.kind == "watchtower"
-	var beside := (not watch) and tower.user >= 0
-	var shoot := watch or beside
+	var spire := tower.kind == "mage_tower"
+	var beside := (not watch) and (not spire) and tower.user >= 0
+	var shoot := watch or spire or beside
 	if shoot and u.attack_t >= 0.0:
 		u.attack_t += dt
 		u.moving = false
@@ -8622,13 +8634,12 @@ func _move_crew(u: GameState.Soldier, spec: Dictionary, dt: float) -> void:
 			u.attack_t = -1.0
 			u.hit_done = false
 			u.target = -1
-			# На вышке — обычная перезарядка лучника/мага. У самострела своя пауза.
+			# На вышке у самострела своя пауза. На шпиле — обычная перезарядка мага.
 			# У орудия рядом с героем cd не ставим, как раньше.
-			if watch:
-				if u.kind != "mage" and tower.tier >= 2:
-					u.cd = Defs.WATCH_BOW_CD
-				else:
-					u.cd = float(spec["cd"])
+			if watch and u.kind != "mage" and tower.tier >= 2:
+				u.cd = Defs.WATCH_BOW_CD
+			elif watch or spire:
+				u.cd = float(spec["cd"])
 		u.pos = _crew_perch(tower, beside)
 		return
 	if u.attack_t >= 0.0:
@@ -8638,7 +8649,7 @@ func _move_crew(u: GameState.Soldier, spec: Dictionary, dt: float) -> void:
 	if _crew_reached(u, tower):
 		u.pos = _crew_perch(tower, beside)
 		u.moving = false
-		if watch:
+		if watch or spire:
 			if u.kind == "mage":
 				_crew_mage(u, spec)
 			elif st.watch_bow(tower):
@@ -8721,7 +8732,10 @@ func _watch_foot(tower: GameState.Struct) -> Vector3:
 
 
 ## Центр площадки. Когда герой встал к орудию — сдвиг вдоль стены, чтобы не встать в него.
+## Шпиль выше крыши: top башни — кристалл, маг стоит на палубе над ним.
 func _crew_perch(tower: GameState.Struct, aside: bool) -> Vector3:
+	if tower.kind == "mage_tower":
+		return Vector3(tower.pos.x, Defs.MAGE_SPIRE_TOP, tower.pos.z)
 	var p := Vector3(tower.pos.x, tower.top, tower.pos.z)
 	if not aside:
 		return p
@@ -9312,9 +9326,18 @@ func _mage_peril(u: GameState.Soldier, spec: Dictionary) -> GameState.Enemy:
 	return best
 
 
+## Двор — range мага. Шпиль — дальше, тем же шаром и той же заморозкой.
+func _mage_range(u: GameState.Soldier, spec: Dictionary) -> float:
+	if st.on_post(u) and u.crew >= 0 and u.crew < st.structs.size():
+		var tower := st.structs[u.crew]
+		if tower.kind == "mage_tower":
+			return Defs.MAGE_SPIRE_RANGE
+	return float(spec["range"])
+
+
 ## ground — шар достаёт только тех, кого достал бы навес. Заморозка берёт и летуна в воздухе.
 func _mage_foes(u: GameState.Soldier, spec: Dictionary, ground: bool) -> Array[GameState.Enemy]:
-	var reach := float(spec["range"])
+	var reach := _mage_range(u, spec)
 	var night := 1.0 if st.is_night() else 0.0
 	var out: Array[GameState.Enemy] = []
 	for e in st.enemies.values():
@@ -9334,7 +9357,7 @@ func _mage_foes(u: GameState.Soldier, spec: Dictionary, ground: bool) -> Array[G
 func _loose_ball(u: GameState.Soldier, spec: Dictionary) -> void:
 	var aim := u.aim_pos
 	var night := 1.0 if st.is_night() else 0.0
-	if _xz(u.pos, aim) > float(spec["range"]) + 3.0:
+	if _xz(u.pos, aim) > _mage_range(u, spec) + 3.0:
 		return
 	if not st.sight_at(aim.x, aim.z, night):
 		return
@@ -9360,7 +9383,7 @@ func _loose_frost(u: GameState.Soldier, spec: Dictionary) -> void:
 	if foe == null:
 		return
 	var night := 1.0 if st.is_night() else 0.0
-	if _xz(u.pos, foe.pos) > float(spec["range"]) + 1.5:
+	if _xz(u.pos, foe.pos) > _mage_range(u, spec) + 1.5:
 		return
 	if not st.sight_at(foe.pos.x, foe.pos.z, night):
 		return

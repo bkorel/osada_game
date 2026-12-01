@@ -465,6 +465,7 @@ func _suite() -> bool:
 	ok = _run("mage_produce", _mage_produce) and ok
 	ok = _run("mage_gate", _mage_gate) and ok
 	ok = _run("mage_spells", _mage_spells) and ok
+	ok = _run("mage_spire", _mage_spire) and ok
 	ok = _run("cyclops_lob", _cyclops_lob) and ok
 	ok = _run("cyclops_club", _cyclops_club) and ok
 	ok = _run("cyclops_goblin", _cyclops_goblin) and ok
@@ -11995,6 +11996,175 @@ func _mage_spells() -> bool:
 	var slow_ok := ready and gob_slow == 0 and free > 0.8 and bound < free * 0.72 and bound > free * 0.25
 	var safe := own == 0 and wall_lost <= 0.05 and ogre_hurt <= 0.05
 	return ball_ok and slow_ok and safe
+
+
+## Шпиль башни магов: покупка F с первого дня, один маг на посту бьёт дальше двора и достаёт летуна.
+## Двое остаются во дворе. Мечник, лучник и мушкетёр на шпиль не встают.
+func _mage_spire() -> bool:
+	var info: Dictionary = Defs.STRUCT.get("mage_tower", {})
+	if not info.has("upgrade") or int(info.get("cap", 0)) != 3:
+		print("  шпиль: покупки нет, предел %d" % int(info.get("cap", 0)))
+		return false
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	if not _mage_fill(sim, st) or st.day != 1 or st.phase != "day":
+		print("  шпиль: магов нет или не первый день")
+		return false
+	var tower := _of_kind(st, "mage_tower")
+	var wall2 := false
+	for seg in st.structs:
+		var wall: GameState.Struct = seg
+		if wall.kind == "wall" and wall.tier >= 2:
+			wall2 = true
+	if tower == null or wall2:
+		print("  шпиль: башни нет или стена уже надстроена")
+		return false
+	h.mount = -1
+	h.alive = true
+	var stand := Vector3(tower.pos.x, 0.0, tower.pos.z + 4.2)
+	h.pos = Vector3(stand.x, st.ground(stand.x, stand.z), stand.z)
+	var bare: Dictionary = st.options_for(h)
+	var closed := not bare.has("crew")
+	sim.command(1, ["crew"])
+	var slipped := 0
+	for u in _living_kind(st, "mage"):
+		var man: GameState.Soldier = u
+		if man.crew == tower.id or st.on_post(man):
+			slipped += 1
+	var cost: Dictionary = info["upgrade"]
+	st.stock = {"wood": int(cost["wood"]), "stone": int(cost["stone"]), "iron": 0, "crystal": int(cost["crystal"])}
+	var offer: Dictionary = st.upgrade_offer(h)
+	var offer_s: GameState.Struct = offer.get("s")
+	var offer_cost: Dictionary = offer.get("cost", {})
+	var priced := offer_s == tower and String(offer.get("what", "")) == "spire" and int(offer_cost.get("wood", -1)) == int(cost["wood"]) and int(offer_cost.get("stone", -1)) == int(cost["stone"]) and int(offer_cost.get("crystal", -1)) == int(cost["crystal"])
+	sim.command(1, ["upgrade"])
+	var bought := tower.tier == 2 and int(st.stock["wood"]) == 0 and int(st.stock["stone"]) == 0 and int(st.stock["crystal"]) == 0
+	tower.hp = 0.0
+	var kept := tower.tier == 2 and st.upgrade_offer(h).is_empty()
+	tower.hp = tower.max_hp
+	var still := tower.tier == 2 and st.train_cap(tower) == 3 and st.upgrade_offer(h).is_empty()
+	var put: Dictionary = st.options_for(h).get("crew", {})
+	var put_ok := String(put.get("what", "")) == "assign" and String(put.get("key", "")) == "C"
+	sim.command(1, ["crew"])
+	var posted: GameState.Soldier = st.crew_man(tower)
+	var on := 0
+	var yard := 0
+	for u2 in _living_kind(st, "mage"):
+		var mage: GameState.Soldier = u2
+		if st.on_post(mage) and mage.crew == tower.id:
+			on += 1
+		elif mage.crew < 0 and st.inside_walls(mage.pos):
+			yard += 1
+	var seated := posted != null and posted.kind == "mage" and on == 1 and yard == 2 and put_ok
+	var replaced := false
+	if seated:
+		# Погибший на шпиле: пост остаётся, башня готовит того же мага.
+		sim._damage_soldier(posted, posted.hp + 5.0)
+		var waiting := tower.post > 0 and tower.post_kind == "mage" and st.crew_man(tower) == null
+		var mage_cost: Dictionary = Defs.SOLDIERS["mage"]["cost"]
+		st.stock["crystal"] = int(mage_cost["crystal"])
+		tower.train = float(info["every"]) - 0.05
+		var born: GameState.Soldier = null
+		for _j in int(round(3.0 / Defs.TICK)):
+			st.phase = "day"
+			st.phase_left = 100000.0
+			_step_sim(sim)
+			var now := st.crew_man(tower)
+			if now != null and now.alive and now.kind == "mage" and now != posted:
+				born = now
+				break
+		replaced = waiting and born != null and _living_kind(st, "mage").size() == 3
+		if born != null:
+			posted = born
+			_watch_put(sim, tower, posted)
+			on = 0
+			yard = 0
+			for u6 in _living_kind(st, "mage"):
+				var again: GameState.Soldier = u6
+				if st.on_post(again) and again.crew == tower.id:
+					on += 1
+				elif again.crew < 0 and st.inside_walls(again.pos):
+					yard += 1
+	seated = seated and replaced and on == 1 and yard == 2
+	var yard_range := float(Defs.SOLDIERS["mage"]["range"])
+	# Внешняя грань клетки стены — линия WALL плюс полклетки. 16 м за ней — место внешнего кольца.
+	var face := Defs.WALL + 1.0
+	var ring := Vector3(face + 16.0, 0.0, tower.pos.z)
+	var left := ring + Vector3(0.0, 0.0, -0.8)
+	var right := ring + Vector3(0.0, 0.0, 0.8)
+	var gob_a := _plant(sim, "goblin", left)
+	var gob_b := _plant(sim, "goblin", right)
+	var wy := _plant(sim, "wyvern", ring)
+	wy.lift = 7.0
+	var hp_a := gob_a.hp
+	var hp_b := gob_b.hp
+	var hp_w := wy.hp
+	var far := seated and _xy(posted.pos, ring) > yard_range + 0.5
+	var yard_far := true
+	var yard_at := {}
+	for u3 in _living_kind(st, "mage"):
+		var other: GameState.Soldier = u3
+		if other == posted:
+			continue
+		if _xy(other.pos, ring) <= yard_range:
+			yard_far = false
+		yard_at[other.id] = other.pos
+	st.stock["crystal"] = 0
+	st.phase = "day"
+	var steps := int(round(10.0 / Defs.TICK))
+	var ball := false
+	var slowed := false
+	for _i in steps:
+		for id in yard_at:
+			var hold: GameState.Soldier = st.soldiers[id]
+			var at: Vector3 = yard_at[id]
+			hold.pos = at
+			hold.crew = -1
+		_hold_enemy(st, gob_a, left)
+		_hold_enemy(st, gob_b, right)
+		_pin_flyer(st, wy, ring, 7.0)
+		st.phase = "day"
+		st.phase_left = 100000.0
+		_step_sim(sim)
+		if gob_a.hp < hp_a - 0.5 and gob_b.hp < hp_b - 0.5:
+			ball = true
+		if wy.slow > 0.0:
+			slowed = true
+		if ball and slowed:
+			break
+	var flyer := slowed and wy.hp >= hp_w - 0.05
+	var alone := st.crew_man(tower) == posted and posted != null and st.on_post(posted)
+	var recall: Dictionary = st.options_for(h).get("crew", {})
+	var recall_ok := String(recall.get("what", "")) == "recall" and String(recall.get("key", "")) == "C"
+	sim.command(1, ["crew"])
+	for u4 in _living_kind(st, "mage"):
+		var gone: GameState.Soldier = u4
+		gone.alive = false
+		gone.hp = 0.0
+		gone.crew = -1
+	var sword := _of_kind(st, "barracks_sword")
+	var bow := _of_kind(st, "barracks_bow")
+	var musket := _of_kind(st, "barracks_musket")
+	if sword != null:
+		sim._spawn_soldier(sword, "swordsman")
+	if bow != null:
+		bow.built = true
+		sim._spawn_soldier(bow, "archer")
+	if musket != null:
+		musket.built = true
+		sim._spawn_soldier(musket, "musketeer")
+	sim.command(1, ["crew"])
+	var foreign := 0
+	for u5 in st.soldiers.values():
+		var body: GameState.Soldier = u5
+		if not body.alive:
+			continue
+		if body.kind != "mage" and body.crew == tower.id:
+			foreign += 1
+	var refused := foreign == 0 and tower.post_kind == "mage" and st.crew_man(tower) == null and recall_ok
+	print("  шпиль: без %d, покупка %d, руины %d, пост %d/%d, замена %d, шар %d, летун %d, дальше %.1f, чужие %d" % [1 if closed and slipped == 0 else 0, 1 if priced and bought and kept and still else 0, tower.tier, on, yard, 1 if replaced else 0, 1 if ball else 0, 1 if flyer else 0, _xy(tower.pos, ring), foreign])
+	return closed and slipped == 0 and priced and bought and kept and still and seated and far and yard_far and ball and flyer and alone and refused
 
 
 # ---------- второй ярус: площадки и жаровни ----------
