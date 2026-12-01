@@ -289,6 +289,7 @@ func _suite() -> bool:
 	ok = _run("zeppelin_bomb", _zeppelin_bomb) and ok
 	ok = _run("zeppelin_lands", _zeppelin_lands) and ok
 	ok = _run("zeppelin_down", _zeppelin_down) and ok
+	ok = _run("siege_reach", _siege_reach) and ok
 	ok = _run("own_boulder_wall", _own_boulder_wall) and ok
 	ok = _run("own_boulder_yard", _own_boulder_yard) and ok
 	ok = _run("own_boulder_people", _own_boulder_people) and ok
@@ -2270,6 +2271,34 @@ func _zeppelin_down() -> bool:
 	var crew := int(counts["knight"]) + int(counts["bow"])
 	print("  цеппелин сбит в пути: вышло %d, снаружи %s" % [crew, outside])
 	return crew == 0 and outside and not ship.alive
+
+
+## Запас жизни осадных машин: одна баллиста стреляет по машине всё время, пока та проходит
+## последние метры своей дальности — первый удар при входе в дальность, дальше каждые cd.
+## Машина обязана доехать до стены живой, но раненой: остаток больше нуля и строго меньше
+## половины запаса. Старые запасы 600 и 680 под таким огнём гибли — проверка на них красная.
+func _siege_reach() -> bool:
+	var ballista: Dictionary = Defs.WEAPONS["ballista"]
+	var dmg: float = ballista["dmg"]
+	var cd: float = ballista["cd"]
+	var reach: float = ballista["range"]
+	var old := {"siege_tower": 600.0, "zeppelin": 680.0}
+	var ok := true
+	var line := ""
+	for kind in ["siege_tower", "zeppelin"]:
+		var info: Dictionary = Defs.ENEMIES[kind]
+		var hp: float = info["hp"]
+		var speed: float = info["speed"]
+		var hits := int(floor(reach / speed / cd)) + 1
+		var left := hp - hits * dmg
+		var was_dead := float(old[kind]) - hits * dmg <= 0.0
+		var survives := left > 0.0
+		var wounded := left < hp * 0.5
+		line += " %s: ударов %d (−%.0f), было %.0f — гибель %s, стало %.0f — остаток %.0f, ранена %s" % [
+			kind, hits, hits * dmg, float(old[kind]), was_dead, hp, left, wounded]
+		ok = ok and was_dead and survives and wounded
+	print("  осадные доходят до стены:%s" % line)
+	return ok
 
 
 ## Свой валун у края целой наружной стены снимает прочность по ослаблению.
