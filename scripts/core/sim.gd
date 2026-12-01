@@ -4655,6 +4655,38 @@ func _steer_free(goal: int) -> bool:
 	return s != null and s.blocks and s.alive() and not s.breakable()
 
 
+## Бок крупного поверх шага пути, а не вместо него. Центр следующей клетки часто
+## смотрит на соседа: если эту составляющую не снять, после нормализации она
+## пересиливает зазор и строй сходится примерно к 3 м. Прямая на центр замка
+## здесь не нужна — она весь марш уводила с поля путей.
+func _big_spread(v: Vector3, dir: Vector3, lat: Vector3, squeeze: float) -> Vector3:
+	var side_w := clampf(absf(squeeze), 0.0, 1.0)
+	var path := v
+	var closing := path.dot(lat)
+	if closing * squeeze < 0.0:
+		path -= lat * closing
+	# Шаг смотрел почти строго на соседа. Короткая доля пути, чтобы не стоять боком.
+	if path.length() < 0.2:
+		path += dir * 0.2
+	return path + lat * signf(squeeze) * side_w
+
+
+## Клетка в двух метрах по боку ещё на пути к замку. Иначе зазор не берём:
+## у брода и скалы бок упирается, а шаг клетки проходил.
+func _spread_fits(e: GameState.Enemy, v: Vector3, climb: bool) -> bool:
+	if v.length_squared() < 0.0001:
+		return false
+	var step := v.normalized() * Defs.CELL
+	var cell := WorldMap.cell_of(e.pos.x + step.x, e.pos.z + step.z)
+	if cell < 0 or cell >= _field.size():
+		return false
+	if not _enemy_can_enter(cell, climb):
+		return false
+	if not climb and _field[cell] >= INF:
+		return false
+	return true
+
+
 func _steer(e: GameState.Enemy, d: Dictionary, target: Vector3, dt: float, mul: float) -> void:
 	var to := Vector3(target.x - e.pos.x, 0, target.z - e.pos.z)
 	var dist := to.length()
@@ -4724,42 +4756,40 @@ func _steer(e: GameState.Enemy, d: Dictionary, target: Vector3, dt: float, mul: 
 					var deficit := (Defs.WAVE_SEP_BIG - absf(side)) / Defs.WAVE_SEP_BIG
 					squeeze += deficit * side_sign
 	var v := dir + push * 1.3
-	# Пока крупный сосед ближе зазора, бок важнее шага в клетку и обхода толпы.
-	# Единичный шаг к центру клетки после нормализации тянул строй внутрь сильнее
-	# толчка: равновесие было около 3 м, валун накрывал двоих. У стены big_form выключен.
-	var spreading := big_form and absf(squeeze) > 0.001
-	if spreading:
-		_jam.erase(e.id)
-		var side_w := clampf(absf(squeeze), 0.0, 1.0)
-		var along := clampf(dir.dot(approach), 0.0, 1.0)
-		# Хвост вперёд оставляем, чтобы у скалы не встать насовсем.
-		along = maxf(along * (1.0 - 0.65 * side_w), 0.2)
-		v = approach * along + lat * signf(squeeze) * side_w + push * 0.45
-	else:
-		# Чужая спина погасила шаг вперёд — уходим вбок. Иначе второй так и стоит
-		# в шаге от стены, не дотягиваясь ударить и не сдвигаясь больше чем на метр.
-		# Сторону не меняем, пока не пройден метр с лишним: иначе на границе клеток
-		# тело качается туда-сюда и за двадцать пять секунд не сдвигается на метр.
-		var crowded := push.length_squared() > 0.04 and v.dot(dir) < 0.2
-		var hold := unstick and _jam_holding(e)
-		if unstick and (crowded or hold):
-			var aside := _jam_side(e, dir)
-			if aside.length_squared() > 0.01:
-				v = aside
-				_slid = true
-			elif crowded:
-				var side := Vector3(-dir.z, 0.0, dir.x)
-				if e.id % 2 == 1:
-					side = -side
-				v += side
+	# Чужая спина погасила шаг вперёд — уходим вбок. Иначе второй так и стоит
+	# в шаге от стены, не дотягиваясь ударить и не сдвигаясь больше чем на метр.
+	# Сторону не меняем, пока не пройден метр с лишним: иначе на границе клеток
+	# тело качается туда-сюда и за двадцать пять секунд не сдвигается на метр.
+	var crowded := push.length_squared() > 0.04 and v.dot(dir) < 0.2
+	var hold := unstick and _jam_holding(e)
+	# Обход толпы важнее зазора: пока выходим вбок, широкий строй шаг не переписывает.
+	var sliding := false
+	if unstick and (crowded or hold):
+		var aside := _jam_side(e, dir)
+		if aside.length_squared() > 0.01:
+			v = aside
+			_slid = true
+			sliding = true
 		elif crowded:
-			var side2 := Vector3(-dir.z, 0.0, dir.x)
+			var side := Vector3(-dir.z, 0.0, dir.x)
 			if e.id % 2 == 1:
-				side2 = -side2
-			v += side2
-			_jam.erase(e.id)
-		elif _jam.has(e.id):
-			_jam.erase(e.id)
+				side = -side
+			v += side
+	elif crowded:
+		var side2 := Vector3(-dir.z, 0.0, dir.x)
+		if e.id % 2 == 1:
+			side2 = -side2
+		v += side2
+		_jam.erase(e.id)
+	elif _jam.has(e.id):
+		_jam.erase(e.id)
+	# Сосед ближе 6.5 м почти всю ночь. Раньше это заменяло шаг клетки прямой
+	# на центр замка и стирало обход: огр стоял у брода и в чистом поле.
+	# У стены и во дворе big_form уже выключен.
+	if big_form and absf(squeeze) > 0.001 and not sliding:
+		var spread := _big_spread(v, dir, lat, squeeze)
+		if _spread_fits(e, spread, climb):
+			v = spread
 	if v.length() > 1.0:
 		v = v.normalized()
 	var speed := float(d["speed"]) * mul * _slow_mul(e)
