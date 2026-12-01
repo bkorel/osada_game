@@ -3115,11 +3115,62 @@ func _fly(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
 		_flyer_above_wall(e)
 		return
 	var dir := Vector3(aim.x - e.pos.x, 0, aim.z - e.pos.z) / dist
+	if e.kind == "wyvern":
+		dir = _wyvern_dir(e, target, dir, dist_target, hold)
 	e.pos += dir * float(d["speed"]) * _slow_mul(e) * dt
 	e.pos.y = st.ground(e.pos.x, e.pos.z)
 	e.yaw = lerp_angle(e.yaw, atan2(-dir.x, -dir.z), minf(6.0 * dt, 1.0))
 	e.moving = true
 	_flyer_above_wall(e)
+
+
+## Ряд поперёк пути к цели. Круг стаи здесь не годится: места на нём сходятся,
+## пока виверны ещё далеко, а у цели круг шире досягаемости срывает удар.
+## Ближе удара боковой сдвиг гаснет — дальше бьют в ту же точку, что и раньше.
+func _wyvern_dir(e: GameState.Enemy, target: Vector3, dir: Vector3, dist_target: float, strike: float) -> Vector3:
+	var gap := Defs.WYVERN_GAP
+	var peers: Array[int] = []
+	var sx := 0.0
+	var sz := 0.0
+	var n := 0
+	for o: GameState.Enemy in st.enemies.values():
+		if o.kind != "wyvern" or not o.alive or o.camp >= 0:
+			continue
+		if _xz(e.pos, o.pos) > gap * 6.0:
+			continue
+		peers.append(o.id)
+		sx += o.pos.x
+		sz += o.pos.z
+		n += 1
+	if n < 2:
+		return dir
+	peers.sort()
+	var mine := peers.find(e.id)
+	if mine < 0:
+		return dir
+	var slot := float(mine) - float(n - 1) * 0.5
+	var ax := sx / float(n) - target.x
+	var az := sz / float(n) - target.z
+	var al := sqrt(ax * ax + az * az)
+	if al < 1.0:
+		ax = e.pos.x - target.x
+		az = e.pos.z - target.z
+		al = sqrt(ax * ax + az * az)
+		if al < 0.001:
+			return dir
+	ax /= al
+	az /= al
+	var side := Vector3(-az, 0.0, ax)
+	var lat := (e.pos.x - target.x) * side.x + (e.pos.z - target.z) * side.z
+	var scale := 1.0
+	if dist_target < strike + gap:
+		scale = clampf((dist_target - strike) / gap, 0.0, 1.0)
+	# Ошибка в 1.2 м — уже полный бок. Иначе схождение в одну точку съедает зазор издалека.
+	var corr := clampf((slot * gap * scale - lat) / 1.2, -2.0, 2.0)
+	var v := dir + side * corr
+	if v.length_squared() < 0.0001:
+		return dir
+	return v.normalized()
 
 
 ## Дракон не пикирует, как виверна: над замком держит alt и дышит.

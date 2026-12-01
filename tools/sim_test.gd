@@ -261,6 +261,7 @@ func _suite() -> bool:
 	ok = _run("spider_crests(2)", _spider_crests.bind(2)) and ok
 	ok = _run("bat_one_hit", _bat_one_hit) and ok
 	ok = _run("bat_swarm", _bat_swarm) and ok
+	ok = _run("wyvern_gap", _wyvern_gap) and ok
 	ok = _run("shaman_heals", _shaman_heals) and ok
 	ok = _run("shaman_behind", _shaman_behind) and ok
 	ok = _run("shaman_alone", _shaman_alone) and ok
@@ -1105,6 +1106,79 @@ func _bat_swarm() -> bool:
 	print("  стая у орудия: герой %.0f из %.0f за %.1f с" % [h.hp, Defs.HERO_HP, float(ticks) * Defs.TICK])
 	print("  стая не сливается: мин. расстояние %.2f м" % min_d)
 	return h.alive and h.hp < Defs.HERO_HP and min_d >= 1.0
+
+
+## Три виверны из одной точки. На подходе центры дальше 4 м и не ближе зазора из Defs.
+## Пока летят прямо в камень, зазор нулевой — проверка падает. У камня удар остаётся.
+func _wyvern_gap() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var goal := st.sanctuary.pos
+	var from := Vector3(goal.x, 0.0, goal.z + 64.0)
+	var pack: Array[GameState.Enemy] = []
+	for _i in 3:
+		pack.append(sim.spawn_enemy("wyvern", from))
+	var info: Dictionary = Defs.ENEMIES["wyvern"]
+	var strike := float(info["reach"]) + 1.5
+	var need := Defs.WYVERN_GAP
+	# Окно подхода: уже ушли от точки рождения и ещё не вошли в полосу, где ряд гаснет.
+	var near_lim := strike + need + 6.0
+	var far_lim := 56.0
+	var hp0 := st.sanctuary.hp
+	var worst := 1000.0
+	var seen := 0
+	var ticks := 0
+	var limit := int(round(18.0 / Defs.TICK))
+	while ticks < limit:
+		sim.tick(Defs.TICK)
+		sim.events.clear()
+		ticks += 1
+		var near := 1000.0
+		var far := 0.0
+		var alive := 0
+		for e: GameState.Enemy in pack:
+			if not e.alive:
+				continue
+			alive += 1
+			var d := Vector2(e.pos.x - goal.x, e.pos.z - goal.z).length()
+			if d < near:
+				near = d
+			if d > far:
+				far = d
+		if alive < 3:
+			break
+		if near > near_lim and far < far_lim:
+			var sep := _wyvern_sep(pack)
+			if sep < worst:
+				worst = sep
+			seen += 1
+		if near <= strike:
+			break
+	var hit := st.sanctuary.hp < hp0
+	if not hit:
+		var left := int(round(16.0 / Defs.TICK))
+		for _j in left:
+			sim.tick(Defs.TICK)
+			sim.events.clear()
+			if st.sanctuary.hp < hp0:
+				hit = true
+				break
+	var shown := worst if seen > 0 else -1.0
+	var hit_word := "да" if hit else "нет"
+	print("  виверны на подходе: мин. зазор %.2f м (порог %.2f, дальше 4), удар %s, тиков в окне %d" % [shown, need, hit_word, seen])
+	return seen >= 20 and worst > 4.0 and worst + 0.25 >= need and need > 4.0 and hit
+
+
+func _wyvern_sep(pack: Array[GameState.Enemy]) -> float:
+	var best := 1000.0
+	for i in pack.size():
+		for j in range(i + 1, pack.size()):
+			var a: GameState.Enemy = pack[i]
+			var b: GameState.Enemy = pack[j]
+			var dist := Vector2(a.pos.x - b.pos.x, a.pos.z - b.pos.z).length()
+			if dist < best:
+				best = dist
+	return best
 
 
 ## Живое дерево и валун — преграда: герой по кругу, враг по клетке, после рубки клетка свободна.
