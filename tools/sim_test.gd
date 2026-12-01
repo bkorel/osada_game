@@ -393,6 +393,7 @@ func _suite() -> bool:
 	ok = _run("musket_iron", _musket_iron) and ok
 	ok = _run("musket_line", _musket_line) and ok
 	ok = _run("musket_back", _musket_back) and ok
+	ok = _run("musket_day", _musket_day) and ok
 	ok = _run("quarry_place", _quarry_place) and ok
 	ok = _run("quarry_build", _quarry_build) and ok
 	ok = _run("quarry_foes", _quarry_foes) and ok
@@ -10114,6 +10115,75 @@ func _musket_back() -> bool:
 	var hurt := hp0 - orc.hp
 	print("  вплотную: отошёл %.1f м, урон %.0f" % [dist1 - dist0, hurt])
 	return dist1 >= dist0 + 0.8 and hurt <= 0.05
+
+
+## Днём мушкетёр уходит к своей казарме и лечится там, как все во дворе: без лазарета
+## жизни не растут, ночью у казармы лечения нет. Ночью с живым отрядом — вылазка с мечниками.
+func _musket_day() -> bool:
+	if not _musket_ready():
+		print("  мушкетёр днём: нет казармы или вида в Defs")
+		return false
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var yard := _musket_arm(st)
+	var sword := _of_kind(st, "barracks_sword")
+	var inf := _of_kind(st, "infirmary")
+	if yard == null or sword == null or inf == null:
+		print("  мушкетёр днём: нет казарм или лазарета")
+		return false
+	sword.built = true
+	sword.blocks = true
+	sword.hp = sword.max_hp
+	sim._spawn_soldier(sword, "commander")
+	sim._spawn_soldier(sword, "swordsman")
+	var man := sim._spawn_soldier(yard, "musketeer")
+	man.hp = 40.0
+	_run_sim(sim, 2.0)
+	var bare := man.hp
+	# Из строя у казармы мечников днём он уходит к своей казарме и там лечится.
+	inf.built = true
+	inf.blocks = true
+	inf.hp = inf.max_hp
+	man.hp = 40.0
+	man.pos = st.muster_point(sword)
+	_run_sim(sim, 30.0)
+	var dist_home := _xy(man.pos, man.slot)
+	var on_yard: bool = sim._on_yard(man)
+	var healed := man.hp
+	# Ночь у своей казармы лечения не даёт.
+	st.phase = "night"
+	man.hp = 40.0
+	_run_sim(sim, 2.0)
+	var night := man.hp
+	var sortie := _musket_day_sortie()
+	print("  мушкетёр днём: без лазарета %.1f, ночью %.1f (ждали 40), домой %.1f м, двор %s, лечение %.1f, вылазка %s" % [bare, night, dist_home, on_yard, healed, sortie])
+	return absf(bare - 40.0) <= 0.2 and absf(night - 40.0) <= 0.2 and dist_home <= 2.5 and on_yard and healed >= 48.0 and sortie
+
+
+## Ночью с живым отрядом мушкетёр идёт с мечниками за ворота, а не домой к казарме.
+func _musket_day_sortie() -> bool:
+	var pack := _sortie_world([0])
+	var sim: Sim = pack["sim"]
+	var st: GameState = pack["st"]
+	var yard := _of_kind(st, "barracks_musket")
+	if yard == null:
+		return false
+	yard.built = true
+	yard.blocks = true
+	yard.hp = yard.max_hp
+	var guns: Array[GameState.Soldier] = []
+	for _i in 2:
+		guns.append(sim._spawn_soldier(yard, "musketeer"))
+	_queue_lane(sim, "orc", 0, 1)
+	var out := _wait_south(sim, st, 40.0)
+	_run_sim(sim, 6.0)
+	var leader := _army_leader(st)
+	var near := 0
+	for g in guns:
+		if leader != null and g.alive and _xy(g.pos, leader.pos) <= 14.0:
+			near += 1
+	print("  мушкетёр, вылазка: вышел %s, с отрядом %d из %d" % [out, near, guns.size()])
+	return out and leader != null and near == guns.size()
 
 
 # ---------- проходы двора ----------

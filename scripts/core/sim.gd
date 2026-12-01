@@ -8411,6 +8411,12 @@ func _musket_travel(u: GameState.Soldier, band: Band, spec: Dictionary, dt: floa
 	if _xz(u.pos, dest) <= 0.45:
 		u.moving = false
 		return
+	# По двору прямая до своей казармы и до командира упирается в цитадель. Поле отряда
+	# здесь не проводник: оно ведёт к цели вылазки, и мушкетёры уходят к воротам без
+	# мечников, а командир их ждёт. Внутри стен — дворовой обход, как у лучников.
+	if st.inside_walls(u.pos) and (_xz(u.pos, dest) >= 16.0 or not _clear_line(u.pos, dest)):
+		_step_inside(u, _yard_via(u, dest), float(spec["speed"]), dt)
+		return
 	var via := dest
 	var home_last := band != null and band.mode == "back" and _xz(u.pos, dest) <= 10.0
 	var far := _xz(u.pos, dest) >= 16.0 or not _clear_line(u.pos, dest)
