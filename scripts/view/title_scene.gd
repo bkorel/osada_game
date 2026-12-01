@@ -316,9 +316,11 @@ func _build_castle() -> void:
 
 
 func _build_defenders() -> void:
-	# Герой один на переднем плане, шеренга на несколько метров сзади — иначе он неотличим от мечников.
+	# Оба героя партии на переднем плане, шеренга на несколько метров сзади — иначе их не отличить от мечников.
+	# Следопытка правее рыцаря и чуть глубже — не в одной точке; место вплотную к нему занято камнем rock_a.
 	# Мечников меньше, чем раньше: рядом мушкетёр, маг, доктор и грифон, иначе шеренга снова из одних мечей.
-	_ally("hero_blue", Vector3(4.05, 0.0, -5.15), _FACE_DEF - 0.62, false)
+	_ally("hero_meshy", Vector3(4.05, 0.0, -5.15), _FACE_DEF - 0.62, false)
+	_ally("hero_red", Vector3(2.35, 0.0, -4.55), _FACE_DEF - 0.45, false)
 	_ally("musketeer", Vector3(5.55, 0.0, -2.35))
 	_ally("commander", Vector3(6.7, 0.0, 1.55))
 	_ally("doctor", Vector3(6.15, 0.0, 3.35))
@@ -576,7 +578,7 @@ func _ally(kind: String, at: Vector3, yaw: float = _FACE_DEF, jitter: bool = tru
 ## Имя файла не всегда совпадает с видом: рестайл Meshy лежит в restyle_necro/.
 func _ally_model(kind: String, model: String, at: Vector3, yaw: float = _FACE_DEF, jitter: bool = true) -> void:
 	var h := 1.9
-	if kind != "hero_blue" and kind != "hero_red":
+	if kind != "hero_blue" and kind != "hero_red" and kind != "hero_meshy":
 		var spec: Dictionary = Defs.SOLDIERS[kind]
 		h = float(spec["h"])
 	_keep(Vector2(at.x, at.z))
