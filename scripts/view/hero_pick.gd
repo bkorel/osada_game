@@ -31,6 +31,9 @@ var _note: Label
 var _hot := ""
 var _gap := 0.0
 var _in_swing := false
+var _rng := RandomNumberGenerator.new()
+# Занятые круги двора (x, z, радиус): ноги героев, дома, стволы — трава туда не сыплется.
+var _clear: Array[Vector3] = []
 
 
 func setup(role: String, taken: String, mine: String) -> void:
@@ -76,6 +79,7 @@ func _ready() -> void:
 	else:
 		_selected = "hero_meshy"
 	_build_stage()
+	_build_yard()
 	_build_figures()
 	_build_ui()
 	_move_ring()
@@ -187,13 +191,14 @@ func _build_stage() -> void:
 	add_child(sun)
 	var floor := MeshInstance3D.new()
 	var plane := PlaneMesh.new()
-	plane.size = Vector2(18, 12)
+	# Земля шире площадки и уходит назад: дома и деревья двора стоят на ней, а не в небе.
+	plane.size = Vector2(26, 18)
 	floor.mesh = plane
 	var mat := StandardMaterial3D.new()
-	mat.albedo_color = Color(0.20, 0.18, 0.15)
+	mat.albedo_color = Color(0.29, 0.34, 0.18)
 	mat.roughness = 0.94
 	floor.material_override = mat
-	floor.position.y = -0.03
+	floor.position = Vector3(0.0, -0.03, -2.5)
 	add_child(floor)
 	_ring = MeshInstance3D.new()
 	var disc := CylinderMesh.new()
@@ -220,6 +225,93 @@ func _build_stage() -> void:
 	_cam.position = Vector3(0.0, 1.45, 5.05)
 	add_child(_cam)
 	_cam.look_at(Vector3(0.0, 1.05, 0.0), Vector3.UP)
+
+
+## Двор вокруг площадки: дома, деревья, кусты и утварь сзади и по бокам, трава по земле.
+## Просвет между фигурами и место под ногами пустые: декор не встаёт ни между героями,
+## ни перед ними, кольцо выбора ничем не накрыто. Расстановка от зерна — кадр стабилен.
+func _build_yard() -> void:
+	_rng.seed = 261130
+	# Круги под ногами и полоса перед ногами к камере: кольцо и сапоги на чистом месте.
+	_keep(Vector2(float(_X["hero_meshy"]), 0.0), 1.05)
+	_keep(Vector2(float(_X["hero_meshy"]), 1.0), 1.0)
+	_keep(Vector2(float(_X["hero_red"]), 0.0), 1.05)
+	_keep(Vector2(float(_X["hero_red"]), 1.0), 1.0)
+	# Камера смотрит в −Z: двор — это z < −2. Дома сжаты, чтобы крыша не резалась
+	# верхней кромкой кадра, а стены по экрану не заходили за фигуры.
+	_prop("izba", Vector3(-4.2, 0.0, -4.5), PI - 0.42, 0.85, 2.1)
+	_prop("cottage", Vector3(4.4, 0.0, -5.0), PI + 0.54, 0.9, 1.9)
+	# Деревья за домами и по краям кадра; стволы не попадают в просвет между героями.
+	_prop("tree_pine_a", Vector3(-7.0, 0.0, -5.6), _rng.randf() * TAU, 0.9, 0.9)
+	_prop("tree_birch", Vector3(-2.9, 0.0, -6.4), _rng.randf() * TAU, 1.0, 0.9)
+	_prop("tree_oak_a", Vector3(2.0, 0.0, -7.2), _rng.randf() * TAU, 0.8, 0.9)
+	_prop("tree_pine_a", Vector3(7.3, 0.0, -5.8), _rng.randf() * TAU, 0.85, 0.9)
+	# Кусты у стен и по бокам двора.
+	_prop("bush_a", Vector3(-2.7, 0.0, -3.2), _rng.randf() * TAU, 1.2, 0.7)
+	_prop("bush_juniper", Vector3(2.8, 0.0, -3.0), _rng.randf() * TAU, 1.15, 0.7)
+	_prop("bush_a", Vector3(6.1, 0.0, -3.5), _rng.randf() * TAU, 1.3, 0.7)
+	_prop("bush_juniper", Vector3(-6.0, 0.0, -2.8), _rng.randf() * TAU, 1.1, 0.7)
+	# Утварь у домов, как на хуторах карты: бочка с ящиком у избы, мешки у хаты.
+	_prop("barrel", Vector3(-3.3, 0.0, -3.0), _rng.randf() * TAU, 1.0, 0.6)
+	_prop("crate", Vector3(-2.85, 0.0, -3.4), 0.5, 1.0, 0.6)
+	_prop("sack_pile", Vector3(3.35, 0.0, -3.6), -0.8, 1.0, 0.6)
+	_scatter_grass()
+
+
+## Модель двора только через Models.make: он подменяет материалы, иначе модель белая.
+func _prop(model: String, at: Vector3, yaw: float, scale: float = 1.0, clear_r: float = 0.0) -> void:
+	var node := Models.make(model)
+	node.position = at
+	node.rotation.y = yaw
+	node.scale = Vector3.ONE * scale
+	add_child(node)
+	if clear_r > 0.0:
+		_keep(Vector2(at.x, at.z), clear_r)
+
+
+func _keep(at: Vector2, radius: float) -> void:
+	_clear.append(Vector3(at.x, at.y, radius))
+
+
+func _yard_open(x: float, z: float) -> bool:
+	for c: Vector3 in _clear:
+		if Vector2(x - c.x, z - c.y).length() < c.z:
+			return false
+	return true
+
+
+## Трава одним MultiMesh на вид, как в NatureView. Пучки про занятые места не знают,
+## поэтому круги под ногами, домами и стволами пропускаем сами.
+func _scatter_grass() -> void:
+	for spec: Array in [["grass_tuft", 80, 0.9, 1.5], ["grass_short", 55, 0.9, 1.4], ["grass_tall", 26, 0.8, 1.2]]:
+		var got: Array = Models.mesh_of(String(spec[0]))
+		if got.is_empty():
+			continue
+		var mesh: Mesh = got[0]
+		var base: Transform3D = got[1]
+		var points: Array[Transform3D] = []
+		var guard := 0
+		while points.size() < int(spec[1]) and guard < int(spec[1]) * 14:
+			guard += 1
+			var x := _rng.randf_range(-8.0, 8.0)
+			var z := _rng.randf_range(-8.0, 2.2)
+			if not _yard_open(x, z):
+				continue
+			var s := _rng.randf_range(float(spec[2]), float(spec[3]))
+			var basis := Basis(Vector3.UP, _rng.randf() * TAU).scaled(Vector3(s, s * _rng.randf_range(0.85, 1.2), s))
+			points.append(Transform3D(basis, Vector3(x, 0.0, z)))
+		if points.is_empty():
+			continue
+		var mm := MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_3D
+		mm.mesh = mesh
+		mm.instance_count = points.size()
+		for i in points.size():
+			mm.set_instance_transform(i, points[i] * base)
+		var mmi := MultiMeshInstance3D.new()
+		mmi.multimesh = mm
+		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(mmi)
 
 
 func _build_figures() -> void:
