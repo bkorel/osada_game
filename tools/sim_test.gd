@@ -14183,7 +14183,9 @@ func _camp_slots() -> bool:
 			good = false
 			continue
 		counts[s.camp] += 1
-		if s.built or s.blocks or not s.breakable() or s.cells.is_empty():
+		# Пустая площадка в прочность мира не входит, пока дом не достроен.
+		# Запас ударов у неё всё равно есть: max_hp, не бессмертная палатка.
+		if s.built or s.blocks or s.max_hp <= 0.0 or s.cells.is_empty():
 			good = false
 		var base: Dictionary = Defs.BASES[s.camp]
 		var gate: Vector3 = base["gate"]

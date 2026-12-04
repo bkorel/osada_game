@@ -33,7 +33,13 @@ class Struct:
 		return built and (max_hp <= 0.0 or hp > 0.0)
 
 	func breakable() -> bool:
-		return max_hp > 0.0
+		if max_hp <= 0.0:
+			return false
+		# Пустая площадка базы ещё не дом. Дневная стройка двигает её hp,
+		# и это не урон по стенам: в прочность мира она входит, только когда достроена.
+		if camp >= 0 and not built:
+			return false
+		return true
 
 
 class ResNode:

@@ -2215,7 +2215,9 @@ func _sword_hit(h: GameState.Hero) -> void:
 		_damage_enemy(e, dmg, "sword")
 	# Постройки вражеских баз ломаются мечом по тем же правилам дуги, что и враги.
 	for s: GameState.Struct in st.structs:
-		if s.camp < 0 or not s.breakable() or (not s.alive() and not _camp_raising(s)):
+		# Недострой ещё не breakable: в сумму прочности мира он не входит,
+		# но меч его ломает. Готовый дом базы — как раньше, пока жив.
+		if s.camp < 0 or not ((s.breakable() and s.alive()) or _camp_raising(s)):
 			continue
 		if _dist_to_cells(h.pos, s.cells) > Defs.SWORD_RANGE:
 			continue
@@ -2359,7 +2361,7 @@ func _crystal_ground(at: Vector3) -> Vector3:
 
 func _damage_struct(s: GameState.Struct, amount: float, at: Vector3) -> void:
 	var raising := _camp_raising(s)
-	if not s.breakable() or (not s.alive() and not raising):
+	if not raising and (not s.breakable() or not s.alive()):
 		return
 	# Недострой ещё не преграда. Слом возвращает пустую площадку: склад уже потрачен,
 	# база заложит дом заново. Руины готового дома идут прежним путём, ниже.
