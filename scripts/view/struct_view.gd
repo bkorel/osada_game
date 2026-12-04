@@ -220,12 +220,19 @@ func _sync_nest() -> void:
 
 
 ## Недостроенное место — колья. Ноль прочности при built — руины, не пустая земля.
+## Недострой базы (уже оплачен, hp ещё не полный) — сам дом, растущий из земли.
 func _yard_form() -> String:
 	if not s.built:
+		if s.camp >= 0 and s.max_hp > 0.0 and s.hp > 0.0 and s.hp < s.max_hp - 0.5:
+			return "raise"
 		return "plot"
 	if not s.alive():
 		return "ruins"
 	return "house"
+
+
+func _raise_scale() -> float:
+	return lerpf(0.32, 0.92, clampf(s.hp / s.max_hp, 0.0, 1.0))
 
 
 ## Двор занимает 3×3 клетки. Вышка меньше: модель двора в её масштабе стала бы щепой.
@@ -246,7 +253,10 @@ func _yard_model() -> String:
 
 func _refresh_yard() -> void:
 	var form := _yard_form()
-	var house := _yard_model() if form == "house" else ""
+	var house := _yard_model() if form == "house" or form == "raise" else ""
+	if form == "raise" and _static != null and form == _form and house == _house:
+		_static.scale = Vector3.ONE * _raise_scale()
+		return
 	if _static != null and form == _form and house == _house:
 		return
 	if _static != null:
@@ -257,6 +267,10 @@ func _refresh_yard() -> void:
 	_house = house
 	if form == "plot":
 		_static = _make_plot()
+		return
+	if form == "raise":
+		_static = _add_model(house)
+		_static.scale = Vector3.ONE * _raise_scale()
 		return
 	if form == "ruins":
 		_static = _add_model(_ruins_model())

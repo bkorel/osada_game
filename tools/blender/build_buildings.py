@@ -1,6 +1,7 @@
 """Постройки замкового двора: кузница, осадная мастерская, лазарет, склад, стройплощадка,
 казарма мечников, казарма лучников, казарма мушкетёров, хижина работяг и её выросший вид,
-каменоломня, башня магов; плюс постройки баз врагов — казарма, мастерская и сегмент частокола.
+каменоломня, башня магов; плюс постройки баз врагов — казарма, мастерская, сегмент частокола,
+барак носильщиков, дозорная башня лагеря и дом строителя.
 Дворовые дома вписаны в участок 6 x 6 м, лагерные — в 4 x 4 м (2×2 клетки), вход со стороны +Y.
 Руины любого такого дома — ruins_yard на тот же участок; упавшая дозорная вышка — ruins_small.
 Blender -b --factory-startup -P tools/blender/build_buildings.py [-- preview only=a,b]"""
@@ -2008,6 +2009,105 @@ def camp_palisade():
 	return on_ground(join(parts, "camp_palisade"))
 
 
+@model("camp_hauler", 4500)
+def camp_hauler():
+	"""Барак носильщиков: низкий навес, мешки и тачка. Ниже казармы и без костяных тотемов."""
+	w, d, wall_h = 2.7, 2.35, 1.15
+	timber = mix(P.wood, P.thatch, 0.25)
+	parts = camp_log_walls(w, d, wall_h, timber, 432, r=0.1)
+	parts += camp_hide_roof(w + 0.2, d + 0.3, wall_h - 0.02, 0.72, seed=433)
+	off = (0.0, -0.35, 0.0)
+	for o in parts:
+		move(o, at=off)
+	fy = off[1] + d / 2
+	# широкий низкий проём, не дверь казармы
+	parts.append(slab((1.35, 0.06, 0.95), at=(0.0, fy + 0.02, 0.02), col=mix(P.black, P.wood_dark, 0.4), base=True))
+	for i, (x, y) in enumerate(((-0.85, fy + 0.45), (-0.45, fy + 0.62), (0.55, fy + 0.5), (0.95, fy + 0.7))):
+		parts.append(sphere(0.22, at=(x, y, 0.16), col=mix(C.hide, P.thatch, 0.12 * i), scale=(1.05, 0.85, 0.75), seg=6))
+	parts.append(plank((0.7, 0.42, 0.06), at=(1.15, fy + 0.15, 0.42), rot=(18, 0, 0), col=mix(P.wood, P.wood_light, 0.2), bevel=0.01))
+	for sx in (-1, 1):
+		parts.append(plank((0.06, 0.06, 0.42), at=(1.15 + sx * 0.28, fy + 0.05, 0.0), col=P.wood_dark, base=True, bevel=0.01))
+	parts.append(sphere(0.12, at=(1.15, fy + 0.48, 0.12), col=P.wood_dark, scale=(0.35, 1.0, 1.0), seg=6))
+	parts.append(barrel(0.2, 0.48, at=(-1.05, off[1] - 0.2, 0), seed=3))
+	parts.append(barrel(0.16, 0.4, at=(-0.7, off[1] + 0.15, 0), seed=4))
+	parts.append(log((-1.35, fy + 0.1, 0.0), (-1.35, fy + 0.1, 1.7), 0.05, col=P.wood_dark, seg=5))
+	parts.append(coil((-1.35, fy + 0.05, 1.15), (-1.35, fy + 0.2, 1.15), 0.16, turns=2, col=P.rope, seg=5, thick=0.02))
+	return fit_plot(on_ground(join(parts, "camp_hauler")), half=2.0)
+
+
+@model("camp_watch", 5000)
+def camp_watch():
+	"""Дозор лагеря: открытый бревенчатый помост. Не каменная вышка замка."""
+	R = random.Random(441)
+	parts = []
+	posts = ((-0.72, -0.72), (0.72, -0.72), (-0.72, 0.72), (0.72, 0.72))
+	for i, (x, y) in enumerate(posts):
+		h = 4.55 + R.uniform(-0.04, 0.06)
+		parts.append(log((x, y, -0.05), (x + R.uniform(-0.03, 0.03), y, h), 0.09, col=mix(P.wood_dark, P.bark, 0.3), seg=6, end=C.cut))
+		parts.append(block((0.32, 0.32, 0.14), at=(x, y, 0), col=mix(P.stone, P.dirt, 0.35), seed=30 + i, bevel=0.02))
+	z = 3.45
+	parts.append(plank((1.7, 1.7, 0.08), at=(0, 0, z), col=mix(P.wood, P.wood_dark, 0.2), bevel=0.01))
+	for x in (-0.7, 0.0, 0.7):
+		parts.append(beam((-0.85, x, z - 0.08), (0.85, x, z - 0.08), 0.08, 0.1, col=P.wood_dark))
+	for x0, y0, x1, y1 in ((-0.78, -0.78, 0.78, -0.78), (-0.78, 0.78, 0.78, 0.78), (-0.78, -0.78, -0.78, 0.55)):
+		parts.append(log((x0, y0, z + 0.85), (x1, y1, z + 0.85), 0.04, col=P.wood, seg=5))
+	for i in range(8):
+		t = i / 7.0
+		parts.append(beam((-0.22, 0.85 + t * 0.7, 0.15 + t * (z - 0.1)), (0.22, 0.85 + t * 0.7, 0.15 + t * (z - 0.1)), 0.08, 0.04, col=mix(P.wood, P.wood_light, 0.15)))
+	parts.append(log((-0.28, 0.9, 0.0), (-0.28, 1.45, z), 0.045, col=P.wood_dark, seg=5))
+	parts.append(log((0.28, 0.9, 0.0), (0.28, 1.45, z), 0.045, col=P.wood_dark, seg=5))
+	rise = 1.2
+	for sy in (-1, 1):
+		parts.append(raw([
+			(-0.95, sy * 0.95, z + 0.12),
+			(0.95, sy * 0.95, z + 0.12),
+			(0.12 * sy, 0.0, z + 0.12 + rise),
+			(-0.12 * sy, 0.0, z + 0.12 + rise),
+		], [(0, 1, 2, 3)], col=mix(C.hide, P.leather_dark, 0.25), smooth=12))
+	parts.append(log((-1.0, 0, z + 0.15 + rise), (1.0, 0, z + 0.15 + rise), 0.05, col=P.wood_dark, seg=5))
+	parts.append(log((0.55, -0.2, z + 0.1), (0.55, -0.2, z + 1.45), 0.035, col=P.wood_dark, seg=5))
+	parts.append(sphere(0.1, at=(0.55, -0.05, z + 1.35), col=P.bone, scale=(0.7, 1.3, 0.7), seg=6))
+	return fit_plot(on_ground(join(parts, "camp_watch")), half=2.0)
+
+
+@model("camp_builder", 5000)
+def camp_builder():
+	"""Дом строителя: тесная изба и открытые леса со штабелем досок. Не казарма и не барак."""
+	R = random.Random(451)
+	w, d, wall_h = 2.15, 1.85, 1.55
+	timber = mix(P.wood, P.wood_light, 0.18)
+	parts = camp_log_walls(w, d, wall_h, timber, 452, r=0.09)
+	hx = w / 2 + 0.15
+	hy = d / 2 + 0.15
+	rise = 0.85
+	for sy in (-1, 1):
+		for i in range(4):
+			u0, u1 = i / 4.0, (i + 1) / 4.0
+			x0 = -hx + u0 * (w + 0.3)
+			x1 = -hx + u1 * (w + 0.3)
+			tone = mix(P.wood, P.wood_dark, 0.15 + 0.1 * (i % 2))
+			parts.append(raw([
+				(x0, sy * hy, wall_h),
+				(x1, sy * hy, wall_h),
+				(x1 * 0.12, 0.0, wall_h + rise),
+				(x0 * 0.12, 0.0, wall_h + rise),
+			], [(0, 1, 2, 3)], col=tone, smooth=8))
+	off = (0.15, -0.2, 0.0)
+	for o in parts:
+		move(o, at=off)
+	for x in (-0.85, 0.3):
+		parts.append(log((x, 1.15, 0.0), (x, 1.15, 2.35), 0.06, col=P.wood_dark, seg=5, end=C.cut))
+		parts.append(log((x, 1.6, 0.0), (x, 1.6, 2.15), 0.05, col=mix(P.wood, P.bark, 0.3), seg=5))
+	parts.append(plank((1.45, 0.5, 0.06), at=(-0.28, 1.38, 1.35), col=mix(P.wood, P.wood_light, 0.25), bevel=0.01))
+	parts.append(beam((-0.85, 1.15, 2.2), (0.3, 1.6, 2.05), 0.06, 0.06, col=P.wood))
+	for i in range(4):
+		parts.append(plank((1.15, 0.18, 0.05), at=(-1.15, -0.55 + i * 0.08, 0.04 + i * 0.05), rot=(0, 0, R.uniform(-4, 4)), col=mix(P.wood_light, P.wood, 0.2 * (i % 2)), bevel=0.008))
+	parts.append(beam((-0.15, 0.85, 0.15), (0.4, 1.05, 0.55), 0.05, 0.05, col=P.wood_dark))
+	parts.append(beam((0.4, 0.85, 0.15), (-0.15, 1.05, 0.55), 0.05, 0.05, col=P.wood_dark))
+	parts.append(plank((0.7, 0.1, 0.04), at=(0.12, 0.95, 0.55), col=P.wood_light, bevel=0.008))
+	return fit_plot(on_ground(join(parts, "camp_builder")), half=2.0)
+
+
 SHEETS = [
     ("bld_forge", ["forge"], dict(yaw=28)),
     ("bld_workshop", ["workshop"], dict(yaw=28)),
@@ -2023,7 +2123,7 @@ SHEETS = [
     ("bld_mage", ["mage_tower"], dict(yaw=28, pitches=(26, 64))),
     ("bld_mill", ["mill"], dict(yaw=32, pitches=(22, 52))),
     ("bld_ruins", ["ruins_yard", "ruins_small"], dict(yaw=28, pitches=(26, 56), gap=1.6)),
-    ("bld_camp", ["camp_barracks", "camp_workshop", "camp_palisade"], dict(yaw=28, pitches=(26, 55), gap=1.2)),
+    ("bld_camp", ["camp_barracks", "camp_workshop", "camp_palisade", "camp_hauler", "camp_watch", "camp_builder"], dict(yaw=28, pitches=(26, 55), gap=1.2)),
     ("bld_camp_45", ["camp_palisade"], dict(yaw=45, pitches=(30, 55), gap=0.8)),
 ]
 

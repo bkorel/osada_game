@@ -246,12 +246,19 @@ const STRUCT := {
 	"quarry": {"name": "Каменоломня", "hp": 0.0, "cost": {"wood": 40}, "hint": "камень не кончается, работяги носят его на склад"},
 	# Как каменоломня: hp 0 и blocks false — враги не целятся и путь к камню души не меняется.
 	"mine": {"name": "Шахта", "hp": 0.0, "cost": {"wood": 50}, "hint": "железо не кончается, работяги носят его на склад"},
-	# Постройки баз фракций. Их ставит сама база на рассвете за свой склад (base_stock),
-	# герой может только сломать мечом. Поэтому repair и hint нет: чинить их некому,
+	# Постройки баз фракций. Ставит их сама база за свой склад (base_stock):
+	# рассвет заканчивает одну с начала списка, днём дома растут параллельно.
+	# Герой может только сломать мечом. Поэтому repair и hint нет: чинить их некому,
 	# а без repair: "wood" поджигатели и драконы не видят в них деревянную цель.
 	"camp_barracks": {"name": "Казарма лагеря", "hp": 400.0, "cost": {"wood": 40, "stone": 25}, "top": 3.2},
 	"camp_workshop": {"name": "Мастерская лагеря", "hp": 350.0, "cost": {"wood": 30, "stone": 20, "iron": 15}, "top": 3.0},
 	"camp_palisade": {"name": "Частокол", "hp": 250.0, "cost": {"wood": 20}, "top": 2.6},
+	# Барак носильщиков кормит склад: каждый живой добавляет CAMP_HAUL_EXTRA носильщиков.
+	# Дозорная башня лагеря — не вышка замка: она добавляет волне лёгких стрелков, см. CAMP_BONUS.
+	# Дом строителя сам бойцов не даёт: каждый живой прибавляет CAMP_BUILD_EXTRA к дневным стройкам.
+	"camp_hauler": {"name": "Барак носильщиков", "hp": 280.0, "cost": {"wood": 25, "stone": 10}, "top": 2.4},
+	"camp_watch": {"name": "Дозорная башня лагеря", "hp": 320.0, "cost": {"wood": 25, "stone": 20}, "top": 5.2},
+	"camp_builder": {"name": "Дом строителя", "hp": 300.0, "cost": {"wood": 30, "stone": 15}, "top": 2.8},
 }
 const WALL2_COST := {"stone": 12, "wood": 6, "iron": 4}
 const WALL2_HP := 2000.0
@@ -392,6 +399,8 @@ const TORCH_FLICK := {"hz": 13.0, "base": 0.86, "a": 0.1, "b": 0.06, "k": 2.7}
 # недостающих восполняет следующее утро. Дальше HAUL_REACH от ворот не ищем:
 # иначе дорога ведёт через замок.
 const HAULERS := 3
+# Живой барак носильщиков. Складывается: два барака — это +4 к утреннему пополнению.
+const CAMP_HAUL_EXTRA := 2
 const HAUL_CARRY := 8
 const HAUL_STRIKE := 1.8
 const HAUL_REACH := 120.0
@@ -633,8 +642,18 @@ const NIGHT_PLAN := [
 const CAMP_BONUS := {
 	"camp_barracks": {"horde": ["orc", 2], "beasts": ["spider", 2], "humans": ["knight", 2], "necropolis": ["zombie", 2]},
 	"camp_workshop": {"horde": ["troll", 1], "beasts": ["wyvern", 1], "humans": ["ram", 1], "necropolis": ["lich", 1]},
+	# Дозор лагеря: лёгкие стрелки и разведчики своей фракции, не машины мастерской.
+	"camp_watch": {"horde": ["goblin", 2], "beasts": ["bat", 2], "humans": ["crossbowman", 2], "necropolis": ["skel_archer", 2]},
 }
 const CAMP_BONUS_SHARE := 0.10
+# Дневная стройка базы. Рассвет по-прежнему заканчивает одну с начала списка.
+# Параллельно идут CAMP_BUILD_PARALLEL площадок, и ещё CAMP_BUILD_EXTRA за каждый живой дом строителя.
+# CAMP_RAISE_SEC — от колышков до готового дома. CAMP_SITE_HP — прочность свежего недостроя:
+# меч героя бьёт на 26, так что свежую стройку снимают три удара, почти готовую — дольше.
+const CAMP_BUILD_PARALLEL := 2
+const CAMP_BUILD_EXTRA := 1
+const CAMP_RAISE_SEC := 36.0
+const CAMP_SITE_HP := 70.0
 
 const SPAWNS := [Vector3(0, 0, 84), Vector3(-84, 0, 10), Vector3(84, 0, 24), Vector3(-28, 0, -84), Vector3(40, 0, -84)]
 const SPAWN_NAME := ["с юга", "с запада", "с востока", "с северо-запада", "с северо-востока"]

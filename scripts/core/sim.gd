@@ -1234,6 +1234,7 @@ func tick(dt: float) -> void:
 func _tick_phase(dt: float) -> void:
 	if st.phase == "day":
 		st.phase_left -= dt
+		_camp_raise(dt)
 		_scout_report_tick()
 		_check_bell()
 		if st.phase_left <= 0.0:
@@ -1699,7 +1700,7 @@ func _haul_fill_all() -> void:
 
 ## Рассвет: база ставит одну постройку за ресурсы своего склада. Герой их не строит,
 ## поэтому событие постройки отсюда, а не из команды. Генератор не трогаем: выбор слота
-## детерминирован, ночной набор не сдвигается.
+## детерминирован, ночной набор не сдвигается. Днём параллельно растут дома — `_camp_raise`.
 func _camp_build_all() -> void:
 	for i in Defs.BASES.size():
 		_camp_build(i)
@@ -1707,29 +1708,118 @@ func _camp_build_all() -> void:
 
 ## Первый по счёту пустой или разрушенный слот базы, на который хватает склада.
 ## Не хватает — слот пропускаем: дешёвый частокол не ждёт, пока копят на казарму.
+## Уже оплаченный недострой пропускаем: рассвет не платит за него второй раз.
 func _camp_build(base_i: int) -> void:
-	var bag: Dictionary = st.base_stock[base_i]
 	for s: GameState.Struct in st.structs:
 		if s.camp != base_i or (s.built and s.alive()):
 			continue
+		if _camp_raising(s):
+			continue
 		var info: Dictionary = Defs.STRUCT[s.kind]
 		var cost: Dictionary = info["cost"]
-		if not Defs.can_pay(bag, cost):
+		if not _camp_pay(base_i, cost):
 			continue
-		var next := bag.duplicate()
-		for key in cost:
-			next[key] = int(next[key]) - int(cost[key])
-		_emit(["base_stock", base_i, next])
-		s.built = true
-		# Преградой становится только то, что можно сломать: одно правило с постройкой героя.
-		s.blocks = s.breakable()
-		s.hp = s.max_hp
-		s.burn = 0.0
-		_dirty = true
-		_struct_changed(s)
-		_eject()
-		_fx("built", s.pos, s.id)
+		_camp_finish(s)
 		return
+
+
+## День: несколько домов базы растут сразу, оплата со склада в момент закладки.
+## Частокол сюда не берём — его по-прежнему заканчивает рассвет, по одному сегменту.
+## Слоты с конца списка: барак носильщиков заложен последним и начинается первым.
+func _camp_raise(dt: float) -> void:
+	if st.phase != "day":
+		return
+	for base_i in Defs.BASES.size():
+		_camp_raise_base(base_i, dt)
+
+
+func _camp_raise_base(base_i: int, dt: float) -> void:
+	var cap := _camp_parallel(base_i)
+	var raising: Array[GameState.Struct] = []
+	for s: GameState.Struct in st.structs:
+		if s.camp == base_i and _camp_raising(s):
+			raising.append(s)
+	for site: GameState.Struct in raising:
+		_camp_work(site, dt)
+	var room := cap - raising.size()
+	if room <= 0:
+		return
+	var started := 0
+	for i in range(st.structs.size() - 1, -1, -1):
+		if started >= room:
+			break
+		var s: GameState.Struct = st.structs[i]
+		if s.camp != base_i or s.built or _camp_raising(s):
+			continue
+		if not _camp_day_kind(s.kind):
+			continue
+		var info: Dictionary = Defs.STRUCT[s.kind]
+		var cost: Dictionary = info["cost"]
+		if not _camp_pay(base_i, cost):
+			continue
+		s.hp = Defs.CAMP_SITE_HP
+		s.burn = 0.0
+		_struct_changed(s)
+		started += 1
+
+
+## Недострой: уже оплачен, ещё не дом. Пустая площадка (полная прочность, не построена)
+## и руины готового дома сюда не входят.
+func _camp_raising(s: GameState.Struct) -> bool:
+	return s.camp >= 0 and not s.built and s.hp > 0.0 and s.hp < s.max_hp - 0.5
+
+
+func _camp_day_kind(kind: String) -> bool:
+	return kind != "camp_palisade" and kind.begins_with("camp_")
+
+
+## Сколько домов база может растить одновременно. Дом строителя прибавляет места, пока жив.
+func _camp_parallel(base_i: int) -> int:
+	var n := Defs.CAMP_BUILD_PARALLEL
+	for s: GameState.Struct in st.structs:
+		if s.camp == base_i and s.kind == "camp_builder" and s.alive():
+			n += Defs.CAMP_BUILD_EXTRA
+	return n
+
+
+func _camp_work(s: GameState.Struct, dt: float) -> void:
+	var gain := (s.max_hp - Defs.CAMP_SITE_HP) / Defs.CAMP_RAISE_SEC * dt
+	s.hp = minf(s.hp + gain, s.max_hp)
+	if s.hp >= s.max_hp - 0.05:
+		_camp_finish(s)
+		return
+	var step := maxf(s.max_hp * 0.08, 1.0)
+	if absf(s.hp - float(_sent_hp.get(s.id, -1.0))) >= step:
+		_struct_changed(s)
+
+
+func _camp_pay(base_i: int, cost: Dictionary) -> bool:
+	var bag: Dictionary = st.base_stock[base_i]
+	if not Defs.can_pay(bag, cost):
+		return false
+	var next: Dictionary = bag.duplicate()
+	for key in cost:
+		next[key] = int(next[key]) - int(cost[key])
+	_emit(["base_stock", base_i, next])
+	return true
+
+
+## Дом готов. Носильщиков с нового барака добираем сразу, но зерно ночи не сдвигаем:
+## рождение фигур берёт rng, а набор волны должен остаться прежним.
+func _camp_finish(s: GameState.Struct) -> void:
+	s.built = true
+	s.blocks = s.breakable()
+	s.hp = s.max_hp
+	s.burn = 0.0
+	_dirty = true
+	_struct_changed(s)
+	_eject()
+	_fx("built", s.pos, s.id)
+	if s.kind != "camp_hauler":
+		return
+	var saved := rng.state
+	_haul_fill(s.camp)
+	rng.state = saved
 
 
 func _haul_fill(base_i: int) -> void:
@@ -1738,8 +1828,9 @@ func _haul_fill(base_i: int) -> void:
 		var e: GameState.Enemy = o
 		if e.alive and e.kind == "hauler" and e.camp == base_i:
 			have += 1
+	var cap := _haul_cap(base_i)
 	var guard := 0
-	while have < Defs.HAULERS and guard < Defs.HAULERS:
+	while have < cap and guard < cap:
 		guard += 1
 		var slot := _haul_slot(base_i, have)
 		var born := spawn_enemy("hauler", slot, base_i)
@@ -1752,9 +1843,18 @@ func _haul_fill(base_i: int) -> void:
 		have += 1
 
 
+func _haul_cap(base_i: int) -> int:
+	var n := Defs.HAULERS
+	for s: GameState.Struct in st.structs:
+		if s.camp == base_i and s.kind == "camp_hauler" and s.alive():
+			n += Defs.CAMP_HAUL_EXTRA
+	return n
+
+
 func _haul_slot(base_i: int, n: int) -> Vector3:
 	var shelter: Vector3 = Defs.BASES[base_i]["shelter"]
-	var a := TAU * float(n % Defs.HAULERS) / float(Defs.HAULERS)
+	var cap := _haul_cap(base_i)
+	var a := TAU * float(n % cap) / float(cap)
 	return shelter + Vector3(cos(a), 0.0, sin(a)) * 2.2
 
 
@@ -2115,7 +2215,7 @@ func _sword_hit(h: GameState.Hero) -> void:
 		_damage_enemy(e, dmg, "sword")
 	# Постройки вражеских баз ломаются мечом по тем же правилам дуги, что и враги.
 	for s: GameState.Struct in st.structs:
-		if s.camp < 0 or not s.breakable() or not s.alive():
+		if s.camp < 0 or not s.breakable() or (not s.alive() and not _camp_raising(s)):
 			continue
 		if _dist_to_cells(h.pos, s.cells) > Defs.SWORD_RANGE:
 			continue
@@ -2258,7 +2358,21 @@ func _crystal_ground(at: Vector3) -> Vector3:
 
 
 func _damage_struct(s: GameState.Struct, amount: float, at: Vector3) -> void:
-	if not s.breakable() or not s.alive():
+	var raising := _camp_raising(s)
+	if not s.breakable() or (not s.alive() and not raising):
+		return
+	# Недострой ещё не преграда. Слом возвращает пустую площадку: склад уже потрачен,
+	# база заложит дом заново. Руины готового дома идут прежним путём, ниже.
+	if raising:
+		s.hp = maxf(s.hp - amount, 0.0)
+		if s.hp <= 0.0:
+			s.hp = 0.0
+			s.burn = 0.0
+			_struct_changed(s)
+			_fx("collapse", s.pos, s.id)
+		else:
+			_struct_changed(s)
+			_fx("struct_hit", at, s.id, amount)
 		return
 	var before := s.hp / s.max_hp
 	s.hp = maxf(s.hp - amount, 0.0)

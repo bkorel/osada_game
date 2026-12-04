@@ -497,6 +497,7 @@ func _suite() -> bool:
 	ok = _run("camp_wave", _camp_wave) and ok
 	ok = _run("camp_raid", _camp_raid) and ok
 	ok = _run("camp_rebuild", _camp_rebuild) and ok
+	ok = _run("camp_growth", _camp_growth) and ok
 	ok = _run("map_belt", _map_belt) and ok
 	ok = _run("map_mills", _map_mills) and ok
 	ok = _run("node_block_local", _node_block_local) and ok
@@ -14158,7 +14159,8 @@ func _camp_alive_rows(st: GameState) -> Array:
 	return rows
 
 
-## Площадки баз на карте: у каждой базы казарма, мастерская и восемь сегментов частокола.
+## Площадки баз на карте: у каждой базы десять домов (казарма и мастерская по две,
+## барак носильщиков, дозор и дом строителя) и восемь сегментов частокола.
 ## Все не построены и не преграждают, створ у ворот свободен, чужих ломаемых строений
 ## у ворот, склада и укрытия нет: палатки и склад базы неубиваемы.
 func _camp_slots() -> bool:
@@ -14171,7 +14173,7 @@ func _camp_slots() -> bool:
 		if s.camp < 0:
 			continue
 		spots += 1
-		if s.camp >= Defs.BASES.size() or not ["camp_barracks", "camp_workshop", "camp_palisade"].has(s.kind):
+		if s.camp >= Defs.BASES.size() or not ["camp_barracks", "camp_workshop", "camp_palisade", "camp_hauler", "camp_watch", "camp_builder"].has(s.kind):
 			good = false
 			continue
 		counts[s.camp] += 1
@@ -14197,14 +14199,14 @@ func _camp_slots() -> bool:
 					good = false
 	var per_base := true
 	for n in counts:
-		if n != 10:
+		if n != 18:
 			per_base = false
 	if not per_base:
 		for s: GameState.Struct in st.structs:
-			if s.camp >= 0 and s.camp < counts.size() and counts[s.camp] != 10:
+			if s.camp >= 0 and s.camp < counts.size() and counts[s.camp] != 18:
 				print("    база %d %s %s клетки %s" % [s.camp, s.kind, str(s.pos), str(Array(s.cells))])
 	print("  слоты баз: всего %d, по базам %s, места %s" % [spots, str(counts), "чистые" if good else "плохие"])
-	return good and per_base and spots == 40
+	return good and per_base and spots == 72
 
 
 ## Стройка базы: один вызов — одна постройка, склад списывает цену, дешёвый слот
@@ -14367,6 +14369,167 @@ func _camp_rebuild() -> bool:
 	var paid2 := int(bag2["wood"]) == 40 and int(bag2["stone"]) == 75
 	print("  отстройка базы: казарма %s (%s), частокол утром %s (%s)" % [str(bar.alive()), str(bag), str(pal.alive()), str(bag2)])
 	return first and paid and second and paid2
+
+
+## Рост базы: десять домов кучно в стороны и в тыл, днём сразу две стройки со склада,
+## недострой ломается мечом и закладывается снова. Живой дозор добавляет волне стрелков,
+## живой барак носильщиков — две фигуры к утреннему счёту. Числа — из Defs:
+## параллельно 2, недострой 70, барак 25/10, дозор гоблинов 2, дом строителя +1 место.
+func _camp_growth() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var houses := [0, 0, 0, 0]
+	var fence := [0, 0, 0, 0]
+	var have := {}
+	var behind := true
+	var own := true
+	var foreign := true
+	var wild := true
+	var span := 0.0
+	var seen: Array[Vector3] = []
+	var seen_camp: Array[int] = []
+	for s: GameState.Struct in st.structs:
+		if s.camp < 0 or s.camp >= Defs.BASES.size():
+			continue
+		have[s.kind] = true
+		if s.kind == "camp_palisade":
+			fence[s.camp] += 1
+			continue
+		houses[s.camp] += 1
+		var base: Dictionary = Defs.BASES[s.camp]
+		var gate: Vector3 = base["gate"]
+		var away := Vector2(gate.x, gate.z).normalized()
+		var rel := Vector2(s.pos.x - gate.x, s.pos.z - gate.z)
+		if rel.dot(away) <= 4.0:
+			behind = false
+		if _xy(s.pos, gate) > 26.0:
+			own = false
+		for j in Defs.BASES.size():
+			if j == s.camp:
+				continue
+			var other: Vector3 = Defs.BASES[j]["gate"]
+			if _xy(s.pos, other) < 40.0:
+				foreign = false
+		for raw_c in Defs.CAMPS:
+			var camp: Dictionary = raw_c
+			var at: Vector3 = camp["at"]
+			if _xy(s.pos, at) < 24.0:
+				wild = false
+		for i in seen.size():
+			if seen_camp[i] != s.camp:
+				continue
+			span = maxf(span, _xy(seen[i], s.pos))
+		seen.append(s.pos)
+		seen_camp.append(s.camp)
+	var kinds_ok := true
+	for kind in ["camp_barracks", "camp_workshop", "camp_hauler", "camp_watch", "camp_builder", "camp_palisade"]:
+		if not have.has(kind):
+			kinds_ok = false
+	var count_ok := true
+	for i in 4:
+		if int(houses[i]) != 10 or int(fence[i]) != 8:
+			count_ok = false
+	var layout := kinds_ok and count_ok and behind and own and foreign and wild and span <= 36.0 and span > 8.0
+	var sim := Sim.new(st, 7)
+	st.base_stock[0] = {"wood": 400, "stone": 400, "iron": 400}
+	sim.events.clear()
+	sim.tick(Defs.TICK)
+	var raising: Array[GameState.Struct] = []
+	for s: GameState.Struct in st.structs:
+		if s.camp == 0 and not s.built and s.hp > 0.0 and s.hp < s.max_hp - 0.5:
+			raising.append(s)
+	var both_hauler := raising.size() == 2
+	for s: GameState.Struct in raising:
+		if s.kind != "camp_hauler" or absf(s.hp - 70.0) > 0.05 or s.blocks:
+			both_hauler = false
+	var bag: Dictionary = st.base_stock[0]
+	var paid := int(bag["wood"]) == 350 and int(bag["stone"]) == 380 and int(bag["iron"]) == 400
+	var ev_ok := false
+	if raising.size() > 0:
+		var site: GameState.Struct = raising[0]
+		for ev in sim.events:
+			var row: Array = ev
+			if String(row[0]) != "struct" or int(row[1]) != site.id:
+				continue
+			if absf(float(row[2]) - 70.0) < 0.05 and not bool(row[5]) and not bool(row[8]):
+				ev_ok = true
+	var smashed := false
+	var again := false
+	var swings := 0
+	var shed: GameState.Struct = null
+	if raising.size() > 0:
+		shed = raising[0]
+		var h := sim.add_hero(1)
+		h.pos = Vector3(shed.pos.x + 2.0, st.ground(shed.pos.x + 2.0, shed.pos.z), shed.pos.z)
+		while shed.hp > 0.0 and swings < 8:
+			h.swing_dir = Vector3(-1, 0, 0)
+			sim._sword_hit(h)
+			swings += 1
+		smashed = shed.hp <= 0.0 and not shed.built and not shed.blocks
+		h.pos = Vector3.ZERO
+		sim.tick(Defs.TICK)
+		again = not shed.built and not shed.blocks and absf(shed.hp - 70.0) < 0.05
+	var bag2: Dictionary = st.base_stock[0]
+	var repaid := int(bag2["wood"]) == 325 and int(bag2["stone"]) == 370
+	var builders := 0
+	for s: GameState.Struct in st.structs:
+		if s.camp == 0 and s.kind == "camp_builder":
+			_camp_up(s)
+			builders += 1
+	sim.tick(Defs.TICK)
+	var n_raise := 0
+	var n_watch := 0
+	var n_haul := 0
+	for s: GameState.Struct in st.structs:
+		if s.camp != 0 or s.built or s.hp <= 0.0 or s.hp >= s.max_hp - 0.5:
+			continue
+		n_raise += 1
+		if s.kind == "camp_watch":
+			n_watch += 1
+		elif s.kind == "camp_hauler":
+			n_haul += 1
+	var four := builders == 2 and n_raise == 4 and n_watch == 2 and n_haul == 2
+	var goblin_ok := false
+	var rest_ok := false
+	var dead_ok := false
+	var g0 := 0
+	var g1 := 0
+	var g2 := 0
+	var tower := _camp_of(st, 0, "camp_watch")
+	if tower != null:
+		var plain: Dictionary = _camp_wave_kinds(sim, st, 1)
+		_camp_up(tower)
+		var rich: Dictionary = _camp_wave_kinds(sim, st, 1)
+		var pk: Dictionary = plain["kinds"]
+		var rk: Dictionary = rich["kinds"]
+		g0 = int(pk.get("goblin", 0))
+		g1 = int(rk.get("goblin", 0))
+		goblin_ok = g1 == g0 + 2
+		rest_ok = true
+		for kind in rk:
+			if String(kind) == "goblin":
+				continue
+			if int(rk[kind]) != int(pk.get(kind, 0)):
+				rest_ok = false
+		for kind in pk:
+			if String(kind) != "goblin" and not rk.has(kind):
+				rest_ok = false
+		tower.hp = 0.0
+		var broke: Dictionary = _camp_wave_kinds(sim, st, 1)
+		var bk: Dictionary = broke["kinds"]
+		g2 = int(bk.get("goblin", 0))
+		dead_ok = g2 == g0
+	var porters := 0
+	var shed2 := _camp_of(st, 2, "camp_hauler")
+	if shed2 != null:
+		_camp_up(shed2)
+		sim._haul_fill(2)
+		for o in st.enemies.values():
+			var e: GameState.Enemy = o
+			if e.alive and e.kind == "hauler" and e.camp == 2:
+				porters += 1
+	var haul_ok := porters == Defs.HAULERS + 2
+	print("  рост базы: дома %s частокол %s размах %.1f | день %d %s склад %s | слом %d %s снова %s | четверо %d/%d | дозор %d→%d→%d | носильщики %d" % [str(houses), str(fence), span, raising.size(), str(both_hauler), str(bag), swings, str(smashed), str(again), n_raise, n_watch, g0, g1, g2, porters])
+	return layout and both_hauler and paid and ev_ok and smashed and again and repaid and four and goblin_ok and rest_ok and dead_ok and haul_ok
 
 
 ## Дальний пояс поля не пустой: деревья, валуны, кусты и залежи всех трёх видов.

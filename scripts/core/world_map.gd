@@ -1036,8 +1036,8 @@ func _place_bases() -> void:
 
 
 ## Площадки построек базы: казарма и мастерская по бокам створа, частокол крыльями
-## вдоль створа и двумя сегментами в тылу. Ставит их сама база на рассвете за свой склад.
-## Середина створа свободна: волна выходит из ворот, не задевая постройки.
+## вдоль створа и двумя сегментами в тылу, дальше — компактный рост с боков и в тыл.
+## Ставит их сама база за свой склад. Середина створа свободна: волна выходит из ворот.
 ## Своего генератора нет: места считаются от ворот, дальний пояс сюда не заходит (BELT_BASE).
 func _camp_layout(base_i: int, gate: Vector2, away: Vector2, side: Vector2, yaw: float) -> void:
 	var busy := {}
@@ -1054,6 +1054,29 @@ func _camp_layout(base_i: int, gate: Vector2, away: Vector2, side: Vector2, yaw:
 		_camp_wing(gate + side * lat - away * 3.0, away, base_i, busy)
 	for lat in [-11.0, 11.0]:
 		_camp_palisade(gate + side * lat + away * 18.0, side, base_i, busy)
+	_camp_growth(gate, away, side, yaw, base_i, busy)
+
+
+## Восемь домов роста на всех четырёх базах: бок и тыл от ворот, не ближе 8 м к створу
+## и не ближе 4 м к складу и укрытию. Вперёд, на дорогу волны, смещений нет.
+## В списке строений они идут после частокола. Дневная стройка берёт слоты с конца,
+## поэтому барак носильщиков — последний и начинается первым.
+func _camp_growth(gate: Vector2, away: Vector2, side: Vector2, yaw: float, base_i: int, busy: Dictionary) -> void:
+	var spots: Array = [
+		["camp_barracks", 2.0, 22.0],
+		["camp_workshop", -4.0, 10.0],
+		["camp_watch", 16.0, 9.5],
+		["camp_watch", -16.0, 10.5],
+		["camp_builder", 12.0, 14.0],
+		["camp_builder", -12.0, 16.0],
+		["camp_hauler", 6.0, 18.5],
+		["camp_hauler", -6.0, 20.0],
+	]
+	for raw in spots:
+		var spec: Array = raw
+		var kind := String(spec[0])
+		var at := gate + side * float(spec[1]) + away * float(spec[2])
+		_camp_plot(kind, at, yaw, base_i, busy, kind)
 
 
 ## Постройка 2×2 клетки со снапом к сетке: центр — середина четырёх центров.
