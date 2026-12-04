@@ -3,6 +3,8 @@ extends Node3D
 ## Живая заставка меню: защитники у стены, напротив — одна фракция врага за раз.
 ## Фракции идут по кругу, _FOE_PERIOD секунд на каждую: орда (без летуна), чудовища
 ## с драконом, осаждающие с цеппелином, некрополис с ледяным драконом.
+## Смена не встык: камера уходит назад и влево, стена и наши доворачиваются,
+## старая орда уходит поворотом, следующая входит с другого края. После смены кадр снова как был.
 ## Партию не ведёт — ни GameState, ни Sim. Фигуры и огонь те же, что в игре (UnitView, Models).
 ## Земля, постановка фигуры, огонь и небо общие со сценой победы: та подменяет числа и _compose.
 
@@ -42,6 +44,26 @@ const _SHADOW_CAP := 4
 # Круг фракций напротив защитников: 9 секунд на фракцию, порядок задан постановкой.
 const _FOE_PERIOD := 9.0
 const _FOE_COUNT := 4
+# Смена — поворот, не пролёт. Камера на горбе уходит влево и назад, стена и наши
+# доворачиваются на месте. Фракции только рыскают: в глубину (+Z) их не везём.
+# Дымка на горбе густеет, прячет строй всё равно поворот.
+const _TURN_SEC := 3.4
+const _TURN_YAW := 0.35
+const _TURN_SWEEP := 0.9
+# Вдоль кадра, в −X. Не больше 4 м и без составляющей в глубину.
+const _TURN_SLIDE := 3.5
+const _CAM_TURN := Vector3(5.5, 0.35, -4.0)
+const _LOOK_TURN := Vector3(2.2, 0.0, 1.2)
+const _FOG_VEIL := 0.02
+const _FOG_VEIL_AERIAL := 0.7
+const _FOG_VEIL_HEIGHT := 0.12
+const _FOG_ENERGY := 0.38
+# Пик яркости дымки на горбе. База 0.38 при плотности вуали гасит кадр серым;
+# чуть выше единицы — светлая дымка: строй тает, герои в десятке метров ещё читаются.
+const _FOG_VEIL_ENERGY := 1.05
+# Доли 3.4 с по часам: к 0.62 уходящие уже довернулись, с 0.38 входящие едут к нулю.
+const _TURN_LEAVE_AT := 0.62
+const _TURN_ENTER_AT := 0.38
 
 var _rng := RandomNumberGenerator.new()
 var _cam: Camera3D
@@ -56,6 +78,15 @@ var _foe_root: Node3D
 var _foe_home: Node3D
 var _foe_i := -1
 var _foe_t := 0.0
+# Наши (стена и защитники) и уходящая орда на время смены. У победы их нет.
+var _ours: Node3D
+var _stage: Node3D
+var _castle_pivot: Node3D
+var _leaving: Node3D
+var _turning := false
+var _turn_u := 0.0
+var _turn_side := 1.0
+var _turn_yaw := 0.0
 var _acts: Array = []
 var _bolts: Array = []
 var _bolt_wait: Array = []
@@ -101,8 +132,13 @@ func _compose() -> void:
 	_lamp(Vector3(4.2, 2.5, -3.2), Color(0.45, 0.62, 1.0), 1.45, 9.5, false)
 	_lamp(_castle_point(Vector3(2.0, 7.2, 1.4)), Color(0.34, 0.5, 0.95), 0.7, 16.0, false)
 	_build_ground()
+	_ours = Node3D.new()
+	_ours.name = "Ours"
+	add_child(_ours)
+	_stage = _ours
 	_build_castle()
 	_build_defenders()
+	_stage = null
 	_swap_foes(0)
 	_build_horizon()
 	_build_lawn()
@@ -112,6 +148,11 @@ func _compose() -> void:
 ## новая собирается с нуля — фигуры поверх старых не копятся.
 func _swap_foes(i: int) -> void:
 	_clear_foes()
+	_mount_foes(i)
+
+
+## Новая фракция рядом со старой: старую ещё не сносим, она доезжает в дымку.
+func _mount_foes(i: int) -> void:
 	_foe_i = i
 	_foe_t = 0.0
 	_shadows = 0
@@ -133,31 +174,36 @@ func _swap_foes(i: int) -> void:
 	_foe_home = null
 
 
-## У фракции уходят её узлы и все записи кадра, которые на них ссылаются.
 func _clear_foes() -> void:
-	if _foe_root == null:
+	_drop_foes(_foe_root)
+	_foe_root = null
+
+
+## У фракции уходят её узлы и все записи кадра, которые на них ссылаются.
+func _drop_foes(root: Node3D) -> void:
+	if root == null:
 		return
 	var figures: Array[UnitView] = []
 	for v in _figures:
-		if not _foe_root.is_ancestor_of(v):
+		if not root.is_ancestor_of(v):
 			figures.append(v)
 	_figures = figures
 	var acts: Array = []
 	for rec: Dictionary in _acts:
 		var actor: UnitView = rec["view"]
-		if not _foe_root.is_ancestor_of(actor):
+		if not root.is_ancestor_of(actor):
 			acts.append(rec)
 	_acts = acts
 	var air: Array = []
 	for rec: Dictionary in _air:
 		var flier: UnitView = rec["view"]
-		if not _foe_root.is_ancestor_of(flier):
+		if not root.is_ancestor_of(flier):
 			air.append(rec)
 	_air = air
 	var waiting: Array = []
 	for rec: Dictionary in _bolt_wait:
 		var caster: UnitView = rec["view"]
-		if not _foe_root.is_ancestor_of(caster):
+		if not root.is_ancestor_of(caster):
 			waiting.append(rec)
 	_bolt_wait = waiting
 	var lamps: Array[OmniLight3D] = []
@@ -165,7 +211,7 @@ func _clear_foes() -> void:
 	var phase: Array[float] = []
 	var flick: Array[bool] = []
 	for i in _lamps.size():
-		if _foe_root.is_ancestor_of(_lamps[i]):
+		if root.is_ancestor_of(_lamps[i]):
 			continue
 		lamps.append(_lamps[i])
 		energy.append(_lamp_energy[i])
@@ -175,16 +221,17 @@ func _clear_foes() -> void:
 	_lamp_energy = energy
 	_lamp_phase = phase
 	_lamp_flick = flick
-	_foe_root.queue_free()
-	_foe_root = null
+	root.queue_free()
 
 
 func _process(dt: float) -> void:
 	_time += dt
-	if _foe_root != null:
+	if _turning:
+		_tick_turn(dt)
+	elif _foe_root != null:
 		_foe_t += dt
 		if _foe_t >= _FOE_PERIOD:
-			_swap_foes((_foe_i + 1) % _FOE_COUNT)
+			_begin_turn()
 	_drift_camera()
 	_tick_acts(dt)
 	_tick_bolt_wait(dt)
@@ -195,10 +242,76 @@ func _process(dt: float) -> void:
 		# Убегающие на победе идут сами: общий follow с moving=false затирал бы шаг.
 		if bool(v.get_meta("march", false)):
 			continue
-		v.follow(v.position, v.rotation.y, false, dt)
+		var yaw := v.rotation.y
+		if _ours != null and _ours.is_ancestor_of(v):
+			yaw = float(v.get_meta("face")) + _turn_yaw
+		v.follow(v.position, yaw, false, dt)
 	_tick_air(dt)
 	_tick_lamps(dt)
 	_tick_extra(dt)
+
+
+## Круг фракций не встык. Победа сюда не заходит: у неё _foe_root остаётся null.
+func _begin_turn() -> void:
+	_leaving = _foe_root
+	_turning = true
+	_turn_u = 0.0
+	_turn_yaw = 0.0
+	var next := (_foe_i + 1) % _FOE_COUNT
+	_mount_foes(next)
+	# Сразу с другого края поворота, иначе вспыхнет строем в нуле.
+	_foe_root.position = Vector3(-_TURN_SLIDE, 0.0, 0.0)
+	_foe_root.rotation.y = _TURN_SWEEP
+
+
+func _tick_turn(dt: float) -> void:
+	_turn_u += dt
+	var raw := clampf(_turn_u / _TURN_SEC, 0.0, 1.0)
+	var u := smoothstep(0.0, 1.0, raw)
+	var hump := sin(PI * u)
+	# Стена и защитники на месте. К концу горба рысканье снова ноль.
+	_turn_yaw = _TURN_YAW * hump
+	if _castle_pivot != null:
+		_castle_pivot.rotation.y = _CASTLE_YAW + _turn_yaw
+	var leave_p := smoothstep(0.0, _TURN_LEAVE_AT, raw)
+	if _leaving != null:
+		# Вдоль кадра в −X, не вглубь. Из кадра уносит поворот вместе с камерой.
+		_leaving.position = Vector3(-_TURN_SLIDE * leave_p, 0.0, 0.0)
+		_leaving.rotation.y = -_TURN_SWEEP * leave_p
+	var enter_p := smoothstep(_TURN_ENTER_AT, 1.0, raw)
+	if _foe_root != null:
+		_foe_root.position = Vector3(-_TURN_SLIDE * (1.0 - enter_p), 0.0, 0.0)
+		_foe_root.rotation.y = lerpf(_TURN_SWEEP, 0.0, enter_p)
+	_apply_turn_fog(hump)
+	if _turn_u >= _TURN_SEC:
+		_end_turn()
+
+
+func _end_turn() -> void:
+	_turn_yaw = 0.0
+	if _castle_pivot != null:
+		_castle_pivot.rotation.y = _CASTLE_YAW
+	if _foe_root != null:
+		_foe_root.position = Vector3.ZERO
+		_foe_root.rotation = Vector3.ZERO
+	_apply_turn_fog(0.0)
+	_drop_foes(_leaving)
+	_leaving = null
+	_turning = false
+	_turn_u = 0.0
+	# Новые 9 секунд — после приезда, не с середины проезда.
+	_foe_t = 0.0
+	_turn_side = -_turn_side
+
+
+func _apply_turn_fog(hump: float) -> void:
+	if _env == null:
+		return
+	var k := clampf(hump, 0.0, 1.0)
+	_env.fog_density = lerpf(_FOG_DENSITY, _FOG_VEIL, k)
+	_env.fog_aerial_perspective = lerpf(_FOG_AERIAL, _FOG_VEIL_AERIAL, k)
+	_env.fog_height_density = lerpf(_FOG_HEIGHT_DENSITY, _FOG_VEIL_HEIGHT, k)
+	_env.fog_light_energy = lerpf(_FOG_ENERGY, _FOG_VEIL_ENERGY, k)
 
 
 func _tick_extra(_dt: float) -> void:
@@ -387,7 +500,8 @@ func _build_castle() -> void:
 	pivot.name = "Castle"
 	pivot.position = _CASTLE_AT
 	pivot.rotation.y = _CASTLE_YAW
-	add_child(pivot)
+	_castle_pivot = pivot
+	_attach(pivot, null)
 	# Ворота — главный объём. Сегмент стены только стыкует круглую башню, иначе кладка занимает треть кадра.
 	_prop("gatehouse", Vector3(0.0, 0.0, 2.5), 0.0, pivot)
 	# Башня у внешнего края ворот, но не за рамкой: сегмент на +11 м уже уходил из кадра.
@@ -777,6 +891,7 @@ func _actor(model_name: String, at: Vector3, yaw: float, height: float, attack: 
 	if jitter:
 		spin += _rng.randf_range(-0.07, 0.07)
 	view.place(at, spin)
+	view.set_meta("face", spin)
 	if view.player != null and view.player.has_animation("idle"):
 		var clip := view.player.get_animation("idle")
 		view.player.seek(_rng.randf() * clip.length, true)
@@ -852,6 +967,8 @@ func _attach(node: Node, parent: Node) -> void:
 		parent.add_child(node)
 	elif _foe_home != null:
 		_foe_home.add_child(node)
+	elif _stage != null:
+		_stage.add_child(node)
 	else:
 		add_child(node)
 
@@ -925,6 +1042,12 @@ func _drift_camera() -> void:
 	# Меньше метра: на ближнем кадре сильный сдвиг заводил бы героя под кнопки.
 	var sway := Vector3(sin(_time * 0.11) * 0.4, sin(_time * 0.07) * 0.1, cos(_time * 0.09) * 0.45)
 	var look := _CAM_LOOK + Vector3(sin(_time * 0.06) * 0.25, sin(_time * 0.05) * 0.08, cos(_time * 0.05) * 0.2)
+	# Горб смены: влево (+X) и назад (−Z). Сдвиг взгляда делает это поворотом, не отъездом.
+	# Победа метод перекрывает, её камера остаётся своей.
+	if _turn_yaw != 0.0:
+		var hump := _turn_yaw / _TURN_YAW
+		sway += _CAM_TURN * hump
+		look += _LOOK_TURN * hump
 	_cam.position = _CAM_AT + sway
 	_cam.look_at(look, Vector3.UP)
 
@@ -1073,7 +1196,10 @@ func _tick_air(dt: float) -> void:
 			center.z + sin(ph) * radius * 0.55
 		)
 		var view: UnitView = rec["view"]
-		view.follow(pos, _air_yaw(ph), false, dt)
+		var yaw := _air_yaw(ph)
+		if _turn_yaw != 0.0 and _ours != null and _ours.is_ancestor_of(view):
+			yaw += _turn_yaw
+		view.follow(pos, yaw, false, dt)
 
 
 func _air_yaw(ph: float) -> float:
