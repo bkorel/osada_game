@@ -11,7 +11,7 @@ config/name_localized={
 config/description="Двое защищают замок с камнем души. Днём — вылазки и стройка, ночью — штурм."
 run/main_scene="res://scenes/main.tscn"
 config/features=PackedStringArray("4.7", "Forward Plus")
-config/icon="res://icon.svg"
+config/icon="res://icon.png"
 
 [display]
 

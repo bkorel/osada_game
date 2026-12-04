@@ -1,7 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
-  <rect width="128" height="128" fill="#6d8f5a"/>
-  <rect x="18" y="48" width="92" height="46" fill="#8a8178"/>
-  <rect x="28" y="34" width="16" height="28" fill="#6e655e"/>
-  <rect x="84" y="34" width="16" height="28" fill="#6e655e"/>
-  <rect x="54" y="62" width="20" height="32" fill="#5c3b22"/>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="128" height="128" viewBox="0 0 128 128">
+  <!-- Рисунок иконки в icon.png: замок, слева рыцарь, справа скелет. -->
+  <image href="icon.png" xlink:href="icon.png" width="128" height="128" preserveAspectRatio="xMidYMid slice"/>
 </svg>
