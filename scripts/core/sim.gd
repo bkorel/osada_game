@@ -102,6 +102,7 @@ var _tail_hero := -1                    # герой снаружи в нача�
 var _tail_left := 0                     # сколько ещё пеших назначить в хвост
 var _tail_of := {}                      # id врага → id героя: идёт на хвост, не в пролом
 var _haul_stuck := {}  # id носильщика → точка, откуда мерили затык по дороге к залежи
+var _haul_lap := {}    # id носильщика → бок обхода своего лагеря, чтобы у забора не качать
 var _siege_wait := {}  # id осадного → [точка, секунда], откуда мерили застой в толпе
 var _haul_bad := {}    # id залежи → секунда, до которой к ней не идём: прямая упёрлась
 var _rite := {}        # некромант: когда снова поднимать
@@ -1965,10 +1966,20 @@ func _haul_chop(e: GameState.Enemy, n: GameState.ResNode, dt: float) -> bool:
 
 func _haul_go(e: GameState.Enemy, d: Dictionary, target: Vector3, dt: float, to_node: bool) -> void:
 	var prev := e.pos
-	_steer(e, d, target, dt, 1.0)
-	if st.inside_walls(e.pos):
-		e.pos = prev
-		e.moving = false
+	var on_own := _haul_own_wall(WorldMap.cell_of(e.pos.x, e.pos.z), e.camp)
+	# На клетке своего лагеря _steer шаг не режет: она уже непроходима, и следующий
+	# шаг перестал бы видеть скалу, воду и чужой частокол. Пока стоим на своём — только бок.
+	if not on_own:
+		_steer(e, d, target, dt, 1.0)
+		if st.inside_walls(e.pos):
+			e.pos = prev
+			e.moving = false
+	var speed := float(d["speed"]) * _slow_mul(e)
+	if on_own or _xz(e.pos, prev) < speed * dt * 0.35:
+		_haul_skirt(e, d, target, dt)
+		if st.inside_walls(e.pos):
+			e.pos = prev
+			e.moving = false
 	if to_node:
 		_haul_watch(e)
 	else:
@@ -1983,15 +1994,143 @@ func _haul_watch(e: GameState.Enemy) -> void:
 	var row: Array = rec
 	var dx := e.pos.x - float(row[0])
 	var dz := e.pos.z - float(row[1])
-	if dx * dx + dz * dz >= 1.44:
+	var moved2 := dx * dx + dz * dz
+	if moved2 >= 1.44:
 		_haul_stuck[e.id] = [e.pos.x, e.pos.z, st.time]
 		return
 	if st.time - float(row[2]) < 6.0:
+		return
+	# Упёрся в свой забор и ещё обходит: залежь не запрещаем, иначе через шесть секунд
+	# годные кончатся, хотя дорога вдоль лагеря жива.
+	if moved2 > 0.01 and _haul_skirting(e):
+		_haul_stuck[e.id] = [e.pos.x, e.pos.z, st.time]
 		return
 	if e.haul_node >= 0:
 		_haul_bad[e.haul_node] = st.time + 25.0
 	e.haul_node = -1
 	_haul_stuck.erase(e.id)
+	_haul_lap.erase(e.id)
+
+
+## Шаг вперёд в свой лагерь. Бок — в свободную клетку или вдоль своего забора, ближе к цели.
+## Волна сюда не ходит: _enemy_can_enter для остальных тот же.
+func _haul_skirt(e: GameState.Enemy, d: Dictionary, target: Vector3, dt: float) -> void:
+	var speed := float(d["speed"]) * _slow_mul(e)
+	var step := speed * dt
+	var here := WorldMap.cell_of(e.pos.x, e.pos.z)
+	var bump := _haul_bump_cell(e.pos, target, step)
+	if not _haul_own_wall(bump, e.camp) and not _haul_own_wall(here, e.camp):
+		_haul_lap.erase(e.id)
+		return
+	var to := Vector3(target.x - e.pos.x, 0.0, target.z - e.pos.z)
+	var dist := to.length()
+	if dist < 0.05:
+		return
+	var dir := to / dist
+	var lat := Vector3(-dir.z, 0.0, dir.x)
+	# С забора вперёд, если клетка перед ногами уже не своей стены: иначе бок
+	# кружит вдоль частокола, хотя выход к цели открыт.
+	if not _haul_own_wall(bump, e.camp):
+		var out := e.pos + dir * minf(step, dist)
+		if _haul_skirt_ok(e, out, bump, here):
+			_haul_lap.erase(e.id)
+			e.pos = Vector3(out.x, st.ground(out.x, out.z), out.z)
+			e.moving = true
+			e.yaw = lerp_angle(e.yaw, atan2(-dir.x, -dir.z), minf(10.0 * dt, 1.0))
+			return
+	var held := float(_haul_lap.get(e.id, 0.0))
+	var best_sign := 0.0
+	var best_at := e.pos
+	var best_score := 1.0e12
+	var signs: Array[float] = [1.0, -1.0]
+	for sign in signs:
+		var at := _haul_skirt_at(e, dir, lat * sign, step, bump, here, target)
+		if is_nan(at.x):
+			continue
+		var score := _xz(at, target)
+		if sign == held:
+			score -= 0.25
+		if score < best_score:
+			best_score = score
+			best_sign = sign
+			best_at = at
+	if best_sign == 0.0:
+		return
+	_haul_lap[e.id] = best_sign
+	e.pos = Vector3(best_at.x, st.ground(best_at.x, best_at.z), best_at.z)
+	e.moving = true
+	e.yaw = lerp_angle(e.yaw, atan2(-lat.x * best_sign, -lat.z * best_sign), minf(10.0 * dt, 1.0))
+
+
+func _haul_skirt_at(e: GameState.Enemy, dir: Vector3, lat: Vector3, step: float, bump: int, here: int, target: Vector3) -> Vector3:
+	var mixes: Array[float] = [0.4, 0.0, -0.5]
+	var best := Vector3(NAN, 0.0, 0.0)
+	var best_d := 1.0e12
+	for mix in mixes:
+		var v := lat + dir * mix
+		if v.length_squared() < 0.0001:
+			continue
+		var np := e.pos + v.normalized() * step
+		if not _haul_skirt_ok(e, np, bump, here):
+			continue
+		var dd := _xz(np, target)
+		if dd < best_d:
+			best_d = dd
+			best = np
+	return best
+
+
+## Свободная клетка или свой забор. Прямо в клетку, о которую упёрлись, не входим:
+## обход идёт боком. Замок, скала, вода без моста и чужой лагерь закрыты.
+func _haul_skirt_ok(e: GameState.Enemy, p: Vector3, bump: int, here: int) -> bool:
+	if st.inside_walls(p):
+		return false
+	var cell := WorldMap.cell_of(p.x, p.z)
+	# Прямо в стену, о которую упёрлись, не шагаем. Свободный выход с забора — можно.
+	if cell == bump and cell != here and _haul_own_wall(cell, e.camp):
+		return false
+	var kind := map.cells[cell]
+	if kind == WorldMap.ROCK:
+		return false
+	if kind == WorldMap.WATER:
+		var b := st.bridge_at[cell]
+		if b <= 0 or not st.structs[b - 1].alive():
+			return false
+	if st.node_blocks(cell):
+		return false
+	if map.deep_cells > 0 and map.crater_blocks(cell):
+		return false
+	var s := st.struct_at(cell)
+	if s != null and s.blocks and s.alive():
+		return s.camp >= 0 and s.camp == e.camp
+	return true
+
+
+func _haul_bump_cell(from: Vector3, target: Vector3, step: float) -> int:
+	var to := Vector3(target.x - from.x, 0.0, target.z - from.z)
+	var dist := to.length()
+	if dist < 0.05 or step <= 0.0:
+		return -1
+	var dir := to / dist
+	return WorldMap.cell_of(from.x + dir.x * minf(step, dist), from.z + dir.z * minf(step, dist))
+
+
+func _haul_own_wall(cell: int, camp: int) -> bool:
+	if camp < 0 or cell < 0:
+		return false
+	var s := st.struct_at(cell)
+	return s != null and s.blocks and s.alive() and s.camp == camp
+
+
+## Впереди по шагу к залежи всё ещё свой лагерь — обход не кончился.
+func _haul_skirting(e: GameState.Enemy) -> bool:
+	if e.haul_node < 0 or e.haul_node >= st.nodes.size():
+		return false
+	var n: GameState.ResNode = st.nodes[e.haul_node]
+	var step := float(Defs.ENEMIES["hauler"]["speed"]) * Defs.TICK
+	var here := WorldMap.cell_of(e.pos.x, e.pos.z)
+	var bump := _haul_bump_cell(e.pos, n.pos, step)
+	return _haul_own_wall(here, e.camp) or _haul_own_wall(bump, e.camp)
 
 
 ## Меньше всего на складе. При равенстве трое расходятся по дереву, камню и железу,
@@ -2076,12 +2215,13 @@ func _haul_ok(e: GameState.Enemy, n: GameState.ResNode) -> bool:
 		var at: Vector3 = camp["at"]
 		if _xz(at, n.pos) < Defs.HAUL_CAMP:
 			return false
-	return _haul_clear(e.pos, n.pos)
+	return _haul_clear(e.pos, n.pos, e.camp)
 
 
-## Прямая не задевает двор, скалу и воду без моста. Ствол на пути не запрет:
-## носильщик обходит его шагом, а клетка самой залежи в проверку не входит.
-func _haul_clear(a: Vector3, b: Vector3) -> bool:
+## Прямая не задевает двор, скалу, воду без моста и чужие стены.
+## Свой лагерь — не стена: укрытие в тылу, залежь к замку, прямая режет свои дома.
+## Ствол на пути не запрет: носильщик обходит его шагом, клетка самой залежи в проверку не входит.
+func _haul_clear(a: Vector3, b: Vector3, camp: int) -> bool:
 	var dx := b.x - a.x
 	var dz := b.z - a.z
 	var len2 := dx * dx + dz * dz
@@ -2100,12 +2240,12 @@ func _haul_clear(a: Vector3, b: Vector3) -> bool:
 		var p := Vector3(a.x + dx * along / len, 0.0, a.z + dz * along / len)
 		if st.inside_walls(p):
 			return false
-		if not _haul_ground(WorldMap.cell_of(p.x, p.z)):
+		if not _haul_ground(WorldMap.cell_of(p.x, p.z), camp):
 			return false
 	return true
 
 
-func _haul_ground(cell: int) -> bool:
+func _haul_ground(cell: int, camp: int) -> bool:
 	if cell < 0 or cell >= map.cells.size():
 		return false
 	var kind := map.cells[cell]
@@ -2116,6 +2256,9 @@ func _haul_ground(cell: int) -> bool:
 		return b > 0 and st.structs[b - 1].alive()
 	var s := st.struct_at(cell)
 	if s != null and s.blocks and s.alive():
+		# Частокол и дома своей базы. Чужой лагерь и замок игрока по-прежнему стена.
+		if camp >= 0 and s.camp == camp:
+			return true
 		return false
 	return true
 

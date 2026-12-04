@@ -498,6 +498,7 @@ func _suite() -> bool:
 	ok = _run("map_wide", _map_wide) and ok
 	ok = _run("cliff_far", _cliff_far) and ok
 	ok = _run("haul_camps", _haul_camps) and ok
+	ok = _run("haul_stand", _haul_stand) and ok
 	ok = _run("camp_slots", _camp_slots) and ok
 	ok = _run("camp_builds", _camp_builds) and ok
 	ok = _run("camp_wave", _camp_wave) and ok
@@ -13997,6 +13998,75 @@ func _haul_camps() -> bool:
 	var day2 := st.phase == "day" and st.day == 2
 	print("  носильщики: %s | дома %d/%d даль %.1f | волна %d | ночь %s → %s | зеркало %d | снова %d | событие %d | замок %d | край %s" % [_haul_text(grew_rows), home_n, want, far, 1 if in_wave else 0, _haul_text(dusk), _haul_text(morn), 1 if mirrored else 0, alive, 1 if saw and not bad_ev else 0, 1 if castle else 0, edge])
 	return grew and night and parked and not in_wave and same and mirrored and saw and not bad_ev and alive == want and castle and day2
+
+
+## Построенный лагерь не должен держать носильщиков у укрытия: прямая к залежи
+## режет свои дома, и без обхода двое из троих так и стоят.
+func _haul_stand() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	for s: GameState.Struct in st.structs:
+		if s.camp < 0:
+			continue
+		s.built = true
+		s.hp = s.max_hp
+		s.blocks = s.breakable()
+	sim._dirty = true
+	var home := {}
+	var far := {}
+	var n_haul := 0
+	for o in st.enemies.values():
+		var e: GameState.Enemy = o
+		if not e.alive or e.kind != "hauler":
+			continue
+		if e.camp < 0 or e.camp >= Defs.BASES.size():
+			print("  носильщик без базы")
+			return false
+		var shelter: Vector3 = Defs.BASES[e.camp]["shelter"]
+		e.pos = Vector3(shelter.x, st.ground(shelter.x, shelter.z), shelter.z)
+		e.haul_n = 0
+		e.haul_res = ""
+		e.haul_node = -1
+		e.cd = 0.0
+		e.moving = false
+		home[e.id] = shelter
+		far[e.id] = 0.0
+		n_haul += 1
+	st.phase = "day"
+	st.phase_left = 600.0
+	var wood0 := int(st.stock.get("wood", 0))
+	var stone0 := int(st.stock.get("stone", 0))
+	var iron0 := int(st.stock.get("iron", 0))
+	var yard := false
+	var steps := int(15.0 / Defs.TICK)
+	for _step in steps:
+		sim.tick(Defs.TICK)
+		sim.events.clear()
+		for o in st.enemies.values():
+			var e: GameState.Enemy = o
+			if not home.has(e.id):
+				continue
+			if st.inside_walls(e.pos):
+				yard = true
+			var shelter: Vector3 = home[e.id]
+			var gap := _xy(e.pos, shelter)
+			if gap > float(far[e.id]):
+				far[e.id] = gap
+	var stuck := 0
+	var nearest := 1.0e9
+	var farthest := 0.0
+	for id in far:
+		var gap := float(far[id])
+		if gap < nearest:
+			nearest = gap
+		if gap > farthest:
+			farthest = gap
+		if gap <= 1.5:
+			stuck += 1
+	var stock := int(st.stock.get("wood", -1)) == wood0 and int(st.stock.get("stone", -1)) == stone0 and int(st.stock.get("iron", -1)) == iron0
+	var want := Defs.HAULERS * Defs.BASES.size()
+	print("  стоят у укрытия: %d из %d, ближний %.2f м, дальний %.2f м, двор %d, склад %d" % [stuck, n_haul, nearest, farthest, 1 if yard else 0, 1 if stock else 0])
+	return n_haul == want and stuck == 0 and not yard and stock
 
 
 func _haul_rows(st: GameState) -> Array:
