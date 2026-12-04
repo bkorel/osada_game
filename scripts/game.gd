@@ -80,6 +80,8 @@ var _victory_veil: ColorRect
 
 # Сколько огоньков врагов одновременно бросают тень. Ближе к герою — важнее.
 const ENEMY_SHADOW_LIGHTS := 4
+## Запас вокруг вьюпорта, px: фигура у кромки не щёлкает, пока камера догоняет.
+const _FRAME_PAD := 160.0
 
 
 func start(p_mode: String, seed_value: int, lobby: bool = false) -> void:
@@ -338,6 +340,9 @@ func _build_view() -> void:
 	music.name = "Music"
 	add_child(music)
 	music.start(st.phase)
+	# Маска и камера до первого синхрона: иначе все фигуры один кадр считаются за кадром.
+	_update_camera(0.0)
+	_update_fog(0.0)
 	_shown = true
 
 ## Поле уже на экране, а симуляция ещё не шагнула.
@@ -346,13 +351,14 @@ func _build_view() -> void:
 func ready_view() -> void:
 	if st == null or cam == null:
 		return
+	# Пауза не получает _process: камера и маска должны уже быть, иначе герой спрячется.
+	_update_camera(0.0)
+	_update_fog(0.0)
 	_sync_heroes(0.0)
 	_sync_enemies(0.0)
 	_sync_soldiers(0.0)
 	_sync_shots(0.0)
 	_sync_bags()
-	_update_camera(0.0)
-	_update_fog(0.0)
 	_sync_burn()
 	if hud != null:
 		hud._process(0.0)
@@ -1055,6 +1061,30 @@ func _hero_model(h: GameState.Hero) -> String:
 	return "hero_meshy" if h.slot == 0 else "hero_red"
 
 
+## Точка в расширенном кадре. За камерой её нет, даже если проекция попала в прямоугольник.
+func _point_in_frame(point: Vector3) -> bool:
+	if cam == null:
+		return true
+	if cam.is_position_behind(point):
+		return false
+	var p := cam.unproject_position(point)
+	var rect := get_viewport().get_visible_rect().grow(_FRAME_PAD)
+	return rect.has_point(p)
+
+
+## Ноги, середина и макушка: таран и дракон не гаснут, когда ноги уже под кромкой.
+func _unit_in_frame(view: UnitView, feet: Vector3) -> bool:
+	if _point_in_frame(feet):
+		return true
+	var mid := feet
+	mid.y += view.height * 0.5
+	if _point_in_frame(mid):
+		return true
+	var crown := feet
+	crown.y += view.height
+	return _point_in_frame(crown)
+
+
 func _sync_heroes(dt: float) -> void:
 	for id in st.heroes:
 		var h: GameState.Hero = st.heroes[id]
@@ -1093,36 +1123,54 @@ func _sync_heroes(dt: float) -> void:
 		if h.alive and view.is_dead():
 			view.revive()
 			view.place(pos, yaw)
-		view.follow(pos, yaw, h.moving, dt)
-		view.set_hp(h.hp / Defs.HERO_HP if id != my_id else 1.0)
-		if h.act_seq != int(view.get_meta("seq")):
-			view.set_meta("seq", h.act_seq)
-			if h.act == "attack":
-				view.act("attack", 0.36)
-			elif h.act == "shoot":
-				view.act("shoot", 0.4)
-			elif h.act == "work":
-				# Удар кирки — кадр 17 из 32. Рубка через 0.14 с, весь клип подогнан под эту долю.
-				view.act("work", 0.14 * 32.0 / 17.0)
-		if h.working and not view.busy():
-			view.act("work", 0.55)
-		# Снаряжение показываем, только пока играет её анимация: меч — в замахе,
-		# арбалет — при выстреле, кирка — в работе (и между ударами).
-		var gear := "stow"
-		if view.player != null and view.player.is_playing():
-			var anim := view.player.current_animation
-			if anim.begins_with("attack"):
-				gear = "sword"
-			elif anim == "shoot":
-				gear = "crossbow"
-			elif anim.begins_with("work"):
-				gear = "pick"
-		elif h.working:
-			gear = "pick"
-		_set_hero_gear(view, gear)
-		if not h.alive and not view.is_dead():
-			# Героя у орудия убивают на верху башни: тело остаётся там, а не падает внутрь её модели.
-			view.die(false)
+		# В кадре и на разведанной клетке фигура играет. Иначе стоит где сказано, без анимации.
+		var shown := fog.known(pos.x, pos.z) and _unit_in_frame(view, pos)
+		if not h.alive and not view.is_dead() and not shown:
+			view.visible = false
+			view.place(pos, yaw)
+			view.die(false, NAN, true)
+			view.set_offscreen(true)
+		elif not h.alive and view.is_dead():
+			view.visible = shown
+			view.set_offscreen(not shown)
+		else:
+			view.visible = shown
+			view.set_offscreen(not shown)
+			if shown:
+				view.follow(pos, yaw, h.moving, dt)
+			else:
+				view.place(pos, yaw)
+			if h.alive:
+				view.set_hp(h.hp / Defs.HERO_HP if id != my_id else 1.0)
+				if h.act_seq != int(view.get_meta("seq")):
+					view.set_meta("seq", h.act_seq)
+					if shown:
+						if h.act == "attack":
+							view.act("attack", 0.36)
+						elif h.act == "shoot":
+							view.act("shoot", 0.4)
+						elif h.act == "work":
+							# Удар кирки — кадр 17 из 32. Рубка через 0.14 с, весь клип подогнан под эту долю.
+							view.act("work", 0.14 * 32.0 / 17.0)
+				if shown and h.working and not view.busy():
+					view.act("work", 0.55)
+				# Снаряжение показываем, только пока играет её анимация: меч — в замахе,
+				# арбалет — при выстреле, кирка — в работе (и между ударами).
+				var gear := "stow"
+				if view.player != null and view.player.is_playing():
+					var anim := view.player.current_animation
+					if anim.begins_with("attack"):
+						gear = "sword"
+					elif anim == "shoot":
+						gear = "crossbow"
+					elif anim.begins_with("work"):
+						gear = "pick"
+				elif h.working:
+					gear = "pick"
+				_set_hero_gear(view, gear)
+			if not h.alive and not view.is_dead():
+				# Героя у орудия убивают на верху башни: тело остаётся там, а не падает внутрь её модели.
+				view.die(false)
 		if id == my_id:
 			_hero_light.position = pos + Vector3(0, 2.6, 0)
 	for id in _heroes.keys():
@@ -1168,37 +1216,55 @@ func _sync_enemies(dt: float) -> void:
 		var want_rise := _rising.has(eid)
 		if want_rise:
 			_rising.erase(eid)
-		view.visible = fog.known(e.pos.x, e.pos.z)
 		var pos := e.pos + Vector3(0, e.lift, 0)
+		var shown := fog.known(e.pos.x, e.pos.z) and _unit_in_frame(view, pos)
 		if not e.alive:
 			if not view.is_dead():
-				# Запись уже была трупом, когда фигура появилась: сразу лежит. Иначе одно падение.
-				if fresh and not held:
+				# За кадром труп уже лежит. В кадре — одно падение, свежий труп сразу на земле.
+				if not shown:
+					view.visible = false
+					view.place(pos, e.yaw)
 					_figure_die(view, false, true)
+					view.set_offscreen(true)
 				else:
-					if not fresh:
-						view.follow(pos, e.yaw, false, dt)
-					_figure_die(view, false)
+					view.visible = true
+					view.set_offscreen(false)
+					if fresh and not held:
+						_figure_die(view, false, true)
+					else:
+						if not fresh:
+							view.follow(pos, e.yaw, false, dt)
+						_figure_die(view, false)
+			else:
+				view.visible = shown
+				view.set_offscreen(not shown)
 			continue
-		# В серой зоне фигура есть, но полоска и силуэт поверх тумана не рисуются. Факел остаётся.
-		view.set_marks(fog.seen(e.pos.x, e.pos.z))
-		view.follow(pos, e.yaw, e.moving, dt)
-		var show_bar: bool = Defs.ENEMIES[e.kind].get("bar", false)
-		view.set_hp(e.hp / e.max_hp, show_bar)
+		view.visible = shown
+		view.set_offscreen(not shown)
+		if shown:
+			# В серой зоне фигура есть, но полоска и силуэт поверх тумана не рисуются. Факел остаётся.
+			view.set_marks(fog.seen(e.pos.x, e.pos.z))
+			view.follow(pos, e.yaw, e.moving, dt)
+			var show_bar: bool = Defs.ENEMIES[e.kind].get("bar", false)
+			view.set_hp(e.hp / e.max_hp, show_bar)
+		else:
+			view.place(pos, e.yaw)
 		if e.act_seq != int(view.get_meta("seq")):
 			view.set_meta("seq", e.act_seq)
-			if e.kind == "dark_mage":
-				view.charge_spell("blob")
-			var d: Dictionary = Defs.ENEMIES[e.kind]
-			view.act(d.get("anim_attack", "attack"), float(d.get("alen", 0.7)))
-			# Сел — укус, та же анимация удара. Дыхание только в полёте, выше меча.
-			if (e.kind == "dragon" or e.kind == "ice_dragon") and e.lift > Defs.SWORD_LIFT:
-				view.breathe("frost" if e.kind == "ice_dragon" else "fire")
+			if shown:
+				if e.kind == "dark_mage":
+					view.charge_spell("blob")
+				var d: Dictionary = Defs.ENEMIES[e.kind]
+				view.act(d.get("anim_attack", "attack"), float(d.get("alen", 0.7)))
+				# Сел — укус, та же анимация удара. Дыхание только в полёте, выше меча.
+				if (e.kind == "dragon" or e.kind == "ice_dragon") and e.lift > Defs.SWORD_LIFT:
+					view.breathe("frost" if e.kind == "ice_dragon" else "fire")
 		if e.kind == "dark_mage" and e.attack_t < 0.0:
 			view.charge_spell("")
-		view.set_pose(e.pose)
-		if want_rise:
-			view.play_rise()
+		if shown:
+			view.set_pose(e.pose)
+			if want_rise:
+				view.play_rise()
 	for id in _enemies.keys():
 		if st.enemies.has(id):
 			continue
@@ -1262,36 +1328,51 @@ func _sync_soldiers(dt: float) -> void:
 			view.set_meta("model", model_name)
 			view.place(u.pos, u.yaw)
 			_soldiers[id] = view
+		var shown := fog.known(u.pos.x, u.pos.z) and _unit_in_frame(view, u.pos)
 		if not u.alive:
 			if not view.is_dead():
-				if fresh and not replaced:
+				if not shown or (fresh and not replaced):
+					view.visible = shown
+					view.place(u.pos, u.yaw)
 					view.die(false, NAN, true)
+					view.set_offscreen(not shown)
 				else:
+					view.visible = true
+					view.set_offscreen(false)
 					if not fresh:
 						view.follow(u.pos, u.yaw, false, dt)
 					view.die(false)
+			else:
+				view.visible = shown
+				view.set_offscreen(not shown)
 			continue
-		view.follow(u.pos, u.yaw, u.moving, dt)
+		view.visible = shown
+		view.set_offscreen(not shown)
+		if shown:
+			view.follow(u.pos, u.yaw, u.moving, dt)
+		else:
+			view.place(u.pos, u.yaw)
 		view.set_hp(u.hp / u.max_hp)
 		if u.kind == "worker":
 			if u.act_seq != int(view.get_meta("seq")):
 				view.set_meta("seq", u.act_seq)
-				if u.attack_t >= 0.0:
+				if shown and u.attack_t >= 0.0:
 					view.act("attack", Defs.KNIFE_ALEN)
-			if u.working and u.attack_t < 0.0 and not view.busy():
+			if shown and u.working and u.attack_t < 0.0 and not view.busy():
 				view.act("work", Defs.WORKER_STRIKE)
 		elif u.act_seq != int(view.get_meta("seq")):
 			view.set_meta("seq", u.act_seq)
-			var spec: Dictionary = Defs.SOLDIERS[u.kind]
-			view.act("attack", float(spec["alen"]))
-			if u.kind == "mage":
-				view.charge_spell("frost" if u.spell == "frost" else "ball")
-			elif u.kind == "dark_mage":
-				view.charge_spell("blob")
+			if shown:
+				var spec: Dictionary = Defs.SOLDIERS[u.kind]
+				view.act("attack", float(spec["alen"]))
+				if u.kind == "mage":
+					view.charge_spell("frost" if u.spell == "frost" else "ball")
+				elif u.kind == "dark_mage":
+					view.charge_spell("blob")
 		if u.kind == "mage" or u.kind == "dark_mage":
 			if u.attack_t < 0.0:
 				view.charge_spell("")
-			elif u.kind == "mage" and u.spell != "":
+			elif shown and u.kind == "mage" and u.spell != "":
 				view.charge_spell("frost" if u.spell == "frost" else "ball")
 	for id in _soldiers.keys():
 		if st.soldiers.has(id):
@@ -2003,6 +2084,9 @@ func _update_enemy_shadows(dt: float) -> void:
 	if allow_shadow or allow_light:
 		for id in _enemies:
 			var view: UnitView = _enemies[id]
+			# Слот огня не отдаём фигуре за кадром: иначе ближний таран гасит факелы в кадре.
+			if not view.visible:
+				continue
 			var e: GameState.Enemy = st.enemies[id]
 			if not fog.seen(e.pos.x, e.pos.z):
 				continue

@@ -25,6 +25,10 @@ var _frozen := false
 var _freeze_lock := false
 var _dead := false
 var _fall: Tween
+var _fall_hold := false
+## За кадром скелет и частицы стоят. Желание света помним отдельно: его включают после синхрона.
+var _offscreen := false
+var _shadow_want := false
 var _bar: MeshInstance3D
 var _meshes: Array = []
 var _flash := 0.0
@@ -349,7 +353,7 @@ func _place_fires() -> void:
 	if _fires.is_empty() or _dead:
 		return
 	# На низком дальние огни гасятся вместе со светом: искры тоже не считаем.
-	var on := is_visible_in_tree() and _light_active
+	var on := not _offscreen and is_visible_in_tree() and _light_active
 	if on or _fire_lit:
 		var origin := global_position
 		if _light_hold != null:
@@ -383,7 +387,7 @@ const _BREATH_TO := 34.0 / 42.0
 
 ## Удар дыханием. Укус сюда не приходит: его отсекает высота в Game.
 func breathe(kind: String) -> void:
-	if _dead:
+	if _dead or _offscreen:
 		return
 	_ensure_breath(kind)
 	_breath_live = true
@@ -396,7 +400,7 @@ func _tick_breath(dt: float) -> void:
 		_breath_stop()
 		return
 	var k := _breath_mouth()
-	var seen := is_visible_in_tree()
+	var seen := not _offscreen and is_visible_in_tree()
 	_breath_set_emit(seen and k > 0.04)
 	_breath_set_glow(k if seen else 0.0, dt)
 
@@ -725,12 +729,20 @@ func has_light() -> bool:
 
 
 func set_light_shadow(on: bool) -> void:
-	if _light != null and _light.shadow_enabled != on:
+	_shadow_want = on
+	# За кадром только запоминаем: иначе тик теней снова зажёг бы факел за экраном.
+	if _offscreen or _light == null:
+		return
+	if _light.shadow_enabled != on:
 		_light.shadow_enabled = on
 
 
 ## Потолок ночных огней: дальние гаснут, искры с ними.
 func set_light_active(on: bool) -> void:
+	if _offscreen:
+		_light_active = on
+		_quench_light()
+		return
 	if _light_active == on:
 		return
 	_light_active = on
@@ -740,6 +752,56 @@ func set_light_active(on: bool) -> void:
 	# Сразу выключить/включить частицы, не ждать следующего follow.
 	if not _fires.is_empty():
 		_fire_lit = not on
+		_place_fires()
+
+
+## Пока фигуры нет в кадре, плеер и падение стоят. Вернулась — желание света применяется.
+func set_offscreen(off: bool) -> void:
+	if _offscreen == off:
+		return
+	_offscreen = off
+	if player != null:
+		player.active = not off
+	if _fall != null and _fall.is_valid():
+		if off:
+			if not _fall_hold:
+				_fall.pause()
+				_fall_hold = true
+		elif _fall_hold:
+			_fall.play()
+			_fall_hold = false
+	if off:
+		_quench_light()
+		_breath_set_emit(false)
+		if _breath_light != null:
+			_breath_light.light_energy = 0.0
+		if _charge != null and is_instance_valid(_charge):
+			_charge.visible = false
+	elif not _dead:
+		_relight()
+
+
+func _quench_light() -> void:
+	if _light != null:
+		_light.light_energy = 0.0
+		_light.shadow_enabled = false
+	if not _fires.is_empty():
+		_fire_lit = false
+		for p: CPUParticles3D in _fires:
+			p.emitting = false
+
+
+func _relight() -> void:
+	if _charge != null and is_instance_valid(_charge):
+		_charge.visible = true
+	if _light != null:
+		if _light_active:
+			_light.shadow_enabled = _shadow_want
+		else:
+			_light.light_energy = 0.0
+			_light.shadow_enabled = false
+	if not _fires.is_empty():
+		_fire_lit = not _light_active
 		_place_fires()
 
 
@@ -753,6 +815,10 @@ func place(pos: Vector3, yaw: float) -> void:
 
 ## Каждый кадр: подтянуть фигуру к положению из состояния и выбрать анимацию.
 func follow(pos: Vector3, yaw: float, moving: bool, dt: float) -> void:
+	if _offscreen:
+		if not _dead:
+			place(pos, yaw)
+		return
 	if not _placed:
 		place(pos, yaw)
 	_goal = pos
@@ -820,6 +886,8 @@ func set_marks(on: bool) -> void:
 func charge_spell(kind: String) -> void:
 	if kind == "":
 		_charge_clear()
+		return
+	if _offscreen:
 		return
 	if kind == _charge_kind and _charge != null:
 		return
@@ -1046,6 +1114,7 @@ func die(bury: bool = true, ground_y: float = NAN, settled: bool = false) -> voi
 	if falling:
 		var dur := sqrt(2.0 * (from_y - ground_y) / _FALL_G)
 		_fall = tw
+		_fall_hold = false
 		# Квадрат по времени — падение с нуля с постоянным ускорением, анимация гибели уже играет.
 		tw.tween_method(_fall_y.bind(from_y, ground_y), 0.0, 1.0, dur).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
 		tw.tween_callback(_fallen.bind(ground_y))
@@ -1059,6 +1128,9 @@ func die(bury: bool = true, ground_y: float = NAN, settled: bool = false) -> voi
 
 func _lie_still(ground_y: float) -> void:
 	var clip := _variant("death")
+	# Кадр трупа нужен сразу, даже если плеер уже стоял: камера приедет к лежащему телу.
+	if player != null:
+		player.active = true
 	if player != null and player.has_animation(clip):
 		var anim := player.get_animation(clip)
 		player.play(clip, 0.0, 1.0)
@@ -1086,6 +1158,7 @@ func revive() -> void:
 	if _fall != null and _fall.is_valid():
 		_fall.kill()
 	_fall = null
+	_fall_hold = false
 	_dead = false
 	_busy = ""
 	_frozen = false
