@@ -1046,8 +1046,11 @@ func _set_hero_gear(view: UnitView, state: String) -> void:
 
 
 ## Модель с поля облика. Слот остаётся местом спавна и сюда не входит.
+## Экран выбора и заставки по-прежнему зовут hero_meshy. В партии рыцарь крупнее.
 func _hero_model(h: GameState.Hero) -> String:
-	if h.look == "hero_meshy" or h.look == "hero_red":
+	if h.look == "hero_meshy":
+		return "hero_knight"
+	if h.look == "hero_red":
 		return h.look
 	return "hero_meshy" if h.slot == 0 else "hero_red"
 
@@ -1072,7 +1075,7 @@ func _sync_heroes(dt: float) -> void:
 				continue
 			view = UnitView.new()
 			add_child(view)
-			var knight := model_name == "hero_meshy"
+			var knight := model_name == "hero_knight"
 			view.setup(model_name, Color(0.3, 0.5, 0.9), Color(0.3, 0.8, 0.35), 1.9, Color(0.35, 0.65, 1.0, 0.7) if knight else Color(1.0, 0.45, 0.35, 0.7))
 			view.walk_speed = 2.0
 			view.set_meta("seq", h.act_seq)
