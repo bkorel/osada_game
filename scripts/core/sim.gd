@@ -621,7 +621,9 @@ func command(id: int, cmd: Array) -> void:
 		"move":
 			h.aim = cmd[4]
 			if h.alive and h.mount < 0:
-				h.pos = cmd[1]
+				# Клиент уже посчитал шаг. Высоту берём из правила стены, чтобы оба экрана совпали.
+				var p: Vector3 = cmd[1]
+				h.pos = Vector3(p.x, st.hero_surface_y(p.x, p.z, h.pos), p.z)
 				h.yaw = cmd[2]
 				h.moving = cmd[3]
 		"atk":
@@ -804,7 +806,7 @@ func _use(h: GameState.Hero) -> void:
 ## в текстурах и не мог выйти. Положение бойца клиентам уносит снимок, события не надо.
 func _eject() -> void:
 	for h: GameState.Hero in st.heroes.values():
-		if not h.alive or h.mount >= 0 or st.hero_fits(h.pos.x, h.pos.z):
+		if not h.alive or h.mount >= 0 or st.hero_fits(h.pos.x, h.pos.z) or st.on_wall_walk(h.pos):
 			continue
 		var spot := _eject_spot(h.pos)
 		if spot.y < -100.0:
@@ -1497,7 +1499,7 @@ func _start_night() -> void:
 	_tail_hero = -1
 	_tail_left = 0
 	for h: GameState.Hero in st.heroes.values():
-		if h.alive and not st.inside_walls(h.pos):
+		if h.alive and not st.hero_sheltered(h.pos):
 			_tail_hero = h.id
 			_tail_left = Defs.WAVE_TAIL
 			break
@@ -2060,7 +2062,7 @@ func _tick_heroes(dt: float) -> void:
 			h.swing -= dt
 			if h.swing < 0.0:
 				_sword_hit(h)
-		var inside := st.inside_walls(h.pos)
+		var inside := st.hero_sheltered(h.pos)
 		if inside and h.carried() > 0:
 			var stock: Dictionary = st.stock.duplicate()
 			for key in h.carry:
@@ -3791,8 +3793,39 @@ func _wood_slice(budget_cells: int) -> void:
 		_wood_job = 0
 
 
+## Уже на гребне наружной стены — вдоль неё к камню души, а не сразу внутрь.
+## Мёртвый сегмент не мост: стоим, пока высота не спадёт, и не перепрыгиваем на соседний.
+func _walk_crest(e: GameState.Enemy, d: Dictionary, dt: float) -> bool:
+	var here := st.struct_at(WorldMap.cell_of(e.pos.x, e.pos.z))
+	if here == null or here.kind != "wall" or not here.blocks:
+		return false
+	# С гребня мёртвого сегмента не шагаем: иначе за тик перескочат на живого соседа ещё наверху.
+	if not here.alive():
+		if e.lift > 0.35:
+			e.moving = false
+			return true
+		return false
+	if e.lift < _wall_top(here) - 0.4:
+		return false
+	var goal := st.sanctuary.pos
+	var along_x := st.ring_side(here) <= 1
+	var delta := (goal.x - e.pos.x) if along_x else (goal.z - e.pos.z)
+	if absf(delta) <= Defs.WALL_ALONG:
+		return false
+	var axis := Vector3(signf(delta), 0.0, 0.0) if along_x else Vector3(0.0, 0.0, signf(delta))
+	var dist := minf(float(d["speed"]) * dt, absf(delta) - Defs.WALL_ALONG)
+	var aim := e.pos + axis * dist
+	var nxt := _living_wall(WorldMap.cell_of(aim.x, aim.z))
+	if nxt == null or nxt.kind != "wall" or st.ring_side(nxt) != st.ring_side(here):
+		return false
+	_steer(e, d, aim, dt, 1.0)
+	return true
+
+
 func _follow(e: GameState.Enemy, d: Dictionary, dt: float, reach: float = -1.0) -> void:
 	var climb: bool = d["move"] == "climb"
+	if climb and _walk_crest(e, d, dt):
+		return
 	var field := _field_climb if climb else _field
 	var cell := WorldMap.cell_of(e.pos.x, e.pos.z)
 	var next := _best_neighbor(field, cell)
@@ -4905,7 +4938,7 @@ func _tail_step(e: GameState.Enemy, d: Dictionary, dt: float) -> bool:
 		return false
 	var hid := int(_tail_of[e.id])
 	var h: GameState.Hero = st.heroes.get(hid)
-	if h == null or not h.alive or st.inside_walls(h.pos):
+	if h == null or not h.alive or st.hero_sheltered(h.pos):
 		_tail_release()
 		return false
 	var reach := float(d["reach"]) + Defs.HERO_RADIUS
@@ -5134,7 +5167,7 @@ func _rein_hero(h: GameState.Hero, dt: float) -> void:
 	var dist := delta.length()
 	if dist > allow and dist <= 1.2:
 		var pos := h.mark + delta * (allow / dist)
-		h.pos = Vector3(pos.x, st.ground(pos.x, pos.z), pos.z)
+		h.pos = Vector3(pos.x, st.hero_surface_y(pos.x, pos.z, h.mark), pos.z)
 	h.mark = h.pos
 
 
@@ -9122,7 +9155,8 @@ func _move_archer(u: GameState.Soldier, spec: Dictionary, dt: float) -> void:
 		post = _archer_spot(u, band)
 		anchor = band.post
 		from_pad = false
-	# На площадке высота берётся из позиции. Со стены во двор — кромка; по кладке никто не ходит.
+	# На площадке высота берётся из позиции. Вдоль верха — только к посту той же стороны.
+	# Пролом, ворота и чужая сторона — вниз к кромке, как раньше. Мечники сюда не заходят.
 	if _post_high(post):
 		if not _at_raised(u, post):
 			_approach_raised(u, post, float(spec["speed"]), dt)
@@ -9197,6 +9231,8 @@ func _at_raised(u: GameState.Soldier, post: Vector3) -> bool:
 func _approach_raised(u: GameState.Soldier, post: Vector3, speed: float, dt: float) -> void:
 	var foot := _wall_foot(post)
 	if _feet_up(u) and _xz(u.pos, post) > Defs.ARCHER_AT:
+		if _step_wall_top(u, post, speed, dt):
+			return
 		u.pos = foot
 		u.moving = true
 		return
@@ -9209,6 +9245,34 @@ func _approach_raised(u: GameState.Soldier, post: Vector3, speed: float, dt: flo
 		return
 	var via := _yard_via(u, foot)
 	_step_inside(u, via, speed, dt)
+
+
+## Уже на площадке — к посту той же стороны по живой кладке. Пролом и башня не мост: тогда зовущий спускает к кромке.
+func _step_wall_top(u: GameState.Soldier, post: Vector3, speed: float, dt: float) -> bool:
+	var here := _masonry_under(u.pos)
+	var there := _masonry_under(post)
+	if here == null or there == null or here.kind != "wall" or there.kind != "wall":
+		return false
+	if st.ring_side(here) != st.ring_side(there):
+		return false
+	var along_x := st.ring_side(here) <= 1
+	var delta := (post.x - u.pos.x) if along_x else (post.z - u.pos.z)
+	# Последний шаг короче допуска: иначе зовущий примет «не идём» за сход во двор.
+	if absf(delta) <= Defs.ARCHER_AT:
+		u.pos = post
+		u.moving = false
+		return true
+	var axis := Vector3(signf(delta), 0.0, 0.0) if along_x else Vector3(0.0, 0.0, signf(delta))
+	var dist := minf(speed * dt, absf(delta))
+	var np := u.pos + axis * dist
+	var nxt := _masonry_under(np)
+	if nxt == null or nxt.kind != "wall" or st.ring_side(nxt) != st.ring_side(here):
+		return false
+	var deck := Defs.WALL2_TOP if nxt.tier >= 2 else Defs.WALL_TOP
+	u.pos = Vector3(np.x, st.ground(np.x, np.z) + deck, np.z)
+	u.moving = true
+	_face_soldier(u, post, dt)
+	return true
 
 
 ## Снаружи к кромке площадки. Закрытую клетку сменяем на открытую за стеной, дальше через ворота.

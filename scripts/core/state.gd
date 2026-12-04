@@ -390,6 +390,154 @@ func hero_fits(x: float, z: float) -> bool:
 	return not _hits_node(x, z)
 
 
+## Лестница во двор есть у середины севера, востока и запада и у южных сегментов по бокам от ворот.
+## Северные ворота занимают середину и лестницу снимают: это уже не стена.
+func is_stair_wall(s: Struct) -> bool:
+	if s == null or s.kind != "wall":
+		return false
+	var side := ring_side(s)
+	if side == 1:
+		return absf(s.pos.x) < 2.0
+	if side == 0:
+		return absf(absf(s.pos.x) - 8.0) < 0.75
+	return absf(s.pos.z) < 2.0
+
+
+## Живая наружная стена под точкой. Ворота, цитадель и кольцо — не ход по верху.
+func _outer_wall_at(x: float, z: float) -> Struct:
+	var s := struct_at(WorldMap.cell_of(x, z))
+	if s != null and s.kind == "wall" and s.blocks and s.alive():
+		return s
+	return null
+
+
+func _wall_deck(s: Struct) -> float:
+	return Defs.WALL2_TOP if s.tier >= 2 else Defs.WALL_TOP
+
+
+## Внутрь двора от сегмента. Снаружи лестницы нет: на стену поднимаются только из двора.
+func _wall_inward(s: Struct) -> Vector3:
+	if absf(s.pos.x) > absf(s.pos.z):
+		return Vector3(-signf(s.pos.x), 0.0, 0.0)
+	if s.pos.z >= 0.0:
+		return Vector3(0.0, 0.0, -1.0)
+	return Vector3(0.0, 0.0, 1.0)
+
+
+## across — метры от центра стены во двор, along — вдоль сегмента.
+func _stair_frame(s: Struct, x: float, z: float) -> Vector2:
+	var inward := _wall_inward(s)
+	var rel_x := x - s.pos.x
+	var rel_z := z - s.pos.z
+	var across := rel_x * inward.x + rel_z * inward.z
+	var along := rel_x * (-inward.z) + rel_z * inward.x
+	return Vector2(across, along)
+
+
+## 1 у внутренней грани стены, 0 у нижнего конца во дворе. Мимо лестницы — −1.
+func _stair_t_on(s: Struct, x: float, z: float) -> float:
+	if not is_stair_wall(s) or not s.alive():
+		return -1.0
+	var frame := _stair_frame(s, x, z)
+	if absf(frame.y) > Defs.STAIR_HALF:
+		return -1.0
+	var inner := Defs.CELL * 0.5
+	var far := inner + Defs.STAIR_RUN
+	if frame.x < inner - 0.2 or frame.x > far + 0.2:
+		return -1.0
+	return clampf(1.0 - (frame.x - inner) / Defs.STAIR_RUN, 0.0, 1.0)
+
+
+func _stair_wall(x: float, z: float) -> Struct:
+	var best: Struct = null
+	var best_t := -1.0
+	for s: Struct in structs:
+		if not is_stair_wall(s):
+			continue
+		var t := _stair_t_on(s, x, z)
+		if t > best_t:
+			best_t = t
+			best = s
+	return best
+
+
+func _stair_t(x: float, z: float) -> float:
+	var s := _stair_wall(x, z)
+	if s == null:
+		return -1.0
+	return _stair_t_on(s, x, z)
+
+
+## Уже на верху или на лестнице. В проломе на уровне земли — нет: починку по-прежнему выносит.
+func on_wall_walk(p: Vector3) -> bool:
+	var wall := _outer_wall_at(p.x, p.z)
+	if wall != null and p.y >= ground(p.x, p.z) + _wall_deck(wall) * 0.55:
+		return true
+	return _stair_t(p.x, p.z) >= 0.2
+
+
+## Стена укрывает так же, как двор: сумка сдаётся, регенерация идёт, хвост ночи не цепляется.
+func hero_sheltered(p: Vector3) -> bool:
+	return inside_walls(p) or on_wall_walk(p)
+
+
+## Высота шага. На стену с земли не подбрасывает: только если уже шёл по верху или с верхней лестницы.
+func hero_surface_y(x: float, z: float, from: Vector3) -> float:
+	var wall := _outer_wall_at(x, z)
+	if wall != null:
+		if on_wall_walk(from) or _stair_meets(from, wall):
+			return ground(x, z) + _wall_deck(wall)
+		return ground(x, z)
+	var stair := _stair_wall(x, z)
+	if stair != null:
+		var t := _stair_t_on(stair, x, z)
+		if t >= 0.0:
+			return ground(x, z) + _wall_deck(stair) * t
+	return ground(x, z)
+
+
+func _stair_meets(from: Vector3, wall: Struct) -> bool:
+	var stair := _stair_wall(from.x, from.z)
+	return stair == wall and _stair_t_on(stair, from.x, from.z) >= 0.72
+
+
+## Шаг героя. Стена проходима только по верху своей стороны и только с её лестницы.
+## С середины лестницы во двор не сходят: вниз — по ней же. Упор внизу лестницы — как у двора.
+func hero_try_step(pos: Vector3, step: Vector3) -> Vector3:
+	if not on_wall_walk(pos) and not hero_fits(pos.x, pos.z):
+		return pos + step
+	var out := pos
+	if _hero_step_ok(out, out.x + step.x, out.z):
+		out.x += step.x
+	if _hero_step_ok(out, out.x, out.z + step.z):
+		out.z += step.z
+	return out
+
+
+func _hero_step_ok(from: Vector3, x: float, z: float) -> bool:
+	var to_wall := _outer_wall_at(x, z)
+	var from_wall := _outer_wall_at(from.x, from.z)
+	if to_wall != null:
+		if from_wall != null:
+			return ring_side(to_wall) == ring_side(from_wall)
+		var from_stair := _stair_wall(from.x, from.z)
+		return from_stair == to_wall and _stair_t_on(from_stair, from.x, from.z) >= 0.72
+	var to_stair := _stair_wall(x, z)
+	if to_stair != null:
+		var to_t := _stair_t_on(to_stair, x, z)
+		if from_wall != null:
+			return to_stair == from_wall and to_t >= 0.72
+		var from_stair := _stair_wall(from.x, from.z)
+		if from_stair != null:
+			return from_stair == to_stair
+		return to_t <= 0.28 and hero_fits(x, z)
+	if from_wall != null:
+		return false
+	if _stair_t(from.x, from.z) > 0.28:
+		return false
+	return hero_fits(x, z)
+
+
 ## Радиус круга преграды: базовый из Defs, умноженный на масштаб этой залежи.
 func node_radius(n: ResNode) -> float:
 	if not Defs.NODES.has(n.kind):

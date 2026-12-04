@@ -645,8 +645,9 @@ func _input_frame(dt: float) -> void:
 				dodge_speed = Defs.HERO_SPEED * maxf(h.slow_mul, 0.05)
 			dodge_speed *= st.moat_mul(h.pos.x, h.pos.z, false)
 			move = _dodge_dir * dodge_speed
-		var pos := _slide(h.pos, move * dt)
-		h.pos = Vector3(pos.x, st.ground(pos.x, pos.z), pos.z)
+		var from := h.pos
+		var pos := _slide(from, move * dt)
+		h.pos = Vector3(pos.x, st.hero_surface_y(pos.x, pos.z, from), pos.z)
 		h.moving = move.length() > 0.1
 		_face_lock -= dt
 		var yaw := h.yaw
@@ -776,22 +777,9 @@ func _unhandled_input(event: InputEvent) -> void:
 				_zoom = maxf(_zoom - 2.5, 16.0)
 
 
-## Шаг героя с упором в стены: сначала по X, потом по Z.
+## Шаг героя: земля, лестница во двор и верх стены. Правило одно с сервером.
 func _slide(pos: Vector3, step: Vector3) -> Vector3:
-	# Герой оказался внутри преграды (стену починили вокруг него, мост рухнул под ногами) —
-	# упора нет, пока не выйдет, иначе он заперт навсегда.
-	if not st.hero_fits(pos.x, pos.z):
-		return pos + step
-	var out := pos
-	if _can_stand(out.x + step.x, out.z):
-		out.x += step.x
-	if _can_stand(out.x, out.z + step.z):
-		out.z += step.z
-	return out
-
-
-func _can_stand(x: float, z: float) -> bool:
-	return st.hero_fits(x, z)
+	return st.hero_try_step(pos, step)
 
 
 # ---------- события ----------
@@ -1098,8 +1086,7 @@ func _sync_heroes(dt: float) -> void:
 			d = d.normalized() if d.length() > 0.5 else Vector3(0, 0, 1)
 			pos = Vector3(tower.pos.x, tower.top, tower.pos.z) - d * 1.5
 			yaw = atan2(-d.x, -d.z)
-		else:
-			pos.y = st.ground(pos.x, pos.z)
+		# Высота уже в состоянии: земля, лестница или верх стены. Снимок её и так везёт.
 		if h.alive and view.is_dead():
 			view.revive()
 			view.place(pos, yaw)

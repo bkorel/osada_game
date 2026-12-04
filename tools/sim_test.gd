@@ -473,6 +473,7 @@ func _suite() -> bool:
 	ok = _run("griffin_soft", _griffin_soft) and ok
 	ok = _run("griffin_nest", _griffin_nest) and ok
 	ok = _run("wall2_posts", _wall2_posts) and ok
+	ok = _run("wall_walk", _wall_walk) and ok
 	ok = _run("archer_day", _archer_day) and ok
 	ok = _run("archer_night", _archer_night) and ok
 	ok = _run("wall2_pitch", _wall2_pitch) and ok
@@ -12478,6 +12479,216 @@ func _wall2_posts() -> bool:
 			break
 	print("  площадки: двор %d, на стене %d/%d, мечник %d, пролом живы %d во дворе %d" % [1 if yard1 else 0, 1 if on_a else 0, 1 if on_m else 0, sword_up, both, 1 if back else 0])
 	return yard1 and on_a and on_m and sword_up == 0 and both == 1 and back
+
+
+## Паук на гребне идёт вдоль сегмента и сходит с разрушенного. Лучник и маг смещаются
+## по верху к своему посту. Герой поднимается и спускается по лестнице во дворе.
+## Мечник на стену не встаёт.
+func _wall_walk() -> bool:
+	var spider := _wall_walk_spider()
+	var allies := _wall_walk_allies()
+	var hero := _wall_walk_hero()
+	var along: bool = spider["along"]
+	var down: bool = spider["down"]
+	var back_a: bool = allies["a"]
+	var back_m: bool = allies["m"]
+	var low: bool = allies["low"]
+	var sword: bool = allies["sword"]
+	var up: bool = hero["up"]
+	var walked: bool = hero["along"]
+	var descended: bool = hero["down"]
+	var held: bool = hero["held"]
+	print("  ход по стене: паук вдоль %d сход %d, стрелки %d/%d низ %d мечник %d, герой вверх %d вдоль %d вниз %d упор %d" % [1 if along else 0, 1 if down else 0, 1 if back_a else 0, 1 if back_m else 0, 1 if low else 0, 1 if sword else 0, 1 if up else 0, 1 if walked else 0, 1 if descended else 0, 1 if held else 0])
+	return along and down and back_a and back_m and not low and not sword and up and walked and descended and held
+
+
+func _wall_walk_spider() -> Dictionary:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var wall := _struct_near(st, "wall", Vector3(16.0, 0.0, -Defs.WALL))
+	if wall == null:
+		return {"along": false, "down": false}
+	var far := WorldMap.cell_center(wall.cells[0])
+	for raw in wall.cells:
+		var p := WorldMap.cell_center(int(raw))
+		if absf(p.x) > absf(far.x):
+			far = p
+	var e := _plant(sim, "spider", far)
+	e.lift = sim._wall_top(wall)
+	var x0 := e.pos.x
+	var along := false
+	var steps := int(round(1.6 / Defs.TICK))
+	for _i in steps:
+		_step_sim(sim)
+		var here := st.struct_at(WorldMap.cell_of(e.pos.x, e.pos.z))
+		var on := here != null and here.kind == "wall" and here.blocks and here.alive()
+		if on and absf(e.pos.x - x0) > 3.0 and e.lift >= sim._wall_top(here) - 0.5:
+			along = true
+			break
+	var stood := st.struct_at(WorldMap.cell_of(e.pos.x, e.pos.z))
+	if stood != null and stood.kind == "wall":
+		stood.hp = 0.0
+	var x_dead := e.pos.x
+	var drift := 0.0
+	var down_n := int(round(1.2 / Defs.TICK))
+	for _j in down_n:
+		_step_sim(sim)
+		if e.lift > 1.0:
+			drift = maxf(drift, absf(e.pos.x - x_dead))
+	var down := e.lift < 0.4 and drift < 0.8
+	return {"along": along, "down": down}
+
+
+func _wall_walk_allies() -> Dictionary:
+	var fail := {"a": false, "m": false, "low": true, "sword": true}
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var yard := _army_arm(st)
+	var bow := _bow_arm(st)
+	var tower := _of_kind(st, "mage_tower")
+	var segs: Array[GameState.Struct] = []
+	var xs: Array[float] = [8.0, 12.0, 16.0, 20.0]
+	for x in xs:
+		var seg := _struct_near(st, "wall", Vector3(x, 0.0, Defs.WALL))
+		if seg != null:
+			segs.append(seg)
+	if yard == null or bow == null or tower == null or segs.size() != 4:
+		return fail
+	tower.built = true
+	tower.blocks = true
+	tower.hp = tower.max_hp
+	for seg in segs:
+		seg.tier = 2
+	sim._spawn_soldier(yard, "commander")
+	var sword := sim._spawn_soldier(yard, "swordsman")
+	var archer := sim._spawn_soldier(bow, "archer")
+	var mage := sim._spawn_soldier(tower, "mage")
+	st.stock = {"wood": 0, "stone": 0, "iron": 0, "crystal": 0}
+	st.phase = "night"
+	st.night_time = 1.0
+	st.wave_dirs = [0]
+	_queue_lane(sim, "goblin", 0, 1)
+	var z := Defs.WALL - 1.0 - Defs.ARCHER_INSET
+	archer.pos = Vector3(8.0, st.ground(8.0, z), z)
+	mage.pos = Vector3(12.0, st.ground(12.0, z), z)
+	var on_a := false
+	var on_m := false
+	var sword_up := false
+	var climb := int(round(16.0 / Defs.TICK))
+	for _i in climb:
+		st.phase = "night"
+		st.phase_left = 100000.0
+		_step_sim(sim)
+		if sword.alive and sword.pos.y > st.ground(sword.pos.x, sword.pos.z) + 2.0:
+			sword_up = true
+		on_a = _wall2_on(st, archer)
+		on_m = _wall2_on(st, mage)
+		if on_a and on_m:
+			break
+	if not on_a or not on_m:
+		return {"a": false, "m": false, "low": false, "sword": sword_up}
+	var home_a := archer.pos
+	var home_m := mage.pos
+	var top_a := _wall_walk_far(st, home_a, 1.0e8)
+	var top_m := _wall_walk_far(st, home_m, top_a.x)
+	if _xy(top_a, home_a) < 6.0 or _xy(top_m, home_m) < 3.0:
+		return {"a": false, "m": false, "low": false, "sword": sword_up}
+	archer.pos = top_a
+	mage.pos = top_m
+	archer.attack_t = -1.0
+	mage.attack_t = -1.0
+	archer.moving = true
+	mage.moving = true
+	var low := false
+	var back_a := false
+	var back_m := false
+	var walk := int(round(6.0 / Defs.TICK))
+	for _j in walk:
+		st.phase = "night"
+		st.phase_left = 100000.0
+		_step_sim(sim)
+		if sword.alive and sword.pos.y > st.ground(sword.pos.x, sword.pos.z) + 2.0:
+			sword_up = true
+		if archer.pos.y < st.ground(archer.pos.x, archer.pos.z) + Defs.WALL2_TOP - 0.6:
+			low = true
+		if mage.pos.y < st.ground(mage.pos.x, mage.pos.z) + Defs.WALL2_TOP - 0.6:
+			low = true
+		back_a = _xy(archer.pos, home_a) <= 1.6 and archer.pos.y > st.ground(archer.pos.x, archer.pos.z) + Defs.WALL2_TOP - 0.6
+		back_m = _xy(mage.pos, home_m) <= 1.6 and mage.pos.y > st.ground(mage.pos.x, mage.pos.z) + Defs.WALL2_TOP - 0.6
+		if back_a and back_m:
+			break
+	return {"a": back_a, "m": back_m, "low": low, "sword": sword_up}
+
+
+## Дальний живой второй ярус той же южной стороны. avoid — не занимать уже выбранный сегмент.
+func _wall_walk_far(st: GameState, home: Vector3, avoid: float) -> Vector3:
+	var best := home
+	var best_d := 0.0
+	for s: GameState.Struct in st.structs:
+		if s.kind != "wall" or s.tier < 2 or not s.alive():
+			continue
+		if absf(s.pos.z - home.z) > 1.5:
+			continue
+		if absf(s.pos.x - avoid) < 1.5:
+			continue
+		var d := absf(s.pos.x - home.x)
+		if d > best_d:
+			best_d = d
+			best = Vector3(s.pos.x, st.ground(s.pos.x, s.pos.z) + Defs.WALL2_TOP, s.pos.z)
+	return best
+
+
+func _wall_walk_hero() -> Dictionary:
+	var st := GameState.new(WorldMap.new(7))
+	var north := _struct_near(st, "wall", Vector3(0.0, 0.0, -Defs.WALL))
+	var side := _struct_near(st, "wall", Vector3(16.0, 0.0, -Defs.WALL))
+	if north == null or side == null or not st.is_stair_wall(north) or st.is_stair_wall(side):
+		return {"up": false, "along": false, "down": false, "held": false}
+	var pos := Vector3(0.0, 0.0, -Defs.WALL + Defs.CELL * 0.5 + Defs.STAIR_RUN)
+	pos.y = st.ground(pos.x, pos.z)
+	var up := false
+	for _i in 24:
+		var prev := pos
+		pos = st.hero_try_step(pos, Vector3(0.0, 0.0, -0.4))
+		pos.y = st.hero_surface_y(pos.x, pos.z, prev)
+		if pos.y >= st.ground(pos.x, pos.z) + Defs.WALL_TOP - 0.35:
+			var cell := st.struct_at(WorldMap.cell_of(pos.x, pos.z))
+			if cell != null and cell.kind == "wall" and cell.alive():
+				up = true
+				break
+	var x0 := pos.x
+	var along := false
+	var dipped := false
+	for _j in 16:
+		var prev := pos
+		pos = st.hero_try_step(pos, Vector3(0.45, 0.0, 0.0))
+		pos.y = st.hero_surface_y(pos.x, pos.z, prev)
+		if pos.y < st.ground(pos.x, pos.z) + Defs.WALL_TOP - 0.5:
+			dipped = true
+	along = pos.x > x0 + 3.0 and not dipped
+	for _k in 24:
+		if absf(pos.x) <= 0.45:
+			break
+		var prev := pos
+		pos = st.hero_try_step(pos, Vector3(-signf(pos.x) * 0.45, 0.0, 0.0))
+		pos.y = st.hero_surface_y(pos.x, pos.z, prev)
+	var down := false
+	for _n in 24:
+		var prev := pos
+		pos = st.hero_try_step(pos, Vector3(0.0, 0.0, 0.4))
+		pos.y = st.hero_surface_y(pos.x, pos.z, prev)
+		if st.inside_walls(pos) and pos.y < st.ground(pos.x, pos.z) + 0.45:
+			down = true
+			break
+	var top := Vector3(side.pos.x, st.ground(side.pos.x, side.pos.z) + Defs.WALL_TOP, side.pos.z)
+	var off := st.hero_try_step(top, Vector3(0.0, 0.0, 2.0))
+	var yard := side.pos + Vector3(0.0, 0.0, 3.0)
+	yard.y = st.ground(yard.x, yard.z)
+	var onto := st.hero_try_step(yard, Vector3(0.0, 0.0, -2.5))
+	var onto_cell := st.struct_at(WorldMap.cell_of(onto.x, onto.z))
+	var entered := onto_cell != null and onto_cell.kind == "wall" and onto_cell.alive()
+	var held := _xy(off, top) < 0.05 and not entered
+	return {"up": up, "along": along, "down": down, "held": held}
 
 
 ## Без улучшения казармы смола молчит. После — враг у сегмента получает урон, свой мечник нет.

@@ -81,6 +81,8 @@ var _ring_arc_mat: StandardMaterial3D
 var _outer: Array[Node3D] = []
 var _outer_up := false
 var _moat: Node3D
+var _stair: Node3D
+var _stair_key := -2
 
 
 func setup(p_struct: GameState.Struct, p_state: GameState, p_fx: Fx) -> void:
@@ -150,6 +152,7 @@ func refresh() -> void:
 			_update_soul()
 	if s.slot and s.weapon != _weapon_kind:
 		_make_weapon()
+	_sync_stair()
 	_sync_burn()
 	_sync_pitch(0.0)
 	_sync_forge_arms()
@@ -682,6 +685,62 @@ func _sync_outer() -> void:
 	_show_outer_hp()
 	if _moat == null:
 		_build_moat()
+
+
+## Лестница во двор читается из правила состояния. Мёртвый сегмент и северные ворота её убирают.
+func _sync_stair() -> void:
+	var show := s.kind == "wall" and s.alive() and st.is_stair_wall(s)
+	var key := s.tier if show else -1
+	if key == _stair_key:
+		return
+	_stair_key = key
+	if _stair != null:
+		_stair.queue_free()
+		_stair = null
+	if not show:
+		return
+	_stair = Node3D.new()
+	add_child(_stair)
+	var stone := StandardMaterial3D.new()
+	stone.albedo_color = Color(0.42, 0.40, 0.36)
+	stone.roughness = 0.92
+	var n := 6
+	var face := Defs.CELL * 0.5
+	var tread := Defs.STAIR_RUN / float(n)
+	var deck := Defs.WALL2_TOP if s.tier >= 2 else Defs.WALL_TOP
+	var wx := 0.0
+	var wz := 0.0
+	if absf(s.pos.x) > absf(s.pos.z):
+		wx = -signf(s.pos.x)
+	else:
+		wz = -1.0 if s.pos.z >= 0.0 else 1.0
+	var inward := _wall_local_xz(wx, wz)
+	var depth_z := absf(inward.y) >= absf(inward.x)
+	var sign_d := signf(inward.y if depth_z else inward.x)
+	var width := Defs.STAIR_HALF * 2.0
+	for i in n:
+		var t := 1.0 - float(i) / float(n)
+		var across := face + (float(i) + 0.5) * tread
+		var h := maxf(deck * t, 0.18)
+		var mi := MeshInstance3D.new()
+		var box := BoxMesh.new()
+		if depth_z:
+			box.size = Vector3(width, h, tread)
+			mi.position = Vector3(0.0, h * 0.5, sign_d * across)
+		else:
+			box.size = Vector3(tread, h, width)
+			mi.position = Vector3(sign_d * across, h * 0.5, 0.0)
+		mi.mesh = box
+		mi.material_override = stone
+		_stair.add_child(mi)
+
+
+## Мировое смещение во внутренние оси сегмента. Тот же поворот, что у жаровни, только внутрь двора.
+func _wall_local_xz(wx: float, wz: float) -> Vector2:
+	var yaw := s.yaw
+	var c := cos(yaw)
+	var sn := sin(yaw)
+	return Vector2(wx * c - wz * sn, wx * sn + wz * c)
 
 
 func _cell_local(cell: int) -> Vector3:
