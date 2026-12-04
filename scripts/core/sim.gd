@@ -3924,10 +3924,13 @@ func _walk_crest(e: GameState.Enemy, d: Dictionary, dt: float) -> bool:
 	var goal := st.sanctuary.pos
 	var along_x := st.ring_side(here) <= 1
 	var delta := (goal.x - e.pos.x) if along_x else (goal.z - e.pos.z)
-	if absf(delta) <= Defs.WALL_ALONG:
+	var remain := absf(delta) - Defs.WALL_ALONG
+	# Оставшиеся сантиметры _steer не делает: цель ближе 0.05 м, тик съедается,
+	# и паук навсегда стоит у черты схода, хотя внутрь путь открыт.
+	if remain < 0.05:
 		return false
 	var axis := Vector3(signf(delta), 0.0, 0.0) if along_x else Vector3(0.0, 0.0, signf(delta))
-	var dist := minf(float(d["speed"]) * dt, absf(delta) - Defs.WALL_ALONG)
+	var dist := minf(float(d["speed"]) * dt, remain)
 	var aim := e.pos + axis * dist
 	var nxt := _living_wall(WorldMap.cell_of(aim.x, aim.z))
 	if nxt == null or nxt.kind != "wall" or st.ring_side(nxt) != st.ring_side(here):

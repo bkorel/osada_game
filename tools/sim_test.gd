@@ -42,6 +42,12 @@ func _run_picked(picked: String) -> void:
 		if name == "":
 			continue
 		asked += 1
+		# Имя без номера гоняет все ночи: у _night_flow есть аргумент, по имени функции она не находится.
+		if name == "night_flow":
+			for day in Defs.NIGHTS:
+				var night := day + 1
+				ok = _run("night_flow(%d)" % night, _night_flow.bind(night)) and ok
+			continue
 		var fn := "_" + name
 		if not methods.has(fn):
 			print("неизвестная проверка: %s" % name)
