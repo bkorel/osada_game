@@ -1394,7 +1394,7 @@ func _tick_planting(dt: float) -> void:
 		_planted_today += 1
 
 
-## Посадили днём D — дерево к утру дня D+2, после второй ночи. Утро D+1 ещё саженец.
+## Посадили днём D — дерево к утру дня D+1, после одной ночи. В ночь посадки ещё саженец.
 func _grow_saplings() -> void:
 	var hits := int(Defs.NODES["tree"]["hits"])
 	for n in st.nodes:
@@ -1412,8 +1412,8 @@ func _plant_one() -> bool:
 	var models: Array = Defs.PLANT_MODELS
 	var model := String(models[rng.randi() % models.size()])
 	var yaw := rng.randf() * TAU
-	# due = день посадки + 2: к утру после второй ночи.
-	_emit(["sprout", st.nodes.size(), model, at.x, at.z, yaw, Defs.SAPLING_SCALE, 1, "sapling", st.day + 2])
+	# due = день посадки + 1: к утру после одной ночи.
+	_emit(["sprout", st.nodes.size(), model, at.x, at.z, yaw, Defs.SAPLING_SCALE, 1, "sapling", st.day + 1])
 	return true
 
 

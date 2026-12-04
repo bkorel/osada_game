@@ -13148,7 +13148,7 @@ func _forester_young(st: GameState) -> GameState.ResNode:
 
 
 ## Без лесника посадок нет. После покупки днём саженец снаружи двора.
-## Ночью новых нет. К утру после второй ночи на том же месте взрослое дерево, его рубят.
+## Ночью новых нет и он ещё саженец. К утру после одной ночи на том же месте взрослое дерево, его рубят.
 func _forester() -> bool:
 	var pack := _worker_world()
 	var hut: GameState.Struct = pack["hut"]
@@ -13209,7 +13209,6 @@ func _forester() -> bool:
 			mirrored = copy.kind == "sapling" and absf(copy.pos.x - sap.pos.x) < 0.01 and absf(copy.pos.z - sap.pos.z) < 0.01 and not mirror.node_blocks(mc)
 	var sprouts := _forester_sprouts(st)
 	var night := false
-	var still := false
 	var grown := false
 	var chopped := false
 	var gain := int(Defs.NODES["tree"]["gain"])
@@ -13224,32 +13223,32 @@ func _forester() -> bool:
 			night_left -= step
 		night = st.phase == "night" and _forester_sprouts(st) == sprouts and sap.kind == "sapling"
 		if _forester_morning(sim, st):
-			still = st.day == 2 and sap.kind == "sapling"
-			if _forester_dusk(sim, st) and _forester_morning(sim, st):
-				var cell2 := WorldMap.cell_of(sap.pos.x, sap.pos.z)
-				grown = st.day == 3 and sap.kind == "tree" and sap.left == hits and absf(sap.scale - Defs.PLANTED_SCALE) < 0.001 and st.node_blocks(cell2) and not st.hero_fits(sap.pos.x, sap.pos.z)
-				var tree_mirror := GameState.new(WorldMap.new(7))
-				tree_mirror.unpack_full(st.pack_full())
-				if sap.id < tree_mirror.nodes.size():
-					var adult: GameState.ResNode = tree_mirror.nodes[sap.id]
-					grown = grown and adult.kind == "tree" and adult.left == hits
-				var away2 := Vector3(sap.pos.x, 0.0, sap.pos.z).normalized()
-				var stand2 := sap.pos + away2 * 1.5
-				hero.pos = Vector3(stand2.x, st.ground(stand2.x, stand2.z), stand2.z)
-				hero.alive = true
-				hero.mount = -1
-				hero.carry = {"wood": 0, "stone": 0, "iron": 0, "crystal": 0}
-				hero.attack_cd = 0.0
-				hero.swing = -1.0
-				var left0 := sap.left
-				sim.command(1, ["atk", sap.pos - hero.pos])
-				sim.tick(0.2)
-				chopped = int(hero.carry["wood"]) == gain and sap.left == left0 - 1
+			var cell2 := WorldMap.cell_of(sap.pos.x, sap.pos.z)
+			grown = st.day == 2 and sap.kind == "tree" and sap.left == hits and absf(sap.scale - Defs.PLANTED_SCALE) < 0.001 and st.node_blocks(cell2) and not st.hero_fits(sap.pos.x, sap.pos.z)
+			var tree_mirror := GameState.new(WorldMap.new(7))
+			tree_mirror.unpack_full(st.pack_full())
+			if sap.id < tree_mirror.nodes.size():
+				var adult: GameState.ResNode = tree_mirror.nodes[sap.id]
+				grown = grown and adult.kind == "tree" and adult.left == hits
+			var away2 := Vector3(sap.pos.x, 0.0, sap.pos.z).normalized()
+			var stand2 := sap.pos + away2 * 1.5
+			hero.pos = Vector3(stand2.x, st.ground(stand2.x, stand2.z), stand2.z)
+			hero.alive = true
+			hero.mount = -1
+			hero.carry = {"wood": 0, "stone": 0, "iron": 0, "crystal": 0}
+			hero.attack_cd = 0.0
+			hero.swing = -1.0
+			var left0 := sap.left
+			sim.command(1, ["atk", sap.pos - hero.pos])
+			sim.tick(0.2)
+			chopped = int(hero.carry["wood"]) == gain and sap.left == left0 - 1
 	var where := "нет"
+	var kind := "нет"
 	if sap != null:
 		where = "%.0f,%.0f" % [sap.pos.x, sap.pos.z]
-	print("  лесник: без %d, подсказка %d, цена %d/%d ярус %d, саженец %s место %d ход %d не рубится %d сеть %d, ночь %d, после первой %d, дерево %d удар %d (ждали %d)" % [1 if bare else 0, 1 if named else 0, want_w, want_s, hut.tier, where, 1 if place else 0, 1 if walks else 0, 1 if no_wood else 0, 1 if mirrored else 0, 1 if night else 0, 1 if still else 0, 1 if grown else 0, 1 if chopped else 0, gain])
-	return bare and paid and named and sap != null and place and walks and no_wood and mirrored and night and still and grown and chopped
+		kind = sap.kind
+	print("  лесник: без %d, подсказка %d, цена %d/%d ярус %d, саженец %s место %d ход %d не рубится %d сеть %d, ночь %d, дерево %d удар %d (день %d %s, ждали %d)" % [1 if bare else 0, 1 if named else 0, want_w, want_s, hut.tier, where, 1 if place else 0, 1 if walks else 0, 1 if no_wood else 0, 1 if mirrored else 0, 1 if night else 0, 1 if grown else 0, 1 if chopped else 0, st.day, kind, gain])
+	return bare and paid and named and sap != null and place and walks and no_wood and mirrored and night and grown and chopped
 
 
 func _mix_w(day: int, kind: String) -> int:
