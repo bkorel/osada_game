@@ -4,10 +4,52 @@ extends Node
 
 const DIR := "res://assets/audio/sfx/"
 const VOICES := 6
+const BARK_CHANCE := 0.25
+const BARK_PAUSE_MS := 8000
+## Доля жребия, при которой берётся свой набор, а не обычный выкрик.
+const BARK_CUSTOM_CHANCE := 0.5
+const BARK_LINES: Array[String] = [
+	"thats_it", "take_that", "here_you_go",
+	"almost", "already_done", "and_another", "back_to_the_fight",
+	"break_their_line", "broke_through", "castle_stands", "caught_you",
+	"come_on_then", "dont_twitch", "down_you_go", "easy",
+	"enough", "fall_back", "for_our_own", "for_the_castle",
+	"gate_holds", "go_to_sleep", "good_strike", "got_you",
+	"had_you", "had_your_chance", "hold_the_line", "hold_the_wall",
+	"in_my_sight", "keep_coming", "lie_here", "next",
+	"nice", "nice_try", "not_past_me", "not_quick_enough",
+	"not_so_fast", "not_today", "now_what", "off_the_walls",
+	"oh_yes", "one_less", "out_of_my_way", "quiet_now",
+	"right_there", "saw_that", "shouldnt_have", "stay_down",
+	"stay_there", "still_here", "still_holding", "still_standing",
+	"there_it_is", "to_the_ground", "too_close", "too_noisy",
+	"too_slow", "try_again", "watch_your_step", "we_hold",
+	"wont_get_away", "wont_pass", "wrong_way", "your_end",
+]
+const BARK_CUSTOM := {
+	"spider": ["bugs"],
+	"ram": ["fell_apart", "pile_of_sticks"],
+	"trebuchet": ["fell_apart", "pile_of_sticks"],
+	"siege_tower": ["fell_apart", "pile_of_sticks"],
+	"zeppelin": ["fell_apart", "pile_of_sticks"],
+	"dragon": ["dragon_down", "fold_wings"],
+	"ice_dragon": ["dragon_down", "fold_wings"],
+	"wyvern": ["wyvern_down", "from_the_sky"],
+	"wolf": ["down_dog", "no_growl"],
+	"bat": ["beast_down", "bat_down"],
+	"goblin": ["drop_torch", "torch_out"],
+	"crossbowman": ["shooter_down", "i_warned_you"],
+	"fire_archer": ["shooter_down", "i_warned_you"],
+	"skel_archer": ["shooter_down", "i_warned_you"],
+}
+const BARK_PREFIX := {"hero_meshy": "hero_m_bark_", "hero_red": "hero_f_bark_"}
 
 var _streams: Dictionary = {}
 var _players: Array[AudioStreamPlayer] = []
 var _next := 0
+var _hero_voice: AudioStreamPlayer
+var _next_bark_at := 0
+var _last_bark := ""
 
 
 func _ready() -> void:
@@ -24,6 +66,17 @@ func _ready() -> void:
 		add_child(p)
 		_players.append(p)
 
+	# Отдельный голосовой канал: обычные эффекты переиспользуют свой пул.
+	_hero_voice = AudioStreamPlayer.new()
+	_hero_voice.bus = "Master"
+	add_child(_hero_voice)
+	for prefix: String in BARK_PREFIX.values():
+		for line: String in _bark_names():
+			var name := prefix + line
+			var path := DIR + name + ".mp3"
+			if ResourceLoader.exists(path):
+				_streams[name] = load(path)
+
 
 func play(name: String) -> void:
 	var stream: Variant = _streams.get(name)
@@ -35,7 +88,7 @@ func play(name: String) -> void:
 	p.play()
 
 
-## События fx с сервера. Новых видов не выдумываем — только уже существующие.
+## События fx с сервера.
 func on_fx(kind: String, _pos: Vector3, a: Variant, b: Variant) -> void:
 	match kind:
 		"horn":
@@ -57,6 +110,64 @@ func on_fx(kind: String, _pos: Vector3, a: Variant, b: Variant) -> void:
 		"die":
 			if _big_enemy(String(b)):
 				play("die_big")
+		"hero_kill":
+			_bark(String(a), String(b))
+
+
+func _bark(look: String, enemy: String) -> void:
+	var now := Time.get_ticks_msec()
+	if _hero_voice.playing or now < _next_bark_at or randf() >= BARK_CHANCE:
+		return
+	var prefix: String = BARK_PREFIX.get(look, "")
+	if prefix.is_empty():
+		return
+	var general := _ready_lines(prefix, BARK_LINES)
+	var custom_lines: Array = BARK_CUSTOM.get(enemy, [])
+	var custom := _ready_lines(prefix, custom_lines)
+	# Свой набор не вытесняет обычный выкрик: жребий делит их пополам.
+	var pool := bark_pool(enemy, randf(), not custom.is_empty(), not general.is_empty())
+	var choices := custom if pool == "custom" else general
+	if choices.is_empty():
+		return
+	var line: String = choices.pick_random()
+	_hero_voice.stream = _streams[prefix + line]
+	_hero_voice.play()
+	_last_bark = line
+	_next_bark_at = now + BARK_PAUSE_MS
+
+
+## «custom», если у врага есть загруженные свои реплики и выпал их жребий.
+## Иначе «general»: у врага нет своего набора, он не загружен, либо выпал обычный выкрик.
+static func bark_pool(enemy: String, roll: float, custom_ready: bool, general_ready: bool) -> String:
+	if custom_ready and BARK_CUSTOM.has(enemy) and (not general_ready or roll < BARK_CUSTOM_CHANCE):
+		return "custom"
+	return "general"
+
+
+func _bark_names() -> Array[String]:
+	var names: Array[String] = []
+	var seen := {}
+	for line: String in BARK_LINES:
+		seen[line] = true
+		names.append(line)
+	for kind: String in BARK_CUSTOM:
+		var lines: Array = BARK_CUSTOM[kind]
+		for line: String in lines:
+			if seen.has(line):
+				continue
+			seen[line] = true
+			names.append(line)
+	return names
+
+
+func _ready_lines(prefix: String, lines: Array) -> Array[String]:
+	var out: Array[String] = []
+	for line: String in lines:
+		if line == _last_bark:
+			continue
+		if _streams.has(prefix + line):
+			out.append(line)
+	return out
 
 
 ## Рассвет: phase «day» с нормальной длиной дня (не укороченный рогом).

@@ -262,6 +262,8 @@ func _suite() -> bool:
 		var night := day + 1
 		ok = _run("night_flow(%d)" % night, _night_flow.bind(night)) and ok
 	ok = _run("late_nights", _late_nights) and ok
+	ok = _run("hero_kill_fx", _hero_kill_fx) and ok
+	ok = _run("bark_pool", _bark_pool) and ok
 	ok = _run("spider_off_wall", _spider_off_wall) and ok
 	ok = _run("spider_crests(1)", _spider_crests.bind(1)) and ok
 	ok = _run("spider_crests(2)", _spider_crests.bind(2)) and ok
@@ -2597,6 +2599,66 @@ func _fly_shots(sim: Sim, seconds: float) -> void:
 	var steps := int(round(seconds / Defs.TICK))
 	for _i in steps:
 		sim._tick_shots(Defs.TICK)
+
+
+func _hero_kill_fx() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var knight := sim.add_hero(1)
+	var ranger := sim.add_hero(2)
+	knight.pos = Vector3(8, st.ground(8, Defs.WALL - 4.0), Defs.WALL - 4.0)
+	ranger.pos = knight.pos
+	knight.swing_dir = Vector3.BACK
+	var spider := _plant(sim, "spider", knight.pos + Vector3.BACK)
+	var orc := _plant(sim, "orc", ranger.pos + Vector3.FORWARD * 3.0)
+	sim.events.clear()
+	sim._sword_hit(knight)
+	spider.hp = 1.0
+	sim._sword_hit(knight)
+	sim._sword_hit(knight)
+	orc.hp = 1.0
+	sim.command(ranger.id, ["shoot", Vector3.FORWARD])
+	_fly_shots(sim, 0.3)
+	var other := _plant(sim, "orc", knight.pos + Vector3.BACK)
+	sim._damage_enemy(other, other.hp, "sword")
+	var calls: Array = []
+	for ev: Array in sim.events:
+		if ev[0] == "fx" and ev[1] == "hero_kill":
+			calls.append([ev[3], ev[4]])
+	print("  выкрики после убийств: ", calls)
+	return not spider.alive and not orc.alive and not other.alive and calls == [
+		[knight.look, "spider"], [ranger.look, "orc"],
+	]
+
+
+## Свой набор убийства не заменяет обычный выкрик: жребий ниже 0.5 берёт свой, иначе обычный.
+func _bark_pool() -> bool:
+	var custom_ids: Array[String] = [
+		"bugs", "fell_apart", "pile_of_sticks", "dragon_down", "fold_wings",
+		"wyvern_down", "from_the_sky", "down_dog", "no_growl", "beast_down",
+		"bat_down", "drop_torch", "torch_out", "shooter_down", "i_warned_you",
+	]
+	var kinds: Array[String] = [
+		"spider", "ram", "trebuchet", "siege_tower", "zeppelin",
+		"dragon", "ice_dragon", "wyvern", "wolf", "bat", "goblin",
+		"crossbowman", "fire_archer", "skel_archer",
+	]
+	var ok := true
+	for kind: String in kinds:
+		ok = ok and Sfx.bark_pool(kind, 0.0, true, true) == "custom"
+		ok = ok and Sfx.bark_pool(kind, 0.49, true, true) == "custom"
+		ok = ok and Sfx.bark_pool(kind, 0.5, true, true) == "general"
+	ok = ok and Sfx.bark_pool("orc", 0.0, true, true) == "general"
+	ok = ok and Sfx.bark_pool("torchbearer", 0.0, true, true) == "general"
+	ok = ok and Sfx.bark_pool("dragon", 0.9, true, false) == "custom"
+	ok = ok and Sfx.bark_pool("dragon", 0.0, false, true) == "general"
+	var spider_lines: Array = Sfx.BARK_CUSTOM["spider"]
+	var archer_lines: Array = Sfx.BARK_CUSTOM["skel_archer"]
+	ok = ok and spider_lines.has("bugs") and archer_lines.has("i_warned_you")
+	for id: String in custom_ids:
+		ok = ok and not Sfx.BARK_LINES.has(id)
+	print("  свой набор: половина жребия, обычный выкрик остаётся")
+	return ok
 
 
 ## Герой во дворе стреляет сквозь наружную стену. Целая стена держит болт, пролом — нет.

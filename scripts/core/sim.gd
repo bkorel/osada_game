@@ -2355,7 +2355,7 @@ func _sword_hit(h: GameState.Hero) -> void:
 			continue
 		if d > 0.7 and to.dot(dir) / d < Defs.SWORD_ARC:
 			continue
-		_damage_enemy(e, dmg, "sword")
+		_damage_enemy(e, dmg, "sword", h.id)
 	# Постройки вражеских баз ломаются мечом по тем же правилам дуги, что и враги.
 	for s: GameState.Struct in st.structs:
 		# Недострой ещё не breakable: в сумму прочности мира он не входит,
@@ -2447,7 +2447,7 @@ func _damage_soldier(u: GameState.Soldier, amount: float) -> void:
 
 # ---------- враги ----------
 
-func _damage_enemy(e: GameState.Enemy, amount: float, how: String) -> void:
+func _damage_enemy(e: GameState.Enemy, amount: float, how: String, hero_id: int = -1) -> void:
 	if not e.alive:
 		return
 	if how == "arrow":
@@ -2472,6 +2472,9 @@ func _damage_enemy(e: GameState.Enemy, amount: float, how: String) -> void:
 		elif how == "sword":
 			fell_sword += 1
 		_fx("die", e.pos, e.id, e.kind)
+		var hero: GameState.Hero = st.heroes.get(hero_id)
+		if hero != null and hero.alive:
+			_fx("hero_kill", hero.pos, hero.look, e.kind)
 		if not e.risen:
 			_drop_crystals(e)
 
@@ -6114,7 +6117,7 @@ func _tick_shots(dt: float) -> void:
 					gap = _seg_flat(prev, s.pos, c)
 				if gap < r + 0.75:
 					s.hit[e.id] = true
-					_damage_enemy(e, s.dmg, s.kind)
+					_damage_enemy(e, s.dmg, s.kind, s.owner)
 					s.pierce -= 1
 					if s.pierce <= 0:
 						done = true
@@ -6431,7 +6434,7 @@ func _land(s: GameState.Shot) -> void:
 		var dist := _xz(e.pos, at)
 		var r := s.radius + float(Defs.ENEMIES[e.kind]["r"])
 		if dist <= r:
-			_damage_enemy(e, s.dmg * _splash_mul(dist, r), "boulder")
+			_damage_enemy(e, s.dmg * _splash_mul(dist, r), "boulder", s.owner)
 	var own := false
 	var hp_before := 0.0
 	for piece: GameState.Struct in st.structs:
