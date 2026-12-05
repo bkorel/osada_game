@@ -264,6 +264,7 @@ func _suite() -> bool:
 	ok = _run("late_nights", _late_nights) and ok
 	ok = _run("hero_kill_fx", _hero_kill_fx) and ok
 	ok = _run("bark_pool", _bark_pool) and ok
+	ok = _run("voice_name", _voice_name) and ok
 	ok = _run("hit_cue", _hit_cue) and ok
 	ok = _run("spider_off_wall", _spider_off_wall) and ok
 	ok = _run("spider_crests(1)", _spider_crests.bind(1)) and ok
@@ -16348,3 +16349,79 @@ func _amb_row(place: Dictionary, phase: String, want: String) -> bool:
 		return true
 	print("  подложка %s %s: ждали %s, вышло %s" % [place, phase, want, got])
 	return false
+
+
+func _voice_name() -> bool:
+	var ok := true
+	ok = ok and SfxVoices.voice_name("hero_meshy", "die") == "hero_m_die"
+	ok = ok and SfxVoices.voice_name("hero_meshy", "hurt") == "hero_m_hurt"
+	ok = ok and SfxVoices.voice_name("hero_meshy", "hit") == "hero_m_hit"
+	ok = ok and SfxVoices.voice_name("hero_red", "die") == "hero_f_die"
+	ok = ok and SfxVoices.voice_name("hero_red", "hurt") == "hero_f_hurt"
+	ok = ok and SfxVoices.voice_name("hero_red", "hit") == "hero_f_hit"
+	ok = ok and SfxVoices.voice_name("swordsman", "hurt") == "sword_hurt"
+	ok = ok and SfxVoices.voice_name("swordsman", "die") == "sword_die"
+	ok = ok and SfxVoices.voice_name("swordsman", "hit") == ""
+	ok = ok and SfxVoices.voice_name("commander", "die") == "cmd_die"
+	ok = ok and SfxVoices.voice_name("archer", "hurt") == "arch_hurt"
+	ok = ok and SfxVoices.voice_name("musketeer", "die") == "musk_die"
+	ok = ok and SfxVoices.voice_name("mage", "hurt") == "mage_hurt"
+	ok = ok and SfxVoices.voice_name("mage", "cast_fire") == "mage_cast_fire"
+	ok = ok and SfxVoices.voice_name("mage", "cast_frost") == "mage_cast_frost"
+	ok = ok and SfxVoices.voice_name("doctor", "die") == "doc_die"
+	ok = ok and SfxVoices.voice_name("worker", "hit") == "work_effort"
+	ok = ok and SfxVoices.voice_name("worker", "die") == "work_die"
+	ok = ok and SfxVoices.voice_name("griffin", "cry") == "griff_cry"
+	ok = ok and SfxVoices.voice_name("griffin", "die") == "griff_die"
+	ok = ok and SfxVoices.voice_name("knight", "hurt") == "eknight_hurt"
+	ok = ok and SfxVoices.voice_name("knight", "die") == "eknight_die"
+	ok = ok and SfxVoices.voice_name("knight", "hurt") != "hero_m_hurt"
+	ok = ok and SfxVoices.voice_name("knight", "die") != "hero_m_die"
+	ok = ok and SfxVoices.voice_name("goblin", "hit") == "gob_hit"
+	ok = ok and SfxVoices.voice_name("orc", "hit") == "orc_hit"
+	ok = ok and SfxVoices.voice_name("skeleton", "hit") == "skel_hit"
+	ok = ok and SfxVoices.voice_name("wolf", "hit") == "wolf_attack"
+	ok = ok and SfxVoices.voice_name("dragon", "die") == "drag_die"
+	ok = ok and SfxVoices.voice_name("dragon", "cry") == "drag_roar"
+	ok = ok and SfxVoices.voice_name("ice_dragon", "die") == "ice_die"
+	ok = ok and SfxVoices.voice_name("ice_dragon", "cry") == "ice_roar"
+	ok = ok and SfxVoices.voice_name("ice_dragon", "die") != "drag_die"
+	ok = ok and SfxVoices.voice_name("wyvern", "cry") == "wyv_cry"
+	ok = ok and SfxVoices.voice_name("bat", "cry") == "bat_screech"
+	ok = ok and SfxVoices.voice_name("cyclops", "hurt") == "cyc_hurt"
+	ok = ok and SfxVoices.voice_name("crossbowman", "die") == "xbow_die"
+	ok = ok and SfxVoices.voice_name("fire_archer", "die") == "firearch_die"
+	ok = ok and SfxVoices.voice_name("fire_archer", "hurt") == ""
+	ok = ok and SfxVoices.voice_name("skel_archer", "die") == "skarch_die"
+	ok = ok and SfxVoices.voice_name("necromancer", "cast") == "necro_cast"
+	ok = ok and SfxVoices.voice_name("lich", "cast") == "lich_cast"
+	ok = ok and SfxVoices.voice_name("dark_mage", "cast") == "dark_cast"
+	ok = ok and SfxVoices.voice_name("shaman", "cast") == "sham_cast"
+	ok = ok and SfxVoices.voice_name("ghoul", "wolf") == "ghoul_wolf"
+	ok = ok and SfxVoices.voice_name("vampire", "bat") == "vamp_bat"
+	ok = ok and SfxVoices.voice_name("skeleton", "rise") == "skel_rise"
+	ok = ok and SfxVoices.voice_name("hero_meshy", "step") == "step_armor"
+	ok = ok and SfxVoices.voice_name("commander", "step") == "step_armor"
+	ok = ok and SfxVoices.voice_name("knight", "step") == "step_armor"
+	ok = ok and SfxVoices.voice_name("hero_red", "step") == ""
+	ok = ok and SfxVoices.voice_name("archer", "step") == "step_cloth"
+	ok = ok and SfxVoices.voice_name("mage", "step") == "step_cloth"
+	ok = ok and SfxVoices.voice_name("worker", "step") == "step_cloth"
+	ok = ok and SfxVoices.voice_name("goblin", "step") == "step_gob"
+	ok = ok and SfxVoices.voice_name("skeleton", "step") == "step_skel"
+	ok = ok and SfxVoices.voice_name("skel_archer", "step") == "step_skel"
+	ok = ok and SfxVoices.voice_name("zombie", "step") == "step_zom"
+	ok = ok and SfxVoices.voice_name("wolf", "step") == "step_wolf"
+	ok = ok and SfxVoices.voice_name("swordsman", "step") == ""
+	ok = ok and SfxVoices.voice_name("bat", "wing") == "wing_bat"
+	ok = ok and SfxVoices.voice_name("vampire", "wing") == "wing_bat"
+	ok = ok and SfxVoices.voice_name("griffin", "wing") == "wing_griff"
+	ok = ok and SfxVoices.voice_name("wyvern", "wing") == "wing_griff"
+	ok = ok and SfxVoices.voice_name("dragon", "wing") == "wing_drag"
+	ok = ok and SfxVoices.voice_name("ice_dragon", "wing") == "wing_drag"
+	ok = ok and SfxVoices.voice_name("ram", "die") == ""
+	ok = ok and SfxVoices.voice_name("zeppelin", "wing") == ""
+	print("  голоса: герой, вражеский рыцарь, лёд, шаг и крыло")
+	return ok
+
+

@@ -441,6 +441,9 @@ func _process(dt: float) -> void:
 	_sync_heroes(dt)
 	_sync_enemies(dt)
 	_sync_soldiers(dt)
+	# Удара, шага и крыла в fx нет: они уже в снимке фигур.
+	if sfx != null:
+		SfxVoices.tick(sfx, my_id, dt)
 	_sync_shots(dt)
 	_sync_bags()
 	_update_camera(dt)

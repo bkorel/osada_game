@@ -110,8 +110,42 @@ func play(name: String) -> void:
 	p.play()
 
 
+## Голос фигур в общий пул. wav, если он уже лежит, иначе mp3.
+func play_cue(name: String) -> bool:
+	if name == "":
+		return false
+	if not _streams.has(name):
+		_streams[name] = _cue_stream(name)
+	if _streams[name] == null:
+		return false
+	play(name)
+	return true
+
+
+func cue_length(name: String) -> float:
+	if name == "":
+		return 0.0
+	if not _streams.has(name):
+		_streams[name] = _cue_stream(name)
+	var stream: AudioStream = _streams[name]
+	if stream == null:
+		return 0.0
+	return stream.get_length()
+
+
+func _cue_stream(name: String) -> AudioStream:
+	var wav := DIR + name + ".wav"
+	if ResourceLoader.exists(wav):
+		return load(wav) as AudioStream
+	var mp3 := DIR + name + ".mp3"
+	if ResourceLoader.exists(mp3):
+		return load(mp3) as AudioStream
+	return null
+
+
 ## События fx с сервера.
 func on_fx(kind: String, _pos: Vector3, a: Variant, b: Variant) -> void:
+	SfxVoices.on_fx(self, kind, a, b)
 	SfxCombat.on_fx(self, kind, a, b)
 	var cue := combat_cue
 	combat_cue = ""
@@ -139,7 +173,8 @@ func on_fx(kind: String, _pos: Vector3, a: Variant, b: Variant) -> void:
 		"struct_hit", "collapse":
 			play("crack")
 		"die":
-			if _big_enemy(String(b)):
+			# Свой крик смерти уже сыграл SfxVoices. Нет файла — крупный враг как раньше.
+			if _big_enemy(String(b)) and not SfxVoices.has_death(String(b)):
 				play("die_big")
 		"hero_kill":
 			_bark(String(a), String(b))
