@@ -340,7 +340,7 @@ func _build_view() -> void:
 	music = Music.new()
 	music.name = "Music"
 	add_child(music)
-	music.start(st.phase)
+	music.start(st.phase, st.wave_faction)
 	# Маска и камера до первого синхрона: иначе все фигуры один кадр считаются за кадром.
 	_update_camera(0.0)
 	_update_fog(0.0)

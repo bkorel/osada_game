@@ -538,6 +538,7 @@ func _suite() -> bool:
 	ok = _run("hero_work", _hero_work) and ok
 	ok = _run("hero_look", _hero_look) and ok
 	ok = _run("ring_moat", _ring_moat) and ok
+	ok = _run("music_pool", _music_pool) and ok
 	return ok
 
 
@@ -16273,3 +16274,28 @@ func _ring_moat() -> bool:
 	print("  кольцо: hp %.0f, ворота %.0f, камень %d дерево %d, пеший %.1f м, летун %.1f м, север z %.1f" % [sec.max_hp, gate.max_hp, stone, wood, foot, fly, foe.pos.z])
 	print("  угол: секций %d%s; точка (26,26) центр (%.0f,%.0f) %s" % [bought, told, tower_ctr.x, tower_ctr.z, tower_who])
 	return instant and paid and gate_ok and gate_wood and ditch and walk and hole and friends and stone_fix and no_tier and mirrored and slow_ok and fly_ok and crossed and stood and corner
+
+
+## Имя музыкального пула. Ночь орды — не общий night, днём бой остаётся общим.
+func _music_pool() -> bool:
+	var night_horde := Music.pool_name("night", false, "horde")
+	var battle_horde := Music.pool_name("night", true, "horde")
+	var day_battle := Music.pool_name("day", true, "horde")
+	var night_all := Music.pool_name("night", false, "all")
+	var night_empty := Music.pool_name("night", false, "")
+	var ok := night_horde == "night_horde"
+	ok = ok and battle_horde == "battle_horde"
+	ok = ok and Music.pool_name("night", false, "beasts") == "night_beasts"
+	ok = ok and Music.pool_name("night", true, "beasts") == "battle_beasts"
+	ok = ok and Music.pool_name("night", false, "humans") == "night_humans"
+	ok = ok and Music.pool_name("night", true, "humans") == "battle_humans"
+	ok = ok and Music.pool_name("night", false, "necropolis") == "night_necropolis"
+	ok = ok and Music.pool_name("night", true, "necropolis") == "battle_necropolis"
+	ok = ok and day_battle == "battle"
+	ok = ok and Music.pool_name("day", false, "necropolis") == "day"
+	ok = ok and night_all == "night"
+	ok = ok and night_empty == "night"
+	ok = ok and Music.pool_name("night", true, "all") == "battle"
+	ok = ok and Music.pool_name("night", true, "") == "battle"
+	print("  пулы: ночь орды %s, бой орды %s, день бой %s, all %s, пусто %s" % [night_horde, battle_horde, day_battle, night_all, night_empty])
+	return ok

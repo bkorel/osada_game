@@ -1,6 +1,7 @@
 class_name Music
 extends Node
 ## Фоновая музыка партии: пулы дня, ночи и боя.
+## Ночью фракция волны берёт свой пул, «all» и пустая — общий.
 ## Кроссфейд между пулами; в пуле с несколькими треками один и тот же
 ## не повторяется, пока есть другой. Один файл в пуле — зацикливается.
 ## Возврат в пул раньше минуты продолжает тот же трек с места ухода,
@@ -16,17 +17,29 @@ const RESUME_GAP := 60.0
 const BATTLE_HOLD := 5.0
 
 ## Списки файлов: доложить трек — дописать имя, правила не трогать.
+## Старые ogg лежат рядом и в пулы не входят.
 const POOLS: Dictionary = {
-	"day": ["day.ogg", "day-2.ogg"],
-	"night": ["night.ogg"],
-	"battle": ["battle.ogg"],
+	"day": ["mus_day.mp3"],
+	"night": ["mus_night.mp3"],
+	"battle": ["mus_battle.mp3"],
+	"night_horde": ["mus_night_horde.mp3"],
+	"night_beasts": ["mus_night_beasts.wav"],
+	"night_humans": ["mus_night_humans.mp3"],
+	"night_necropolis": ["mus_night_dead.mp3"],
+	"battle_horde": ["mus_battle_horde.mp3"],
+	"battle_beasts": ["mus_battle_beasts.mp3"],
+	"battle_humans": ["mus_battle_humans.mp3"],
+	"battle_necropolis": ["mus_battle_dead.mp3"],
 }
 
 var _a: AudioStreamPlayer
 var _b: AudioStreamPlayer
 var _front: AudioStreamPlayer
 var _pool := ""
-var _phase_pool := "day"
+## «day» или «night». Имя пула из этого, боя и фракции считает pool_name.
+var _phase := "day"
+## Фракция последней волны: horde, beasts, humans, necropolis, all или пусто.
+var _faction := ""
 var _battle_left := 0.0
 var _last_file := ""
 var _front_amp := 0.0
@@ -55,20 +68,30 @@ func _make_player(suffix: String) -> AudioStreamPlayer:
 	return p
 
 
-## Старт после сборки вида: фаза из состояния («day» / «night»).
-func start(phase: String) -> void:
-	_phase_pool = _norm_phase(phase)
+## Старт после сборки вида: фаза и фракция уже идущей ночи.
+## Кто зашёл днём, фракция пустая — её назовёт wave.
+func start(phase: String, faction: String = "") -> void:
+	_phase = _norm_phase(phase)
+	_faction = faction
 	_battle_left = 0.0
-	_goto(_phase_pool)
+	_goto(_current_pool())
 
 
 func on_event(ev: Array) -> void:
 	if ev.is_empty():
 		return
-	if String(ev[0]) == "phase" and ev.size() > 1:
-		_phase_pool = _norm_phase(String(ev[1]))
-		if _battle_left <= 0.0:
-			_goto(_phase_pool)
+	var kind := String(ev[0])
+	if kind == "wave" and ev.size() > 1:
+		_faction = String(ev[1])
+		_goto(_current_pool())
+		return
+	if kind == "phase" and ev.size() > 1:
+		_phase = _norm_phase(String(ev[1]))
+		# Волна в том же ходе назовёт фракцию. До неё пул ночи не выбираем:
+		# иначе кроссфейд стартует дважды.
+		if _phase == "night":
+			return
+		_goto(_current_pool())
 
 
 ## Удары врага по герою, солдату или строению — чужие ветки _on_fx не трогаем,
@@ -76,7 +99,7 @@ func on_event(ev: Array) -> void:
 func on_fx(kind: String) -> void:
 	if kind == "hero_hit" or kind == "soldier_hit" or kind == "struct_hit":
 		_battle_left = BATTLE_HOLD
-		_goto("battle")
+		_goto(_current_pool())
 
 
 ## Ползунок в меню: громкость уже в GfxSettings, подтянуть игроков.
@@ -87,7 +110,7 @@ func apply_volume() -> void:
 		_pool = ""
 		return
 	if _pool == "":
-		_goto(_phase_pool if _battle_left <= 0.0 else "battle")
+		_goto(_current_pool())
 
 
 func _process(dt: float) -> void:
@@ -95,11 +118,32 @@ func _process(dt: float) -> void:
 		_battle_left -= dt
 		if _battle_left <= 0.0:
 			_battle_left = 0.0
-			_goto(_phase_pool)
+			_goto(_current_pool())
 
 
 func _norm_phase(phase: String) -> String:
 	return "night" if phase == "night" else "day"
+
+
+## Имя пула: фаза «night» или день, идёт ли бой, фракция волны.
+## Ночью horde, beasts, humans и necropolis — свои пулы.
+## «all», пустая и любая другая — общие. Днём бой всегда общий.
+static func pool_name(phase: String, battle: bool, faction: String) -> String:
+	var night := phase == "night"
+	var own := faction == "horde" or faction == "beasts" or faction == "humans" or faction == "necropolis"
+	if battle:
+		if night and own:
+			return "battle_" + faction
+		return "battle"
+	if night and own:
+		return "night_" + faction
+	if night:
+		return "night"
+	return "day"
+
+
+func _current_pool() -> String:
+	return pool_name(_phase, _battle_left > 0.0, _faction)
 
 
 func _goto(pool: String) -> void:
@@ -272,8 +316,22 @@ func _load_stream(file: String, pool: String) -> AudioStream:
 	var stream: AudioStream = (res as AudioStream).duplicate()
 	var files: Array = POOLS.get(pool, [])
 	# Один трек в пуле — крутим по кругу; несколько — по окончании берём другой.
+	var loop_one := files.size() <= 1
 	if stream is AudioStreamOggVorbis:
-		(stream as AudioStreamOggVorbis).loop = files.size() <= 1
+		(stream as AudioStreamOggVorbis).loop = loop_one
+	elif stream is AudioStreamMP3:
+		(stream as AudioStreamMP3).loop = loop_one
+	elif stream is AudioStreamWAV:
+		var wav: AudioStreamWAV = stream as AudioStreamWAV
+		if loop_one:
+			wav.loop_mode = AudioStreamWAV.LOOP_FORWARD
+			# Импорт без петли оставляет конец нулём, и движок крутит пустой кусок.
+			if wav.loop_end <= wav.loop_begin:
+				var frames := roundi(wav.get_length() * float(wav.mix_rate))
+				wav.loop_begin = 0
+				wav.loop_end = maxi(frames, 1)
+		else:
+			wav.loop_mode = AudioStreamWAV.LOOP_DISABLED
 	return stream
 
 
