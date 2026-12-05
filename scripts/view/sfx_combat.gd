@@ -198,7 +198,9 @@ static func _struct(st: GameState, id: Variant, by_v: Variant) -> String:
 		if mat == "stone":
 			return "axe_stone"
 		return ""
-	if by == "goblin" and mat == "wood":
+	# Каталог дал гоблину один удар по дереву. Каменная стена того же клипа:
+	# отдельного удара дубинкой по камню нет, а старый треск здесь больше не оставляем.
+	if by == "goblin" and (mat == "wood" or mat == "stone"):
 		return "axe_wood"
 	if by == "ogre" and mat == "stone":
 		return "ogre_stone"

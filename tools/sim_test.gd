@@ -2746,7 +2746,7 @@ func _hit_cue() -> bool:
 			bad.append("топор по камню")
 		if SfxCombat.cue(st, "struct_hit", gate.id, "goblin") != "axe_wood":
 			bad.append("гоблин по дереву")
-		if SfxCombat.cue(st, "struct_hit", wall.id, "goblin") != "":
+		if SfxCombat.cue(st, "struct_hit", wall.id, "goblin") != "axe_wood":
 			bad.append("гоблин по камню")
 		if SfxCombat.cue(st, "struct_hit", wall.id, "ogre") != "ogre_stone":
 			bad.append("огр по стене")

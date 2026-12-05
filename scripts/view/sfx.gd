@@ -172,7 +172,11 @@ func on_fx(kind: String, _pos: Vector3, a: Variant, b: Variant) -> void:
 			var r := float(a)
 			if is_equal_approx(r, 1.6) or is_equal_approx(r, 0.8):
 				play("boulder")
-		"struct_hit", "collapse":
+		"struct_hit":
+			# Новый удар уже звучит сам. Треск — только там, где своего клипа нет.
+			if not played:
+				play("crack")
+		"collapse":
 			play("crack")
 		"die":
 			# Свой крик смерти уже сыграл SfxVoices. Нет файла — крупный враг как раньше.
