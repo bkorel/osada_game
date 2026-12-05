@@ -3,6 +3,8 @@ extends RefCounted
 ## Голоса фигур. Имя клипа считается без узлов: его проверяет voice_name.
 ## Крик идёт обычным пулом Sfx.play, канал выкрика не занимает.
 
+## Свои шаги, крик гоблина и «ха» рыцаря на ударе слишком громкие рядом с остальным.
+const QUIET := 0.5
 const HURT_CHANCE := 0.4
 const HURT_GAP_MS := 1500
 const HIT_CHANCE := 0.35
@@ -160,6 +162,15 @@ static func voice_name(who: String, what: String) -> String:
 	return ""
 
 
+## 1 — обычная громкость. own_step — топот героя этого игрока, не чужие латы.
+static func cue_gain(clip: String, own_step: bool) -> float:
+	if own_step:
+		return QUIET
+	if clip.begins_with("gob_") or clip == "hero_m_hit":
+		return QUIET
+	return 1.0
+
+
 ## Смерть этого вида уже своим файлом. Нет файла — крупный враг остаётся на die_big.
 static func has_death(kind: String) -> bool:
 	var name := voice_name(kind, "die")
@@ -212,7 +223,7 @@ static func tick(sfx: Sfx, my_id: int, dt: float) -> void:
 		if voice_name(h.look, "step") == "":
 			continue
 		# У героя walk_speed уже 2: цикл ног полсекунды, pace в Defs нет.
-		_push_step(steps, "h:%d" % h.id, h.look, h.pos, me.pos, 0.5)
+		_push_step(steps, "h:%d" % h.id, h.look, h.pos, me.pos, 0.5, h.id == my_id)
 	for id in sfx.st.soldiers:
 		var u: GameState.Soldier = sfx.st.soldiers[id]
 		if not u.alive or u.hidden:
@@ -246,11 +257,11 @@ static func tick(sfx: Sfx, my_id: int, dt: float) -> void:
 		_watch_seq(sfx, "e:%d" % e.id, e.act_seq, (cry and flying) or not cry, e.kind, cry and flying)
 		if e.kind == "ghoul":
 			if _form.has(e.id) and e.form and not bool(_form[e.id]):
-				sfx.play_cue(voice_name("ghoul", "wolf"))
+				_cue(sfx, voice_name("ghoul", "wolf"))
 			_form[e.id] = e.form
 		if e.kind == "vampire":
 			if _air.has(e.id) and e.air and not bool(_air[e.id]):
-				sfx.play_cue(voice_name("vampire", "bat"))
+				_cue(sfx, voice_name("vampire", "bat"))
 			_air[e.id] = e.air
 		if flying:
 			_push_wing(wings, e.kind, e.pos, me.pos)
@@ -326,13 +337,13 @@ static func _hurt(sfx: Sfx, key: String, who: String) -> void:
 		return
 	if randf() >= HURT_CHANCE:
 		return
-	if not sfx.play_cue(name):
+	if not _cue(sfx, name):
 		return
 	_hurt_at[key] = now
 
 
 static func _play_die(sfx: Sfx, who: String) -> void:
-	sfx.play_cue(voice_name(who, "die"))
+	_cue(sfx, voice_name(who, "die"))
 
 
 ## Первый увиденный счётчик молчит: иначе фигура кричит, едва появившись.
@@ -346,12 +357,12 @@ static func _watch_seq(sfx: Sfx, key: String, seq: int, fire: bool, who: String,
 	if not fire:
 		return
 	if cry:
-		sfx.play_cue(voice_name(who, "cry"))
+		_cue(sfx, voice_name(who, "cry"))
 		return
 	var name := voice_name(who, "hit")
 	if name == "" or randf() >= HIT_CHANCE:
 		return
-	sfx.play_cue(name)
+	_cue(sfx, name)
 
 
 static func _airborne_enemy(e: GameState.Enemy) -> bool:
@@ -373,14 +384,14 @@ static func _xz(a: Vector3, b: Vector3) -> float:
 	return sqrt(dx * dx + dz * dz)
 
 
-static func _push_step(bag: Array[Dictionary], key: String, who: String, pos: Vector3, hear: Vector3, gap: float) -> void:
+static func _push_step(bag: Array[Dictionary], key: String, who: String, pos: Vector3, hear: Vector3, gap: float, own: bool = false) -> void:
 	var clip := voice_name(who, "step")
 	if clip == "":
 		return
 	var dist := _xz(pos, hear)
 	if dist >= HEAR_M:
 		return
-	bag.append({"key": key, "clip": clip, "dist": dist, "gap": gap})
+	bag.append({"key": key, "clip": clip, "dist": dist, "gap": gap, "own": own})
 
 
 static func _push_wing(bag: Array[Dictionary], who: String, pos: Vector3, hear: Vector3) -> void:
@@ -409,7 +420,8 @@ static func _play_steps(sfx: Sfx, bag: Array[Dictionary], dt: float) -> void:
 		acc += dt
 		if acc >= gap:
 			acc = 0.0
-			sfx.play_cue(String(item["clip"]))
+			var clip := String(item["clip"])
+			_cue(sfx, clip, bool(item.get("own", false)))
 		_step_acc[key] = acc
 	for key in _step_acc.keys():
 		if not live.has(key):
@@ -427,9 +439,13 @@ static func _play_wing(sfx: Sfx, bag: Array[Dictionary]) -> void:
 	var length := sfx.cue_length(clip)
 	if length <= 0.05:
 		return
-	if not sfx.play_cue(clip):
+	if not _cue(sfx, clip):
 		return
 	_wing_until = now + int(length * 1000.0)
+
+
+static func _cue(sfx: Sfx, name: String, own_step: bool = false) -> bool:
+	return sfx.play_cue(name, cue_gain(name, own_step))
 
 
 static func _nearest(bag: Array[Dictionary], n: int) -> Array[Dictionary]:

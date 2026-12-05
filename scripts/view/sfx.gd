@@ -100,25 +100,27 @@ func _load_clip(name: String) -> void:
 		_streams[name] = stream
 
 
-func play(name: String) -> void:
+func play(name: String, gain: float = 1.0) -> void:
 	var stream: Variant = _streams.get(name)
 	if stream == null or _players.is_empty():
 		return
 	var p: AudioStreamPlayer = _players[_next]
 	_next = (_next + 1) % _players.size()
 	p.stream = stream
+	# Пул общий: громкость прошлого клипа иначе останется на этом плеере.
+	p.volume_db = -80.0 if gain <= 0.0001 else linear_to_db(gain)
 	p.play()
 
 
 ## Голос фигур в общий пул. wav, если он уже лежит, иначе mp3.
-func play_cue(name: String) -> bool:
+func play_cue(name: String, gain: float = 1.0) -> bool:
 	if name == "":
 		return false
 	if not _streams.has(name):
 		_streams[name] = _cue_stream(name)
 	if _streams[name] == null:
 		return false
-	play(name)
+	play(name, gain)
 	return true
 
 
