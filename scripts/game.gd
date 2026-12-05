@@ -27,6 +27,7 @@ var critters: CrittersView
 var castle_torches: CastleTorchesView
 var fx: Fx
 var sfx: Sfx
+var ambient: Ambient
 var fog: FogView
 var hud: Hud
 var music: Music
@@ -337,6 +338,10 @@ func _build_view() -> void:
 	sfx = Sfx.new()
 	sfx.st = st
 	add_child(sfx)
+	ambient = Ambient.new()
+	ambient.name = "Ambient"
+	add_child(ambient)
+	ambient.start(st, my_id, st.phase)
 	music = Music.new()
 	music.name = "Music"
 	add_child(music)

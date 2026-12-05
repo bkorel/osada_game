@@ -539,6 +539,7 @@ func _suite() -> bool:
 	ok = _run("hero_look", _hero_look) and ok
 	ok = _run("ring_moat", _ring_moat) and ok
 	ok = _run("music_pool", _music_pool) and ok
+	ok = _run("amb_bed", _amb_bed) and ok
 	return ok
 
 
@@ -16299,3 +16300,51 @@ func _music_pool() -> bool:
 	ok = ok and Music.pool_name("night", true, "") == "battle"
 	print("  пулы: ночь орды %s, бой орды %s, день бой %s, all %s, пусто %s" % [night_horde, battle_horde, day_battle, night_all, night_empty])
 	return ok
+
+
+## Подложка эмбиента: место и фаза → один файл. Старый выбор (лагерь и днём,
+## ночной лес тем же файлом, ров громче стены, река громче брода, сверчки днём) падает.
+func _amb_bed() -> bool:
+	var ok := true
+	ok = _amb_row({"camp": "horde", "yard": true, "wall": true, "forest": "pine", "field": true}, "night", "amb_camp_horde.mp3") and ok
+	ok = _amb_row({"camp": "beasts"}, "night", "amb_camp_beasts.mp3") and ok
+	ok = _amb_row({"camp": "humans", "edge": true}, "night", "amb_camp_humans.mp3") and ok
+	ok = _amb_row({"camp": "necropolis", "forest": "dry", "edge": true, "field": true}, "night", "amb_camp_dead.mp3") and ok
+	ok = _amb_row({"camp": "dead"}, "night", "amb_camp_dead.mp3") and ok
+	ok = _amb_row({"camp": "horde", "forest": "pine"}, "day", "amb_forest_pine.mp3") and ok
+	ok = _amb_row({"camp": "horde", "field": true}, "day", "") and ok
+	ok = _amb_row({"camp": "other", "field": true}, "night", "amb_cricket.mp3") and ok
+	ok = _amb_row({"yard": true, "wall": true}, "day", "amb_yard_day.mp3") and ok
+	ok = _amb_row({"yard": true, "field": true}, "night", "amb_yard_night.mp3") and ok
+	ok = _amb_row({"wall": true, "moat": true, "water": "river", "field": true}, "day", "amb_wall_wind.wav") and ok
+	ok = _amb_row({"moat": true, "water": "ford", "field": true}, "night", "amb_moat.mp3") and ok
+	ok = _amb_row({"water": "ford"}, "day", "amb_ford.mp3") and ok
+	ok = _amb_row({"water": "river", "forest": "pine", "mill": true}, "day", "amb_river.mp3") and ok
+	ok = _amb_row({"forest": "pine"}, "night", "amb_forest_night.mp3") and ok
+	ok = _amb_row({"forest": "leaf"}, "night", "amb_forest_night.mp3") and ok
+	ok = _amb_row({"forest": "leaf"}, "day", "amb_forest_leaf.wav") and ok
+	ok = _amb_row({"forest": "pine"}, "day", "amb_forest_pine.mp3") and ok
+	ok = _amb_row({"forest": "dry"}, "night", "amb_dry.mp3") and ok
+	ok = _amb_row({"forest": "dry"}, "day", "amb_dry.mp3") and ok
+	ok = _amb_row({"forest": "any"}, "day", "amb_forest_leaf.wav") and ok
+	ok = _amb_row({"forest": "any"}, "night", "amb_forest_night.mp3") and ok
+	ok = _amb_row({"forest": "leaf", "road": true, "edge": true, "field": true}, "day", "amb_forest_leaf.wav") and ok
+	ok = _amb_row({"road": true, "edge": true, "field": true}, "night", "amb_road.mp3") and ok
+	ok = _amb_row({"edge": true, "field": true}, "night", "amb_mountain.mp3") and ok
+	ok = _amb_row({"edge": true}, "day", "amb_mountain.mp3") and ok
+	ok = _amb_row({"field": true}, "night", "amb_cricket.mp3") and ok
+	ok = _amb_row({"field": true}, "day", "") and ok
+	ok = _amb_row({}, "day", "") and ok
+	ok = _amb_row({}, "night", "") and ok
+	ok = _amb_row({"palisade": true, "field": true}, "day", "") and ok
+	if ok:
+		print("  подложка: ночь у базы, двор, стена, вода, лес, дорога, край, поле")
+	return ok
+
+
+func _amb_row(place: Dictionary, phase: String, want: String) -> bool:
+	var got := Ambient.bed_file(place, phase)
+	if got == want:
+		return true
+	print("  подложка %s %s: ждали %s, вышло %s" % [place, phase, want, got])
+	return false
