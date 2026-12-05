@@ -49,6 +49,8 @@ var _players: Array[AudioStreamPlayer] = []
 var _next := 0
 ## Состояние партии: по id в fx видно вид врага и залежи. Вид его не меняет.
 var st: GameState
+## Чей герой слушает. Нет героя — удар на полную, сервер без вида сюда не доходит.
+var hear_id := -1
 ## Имя, которое выбрал SfxCombat. Пустое — у события нет отдельного удара.
 var combat_cue := ""
 var _hero_voice: AudioStreamPlayer
@@ -145,9 +147,10 @@ func _cue_stream(name: String) -> AudioStream:
 	return null
 
 
-## События fx с сервера.
-func on_fx(kind: String, _pos: Vector3, a: Variant, b: Variant) -> void:
-	SfxVoices.on_fx(self, kind, a, b)
+## События fx с сервера. Рог, колокол, закат и фраза героя без дистанции.
+func on_fx(kind: String, pos: Vector3, a: Variant, b: Variant) -> void:
+	var far := _hear_mul(pos)
+	SfxVoices.on_fx(self, kind, a, b, far)
 	SfxCombat.on_fx(self, kind, a, b)
 	var cue := combat_cue
 	combat_cue = ""
@@ -155,7 +158,7 @@ func on_fx(kind: String, _pos: Vector3, a: Variant, b: Variant) -> void:
 	var ready: Variant = _streams.get(cue)
 	var played := cue != "" and ready != null
 	if played:
-		play(cue)
+		play(cue, far)
 	match kind:
 		"horn":
 			play("horn")
@@ -166,24 +169,36 @@ func on_fx(kind: String, _pos: Vector3, a: Variant, b: Variant) -> void:
 		"hit":
 			# Валун здесь не подменяем. Старый меч — только если каталожного файла нет.
 			if String(b) == "sword" and not played:
-				play("sword")
+				play("sword", far)
 		"boom":
 			# Валун в _land: свой 1.6, вражеский 0.8. Шар 1.1 и бочка 1.3 — звук каталога выше.
 			var r := float(a)
 			if is_equal_approx(r, 1.6) or is_equal_approx(r, 0.8):
-				play("boulder")
+				play("boulder", far)
 		"struct_hit":
 			# Новый удар уже звучит сам. Треск — только там, где своего клипа нет.
 			if not played:
-				play("crack")
+				play("crack", far)
 		"collapse":
-			play("crack")
+			play("crack", far)
 		"die":
 			# Свой крик смерти уже сыграл SfxVoices. Нет файла — крупный враг как раньше.
 			if _big_enemy(String(b)) and not SfxVoices.has_death(String(b)):
-				play("die_big")
+				play("die_big", far)
 		"hero_kill":
 			_bark(String(a), String(b))
+
+
+## 1, если героя этого игрока нет: сервер звук не крутит, а ранний fx не глушим в ноль.
+func _hear_mul(pos: Vector3) -> float:
+	if hear_id < 0 or st == null:
+		return 1.0
+	var h: GameState.Hero = st.heroes.get(hear_id)
+	if h == null:
+		return 1.0
+	var dx := pos.x - h.pos.x
+	var dz := pos.z - h.pos.z
+	return SfxCombat.hear_gain(sqrt(dx * dx + dz * dz))
 
 
 func _bark(look: String, enemy: String) -> void:
@@ -249,16 +264,17 @@ func on_phase(phase: String, _day: Variant, left: Variant) -> void:
 
 
 ## Выстрел орудия: событие «fire», которое вид уже крутит анимацию башни.
-func on_fire(weapon: String) -> void:
+func on_fire(weapon: String, at: Vector3) -> void:
+	var far := _hear_mul(at)
 	var name := SfxCombat.fire(weapon)
 	var ready: Variant = _streams.get(name)
 	if name != "" and ready != null:
-		play(name)
+		play(name, far)
 		return
 	if weapon == "ballista":
-		play("ballista")
+		play("ballista", far)
 	elif weapon == "catapult":
-		play("catapult")
+		play("catapult", far)
 
 
 ## Крупный для крика: техника, драконы, огр/циклоп/тролль. Не путать с bar (полоска HP).

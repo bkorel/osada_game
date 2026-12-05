@@ -16299,6 +16299,11 @@ func _music_pool() -> bool:
 	ok = ok and night_empty == "night"
 	ok = ok and Music.pool_name("night", true, "all") == "battle"
 	ok = ok and Music.pool_name("night", true, "") == "battle"
+	for pool in Music.POOLS:
+		var files: Array = Music.POOLS[pool]
+		if files.size() != 3:
+			print("  пул %s: треков %d, ждали 3" % [pool, files.size()])
+			ok = false
 	print("  пулы: ночь орды %s, бой орды %s, день бой %s, all %s, пусто %s" % [night_horde, battle_horde, day_battle, night_all, night_empty])
 	return ok
 
@@ -16315,8 +16320,8 @@ func _amb_bed() -> bool:
 	ok = _amb_row({"camp": "horde", "forest": "pine"}, "day", "amb_forest_pine.mp3") and ok
 	ok = _amb_row({"camp": "horde", "field": true}, "day", "") and ok
 	ok = _amb_row({"camp": "other", "field": true}, "night", "amb_cricket.mp3") and ok
-	ok = _amb_row({"yard": true, "wall": true}, "day", "amb_yard_day.mp3") and ok
-	ok = _amb_row({"yard": true, "field": true}, "night", "amb_yard_night.mp3") and ok
+	ok = _amb_row({"yard": true, "wall": true}, "day", "amb_yard_day.wav") and ok
+	ok = _amb_row({"yard": true, "field": true}, "night", "amb_yard_night.wav") and ok
 	ok = _amb_row({"wall": true, "moat": true, "water": "river", "field": true}, "day", "amb_wall_wind.wav") and ok
 	ok = _amb_row({"moat": true, "water": "ford", "field": true}, "night", "amb_moat.mp3") and ok
 	ok = _amb_row({"water": "ford"}, "day", "amb_ford.mp3") and ok
@@ -16425,10 +16430,22 @@ func _voice_name() -> bool:
 	ok = ok and is_equal_approx(SfxVoices.cue_gain("step_armor", false), 1.0)
 	ok = ok and is_equal_approx(SfxVoices.cue_gain("gob_hit", false), SfxVoices.QUIET)
 	ok = ok and is_equal_approx(SfxVoices.cue_gain("gob_hurt", false), SfxVoices.QUIET)
-	ok = ok and is_equal_approx(SfxVoices.cue_gain("gob_die", false), SfxVoices.QUIET)
+	ok = ok and is_equal_approx(SfxVoices.cue_gain("gob_die", false), SfxVoices.HORDE_DIE)
+	ok = ok and is_equal_approx(SfxVoices.cue_gain("orc_die", false), SfxVoices.HORDE_DIE)
+	ok = ok and is_equal_approx(SfxVoices.cue_gain("troll_die", false), SfxVoices.HORDE_DIE)
+	ok = ok and is_equal_approx(SfxVoices.cue_gain("ogre_die", false), SfxVoices.HORDE_DIE)
+	ok = ok and is_equal_approx(SfxVoices.cue_gain("cyc_die", false), SfxVoices.HORDE_DIE)
+	ok = ok and is_equal_approx(SfxVoices.cue_gain("sham_die", false), SfxVoices.HORDE_DIE)
+	ok = ok and is_equal_approx(SfxVoices.cue_gain("drag_die", false), 1.0)
+	ok = ok and is_equal_approx(SfxCombat.hear_gain(0.0), 1.0)
+	ok = ok and is_equal_approx(SfxCombat.hear_gain(SfxCombat.HEAR_FULL), 1.0)
+	ok = ok and is_equal_approx(SfxCombat.hear_gain(18.0), 0.5)
+	ok = ok and is_equal_approx(SfxCombat.hear_gain(25.0), 0.15)
+	ok = ok and is_equal_approx(SfxCombat.hear_gain(SfxCombat.HEAR_FAR), 0.0)
+	ok = ok and is_equal_approx(SfxCombat.hear_gain(40.0), 0.0)
 	ok = ok and is_equal_approx(SfxVoices.cue_gain("hero_m_hit", false), SfxVoices.QUIET)
 	ok = ok and is_equal_approx(SfxVoices.cue_gain("hero_f_hit", false), 1.0)
-	print("  голоса: герой, вражеский рыцарь, лёд, шаг и крыло")
+	print("  голоса: герой, вражеский рыцарь, лёд, шаг, крыло, смерть орды, даль боя")
 	return ok
 
 

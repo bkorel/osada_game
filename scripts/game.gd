@@ -337,6 +337,7 @@ func _build_view() -> void:
 	_warm.append("restyle_necro/cyclops_meshy")
 	sfx = Sfx.new()
 	sfx.st = st
+	sfx.hear_id = my_id
 	add_child(sfx)
 	ambient = Ambient.new()
 	ambient.name = "Ambient"
@@ -826,7 +827,7 @@ func _on_event(ev: Array) -> void:
 			_structs[ev[1]].fire()
 			fx.shake = maxf(fx.shake, 0.12)
 			if sfx != null:
-				sfx.on_fire(String(st.structs[ev[1]].weapon))
+				sfx.on_fire(String(st.structs[ev[1]].weapon), st.structs[ev[1]].pos)
 		"phase":
 			if ev[1] == "day":
 				if hud.minimap != null:

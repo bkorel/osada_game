@@ -19,17 +19,17 @@ const BATTLE_HOLD := 5.0
 ## Списки файлов: доложить трек — дописать имя, правила не трогать.
 ## Старые ogg лежат рядом и в пулы не входят.
 const POOLS: Dictionary = {
-	"day": ["mus_day.mp3"],
-	"night": ["mus_night.mp3"],
-	"battle": ["mus_battle.mp3"],
-	"night_horde": ["mus_night_horde.mp3"],
-	"night_beasts": ["mus_night_beasts.wav"],
-	"night_humans": ["mus_night_humans.mp3"],
-	"night_necropolis": ["mus_night_dead.mp3"],
-	"battle_horde": ["mus_battle_horde.mp3"],
-	"battle_beasts": ["mus_battle_beasts.mp3"],
-	"battle_humans": ["mus_battle_humans.mp3"],
-	"battle_necropolis": ["mus_battle_dead.mp3"],
+	"day": ["mus_day.mp3", "mus_day_2.mp3", "mus_day_3.mp3"],
+	"night": ["mus_night.mp3", "mus_night_2.mp3", "mus_night_3.mp3"],
+	"battle": ["mus_battle.mp3", "mus_battle_2.mp3", "mus_battle_3.mp3"],
+	"night_horde": ["mus_night_horde.mp3", "mus_night_horde_2.mp3", "mus_night_horde_3.mp3"],
+	"night_beasts": ["mus_night_beasts.wav", "mus_night_beasts_2.mp3", "mus_night_beasts_3.mp3"],
+	"night_humans": ["mus_night_humans.mp3", "mus_night_humans_2.mp3", "mus_night_humans_3.mp3"],
+	"night_necropolis": ["mus_night_dead.mp3", "mus_night_dead_2.mp3", "mus_night_dead_3.mp3"],
+	"battle_horde": ["mus_battle_horde.mp3", "mus_battle_horde_2.mp3", "mus_battle_horde_3.mp3"],
+	"battle_beasts": ["mus_battle_beasts.mp3", "mus_battle_beasts_2.mp3", "mus_battle_beasts_3.mp3"],
+	"battle_humans": ["mus_battle_humans.mp3", "mus_battle_humans_2.mp3", "mus_battle_humans_3.mp3"],
+	"battle_necropolis": ["mus_battle_dead.mp3", "mus_battle_dead_2.mp3", "mus_battle_dead_3.mp3"],
 }
 
 var _a: AudioStreamPlayer

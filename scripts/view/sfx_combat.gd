@@ -6,6 +6,9 @@ extends RefCounted
 # Номера в fx chop — те же, что у вспышки «+N»: −1 каменоломня, −3 шахта.
 const QUARRY := -1
 const MINE := -3
+## До этой дистанции удар в полную. Дальше линейно к нулю, за HEAR_FAR тишина.
+const HEAR_FULL := 8.0
+const HEAR_FAR := 28.0
 
 ## Удар по телу. Нет ключа — молчим, чужой звук не подставляем.
 const BODY := {
@@ -35,6 +38,15 @@ const CLIPS: Array[String] = [
 	"ram_wood", "ram_stone", "pitch_splash", "fireball_flesh", "frost_flesh", "keg_boom",
 	"bow_hit_flesh", "ballista_hit", "ballista_shot", "musket_hit", "cat_shot", "xbow_hero",
 ]
+
+
+## 1 у ног героя, 0 дальше HEAR_FAR. Середина 18 м — половина.
+static func hear_gain(dist: float) -> float:
+	if dist <= HEAR_FULL:
+		return 1.0
+	if dist >= HEAR_FAR:
+		return 0.0
+	return 1.0 - (dist - HEAR_FULL) / (HEAR_FAR - HEAR_FULL)
 
 
 ## Имя для Sfx.on_fx. Кладётся на sfx: строка вызова в Sfx результат не принимает, играет сам Sfx.

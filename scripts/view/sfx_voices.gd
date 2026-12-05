@@ -5,6 +5,8 @@ extends RefCounted
 
 ## Свои шаги, крик гоблина и «ха» рыцаря на ударе слишком громкие рядом с остальным.
 const QUIET := 0.5
+## Смерть орды ещё тише: пачка гоблинов перекрывала удар.
+const HORDE_DIE := 0.28
 const HURT_CHANCE := 0.4
 const HURT_GAP_MS := 1500
 const HIT_CHANCE := 0.35
@@ -162,8 +164,17 @@ static func voice_name(who: String, what: String) -> String:
 	return ""
 
 
+## Смерть орды, не удар и не ранение. Гоблин сюда же: префикс gob_ иначе оставил бы 0.5.
+const HORDE_DIE_CLIP := {
+	"gob_die": true, "orc_die": true, "troll_die": true,
+	"ogre_die": true, "cyc_die": true, "sham_die": true,
+}
+
+
 ## 1 — обычная громкость. own_step — топот героя этого игрока, не чужие латы.
 static func cue_gain(clip: String, own_step: bool) -> float:
+	if HORDE_DIE_CLIP.has(clip):
+		return HORDE_DIE
 	if own_step:
 		return QUIET
 	if clip.begins_with("gob_") or clip == "hero_m_hit":
@@ -187,21 +198,21 @@ static func step_gap(speed: float, stride: float, slow: float, fast: float) -> f
 	return 1.0 / clampf(speed / stride, slow, fast)
 
 
-static func on_fx(sfx: Sfx, kind: String, a: Variant, b: Variant) -> void:
+static func on_fx(sfx: Sfx, kind: String, a: Variant, b: Variant, far: float = 1.0) -> void:
 	_bind(sfx)
 	match kind:
 		"hero_hit":
-			_hurt(sfx, "h:%d" % int(a), _hero_who(sfx, int(a)))
+			_hurt(sfx, "h:%d" % int(a), _hero_who(sfx, int(a)), far)
 		"hero_down":
-			_play_die(sfx, _hero_who(sfx, int(a)))
+			_play_die(sfx, _hero_who(sfx, int(a)), far)
 		"soldier_hit":
-			_hurt(sfx, "s:%d" % int(a), _soldier_who(sfx, int(a)))
+			_hurt(sfx, "s:%d" % int(a), _soldier_who(sfx, int(a)), far)
 		"soldier_down":
-			_play_die(sfx, _soldier_who(sfx, int(a)))
+			_play_die(sfx, _soldier_who(sfx, int(a)), far)
 		"hit":
-			_hurt(sfx, "e:%d" % int(a), _enemy_who(sfx, int(a)))
+			_hurt(sfx, "e:%d" % int(a), _enemy_who(sfx, int(a)), far)
 		"die":
-			_play_die(sfx, String(b))
+			_play_die(sfx, String(b), far)
 
 
 ## Кадр Game после синхрона фигур: удара и полёта в fx нет, они уже в снимке.
@@ -217,7 +228,7 @@ static func tick(sfx: Sfx, my_id: int, dt: float) -> void:
 	for id in sfx.st.heroes:
 		var h: GameState.Hero = sfx.st.heroes[id]
 		var fire := h.alive and h.act == "attack"
-		_watch_seq(sfx, "h:%d" % h.id, h.act_seq, fire, h.look, false)
+		_watch_seq(sfx, "h:%d" % h.id, h.act_seq, fire, h.look, false, _far(h.pos, me.pos))
 		if not h.alive or h.mount >= 0 or not h.moving:
 			continue
 		if voice_name(h.look, "step") == "":
@@ -227,7 +238,7 @@ static func tick(sfx: Sfx, my_id: int, dt: float) -> void:
 	for id in sfx.st.soldiers:
 		var u: GameState.Soldier = sfx.st.soldiers[id]
 		if not u.alive or u.hidden:
-			_watch_seq(sfx, "s:%d" % u.id, u.act_seq, false, u.kind, false)
+			_watch_seq(sfx, "s:%d" % u.id, u.act_seq, false, u.kind, false, _far(u.pos, me.pos))
 			continue
 		var up := u.kind == "griffin" and _lift(sfx.st, u.pos) > AIR_M
 		var swing := false
@@ -235,7 +246,7 @@ static func tick(sfx: Sfx, my_id: int, dt: float) -> void:
 			swing = u.working and u.attack_t < 0.0
 		elif u.kind == "griffin":
 			swing = up
-		_watch_seq(sfx, "s:%d" % u.id, u.act_seq, swing, u.kind, u.kind == "griffin")
+		_watch_seq(sfx, "s:%d" % u.id, u.act_seq, swing, u.kind, u.kind == "griffin", _far(u.pos, me.pos))
 		if up:
 			_push_wing(wings, u.kind, u.pos, me.pos)
 			continue
@@ -248,20 +259,21 @@ static func tick(sfx: Sfx, my_id: int, dt: float) -> void:
 	for id in sfx.st.enemies:
 		var e: GameState.Enemy = sfx.st.enemies[id]
 		if not e.alive:
-			_watch_seq(sfx, "e:%d" % e.id, e.act_seq, false, e.kind, false)
+			_watch_seq(sfx, "e:%d" % e.id, e.act_seq, false, e.kind, false, _far(e.pos, me.pos))
 			_form[e.id] = e.form
 			_air[e.id] = e.air
 			continue
 		var flying := _airborne_enemy(e)
 		var cry := voice_name(e.kind, "cry") != ""
-		_watch_seq(sfx, "e:%d" % e.id, e.act_seq, (cry and flying) or not cry, e.kind, cry and flying)
+		var away := _far(e.pos, me.pos)
+		_watch_seq(sfx, "e:%d" % e.id, e.act_seq, (cry and flying) or not cry, e.kind, cry and flying, away)
 		if e.kind == "ghoul":
 			if _form.has(e.id) and e.form and not bool(_form[e.id]):
-				_cue(sfx, voice_name("ghoul", "wolf"))
+				_cue(sfx, voice_name("ghoul", "wolf"), false, away)
 			_form[e.id] = e.form
 		if e.kind == "vampire":
 			if _air.has(e.id) and e.air and not bool(_air[e.id]):
-				_cue(sfx, voice_name("vampire", "bat"))
+				_cue(sfx, voice_name("vampire", "bat"), false, away)
 			_air[e.id] = e.air
 		if flying:
 			_push_wing(wings, e.kind, e.pos, me.pos)
@@ -328,7 +340,7 @@ static func _enemy_who(sfx: Sfx, id: int) -> String:
 	return e.kind
 
 
-static func _hurt(sfx: Sfx, key: String, who: String) -> void:
+static func _hurt(sfx: Sfx, key: String, who: String, far: float = 1.0) -> void:
 	var name := voice_name(who, "hurt")
 	if name == "":
 		return
@@ -337,17 +349,17 @@ static func _hurt(sfx: Sfx, key: String, who: String) -> void:
 		return
 	if randf() >= HURT_CHANCE:
 		return
-	if not _cue(sfx, name):
+	if not _cue(sfx, name, false, far):
 		return
 	_hurt_at[key] = now
 
 
-static func _play_die(sfx: Sfx, who: String) -> void:
-	_cue(sfx, voice_name(who, "die"))
+static func _play_die(sfx: Sfx, who: String, far: float = 1.0) -> void:
+	_cue(sfx, voice_name(who, "die"), false, far)
 
 
 ## Первый увиденный счётчик молчит: иначе фигура кричит, едва появившись.
-static func _watch_seq(sfx: Sfx, key: String, seq: int, fire: bool, who: String, cry: bool) -> void:
+static func _watch_seq(sfx: Sfx, key: String, seq: int, fire: bool, who: String, cry: bool, far: float = 1.0) -> void:
 	if not _seen_seq.has(key):
 		_seen_seq[key] = seq
 		return
@@ -357,12 +369,12 @@ static func _watch_seq(sfx: Sfx, key: String, seq: int, fire: bool, who: String,
 	if not fire:
 		return
 	if cry:
-		_cue(sfx, voice_name(who, "cry"))
+		_cue(sfx, voice_name(who, "cry"), false, far)
 		return
 	var name := voice_name(who, "hit")
 	if name == "" or randf() >= HIT_CHANCE:
 		return
-	_cue(sfx, name)
+	_cue(sfx, name, false, far)
 
 
 static func _airborne_enemy(e: GameState.Enemy) -> bool:
@@ -444,8 +456,12 @@ static func _play_wing(sfx: Sfx, bag: Array[Dictionary]) -> void:
 	_wing_until = now + int(length * 1000.0)
 
 
-static func _cue(sfx: Sfx, name: String, own_step: bool = false) -> bool:
-	return sfx.play_cue(name, cue_gain(name, own_step))
+static func _cue(sfx: Sfx, name: String, own_step: bool = false, far: float = 1.0) -> bool:
+	return sfx.play_cue(name, cue_gain(name, own_step) * far)
+
+
+static func _far(at: Vector3, hear: Vector3) -> float:
+	return SfxCombat.hear_gain(_xz(at, hear))
 
 
 static func _nearest(bag: Array[Dictionary], n: int) -> Array[Dictionary]:

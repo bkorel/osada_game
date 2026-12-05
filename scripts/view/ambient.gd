@@ -53,6 +53,11 @@ const WAV := {
 	"amb_mage": true,
 	"amb_soul": true,
 	"amb_nest": true,
+	# Перезапись 05.12.2026 громче тихих дублей и без молота: wav, не mp3.
+	"amb_quarry": true,
+	"amb_yard_day": true,
+	"amb_yard_night": true,
+	"amb_forge": true,
 }
 
 ## Имена — ключи Defs.STRUCT и Defs.NODES, не выдуманные.
