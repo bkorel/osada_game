@@ -335,6 +335,7 @@ func _build_view() -> void:
 	_warm.append("ogre_afk")
 	_warm.append("restyle_necro/cyclops_meshy")
 	sfx = Sfx.new()
+	sfx.st = st
 	add_child(sfx)
 	music = Music.new()
 	music.name = "Music"

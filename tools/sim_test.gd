@@ -264,6 +264,7 @@ func _suite() -> bool:
 	ok = _run("late_nights", _late_nights) and ok
 	ok = _run("hero_kill_fx", _hero_kill_fx) and ok
 	ok = _run("bark_pool", _bark_pool) and ok
+	ok = _run("hit_cue", _hit_cue) and ok
 	ok = _run("spider_off_wall", _spider_off_wall) and ok
 	ok = _run("spider_crests(1)", _spider_crests.bind(1)) and ok
 	ok = _run("spider_crests(2)", _spider_crests.bind(2)) and ok
@@ -2659,6 +2660,210 @@ func _bark_pool() -> bool:
 		ok = ok and not Sfx.BARK_LINES.has(id)
 	print("  свой набор: половина жребия, обычный выкрик остаётся")
 	return ok
+
+
+## Имя удара без сцены и вид атакующего в уже существующем fx. Без аргумента b проверка падает.
+func _hit_cue() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	h.pos = Vector3(0, st.ground(0, 0), 0)
+	var bad: Array[String] = []
+	var body := {
+		"orc": "axe_flesh",
+		"goblin": "club_flesh",
+		"ogre": "ogre_flesh",
+		"skeleton": "bone_flesh",
+		"zombie": "zombie_flesh",
+		"wolf": "wolf_bite",
+		"spider": "spider_bite",
+		"ghoul": "ghoul_claw",
+		"vampire": "vamp_bite",
+		"wyvern": "wyvern_bite",
+		"dragon": "dragon_bite",
+		"ice_dragon": "dragon_bite",
+	}
+	for kind: String in body:
+		var want: String = String(body[kind])
+		if SfxCombat.cue(null, "hero_hit", 0, kind) != want:
+			bad.append(kind)
+		if SfxCombat.cue(null, "soldier_hit", 0, kind) != want:
+			bad.append(kind + " солдат")
+	for kind: String in ["", "bat", "knight", "shaman", "torchbearer", "troll", "cyclops", "ram"]:
+		if SfxCombat.cue(null, "hero_hit", 0, kind) != "":
+			bad.append("лишний " + kind)
+	if SfxCombat.cue(null, "shovel", null, null) != "shovel_crater":
+		bad.append("черпак")
+	if SfxCombat.cue(null, "frost_hit", null, null) != "frost_flesh":
+		bad.append("мороз")
+	if SfxCombat.cue(null, "shoot", null, null) != "xbow_hero":
+		bad.append("арбалет")
+	if SfxCombat.cue(null, "boom", 1.6, null) != "" or SfxCombat.cue(null, "boom", 0.8, null) != "":
+		bad.append("валун")
+	if SfxCombat.cue(null, "boom", 1.1, null) != "fireball_flesh":
+		bad.append("шар")
+	if SfxCombat.cue(null, "boom", 1.3, null) != "keg_boom":
+		bad.append("бочка")
+	if SfxCombat.cue(null, "hit", 1, "fireball") != "":
+		bad.append("шар по каждому")
+	if SfxCombat.cue(null, "hit", 1, "boulder") != "":
+		bad.append("удар валуном")
+	if SfxCombat.fire("ballista") != "ballista_shot" or SfxCombat.fire("catapult") != "cat_shot":
+		bad.append("орудие")
+	if SfxCombat.fire("trebuchet") != "":
+		bad.append("требушет")
+	var shots := {
+		"pitch": "pitch_splash", "arrow": "bow_hit_flesh", "bolt": "ballista_hit",
+		"musket": "musket_hit", "claw": "griffin_talon", "knife": "knife_flesh",
+	}
+	for how: String in shots:
+		var snd: String = String(shots[how])
+		if SfxCombat.cue(null, "hit", 1, how) != snd:
+			bad.append(how)
+	var gate := _struct_near(st, "gate", Vector3.ZERO)
+	var wall := _struct_near(st, "wall", Vector3.ZERO)
+	if gate == null or wall == null:
+		bad.append("нет ворот")
+	else:
+		if SfxCombat.cue(st, "repair", gate.id, null) != "repair_wood":
+			bad.append("починка дерева")
+		if SfxCombat.cue(st, "repair", wall.id, null) != "repair_stone":
+			bad.append("починка камня")
+		if SfxCombat.cue(st, "struct_hit", gate.id, "ram") != "ram_wood":
+			bad.append("таран по дереву")
+		if SfxCombat.cue(st, "struct_hit", wall.id, "ram") != "ram_stone":
+			bad.append("таран по камню")
+		if SfxCombat.cue(st, "struct_hit", gate.id, "sword") != "sword_wood":
+			bad.append("меч по дереву")
+		if SfxCombat.cue(st, "struct_hit", wall.id, "sword") != "sword_stone":
+			bad.append("меч по камню")
+		if SfxCombat.cue(st, "struct_hit", gate.id, "orc") != "axe_wood":
+			bad.append("топор по дереву")
+		if SfxCombat.cue(st, "struct_hit", wall.id, "orc") != "axe_stone":
+			bad.append("топор по камню")
+		if SfxCombat.cue(st, "struct_hit", gate.id, "goblin") != "axe_wood":
+			bad.append("гоблин по дереву")
+		if SfxCombat.cue(st, "struct_hit", wall.id, "goblin") != "":
+			bad.append("гоблин по камню")
+		if SfxCombat.cue(st, "struct_hit", wall.id, "ogre") != "ogre_stone":
+			bad.append("огр по стене")
+		if SfxCombat.cue(st, "struct_hit", gate.id, "ogre") != "":
+			bad.append("огр по дереву")
+		if SfxCombat.cue(st, "struct_hit", wall.id, "dragon") != "dragon_bite":
+			bad.append("дракон по стене")
+		if SfxCombat.cue(st, "struct_hit", wall.id, 80.0) != "":
+			bad.append("урон вместо вида")
+		if SfxCombat.cue(st, "collapse", gate.id, "ram") != "":
+			bad.append("обвал")
+		if SfxCombat.cue(st, "chop", SfxCombat.QUARRY, 1) != "pick_quarry":
+			bad.append("каменоломня")
+		if SfxCombat.cue(st, "chop", SfxCombat.MINE, 1) != "pick_iron":
+			bad.append("шахта")
+	var idx := -1
+	for i in st.nodes.size():
+		if st.nodes[i].id == i:
+			idx = i
+			break
+	if idx < 0:
+		bad.append("нет залежи")
+	else:
+		var n: GameState.ResNode = st.nodes[idx]
+		n.kind = "tree"
+		n.left = 2
+		if SfxCombat.cue(st, "chop", idx, 3) != "pick_tree":
+			bad.append("дерево")
+		n.left = 0
+		if SfxCombat.cue(st, "chop", idx, 3) != "pick_tree_last":
+			bad.append("последнее дерево")
+		if SfxCombat.cue(st, "chop", idx, 0) != "":
+			bad.append("валун по дереву")
+		n.kind = "stone"
+		n.left = 1
+		if SfxCombat.cue(st, "chop", idx, 2) != "pick_stone":
+			bad.append("камень")
+		n.kind = "rock"
+		if SfxCombat.cue(st, "chop", idx, 2) != "pick_stone":
+			bad.append("валун залежи")
+		n.kind = "iron"
+		if SfxCombat.cue(st, "chop", idx, 2) != "pick_iron":
+			bad.append("руда")
+		n.kind = "crystal"
+		if SfxCombat.cue(st, "chop", idx, 1) != "pick_crystal":
+			bad.append("кристалл")
+		n.kind = "izba"
+		if SfxCombat.cue(st, "chop", idx, 2) != "":
+			bad.append("изба")
+	var knight := _plant(sim, "knight", h.pos + Vector3(4, 0, 0))
+	var skel := _plant(sim, "skeleton", h.pos + Vector3(-4, 0, 0))
+	var archer := _plant(sim, "skel_archer", h.pos + Vector3(0, 0, 4))
+	var zombie := _plant(sim, "zombie", h.pos + Vector3(0, 0, -4))
+	if SfxCombat.cue(st, "hit", knight.id, "sword") != "sword_armor":
+		bad.append("латы")
+	if SfxCombat.cue(st, "hit", skel.id, "sword") != "sword_bone":
+		bad.append("кость")
+	if SfxCombat.cue(st, "hit", archer.id, "sword") != "sword_bone":
+		bad.append("лучник-кость")
+	if SfxCombat.cue(st, "hit", zombie.id, "sword") != "sword_flesh":
+		bad.append("плоть")
+	if SfxCombat.cue(st, "hit", -1, "sword") != "sword_flesh":
+		bad.append("меч без цели")
+	var orc := _plant(sim, "orc", h.pos)
+	orc.target_hero = h.id
+	orc.target_soldier = -1
+	orc.target_struct = -1
+	var hp := h.hp
+	sim.events.clear()
+	sim._strike(orc, Defs.ENEMIES["orc"])
+	var orc_b := ""
+	for ev: Array in sim.events:
+		if ev[0] == "fx" and ev[1] == "hero_hit":
+			orc_b = String(ev[4])
+	if orc_b != "orc":
+		bad.append("орк без вида")
+	if not is_equal_approx(hp - h.hp, float(Defs.ENEMIES["orc"]["dmg"])):
+		bad.append("урон орка")
+	var yard := _struct_near(st, "barracks_sword", Vector3.ZERO)
+	if yard == null:
+		bad.append("нет казармы")
+	else:
+		var man := sim._spawn_soldier(yard, "swordsman")
+		man.pos = h.pos
+		var gob := _plant(sim, "goblin", man.pos)
+		gob.target_hero = -1
+		gob.target_soldier = man.id
+		gob.target_struct = -1
+		var shp := man.hp
+		sim.events.clear()
+		sim._strike(gob, Defs.ENEMIES["goblin"])
+		var gob_b := ""
+		for ev: Array in sim.events:
+			if ev[0] == "fx" and ev[1] == "soldier_hit":
+				gob_b = String(ev[4])
+		if gob_b != "goblin":
+			bad.append("гоблин без вида")
+		if not is_equal_approx(shp - man.hp, float(Defs.ENEMIES["goblin"]["dmg"])):
+			bad.append("урон гоблина")
+	if gate != null:
+		var ram := _plant(sim, "ram", gate.pos)
+		ram.target_hero = -1
+		ram.target_soldier = -1
+		ram.target_struct = gate.id
+		var ghp := gate.hp
+		sim.events.clear()
+		sim._strike(ram, Defs.ENEMIES["ram"])
+		var ram_b := ""
+		for ev: Array in sim.events:
+			if ev[0] == "fx" and ev[1] == "struct_hit":
+				ram_b = String(ev[4])
+		var want := float(Defs.ENEMIES["ram"]["struct"])
+		if String(Defs.STRUCT[gate.kind].get("repair", "")) == "wood":
+			want *= float(Defs.ENEMIES["ram"].get("wood_bonus", 1.0))
+		if ram_b != "ram":
+			bad.append("таран без вида")
+		if not is_equal_approx(ghp - gate.hp, want):
+			bad.append("урон тарана")
+	print("  звук удара: ", "ок" if bad.is_empty() else ", ".join(bad))
+	return bad.is_empty()
 
 
 ## Герой во дворе стреляет сквозь наружную стену. Целая стена держит болт, пролом — нет.

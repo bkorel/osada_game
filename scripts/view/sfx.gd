@@ -47,19 +47,23 @@ const BARK_PREFIX := {"hero_meshy": "hero_m_bark_", "hero_red": "hero_f_bark_"}
 var _streams: Dictionary = {}
 var _players: Array[AudioStreamPlayer] = []
 var _next := 0
+## Состояние партии: по id в fx видно вид врага и залежи. Вид его не меняет.
+var st: GameState
+## Имя, которое выбрал SfxCombat. Пустое — у события нет отдельного удара.
+var combat_cue := ""
 var _hero_voice: AudioStreamPlayer
 var _next_bark_at := 0
 var _last_bark := ""
 
 
 func _ready() -> void:
-	for name: String in [
+	for clip: String in [
 		"horn", "dusk", "sword", "ballista", "catapult",
 		"boulder", "crack", "die_big", "dawn", "bell",
 	]:
-		var path: String = DIR + name + ".wav"
-		if ResourceLoader.exists(path):
-			_streams[name] = load(path)
+		_load_clip(clip)
+	for clip: String in SfxCombat.CLIPS:
+		_load_clip(clip)
 	for _i in VOICES:
 		var p := AudioStreamPlayer.new()
 		p.bus = "Master"
@@ -78,6 +82,24 @@ func _ready() -> void:
 				_streams[name] = load(path)
 
 
+## Сначала wav (repair_wood, musket_shot), иначе mp3. Нет файла — имя просто не заводится.
+func _load_clip(name: String) -> void:
+	if _streams.has(name):
+		return
+	var wav := DIR + name + ".wav"
+	var mp3 := DIR + name + ".mp3"
+	var path := ""
+	if ResourceLoader.exists(wav):
+		path = wav
+	elif ResourceLoader.exists(mp3):
+		path = mp3
+	if path == "":
+		return
+	var stream: Variant = load(path)
+	if stream != null:
+		_streams[name] = stream
+
+
 func play(name: String) -> void:
 	var stream: Variant = _streams.get(name)
 	if stream == null or _players.is_empty():
@@ -90,6 +112,14 @@ func play(name: String) -> void:
 
 ## События fx с сервера.
 func on_fx(kind: String, _pos: Vector3, a: Variant, b: Variant) -> void:
+	SfxCombat.on_fx(self, kind, a, b)
+	var cue := combat_cue
+	combat_cue = ""
+	# Каталог играет сам. Меч, баллиста и катапульта не дублируют его своим старым файлом.
+	var ready: Variant = _streams.get(cue)
+	var played := cue != "" and ready != null
+	if played:
+		play(cue)
 	match kind:
 		"horn":
 			play("horn")
@@ -98,10 +128,11 @@ func on_fx(kind: String, _pos: Vector3, a: Variant, b: Variant) -> void:
 		"bell":
 			play("bell")
 		"hit":
-			if String(b) == "sword":
+			# Валун здесь не подменяем. Старый меч — только если каталожного файла нет.
+			if String(b) == "sword" and not played:
 				play("sword")
 		"boom":
-			# Валун в _land: свой 1.6, вражеский 0.8. Шар 1.1 и бочка 1.3 — нет.
+			# Валун в _land: свой 1.6, вражеский 0.8. Шар 1.1 и бочка 1.3 — звук каталога выше.
 			var r := float(a)
 			if is_equal_approx(r, 1.6) or is_equal_approx(r, 0.8):
 				play("boulder")
@@ -178,6 +209,11 @@ func on_phase(phase: String, _day: Variant, left: Variant) -> void:
 
 ## Выстрел орудия: событие «fire», которое вид уже крутит анимацию башни.
 func on_fire(weapon: String) -> void:
+	var name := SfxCombat.fire(weapon)
+	var ready: Variant = _streams.get(name)
+	if name != "" and ready != null:
+		play(name)
+		return
 	if weapon == "ballista":
 		play("ballista")
 	elif weapon == "catapult":

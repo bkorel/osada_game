@@ -2368,7 +2368,7 @@ func _sword_hit(h: GameState.Hero) -> void:
 		var d_s := to_s.length()
 		if d_s > 0.7 and to_s.dot(dir) / d_s < Defs.SWORD_ARC:
 			continue
-		_damage_struct(s, dmg, (h.pos + s.pos) * 0.5 + Vector3(0, 1.2, 0))
+		_damage_struct(s, dmg, (h.pos + s.pos) * 0.5 + Vector3(0, 1.2, 0), "sword")
 	var got: Dictionary = st.gather_target(h, dir)
 	if not got.is_empty():
 		var room := st.carry_cap() - h.carried()
@@ -2393,11 +2393,12 @@ func _sword_hit(h: GameState.Hero) -> void:
 			_fx("chop", face.pos, -1 if String(got["what"]) == "quarry" else MINE_NODE, gain)
 
 
-func _damage_hero(h: GameState.Hero, amount: float) -> void:
+func _damage_hero(h: GameState.Hero, amount: float, by: String = "") -> void:
 	if not h.alive or h.dodge_left > 0.0:
 		return
 	h.hp -= amount
-	_fx("hero_hit", h.pos + Vector3(0, 1.2, 0), h.id)
+	# by — вид врага для звука. Урон от этой строки не зависит.
+	_fx("hero_hit", h.pos + Vector3(0, 1.2, 0), h.id, by)
 	if h.hp > 0.0:
 		return
 	h.alive = false
@@ -2419,11 +2420,11 @@ func _damage_hero(h: GameState.Hero, amount: float) -> void:
 	_fx("hero_down", h.pos, h.id)
 
 
-func _damage_soldier(u: GameState.Soldier, amount: float) -> void:
+func _damage_soldier(u: GameState.Soldier, amount: float, by: String = "") -> void:
 	if not u.alive or amount <= 0.0 or u.hidden:
 		return
 	u.hp -= amount
-	_fx("soldier_hit", u.pos + Vector3(0, 1.1, 0), u.id)
+	_fx("soldier_hit", u.pos + Vector3(0, 1.1, 0), u.id, by)
 	if u.hp > 0.0:
 		return
 	u.alive = false
@@ -2505,7 +2506,9 @@ func _crystal_ground(at: Vector3) -> Vector3:
 	return Vector3(at.x, st.ground(at.x, at.z), at.z)
 
 
-func _damage_struct(s: GameState.Struct, amount: float, at: Vector3) -> void:
+func _damage_struct(s: GameState.Struct, amount: float, at: Vector3, by: String = "") -> void:
+	# Пустой вид оставляет в событии число урона. Имя нужно звуку поверх треска.
+	var blow: Variant = by if by != "" else amount
 	var raising := _camp_raising(s)
 	if not raising and (not s.breakable() or not s.alive()):
 		return
@@ -2520,7 +2523,7 @@ func _damage_struct(s: GameState.Struct, amount: float, at: Vector3) -> void:
 			_fx("collapse", s.pos, s.id)
 		else:
 			_struct_changed(s)
-			_fx("struct_hit", at, s.id, amount)
+			_fx("struct_hit", at, s.id, blow)
 		return
 	var before := s.hp / s.max_hp
 	s.hp = maxf(s.hp - amount, 0.0)
@@ -2531,7 +2534,7 @@ func _damage_struct(s: GameState.Struct, amount: float, at: Vector3) -> void:
 	elif before >= 0.4 and after < 0.4:
 		_dirty = true
 	_struct_changed(s)
-	_fx("struct_hit", at, s.id, amount)
+	_fx("struct_hit", at, s.id, blow)
 	if s.hp <= 0.0:
 		_fx("collapse", s.pos, s.id)
 		if s.slot:
@@ -2741,13 +2744,13 @@ func _aim_alive() -> bool:
 	return _aim.soldier != null and _aim.soldier.alive
 
 
-func _damage_aim(amount: float) -> void:
+func _damage_aim(amount: float, by: String = "") -> void:
 	if _aim.hero != null:
 		_note_torch_hit(_aim.hero.pos)
-		_damage_hero(_aim.hero, amount)
+		_damage_hero(_aim.hero, amount, by)
 	elif _aim.soldier != null:
 		_note_torch_hit(_aim.soldier.pos)
-		_damage_soldier(_aim.soldier, amount)
+		_damage_soldier(_aim.soldier, amount, by)
 
 
 ## Ближайший герой или солдат в радиусе агро. Машины и сапёр не выбирают никого.
@@ -3292,7 +3295,7 @@ func _strike(e: GameState.Enemy, d: Dictionary) -> void:
 					return
 				if absf(e.lift - _griffin_lift(_aim.soldier)) > float(d["reach"]) + 2.0:
 					return
-			_damage_aim(float(d["dmg"]))
+			_damage_aim(float(d["dmg"]), e.kind)
 		return
 	if e.target_struct < 0:
 		if role == "lich":
@@ -3308,7 +3311,7 @@ func _strike(e: GameState.Enemy, d: Dictionary) -> void:
 		if bool(d.get("lob", false)):
 			if _dist_to_cells(e.pos, s.cells) <= float(d["reach"]):
 				var hit_at := (e.pos + s.pos) * 0.5 + Vector3(0, 1.2, 0)
-				_damage_struct(s, float(d["struct"]), hit_at)
+				_damage_struct(s, float(d["struct"]), hit_at, e.kind)
 				return
 			_loose_lob(e, d, s.pos, s.id)
 			return
@@ -3337,7 +3340,7 @@ func _strike(e: GameState.Enemy, d: Dictionary) -> void:
 	var amount := float(d["struct"])
 	if Defs.STRUCT[s.kind].get("repair", "") == "wood":
 		amount *= float(d.get("wood_bonus", 1.0))
-	_damage_struct(s, amount, hit_at)
+	_damage_struct(s, amount, hit_at, e.kind)
 
 
 ## Взрыв вражеского снаряда или бочки: бьёт строения и героев.
@@ -3797,12 +3800,12 @@ func _drake_bite(e: GameState.Enemy, d: Dictionary, job: Dictionary) -> void:
 		var s := st.structs[bite_id]
 		if s.breakable() and s.alive() and s.camp < 0 and _dist_struct(e.pos, s) <= reach:
 			var hit_at := (e.pos + s.pos) * 0.5 + Vector3(0, 1.2, 0)
-			_damage_struct(s, float(d["struct"]), hit_at)
+			_damage_struct(s, float(d["struct"]), hit_at, e.kind)
 	var body := float(d["dmg"])
 	for h: GameState.Hero in st.heroes.values():
 		if h.alive and _xz(e.pos, h.pos) <= reach + Defs.HERO_RADIUS:
 			_note_torch_hit(h.pos)
-			_damage_hero(h, body)
+			_damage_hero(h, body, e.kind)
 	if st.soldiers.is_empty():
 		return
 	for u: GameState.Soldier in st.soldiers.values():
@@ -3811,7 +3814,7 @@ func _drake_bite(e: GameState.Enemy, d: Dictionary, job: Dictionary) -> void:
 		var gap := reach + float(Defs.SOLDIERS[u.kind]["r"])
 		if _xz(e.pos, u.pos) <= gap:
 			_note_torch_hit(u.pos)
-			_damage_soldier(u, body)
+			_damage_soldier(u, body, e.kind)
 
 
 ## Дерево, которое имеет смысл жечь: живое, чинится деревом, не мост.
@@ -5501,12 +5504,12 @@ func _sip(e: GameState.Enemy, d: Dictionary) -> void:
 	if _aim.hero != null:
 		before = _aim.hero.hp
 		_note_torch_hit(_aim.hero.pos)
-		_damage_hero(_aim.hero, float(d["dmg"]))
+		_damage_hero(_aim.hero, float(d["dmg"]), e.kind)
 		after = _aim.hero.hp
 	elif _aim.soldier != null:
 		before = _aim.soldier.hp
 		_note_torch_hit(_aim.soldier.pos)
-		_damage_soldier(_aim.soldier, float(d["dmg"]))
+		_damage_soldier(_aim.soldier, float(d["dmg"]), e.kind)
 		after = _aim.soldier.hp
 	var taken := maxf(before - after, 0.0)
 	if taken <= 0.0:
@@ -6736,7 +6739,8 @@ func _worker_knife_step(u: GameState.Soldier, dt: float) -> void:
 	if not u.hit_done and u.attack_t >= Defs.KNIFE_ALEN * Defs.KNIFE_HIT:
 		u.hit_done = true
 		if foe != null:
-			_damage_enemy(foe, Defs.KNIFE_DMG, "sword")
+			# how «knife»: урон прежний, а звук не меча. В счётчик меча этот удар не входит.
+			_damage_enemy(foe, Defs.KNIFE_DMG, "knife")
 	if u.attack_t >= Defs.KNIFE_ALEN:
 		u.attack_t = -1.0
 		u.cd = Defs.KNIFE_CD
