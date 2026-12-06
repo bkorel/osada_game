@@ -78,6 +78,8 @@ var _say_wait := {}
 var _wall_bump: GameState.Struct = null  # стена, в которую лазающий упёрся на этом ходу
 var _mend_ready := {}  # шаман: момент, когда снова можно лечить
 var _mend_dry := {}    # шаман: сколько секунд рядом не было раненых
+var _hurt_frac := {}   # дробь урона до целой цифры. Только у ведущего, в снимок не входит
+var _heal_frac := {}   # дробь лечения; у камня души свой ключ, не общий с людьми
 var _lane_hold := {}   # маг уже ушёл с линии идущего сзади и не возвращается, пока тот рядом
 var _wood_next := PackedInt32Array()  # клетка → шаг к ближайшему дереву для incendiary; -1 — пути нет
 var _wood_wait := 0.0                  # поле общее на всех лучников, чаще 0.5 с его не пересобираем
@@ -217,6 +219,46 @@ func _emit(ev: Array) -> void:
 
 func _fx(kind: String, pos: Vector3, a: Variant = null, b: Variant = null) -> void:
 	events.append(["fx", kind, pos, a, b])
+
+
+## Номера героя, солдата и врага пересекаются. Камень души — один на партию.
+func _num_key(who: String, id: int) -> String:
+	return "%s%d" % [who, id]
+
+
+## Целая часть уже случившейся жизни. Дробь ждёт следующей цифры того же знака.
+## Хвост меньше единицы у мёртвого не показываем: жизнь уже кончилась.
+func _float_hurt(key: String, lost: float, pos: Vector3, tone: String, dead: bool) -> void:
+	if lost <= 0.0:
+		if dead:
+			_hurt_frac.erase(key)
+			_heal_frac.erase(key)
+		return
+	var acc: float = float(_hurt_frac.get(key, 0.0)) + lost
+	var whole: int = int(floor(acc))
+	var rest: float = acc - float(whole)
+	if dead or rest <= 0.0001:
+		_hurt_frac.erase(key)
+	else:
+		_hurt_frac[key] = rest
+	if dead:
+		_heal_frac.erase(key)
+	if whole > 0:
+		_fx("num", pos, whole, tone)
+
+
+func _float_heal(key: String, got: float, pos: Vector3) -> void:
+	if got <= 0.0:
+		return
+	var acc: float = float(_heal_frac.get(key, 0.0)) + got
+	var whole: int = int(floor(acc))
+	var rest: float = acc - float(whole)
+	if rest <= 0.0001:
+		_heal_frac.erase(key)
+	else:
+		_heal_frac[key] = rest
+	if whole > 0:
+		_fx("num", pos, whole, "heal")
 
 
 func _say(hero_id: int, text: String) -> void:
@@ -776,9 +818,12 @@ func _use(h: GameState.Hero) -> void:
 				_fx("built", s.pos, s.id)
 		"heal":
 			if _pay(h.id, opt["cost"]):
+				var before := s.hp
 				s.hp = minf(s.hp + Defs.SOUL_HEAL, s.max_hp)
 				_struct_changed(s)
 				_fx("heal", s.pos + Vector3(0, 2.5, 0), s.id)
+				# Урон по камню молчит. Цифра только у лечения и только на самом камне.
+				_float_heal("soul", s.hp - before, s.pos + Vector3(0, 2.5, 0))
 		"gate":
 			var cut := st.gate_cut_for(s)
 			if not cut.is_empty() and _pay(h.id, opt["cost"]):
@@ -2314,7 +2359,13 @@ func _tick_heroes(dt: float) -> void:
 			_emit(["stock", stock])
 			_fx("deposit", h.pos)
 		if inside and h.hp < Defs.HERO_HP:
-			h.hp = minf(h.hp + Defs.HERO_REGEN * (Defs.INFIRMARY_REGEN_MUL if st.has_building("infirmary") else 1.0) * dt, Defs.HERO_HP)
+			var before := h.hp
+			var infirmary := st.has_building("infirmary")
+			var mul: float = Defs.INFIRMARY_REGEN_MUL if infirmary else 1.0
+			h.hp = minf(h.hp + Defs.HERO_REGEN * mul * dt, Defs.HERO_HP)
+			# Без лазарета жизнь всё так же растёт, но цифры нет.
+			if infirmary:
+				_float_heal(_num_key("h", h.id), h.hp - before, h.pos + Vector3(0, 1.2, 0))
 		if st.time < h.repair_until:
 			_repair(h, dt)
 		for bag: GameState.Bag in st.bags.values():
@@ -2393,11 +2444,15 @@ func _sword_hit(h: GameState.Hero) -> void:
 			_fx("chop", face.pos, -1 if String(got["what"]) == "quarry" else MINE_NODE, gain)
 
 
-func _damage_hero(h: GameState.Hero, amount: float, by: String = "") -> void:
+func _damage_hero(h: GameState.Hero, amount: float, by: String = "", tone: String = "ours") -> void:
 	if not h.alive or h.dodge_left > 0.0:
 		return
+	var before := h.hp
 	h.hp -= amount
-	# by — вид врага для звука. Урон от этой строки не зависит.
+	if h.hp < 0.0:
+		h.hp = 0.0
+	# by — вид врага для звука. Урон от этой строки не зависит. tone — цвет цифры.
+	_float_hurt(_num_key("h", h.id), before - h.hp, h.pos + Vector3(0, 1.2, 0), tone, h.hp <= 0.0)
 	_fx("hero_hit", h.pos + Vector3(0, 1.2, 0), h.id, by)
 	if h.hp > 0.0:
 		return
@@ -2420,10 +2475,14 @@ func _damage_hero(h: GameState.Hero, amount: float, by: String = "") -> void:
 	_fx("hero_down", h.pos, h.id)
 
 
-func _damage_soldier(u: GameState.Soldier, amount: float, by: String = "") -> void:
+func _damage_soldier(u: GameState.Soldier, amount: float, by: String = "", tone: String = "ours") -> void:
 	if not u.alive or amount <= 0.0 or u.hidden:
 		return
+	var before := u.hp
 	u.hp -= amount
+	if u.hp < 0.0:
+		u.hp = 0.0
+	_float_hurt(_num_key("u", u.id), before - u.hp, u.pos + Vector3(0, 1.1, 0), tone, u.hp <= 0.0)
 	_fx("soldier_hit", u.pos + Vector3(0, 1.1, 0), u.id, by)
 	if u.hp > 0.0:
 		return
@@ -2448,12 +2507,17 @@ func _damage_soldier(u: GameState.Soldier, amount: float, by: String = "") -> vo
 
 # ---------- враги ----------
 
-func _damage_enemy(e: GameState.Enemy, amount: float, how: String, hero_id: int = -1) -> void:
+func _damage_enemy(e: GameState.Enemy, amount: float, how: String, hero_id: int = -1, tone: String = "foe") -> void:
 	if not e.alive:
 		return
 	if how == "arrow":
 		amount *= 1.0 - float(Defs.ENEMIES[e.kind].get("armor", 0.0))
+	var before := e.hp
 	e.hp -= amount
+	if e.hp < 0.0:
+		e.hp = 0.0
+	# Броня стрелы уже в amount. Цифра — сколько жизни реально ушло, не замах.
+	_float_hurt(_num_key("e", e.id), before - e.hp, e.pos + Vector3(0, 1.0 + e.lift, 0), tone, e.hp <= 0.0)
 	_fx("hit", e.pos + Vector3(0, 1.0 + e.lift, 0), e.id, how)
 	if e.hp <= 0.0:
 		e.alive = false
@@ -2863,7 +2927,9 @@ func _shaman_tend(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
 	var amount: float = spec["hp"]
 	var pts: Array = []
 	for o: GameState.Enemy in wounded:
+		var before := o.hp
 		o.hp = minf(o.hp + amount, o.max_hp)
+		_float_heal(_num_key("e", o.id), o.hp - before, o.pos + Vector3(0, 1.1, 0))
 		pts.append(o.pos + Vector3(0, 1.1, 0))
 	e.act_seq += 1
 	_mend_ready[e.id] = st.time + float(spec["every"])
@@ -3330,11 +3396,14 @@ func _strike(e: GameState.Enemy, d: Dictionary) -> void:
 	var hit_at := (e.pos + s.pos) * 0.5 + Vector3(0, 1.2, 0)
 	if role == "bomber":
 		_blast(s.pos, float(d["splash"]), float(d["dmg"]), float(d["struct"]), s.id)
+		var before := e.hp
 		e.alive = false
 		e.hp = 0.0
 		e.moving = false
 		e.cd = 0.0
 		e.died = st.time
+		# Бочка — цвет стороны, не магия. Сапёр враг, поэтому цифра золотая.
+		_float_hurt(_num_key("e", e.id), before, e.pos + Vector3(0, 1.0 + e.lift, 0), "foe", true)
 		_fx("boom", e.pos, 1.3)
 		return
 	var amount := float(d["struct"])
@@ -5484,7 +5553,7 @@ func _frost_breath(_e: GameState.Enemy, d: Dictionary, job: Dictionary) -> void:
 		if not h.alive or _xz(h.pos, at) > radius:
 			continue
 		_note_torch_hit(h.pos)
-		_damage_hero(h, body)
+		_damage_hero(h, body, "", "magic")
 		_chill_hero(h, frost)
 	if st.soldiers.is_empty():
 		return
@@ -5492,7 +5561,7 @@ func _frost_breath(_e: GameState.Enemy, d: Dictionary, job: Dictionary) -> void:
 		if not u.alive or u.hidden or _xz(u.pos, at) > radius:
 			continue
 		_note_torch_hit(u.pos)
-		_damage_soldier(u, body)
+		_damage_soldier(u, body, "", "magic")
 		_chill_soldier(u, frost)
 
 
@@ -5514,7 +5583,9 @@ func _sip(e: GameState.Enemy, d: Dictionary) -> void:
 	var taken := maxf(before - after, 0.0)
 	if taken <= 0.0:
 		return
+	var before_v := e.hp
 	e.hp = minf(e.hp + taken * float(d["sip"]), e.max_hp)
+	_float_heal(_num_key("e", e.id), e.hp - before_v, e.pos + Vector3(0, 1.0 + e.lift, 0))
 
 
 ## Люди за стеной тоже цель: мышь летит к ним, не ищет обход.
@@ -5726,12 +5797,12 @@ func _tick_cloud(s: GameState.Shot, dt: float) -> void:
 		for h: GameState.Hero in st.heroes.values():
 			if h.alive and _xz(h.pos, s.pos) <= s.radius:
 				_note_torch_hit(h.pos)
-				_damage_hero(h, hit)
+				_damage_hero(h, hit, "", "magic")
 		if not st.soldiers.is_empty():
 			for man: GameState.Soldier in st.soldiers.values():
 				if man.alive and not man.hidden and _xz(man.pos, s.pos) <= s.radius:
 					_note_torch_hit(man.pos)
-					_damage_soldier(man, hit)
+					_damage_soldier(man, hit, "", "magic")
 	if s.t >= s.dur:
 		st.shots.erase(s.id)
 
@@ -6347,13 +6418,13 @@ func _land_blob(s: GameState.Shot) -> void:
 	for h: GameState.Hero in st.heroes.values():
 		if h.alive and _xz(h.pos, s.to) <= 1.15:
 			_note_torch_hit(h.pos)
-			_damage_hero(h, s.dmg)
+			_damage_hero(h, s.dmg, "", "magic")
 	if st.soldiers.is_empty():
 		return
 	for u: GameState.Soldier in st.soldiers.values():
 		if u.alive and not u.hidden and _xz(u.pos, s.to) <= 1.15:
 			_note_torch_hit(u.pos)
-			_damage_soldier(u, s.dmg)
+			_damage_soldier(u, s.dmg, "", "magic")
 
 
 ## Множитель урона взрыва: в центре единица, к краю радиуса спадает на SPLASH_FALLOFF.
@@ -6403,7 +6474,7 @@ func _land_fireball(s: GameState.Shot) -> void:
 		var dist := _xz(foe.pos, at)
 		if dist > s.radius:
 			continue
-		_damage_enemy(foe, s.dmg * _splash_mul(dist, s.radius), "fireball")
+		_damage_enemy(foe, s.dmg * _splash_mul(dist, s.radius), "fireball", -1, "magic")
 	_fx("boom", at, 1.1)
 
 
@@ -6499,7 +6570,9 @@ func _tick_soldiers(dt: float) -> void:
 		if u.slow > 0.0:
 			u.slow = maxf(u.slow - dt, 0.0)
 		if mend and _on_yard(u):
+			var before := u.hp
 			u.hp = minf(u.hp + Defs.SORTIE_HEAL * dt, u.max_hp)
+			_float_heal(_num_key("u", u.id), u.hp - before, u.pos + Vector3(0, 1.1, 0))
 		var band: Band = _bands.get(u.squad) as Band
 		if band != null and band.leader == u:
 			lead.append(u)
@@ -8183,14 +8256,18 @@ func _doctor_tend(u: GameState.Soldier) -> void:
 			continue
 		if _xz(u.pos, other.pos) > radius:
 			continue
+		var before := other.hp
 		other.hp = minf(other.hp + amount, other.max_hp)
+		_float_heal(_num_key("u", other.id), other.hp - before, other.pos + Vector3(0, 1.1, 0))
 		pts.append(other.pos + Vector3(0, 1.1, 0))
 	for h: GameState.Hero in st.heroes.values():
 		if not _hero_fights(h) or h.hp >= Defs.HERO_HP - 0.05:
 			continue
 		if _xz(u.pos, h.pos) > radius:
 			continue
+		var before_h := h.hp
 		h.hp = minf(h.hp + amount, Defs.HERO_HP)
+		_float_heal(_num_key("h", h.id), h.hp - before_h, h.pos + Vector3(0, 1.2, 0))
 		pts.append(h.pos + Vector3(0, 1.2, 0))
 	if pts.is_empty():
 		return

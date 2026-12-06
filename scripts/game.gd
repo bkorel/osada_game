@@ -866,9 +866,35 @@ func _on_event(ev: Array) -> void:
 		music.on_event(ev)
 
 
+## Плюс и цвет — здесь. В событии только целое и вид: ours, foe, magic, heal.
+func _fx_num(pos: Vector3, a: Variant, b: Variant) -> void:
+	if fx == null or fog == null or not fog.seen(pos.x, pos.z):
+		return
+	var n := int(a)
+	if n <= 0:
+		return
+	var tone := String(b)
+	var col := Color(0.9, 0.18, 0.14)
+	var label := str(n)
+	if tone == "foe":
+		col = Color(1.0, 0.84, 0.42)
+	elif tone == "magic":
+		col = Color(0.7, 0.42, 1.0)
+	elif tone == "heal":
+		col = Color(0.32, 0.9, 0.4)
+		label = "+%d" % n
+	fx.num(pos, label, col)
+
+
 func _on_fx(kind: String, pos: Vector3, a: Variant, b: Variant) -> void:
 	if sfx != null:
 		sfx.on_fx(kind, pos, a, b)
+	# У выделенного сервера вида нет: туман и вспышки не трогаем, иначе упадёт.
+	if kind == "num":
+		_fx_num(pos, a, b)
+		if music != null:
+			music.on_fx(kind)
+		return
 	var known := fog.known(pos.x, pos.z)
 	var seen := fog.seen(pos.x, pos.z)
 	match kind:

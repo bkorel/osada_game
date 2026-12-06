@@ -9,6 +9,7 @@ var shake := 0.0
 
 var _debris: Array = []
 var _texts: Array = []
+var _nums: Array = []  # урон и лечение: дольше добычи и в сторону, не через text()
 var _dot: Mesh
 var _chip: Mesh
 var _pmat: StandardMaterial3D
@@ -132,6 +133,24 @@ func text(pos: Vector3, value: String, color: Color, size: int = 56) -> void:
 	_texts.append({"node": label, "t": 0.0})
 
 
+## Цифра урона и лечения. text() не трогаем: «+N» добычи остаётся коротким.
+## Сдвиг в отрисовке, чтобы несколько чисел в одной точке не слипались.
+func num(pos: Vector3, value: String, color: Color) -> void:
+	var label := Label3D.new()
+	label.text = value
+	label.font_size = 56
+	label.pixel_size = 0.012
+	label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	label.no_depth_test = true
+	label.modulate = color
+	label.outline_size = 14
+	label.outline_modulate = Color(0.05, 0.04, 0.03)
+	var ang := randf() * TAU
+	label.position = pos + Vector3(cos(ang) * 0.35, 0.0, sin(ang) * 0.35)
+	add_child(label)
+	_nums.append({"node": label, "t": 0.0})
+
+
 func flash(pos: Vector3, color: Color, energy: float, reach: float, time: float) -> void:
 	var light := OmniLight3D.new()
 	light.light_color = color
@@ -193,5 +212,19 @@ func _process(dt: float) -> void:
 		if float(t["t"]) > 1.1:
 			label.queue_free()
 			_texts.remove_at(i)
+			continue
+		i += 1
+	i = 0
+	while i < _nums.size():
+		var n: Dictionary = _nums[i]
+		var digit: Label3D = n["node"]
+		n["t"] = float(n["t"]) + dt
+		var age: float = float(n["t"])
+		# 1,4 м за 1,6 с: сначала читается, к концу растворяется.
+		digit.position.y += dt * (1.4 / 1.6)
+		digit.modulate.a = clampf((1.6 - age) / 0.7, 0.0, 1.0)
+		if age >= 1.6:
+			digit.queue_free()
+			_nums.remove_at(i)
 			continue
 		i += 1

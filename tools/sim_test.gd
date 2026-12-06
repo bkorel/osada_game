@@ -541,6 +541,7 @@ func _suite() -> bool:
 	ok = _run("ring_moat", _ring_moat) and ok
 	ok = _run("music_pool", _music_pool) and ok
 	ok = _run("amb_bed", _amb_bed) and ok
+	ok = _run("dmg_float", _dmg_float) and ok
 	return ok
 
 
@@ -16447,5 +16448,95 @@ func _voice_name() -> bool:
 	ok = ok and is_equal_approx(SfxVoices.cue_gain("hero_f_hit", false), 1.0)
 	print("  голоса: герой, вражеский рыцарь, лёд, шаг, крыло, смерть орды, даль боя")
 	return ok
+
+
+func _fx_nums(sim: Sim) -> Array:
+	var out: Array = []
+	for ev: Array in sim.events:
+		if ev.size() >= 5 and ev[0] == "fx" and String(ev[1]) == "num":
+			out.append(ev)
+	return out
+
+
+func _fx_has(sim: Sim, kind: String) -> bool:
+	for ev: Array in sim.events:
+		if ev.size() >= 2 and ev[0] == "fx" and String(ev[1]) == kind:
+			return true
+	return false
+
+
+func _num_is(ev: Array, value: int, tone: String) -> bool:
+	return ev.size() >= 5 and typeof(ev[3]) == TYPE_INT and int(ev[3]) == value and String(ev[4]) == tone
+
+
+## Цифра — сколько жизни реально ушло или пришло. Вид ставит бьющий, не имя приёма.
+func _dmg_float() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	var foe := sim.spawn_enemy("orc", h.pos + Vector3(4, 0, 0))
+	sim.events.clear()
+	sim._damage_enemy(foe, 12.0, "sword", h.id)
+	var nums := _fx_nums(sim)
+	var hit_ok := nums.size() == 1 and _num_is(nums[0], 12, "foe") and _fx_has(sim, "hit")
+	var left := sim.spawn_enemy("orc", h.pos + Vector3(6, 0, 0))
+	left.hp = 7.8
+	sim.events.clear()
+	sim._damage_enemy(left, 50.0, "sword", h.id)
+	nums = _fx_nums(sim)
+	var rest_ok := nums.size() == 1 and _num_is(nums[0], 7, "foe") and not left.alive
+	var at := Vector3(0, 0, 50)
+	var shaman := sim.spawn_enemy("shaman", at)
+	var orc := sim.spawn_enemy("orc", at + Vector3(2, 0, 0))
+	var spec: Dictionary = Defs.ENEMIES["shaman"]["heal"]
+	var heal_amt: float = float(spec["hp"])
+	orc.hp = orc.max_hp - 5.0
+	sim.events.clear()
+	sim._shaman_tend(shaman, Defs.ENEMIES["shaman"], Defs.TICK)
+	nums = _fx_nums(sim)
+	var heal_ok := heal_amt > 5.0 and is_equal_approx(orc.hp, orc.max_hp) and nums.size() == 1 and _num_is(nums[0], 5, "heal")
+	var wall: GameState.Struct = null
+	for s: GameState.Struct in st.structs:
+		if s.kind == "wall" and s.breakable() and s.alive():
+			wall = s
+			break
+	var wall_before := wall.hp
+	sim.events.clear()
+	sim._damage_struct(wall, 30.0, wall.pos + Vector3(0, 1.2, 0), "sword")
+	var wall_ok := wall.hp < wall_before and _fx_nums(sim).is_empty() and _fx_has(sim, "struct_hit")
+	var cloud := GameState.Shot.new()
+	cloud.kind = "cloud"
+	cloud.pos = h.pos
+	cloud.arc = 0.0
+	cloud.dmg = 0.25
+	cloud.radius = 5.0
+	cloud.dur = 100.0
+	var quiet := true
+	for _i in 3:
+		sim.events.clear()
+		sim._tick_cloud(cloud, 1.0)
+		if not _fx_nums(sim).is_empty():
+			quiet = false
+	sim.events.clear()
+	sim._tick_cloud(cloud, 1.0)
+	nums = _fx_nums(sim)
+	var cloud_ok := quiet and h.alive and nums.size() == 1 and _num_is(nums[0], 1, "magic")
+	var h2 := sim.add_hero(2)
+	h2.pos = h.pos + Vector3(30, 0, 0)
+	h2.pos.y = st.ground(h2.pos.x, h2.pos.z)
+	var blob := GameState.Shot.new()
+	blob.kind = "blob"
+	blob.to = h2.pos
+	blob.dmg = 12.0
+	sim.events.clear()
+	sim._land_blob(blob)
+	nums = _fx_nums(sim)
+	var ours := false
+	for ev: Array in nums:
+		if String(ev[4]) == "ours":
+			ours = true
+	var magic_ok := nums.size() == 1 and _num_is(nums[0], 12, "magic") and not ours and _fx_has(sim, "hero_hit")
+	print("  цифра: удар %s, остаток %s, лечение %s, стена %s, облако %s, магия %s" % [hit_ok, rest_ok, heal_ok, wall_ok, cloud_ok, magic_ok])
+	return hit_ok and rest_ok and heal_ok and wall_ok and cloud_ok and magic_ok
 
 
