@@ -16361,7 +16361,7 @@ func _voice_name() -> bool:
 	var ok := true
 	ok = ok and SfxVoices.voice_name("hero_meshy", "die") == "hero_m_die"
 	ok = ok and SfxVoices.voice_name("hero_meshy", "hurt") == "hero_m_hurt"
-	ok = ok and SfxVoices.voice_name("hero_meshy", "hit") == "hero_m_hit"
+	ok = ok and SfxVoices.voice_name("hero_meshy", "hit") == ""
 	ok = ok and SfxVoices.voice_name("hero_red", "die") == "hero_f_die"
 	ok = ok and SfxVoices.voice_name("hero_red", "hurt") == "hero_f_hurt"
 	ok = ok and SfxVoices.voice_name("hero_red", "hit") == "hero_f_hit"
@@ -16427,8 +16427,10 @@ func _voice_name() -> bool:
 	ok = ok and SfxVoices.voice_name("ice_dragon", "wing") == "wing_drag"
 	ok = ok and SfxVoices.voice_name("ram", "die") == ""
 	ok = ok and SfxVoices.voice_name("zeppelin", "wing") == ""
-	ok = ok and is_equal_approx(SfxVoices.cue_gain("step_armor", true), SfxVoices.QUIET)
-	ok = ok and is_equal_approx(SfxVoices.cue_gain("step_armor", false), 1.0)
+	ok = ok and is_equal_approx(SfxVoices.cue_gain("step_armor", true), SfxVoices.OWN_STEP_GAIN)
+	ok = ok and is_equal_approx(SfxVoices.cue_gain("step_armor", false), SfxVoices.STEP_GAIN)
+	ok = ok and is_equal_approx(SfxVoices.cue_gain("step_cloth", false), SfxVoices.STEP_GAIN)
+	ok = ok and is_equal_approx(SfxVoices.cue_gain("step_gob", false), SfxVoices.STEP_GAIN)
 	ok = ok and is_equal_approx(SfxVoices.cue_gain("gob_hit", false), SfxVoices.QUIET)
 	ok = ok and is_equal_approx(SfxVoices.cue_gain("gob_hurt", false), SfxVoices.QUIET)
 	ok = ok and is_equal_approx(SfxVoices.cue_gain("gob_die", false), SfxVoices.HORDE_DIE)
@@ -16444,7 +16446,7 @@ func _voice_name() -> bool:
 	ok = ok and is_equal_approx(SfxCombat.hear_gain(25.0), 0.15)
 	ok = ok and is_equal_approx(SfxCombat.hear_gain(SfxCombat.HEAR_FAR), 0.0)
 	ok = ok and is_equal_approx(SfxCombat.hear_gain(40.0), 0.0)
-	ok = ok and is_equal_approx(SfxVoices.cue_gain("hero_m_hit", false), SfxVoices.QUIET)
+	ok = ok and is_equal_approx(SfxVoices.cue_gain("hero_m_hit", false), 1.0)
 	ok = ok and is_equal_approx(SfxVoices.cue_gain("hero_f_hit", false), 1.0)
 	print("  голоса: герой, вражеский рыцарь, лёд, шаг, крыло, смерть орды, даль боя")
 	return ok

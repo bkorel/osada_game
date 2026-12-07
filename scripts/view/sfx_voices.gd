@@ -3,8 +3,12 @@ extends RefCounted
 ## Голоса фигур. Имя клипа считается без узлов: его проверяет voice_name.
 ## Крик идёт обычным пулом Sfx.play, канал выкрика не занимает.
 
-## Свои шаги, крик гоблина и «ха» рыцаря на ударе слишком громкие рядом с остальным.
+## Крик гоблина слишком громкий рядом с остальным. У рыцаря на замахе усилия нет.
 const QUIET := 0.5
+## Шаги всех фигур тише крика.
+const STEP_GAIN := 0.3
+## Свой герой всегда под камерой: его топот тише чужих шагов.
+const OWN_STEP_GAIN := 0.15
 ## Смерть орды ещё тише: пачка гоблинов перекрывала удар.
 const HORDE_DIE := 0.28
 const HURT_CHANCE := 0.4
@@ -55,7 +59,6 @@ const ENEMY_PREFIX := {
 }
 ## Свой удар и тому подобный выдох. Работяга кряхтит на кирке, волк — в прыжке.
 const HIT := {
-	"hero_meshy": "hero_m_hit",
 	"hero_red": "hero_f_hit",
 	"goblin": "gob_hit",
 	"orc": "orc_hit",
@@ -171,13 +174,15 @@ const HORDE_DIE_CLIP := {
 }
 
 
-## 1 — обычная громкость. own_step — топот героя этого игрока, не чужие латы.
+## 1 — обычная громкость. own_step — топот своего героя, он ближе всех.
 static func cue_gain(clip: String, own_step: bool) -> float:
+	if clip.begins_with("step_"):
+		return OWN_STEP_GAIN if own_step else STEP_GAIN
 	if HORDE_DIE_CLIP.has(clip):
 		return HORDE_DIE
 	if own_step:
 		return QUIET
-	if clip.begins_with("gob_") or clip == "hero_m_hit":
+	if clip.begins_with("gob_"):
 		return QUIET
 	return 1.0
 
