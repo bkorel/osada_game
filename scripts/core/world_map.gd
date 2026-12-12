@@ -20,6 +20,10 @@ const ROADS := [
 	[Vector2(-40, 44), Vector2(-46, 0), Vector2(-34, -40), Vector2(-30, -52), Vector2(-30, -72), Vector2(-28, -90)],
 	[Vector2(42, 44), Vector2(48, 0), Vector2(38, -40), Vector2(36, -52), Vector2(36, -72), Vector2(40, -90)],
 ]
+const EXTRA_CONIFERS := ["tree_pine_high", "tree_fir_a", "tree_fir_b", "tree_spruce_a", "tree_spruce_b"]
+const LARGE_OAKS := ["tree_oak_old", "tree_oak_grand"]
+const CONIFERS := ["tree_pine_a", "tree_pine_b", "tree_pine_c", "tree_pine_bent"] + EXTRA_CONIFERS
+const BROADLEAVES := ["tree_oak_a", "tree_oak_b", "tree_oak_c", "tree_birch", "tree_willow", "tree_apple"] + LARGE_OAKS
 const FORESTS := [
 	{"at": Vector2(-50, 62), "r": 24.0, "n": 70, "kinds": ["tree_oak_a", "tree_oak_b", "tree_birch", "tree_oak_c"]},
 	{"at": Vector2(54, 66), "r": 18.0, "n": 44, "kinds": ["tree_oak_a", "tree_birch", "tree_oak_b", "tree_oak_c"]},
@@ -729,23 +733,23 @@ func _pick_tree(x: float, z: float, pool: Array) -> String:
 	var north := clampf((-z) / 140.0, 0.0, 1.0)
 	var east := clampf(x / 140.0, 0.0, 1.0)
 	var necro := clampf(1.0 - Vector2(x + 15.0, z + 150.0).length() / 55.0, 0.0, 1.0)
-	var pine: Array = ["tree_pine_a", "tree_pine_b", "tree_pine_c", "tree_pine_bent"]
-	var leaf: Array = ["tree_oak_a", "tree_oak_b", "tree_oak_c", "tree_birch", "tree_willow", "tree_apple"]
-	var dead: Array = ["tree_dead", "tree_pine_bent", "tree_pine_b"]
-	var prefer: Array = pool
 	if necro > 0.35 and bias < 0.25 + necro * 0.45:
-		prefer = dead
-	elif north > east and bias < 0.22 + north * 0.55:
-		prefer = pine
-	elif east >= north and bias < 0.22 + east * 0.55:
-		prefer = leaf
-	var pick: Array = []
-	for m in prefer:
-		pick.append(m)
-	if prefer == pool:
-		for extra in ["tree_willow", "tree_apple", "tree_pine_bent"]:
-			if not pick.has(extra):
-				pick.append(extra)
+		var dead := ["tree_dead", "tree_pine_bent", "tree_pine_b"]
+		return dead[roll % dead.size()]
+	if north > east and bias < 0.22 + north * 0.55:
+		return CONIFERS[roll % CONIFERS.size()]
+	if east >= north and bias < 0.22 + east * 0.55:
+		return BROADLEAVES[roll % BROADLEAVES.size()]
+	# В сухих рощах сохраняем прежнюю смесь. В остальных добавляем хвойные,
+	# а там, где уже были дубы, встречаются и старые великаны.
+	var pick := pool.duplicate()
+	for extra in ["tree_willow", "tree_apple", "tree_pine_bent"]:
+		if not pick.has(extra):
+			pick.append(extra)
+	if not pool.has("tree_dead"):
+		pick.append_array(EXTRA_CONIFERS)
+		if pool.has("tree_oak_a") or pool.has("tree_oak_b"):
+			pick.append_array(LARGE_OAKS)
 	return String(pick[roll % pick.size()])
 
 
@@ -866,7 +870,7 @@ func _build_decor() -> void:
 		t += step
 	# Лес за краем проходимого поля, на горах севера, запада и востока.
 	# Раньше пояс был 100…150 м при половине 96 м: от 4 м за краем и на 50 м вглубь задника.
-	var outer := ["tree_pine_a", "tree_pine_b", "tree_pine_c", "tree_oak_a"]
+	var outer := CONIFERS + ["tree_oak_a"] + LARGE_OAKS
 	var outer_reach := Defs.HALF + 54.0
 	var outer_from := Defs.HALF + 4.0
 	count = 0

@@ -614,6 +614,8 @@ func _suite() -> bool:
 	ok = _run("world_life_water", _world_life_water) and ok
 	ok = _run("world_life_house", _world_life_house) and ok
 	ok = _run("world_life_mix", _world_life_mix) and ok
+	ok = _run("forest_species", _forest_species) and ok
+	ok = _run("forest_fall", _forest_fall) and ok
 	ok = _run("belt_heights", _belt_heights) and ok
 	ok = _run("torch_rounds", _torch_rounds) and ok
 	ok = _run("torch_access", _torch_access) and ok
@@ -4633,6 +4635,13 @@ func _hit_cue() -> bool:
 			bad.append("последнее дерево")
 		if SfxCombat.cue(st, "chop", idx, 0) != "":
 			bad.append("валун по дереву")
+		n.kind = "tree_thin"
+		n.left = 1
+		if SfxCombat.cue(st, "chop", idx, 1) != "pick_tree":
+			bad.append("подлесок")
+		n.left = 0
+		if SfxCombat.cue(st, "chop", idx, 1) != "pick_tree_last":
+			bad.append("последний удар по подлеску")
 		n.kind = "stone"
 		n.left = 1
 		if SfxCombat.cue(st, "chop", idx, 2) != "pick_stone":
@@ -20260,10 +20269,144 @@ func _world_life_water() -> bool:
 	return ok
 
 
+const FOREST_NEEDLES := ["tree_pine_high", "tree_fir_a", "tree_fir_b", "tree_spruce_a", "tree_spruce_b"]
+const FOREST_OAKS := ["tree_oak_old", "tree_oak_grand"]
+
+
+func _forest_species() -> bool:
+	var ok := true
+	for seed in [7, 19]:
+		var map := WorldMap.new(seed)
+		var total := 0
+		var needles := 0
+		var oaks := 0
+		var seen := {}
+		for n: Dictionary in map.nodes:
+			if n["kind"] != "tree":
+				continue
+			total += 1
+			var model := String(n["model"])
+			seen[model] = true
+			if model.begins_with("tree_pine") or model in FOREST_NEEDLES:
+				needles += 1
+			if model in FOREST_OAKS:
+				oaks += 1
+			if model in FOREST_NEEDLES or model in FOREST_OAKS:
+				var pos: Vector3 = n["pos"]
+				ok = ok and not _on_road_ford_bridge(pos.x, pos.z)
+		print("  породы %d: деревьев %d, хвойных %d, крупных дубов %d" % [seed, total, needles, oaks])
+		ok = ok and seen.has_all(FOREST_NEEDLES + FOREST_OAKS) and needles >= total * 0.45 and oaks >= total * 0.08
+	var amb := Ambient.new()
+	amb._st = GameState.new(WorldMap.new(7))
+	amb._st.nodes.clear()
+	for i in Ambient.FOREST_MIN:
+		var tree := GameState.ResNode.new()
+		tree.kind = "tree"
+		tree.left = 1
+		amb._st.nodes.append(tree)
+	for model in FOREST_NEEDLES + FOREST_OAKS:
+		for tree in amb._st.nodes:
+			tree.model = model
+		var bed := amb._forest_kind(0.0, 0.0)
+		if bed != ("pine" if model in FOREST_NEEDLES else "leaf"):
+			print("  неверный шум леса для %s: %s" % [model, bed])
+			ok = false
+	amb.free()
+	return ok
+
+
+# Во время _initialize узлы ещё вне сцены. Привязанная к узлу анимация не идёт,
+# а настоящим частицам нужен таймер сцены.
+class FallView extends NatureView:
+	var stepper: Tween
+
+	func _fall_tween(_tree: MeshInstance3D) -> Tween:
+		return stepper
+
+
+class FallFx extends Fx:
+	var dust := PackedVector3Array()
+
+	func puff(pos: Vector3, _color: Color, _amount: int, _radius: float, _life: float) -> void:
+		dust.append(pos)
+
+
+## Крутим анимацию вручную без кадров. Пыль должна появиться у кроны на склоне,
+## ствол после отдачи лежит отдельно, пень соответствует срезу.
+func _forest_fall() -> bool:
+	var map := WorldMap.new(7)
+	map.nodes.clear()
+	map.decor.clear()
+	for i in map.heights.size():
+		map.heights[i] = (float(i % WorldMap.N) - Defs.HALF) * 0.2
+	var models := WorldMap.CONIFERS + WorldMap.BROADLEAVES + ["tree_dead", "tree_thin_a", "tree_thin_b"]
+	for model: String in models:
+		var kind := "tree_thin" if model.begins_with("tree_thin") else "tree"
+		map.nodes.append({"kind": kind, "model": model, "pos": Vector3.ZERO,
+			"yaw": map.nodes.size() * 0.62, "scale": 1.15, "left": 1})
+	var st := GameState.new(map)
+	var view := FallView.new()
+	var fx := FallFx.new()
+	view.add_child(fx)
+	view.build(st, fx)
+	var sap := st.nodes.size()
+	st.apply(["sprout", sap, "tree_birch", 0.0, 0.0, 1.3, Defs.SAPLING_SCALE, 1, "sapling", 2])
+	view._sync_planted()
+	st.apply(["sprout", sap, "tree_birch", 0.0, 0.0, 1.3, Defs.PLANTED_SCALE, 5, "tree", 0])
+	view._sync_planted()
+	var ok := true
+	for n in st.nodes:
+		var before := view.get_child_count()
+		var tw := create_tween()
+		view.stepper = tw
+		var dust := fx.dust.size()
+		n.left = 0
+		view.node_changed(n.id, true)
+		if view.get_child_count() != before + 2:
+			print("  нет падения ", n.model)
+			ok = false
+			continue
+		var stump := view.get_child(before) as Node3D
+		var tree := view.get_child(before + 1) as MeshInstance3D
+		var cut := is_equal_approx(tree.position.y, stump.scale.y * 0.5)
+		var small := n.kind != "tree_thin" or stump.scale.x < n.scale * 0.4
+		for i in 100:
+			tw.custom_step(0.02)
+			if fx.dust.size() > dust:
+				break
+		var tilt := tree.basis.y.y
+		tw.custom_step(0.1)
+		var bounce := tree.basis.y.y > tilt
+		tw.custom_step(0.3)
+		var landed := fx.dust.size() == dust + 1
+		if landed:
+			var p := fx.dust[dust]
+			var gap := INF
+			for i in tree.mesh.get_surface_count():
+				var verts: PackedVector3Array = tree.mesh.surface_get_arrays(i)[Mesh.ARRAY_VERTEX]
+				for v in verts:
+					gap = minf(gap, (tree.transform * v).distance_to(p))
+			landed = gap < 0.1 and p.distance_to(n.pos) > 1.0 and absf(p.y - st.ground(p.x, p.z)) < 0.01
+		var shift := tree.position - stump.position
+		var detached := Vector2(shift.x, shift.z).length() > 0.38 * stump.scale.x
+		tw.custom_step(3.0)
+		if not (cut and small and landed and bounce and detached and tree.is_queued_for_deletion()):
+			print("  %s: спил %s размер %s пыль %s отдача %s сход %s" % [n.model, cut, small, landed, bounce, detached])
+			ok = false
+	ok = ok and not view._shoots.has(sap)
+	print("  падение: моделей %d, включая подлесок и выросший саженец, итог %s" % [st.nodes.size(), ok])
+	view.free()
+	return ok
+
+
 ## Смесь от зерна: на севере больше хвои, на востоке — листвы (счётчики видов).
 func _world_life_mix() -> bool:
 	var pine_names := {"tree_pine_a": true, "tree_pine_b": true, "tree_pine_c": true, "tree_pine_bent": true}
+	for model in FOREST_NEEDLES:
+		pine_names[model] = true
 	var leaf_names := {"tree_oak_a": true, "tree_oak_b": true, "tree_oak_c": true, "tree_birch": true, "tree_willow": true, "tree_apple": true}
+	for model in FOREST_OAKS:
+		leaf_names[model] = true
 	var bits: Array[String] = []
 	var ok := true
 	for seed in [7, 19]:

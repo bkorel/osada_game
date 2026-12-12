@@ -195,7 +195,7 @@ static func _chop(st: GameState, a: Variant, b: Variant) -> String:
 
 
 static func _node_hit(kind: String, left: int) -> String:
-	if kind == "tree":
+	if kind in ["tree", "tree_thin"]:
 		# Остаток уже уменьшен событием node, ноль — ствол падает.
 		return "pick_tree_last" if left <= 0 else "pick_tree"
 	if kind == "stone" or kind == "rock":

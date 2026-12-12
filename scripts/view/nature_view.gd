@@ -8,6 +8,8 @@ var fx: Fx
 var _groups := {}       # модель -> {"mm": MultiMesh, "xf": Array}
 var _ref := {}          # id ресурсной точки -> [модель, индекс]
 var _fallback := {}
+var _cut_meshes := {}   # одна копия без корней на породу, стоящие деревья не меняем
+var _crowns := {}       # внешние точки кроны для встречи с землёй
 var _lights: Array = []
 var _veins := {}        # id залежи кристаллов -> запись [свет, яркость, фаза]
 var _shoots := {}       # id посаженного дерева -> фигура; меньше взрослого, пока саженец
@@ -84,7 +86,7 @@ func build(p_state: GameState, p_fx: Fx) -> void:
 			_tree_mm.append(mm)
 	for n in st.nodes:
 		if n.left <= 0:
-			_hide(n, true)
+			node_changed(n.id, false)
 		elif n.kind == "crystal":
 			_add_vein(n)
 	_sync_planted()
@@ -231,23 +233,8 @@ func _hide(n: GameState.ResNode, silent: bool) -> void:
 	var mm: MultiMesh = group["mm"]
 	var raw: Transform3D = group["raw"][ref[1]]
 	mm.set_instance_transform(ref[1], Transform3D(Basis().scaled(Vector3.ZERO), raw.origin))
-	if n.kind == "tree":
-		if Models.has("tree_stump"):
-			var stump := Models.make("tree_stump")
-			stump.transform = raw
-			stump.scale = Vector3.ONE * n.scale
-			add_child(stump)
-		if not silent and Models.has(n.model):
-			var tree := Models.make(n.model)
-			tree.transform = raw
-			add_child(tree)
-			var axis := Vector3(randf_range(-1, 1), 0, randf_range(-1, 1)).normalized()
-			var tw := create_tween()
-			tw.tween_method(func(a: float) -> void: tree.transform.basis = Basis(axis, a) * raw.basis, 0.0, 1.5, 1.1).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
-			tw.tween_callback(func() -> void: fx.puff(raw.origin + Vector3(0, 0.6, 0), Color(0.5, 0.45, 0.32), 10, 2.6, 1.2))
-			tw.tween_interval(1.6)
-			tw.tween_property(tree, "scale", Vector3.ONE * 0.01, 0.6)
-			tw.tween_callback(tree.queue_free)
+	if n.kind in ["tree", "tree_thin"]:
+		_fell(n, raw, silent)
 	elif not silent:
 		fx.puff(n.pos + Vector3(0, 0.8, 0), Color(0.62, 0.6, 0.56), 10, 2.0, 1.1)
 
@@ -321,23 +308,121 @@ func _sync_planted() -> void:
 func _drop_shoot(n: GameState.ResNode, silent: bool) -> void:
 	var body: Node3D = _shoots.get(n.id) as Node3D
 	_shoots.erase(n.id)
-	if body == null or not is_instance_valid(body):
-		return
-	if silent or n.kind != "tree":
+	if is_instance_valid(body):
 		body.queue_free()
-		return
-	var raw := body.transform
+	if n.kind == "tree":
+		var raw := Transform3D(Basis(Vector3.UP, n.yaw).scaled(Vector3.ONE * n.scale), n.pos)
+		_fell(n, raw, silent)
+
+
+# Радиус ствола у спила в метрах модели. У tree_stump спил на высоте 0,5 м, радиус 0,38 м.
+const TRUNK_RADIUS := {
+	"tree_thin_a": 0.09, "tree_thin_b": 0.11, "tree_birch": 0.18,
+	"tree_oak_old": 0.76, "tree_oak_grand": 0.90, "tree_willow": 0.62,
+	"tree_apple": 0.44, "tree_dead": 0.30, "tree_pine_bent": 0.43, "tree_pine_high": 0.55,
+	"tree_fir_a": 0.27, "tree_fir_b": 0.30, "tree_spruce_a": 0.30, "tree_spruce_b": 0.20,
+}
+
+
+func _fell(n: GameState.ResNode, raw: Transform3D, silent: bool) -> void:
+	var r := float(TRUNK_RADIUS.get(n.model, 0.38))
+	var cut := clampf(0.5 * sqrt(r / 0.38), 0.23, 0.78)
 	if Models.has("tree_stump"):
 		var stump := Models.make("tree_stump")
-		stump.transform = raw
-		stump.scale = Vector3.ONE * n.scale
+		stump.transform = raw.scaled_local(Vector3(r / 0.38, cut / 0.5, r / 0.38))
 		add_child(stump)
-	var axis := Vector3(randf_range(-1, 1), 0, randf_range(-1, 1)).normalized()
-	if axis.length() < 0.1:
-		axis = Vector3.RIGHT
-	var tw := create_tween()
-	tw.tween_method(func(a: float) -> void: body.transform.basis = Basis(axis, a) * raw.basis, 0.0, 1.5, 1.1).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
-	tw.tween_callback(func() -> void: if fx != null: fx.puff(raw.origin + Vector3(0, 0.6, 0), Color(0.5, 0.45, 0.32), 10, 2.6, 1.2))
-	tw.tween_interval(1.6)
-	tw.tween_property(body, "scale", Vector3.ONE * 0.01, 0.6)
-	tw.tween_callback(body.queue_free)
+	if silent or not Models.has(n.model):
+		return
+	var tree := MeshInstance3D.new()
+	tree.mesh = _cut_mesh(n.model, cut, r)
+	tree.transform = raw.translated_local(Vector3.UP * cut)
+	add_child(tree)
+	var start := tree.position
+	var dir := Vector3.RIGHT.rotated(Vector3.UP, n.yaw + n.id * 2.4)
+	var axis := Vector3.UP.cross(dir)
+	var lip := dir * r * n.scale
+	# Сначала ствол держится за край спила. Под конец соскальзывает с пня.
+	var butt := start + 2.2 * lip
+	butt.y = st.ground(butt.x, butt.z) + r * n.scale
+	var hit := _landing(tree.mesh, raw.basis, butt, dir)
+	var angle: float = hit.angle
+	var height := tree.mesh.get_aabb().size.y * n.scale
+	var duration := clampf(0.43 * sqrt(height), 0.7, 1.65)
+	var pose := func(t: float) -> void:
+		var rot := Basis(axis, angle * t)
+		var hinge := start + lip - rot * lip
+		tree.transform = Transform3D(rot * raw.basis, hinge.lerp(butt, smoothstep(0.55, 1.0, t)))
+	var tw := _fall_tween(tree)
+	tw.tween_method(pose, 0.0, 1.0, duration).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+	if fx != null:
+		var size := clampf(height * 0.25, 0.8, 2.8)
+		tw.tween_callback(fx.puff.bind(hit.point, Color(0.5, 0.45, 0.32), 10, size, 1.1))
+	tw.tween_method(pose, 1.0, 0.95, 0.12).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	tw.tween_method(pose, 0.95, 1.0, 0.16).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+	tw.tween_interval(1.3)
+	tw.tween_property(tree, "transparency", 1.0, 0.55)
+	tw.tween_callback(tree.queue_free)
+
+
+func _fall_tween(tree: MeshInstance3D) -> Tween:
+	return tree.create_tween()
+
+
+## Нижние кольца ствола и корни сводим в плоскость спила. Начало меша теперь на срезе.
+func _cut_mesh(model: String, cut: float, radius: float) -> Mesh:
+	if _cut_meshes.has(model):
+		return _cut_meshes[model]
+	var source := Models.mesh_of(model)
+	var mesh: Mesh = source[0]
+	var base: Transform3D = source[1]
+	var result := ArrayMesh.new()
+	var outline := {}
+	var height := (base * mesh.get_aabb()).end.y - cut
+	for i in mesh.get_surface_count():
+		var data := mesh.surface_get_arrays(i)
+		var verts: PackedVector3Array = data[Mesh.ARRAY_VERTEX]
+		for j in verts.size():
+			var v := base * verts[j] - Vector3.UP * cut
+			if v.y < 0.0:
+				v.y = 0.0
+				v = v.limit_length(radius)
+			elif v.y >= height * 0.4:
+				# Не опрашивать рельеф под тысячами вершин при каждом падении.
+				# В каждом ярусе кроны достаточно крайних точек по окружности.
+				var sector := roundi(atan2(v.z, v.x) * 16.0 / TAU)
+				var key := Vector2i(sector, int(v.y / height * 12.0))
+				var prev: Vector3 = outline.get(key, Vector3.ZERO)
+				if v.x * v.x + v.z * v.z > prev.x * prev.x + prev.z * prev.z:
+					outline[key] = v
+			verts[j] = v
+		data[Mesh.ARRAY_VERTEX] = verts
+		result.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, data)
+		result.surface_set_material(i, mesh.surface_get_material(i))
+	_crowns[result] = PackedVector3Array(outline.values())
+	_cut_meshes[model] = result
+	return result
+
+
+## При повороте каждая вершина кроны описывает дугу вокруг комля. Берём ту,
+## что первой встретит склон. Нижние гибкие ветки подминаются под стволом.
+func _landing(mesh: Mesh, basis: Basis, butt: Vector3, dir: Vector3) -> Dictionary:
+	var angle := PI
+	var point := butt
+	var side := Vector3.UP.cross(dir)
+	for v: Vector3 in _crowns[mesh]:
+		var offset := basis * v
+		var forward := dir.dot(offset)
+		var reach := Vector2(forward, offset.y).length()
+		var center := butt + side * side.dot(offset)
+		var p := center + dir * reach
+		# На уклоне точка касания ближе проекции на плоскую землю.
+		var slope := 0.0
+		for i in 3:
+			slope = asin(clampf((st.ground(p.x, p.z) - butt.y) / reach, -1.0, 1.0))
+			p = center + dir * (reach * cos(slope))
+		var a := atan2(offset.y, forward) - slope
+		if a < angle:
+			angle = a
+			point = p
+			point.y = st.ground(p.x, p.z)
+	return {"angle": angle, "point": point}

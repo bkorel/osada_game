@@ -6,6 +6,8 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from envkit import *  # noqa: E402,F401,F403
 
+import forest  # noqa: E402
+
 Z = Vector((0, 0, 1))
 
 
@@ -699,6 +701,7 @@ def mushroom():
 
 
 SHEETS = [
+    *forest.SHEETS,
     ("nat_conifers", ["tree_pine_a", "tree_pine_b", "tree_pine_c", "tree_birch", "tree_dead"], dict(gap=1.2)),
     ("nat_oaks", ["tree_oak_a", "tree_oak_b", "tree_oak_c", "bush_a", "bush_b"], dict(gap=1.0)),
     ("nat_wood", ["tree_stump", "tree_log", "rock_a", "rock_b"], dict(gap=0.6)),

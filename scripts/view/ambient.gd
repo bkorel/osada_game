@@ -300,7 +300,7 @@ func _forest_kind(x: float, z: float) -> String:
 		var model := n.model
 		if model.begins_with("tree_dead"):
 			dead += 1
-		elif model.begins_with("tree_pine"):
+		elif model in WorldMap.CONIFERS:
 			pine += 1
 		elif model.begins_with("tree_"):
 			leaf += 1
