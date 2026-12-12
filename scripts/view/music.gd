@@ -197,7 +197,6 @@ func _cross_to(file: String, pool: String, pos: float) -> void:
 	back.stop()
 	back.stream = stream
 	back.volume_db = _db(0.0)
-	# Позицию нельзя записать в playback_position: в этом Godot свойство только для чтения.
 	# Короткий возврат стартует с места ухода, долгий — с нуля.
 	back.play(_in_track(stream, pos))
 	_carrier = back
@@ -237,7 +236,7 @@ func _remember(pool: String) -> void:
 		return
 	_resume[pool] = {
 		"file": _last_file,
-		"pos": _in_track(p.stream, p.playback_position),
+		"pos": _in_track(p.stream, p.get_playback_position()),
 		"at": _now(),
 		"player": p,
 	}
@@ -248,7 +247,7 @@ func _release_player(p: AudioStreamPlayer) -> void:
 		return
 	var pos := -1.0
 	if p.playing:
-		pos = _in_track(p.stream, p.playback_position)
+		pos = _in_track(p.stream, p.get_playback_position())
 	for k in _resume.keys():
 		var key: String = String(k)
 		var info: Dictionary = _resume[key]
