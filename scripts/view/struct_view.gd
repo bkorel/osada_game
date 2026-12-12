@@ -58,6 +58,7 @@ var _soul_light: OmniLight3D
 var _soul_mat: StandardMaterial3D
 var _form := ""                  # plot — площадка, house — здание, ruins — руины
 var _house := ""                 # модель дома: у улучшенной хижины это hut_big
+var _decor_pending := false
 var _alive := true
 var _tier := 0
 var _rng := RandomNumberGenerator.new()
@@ -131,6 +132,7 @@ func refresh() -> void:
 	# Цена в Defs — это двор или вышка. Новые постройки попадают сюда сами, без списка видов.
 	if _is_yard():
 		_refresh_yard()
+		_sync_castle_decor()
 	match s.kind:
 		"farm":
 			if _static == null or _alive != s.alive():
@@ -273,6 +275,7 @@ func _refresh_yard() -> void:
 		_static.visible = false
 		_static.queue_free()
 		_static = null
+	_decor_pending = form == "house" and (s.kind == "workshop" or s.kind.begins_with("barracks_"))
 	_form = form
 	_house = house
 	if form == "plot":
@@ -289,6 +292,19 @@ func _refresh_yard() -> void:
 	if not quiet:
 		_static.scale = Vector3(1, 0.05, 1)
 		create_tween().tween_property(_static, "scale", Vector3.ONE, 0.5).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+
+
+## Выбор приходит отдельным событием castle_paths, без обновления здания.
+## Достаточно дождаться его один раз за жизнь дома: решение действует до конца партии.
+func _sync_castle_decor() -> void:
+	if not _decor_pending:
+		return
+	var path := st.workshop_path if s.kind == "workshop" else st.barracks_path
+	if path == "":
+		return
+	# Декор растёт вместе с домом и уходит с ним при замене на руины.
+	_static.add_child(Models.make("castle_" + path))
+	_decor_pending = false
 
 
 func _make_plot() -> Node3D:
@@ -872,6 +888,8 @@ func _build_moat() -> void:
 
 func _wants_process() -> bool:
 	var info: Dictionary = Defs.STRUCT.get(s.kind, {})
+	if _decor_pending:
+		return true
 	var pitch := s.kind == "wall" and s.tier >= 2
 	return s.kind in ["gate", "cdoor", "rgate", "sanctuary"] or s.slot or _burn_root != null or info.has("train") or pitch
 
@@ -1046,6 +1064,10 @@ func _burn_spots() -> Array:
 
 
 func _process(dt: float) -> void:
+	if _decor_pending:
+		_sync_castle_decor()
+		if not _decor_pending:
+			set_process(_wants_process())
 	_sync_pitch(dt)
 	_sync_ring()
 	if _burn_light != null and _burn_root != null and _burn_root.visible:
@@ -1097,7 +1119,7 @@ func _process(dt: float) -> void:
 			# Выстрел расчёта задаёт направление один раз: доворот идёт теми же шагами, что у героя.
 			_turn_weapon(_aim_dir)
 		if _recoil > 0.0:
-			var total := float(Defs.WEAPONS[_weapon_kind]["cd"])
+			var total := st.weapon_reload(_weapon_kind)
 			_recoil = maxf(_recoil - dt / total, 0.0)
 			if _arm != null:
 				var swing := smoothstep(1.0, 0.93, _recoil) * (1.0 - smoothstep(0.75, 0.15, _recoil))
