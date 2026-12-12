@@ -400,7 +400,7 @@ func open_gate_cuts() -> void:
 func _apply_gate(s: GameState.Struct, cut: Dictionary) -> void:
 	var info: Dictionary = Defs.STRUCT["gate"]
 	s.kind = "gate"
-	s.max_hp = st.fortification_hp(float(info["hp"]))
+	s.max_hp = st.fortification_hp(float(info["hp"])) * (1.0 + st.workshop_bonus("gates"))
 	s.hp = s.max_hp
 	s.tier = 1
 	s.model = String(cut["model"])
@@ -760,6 +760,9 @@ func command(id: int, cmd: Array) -> void:
 			_upgrade(h)
 		"forge_knives":
 			_upgrade(h, true)
+		"workshop":
+			if cmd.size() == 2 and cmd[1] is String:
+				_workshop(h, cmd[1])
 		"castle_path":
 			if cmd.size() == 2 and cmd[1] is String:
 				_castle_path(h, cmd[1])
@@ -880,6 +883,26 @@ func _castle_path(h: GameState.Hero, path: String) -> void:
 		for s: GameState.Struct in st.structs:
 			if s.weapon != "" and s.cd > 0.0:
 				s.cd *= Defs.ARTILLERY_CD
+	_fx("built", site.pos + Vector3(0, site.top, 0), site.id)
+
+
+func _workshop(h: GameState.Hero, key: String) -> void:
+	var offers: Dictionary = st.options_for(h).get("workshop", {})
+	if not offers.has(key):
+		return
+	var offer: Dictionary = offers[key]
+	if offer.blocked != "" or not _pay(h.id, offer.cost):
+		return
+	_emit(["workshop", key])
+	if key == "gates":
+		# У кольца ворота существуют ещё до стройки. Сохраняем долю прочности, включая ноль.
+		var mul := 1.0 + st.workshop_bonus(key)
+		for s: GameState.Struct in st.structs:
+			if s.camp < 0 and s.kind in ["gate", "cdoor", "rgate"]:
+				s.max_hp *= mul
+				s.hp *= mul
+				_struct_changed(s)
+	var site: GameState.Struct = offer.s
 	_fx("built", site.pos + Vector3(0, site.top, 0), site.id)
 
 
@@ -1077,6 +1100,13 @@ func _upgrade(h: GameState.Hero, knives_only: bool = false) -> void:
 			_eject()
 
 
+func _repair_rate(s: GameState.Struct) -> float:
+	var bonus := st.workshop_bonus("repair")
+	if s.kind in WALLISH:
+		bonus += st.workshop_bonus("masonry")
+	return Defs.REPAIR_RATE * (1.0 + bonus)
+
+
 func _repair(h: GameState.Hero, dt: float) -> void:
 	var s: GameState.Struct = st.options_for(h).get("repair")
 	if s == null:
@@ -1091,7 +1121,7 @@ func _repair(h: GameState.Hero, dt: float) -> void:
 			_fx("repair", s.pos, s.id)
 		return
 	var res: String = Defs.STRUCT[s.kind]["repair"]
-	var amount := minf(Defs.REPAIR_RATE * dt, s.max_hp - s.hp)
+	var amount := minf(_repair_rate(s) * dt, s.max_hp - s.hp)
 	h.repair_acc += amount / Defs.REPAIR_PER_RES
 	if h.repair_acc >= 1.0:
 		if int(st.stock[res]) < 1:
@@ -1128,6 +1158,7 @@ func _loose_weapon(s: GameState.Struct, target: Vector3, owner: int, cd_mul: flo
 	if s.weapon == "" or s.cd > 0.0:
 		return
 	var w: Dictionary = Defs.WEAPONS[s.weapon]
+	target = st.weapon_target(s, target)
 	var origin := Vector3(s.pos.x, s.top + 1.5, s.pos.z)
 	var flat := Vector3(target.x - origin.x, 0, target.z - origin.z)
 	var dist := flat.length()
@@ -1137,29 +1168,29 @@ func _loose_weapon(s: GameState.Struct, target: Vector3, owner: int, cd_mul: flo
 	s.cd = st.weapon_reload(s.weapon) * cd_mul
 	if s.weapon == "ballista":
 		var shot := _shot("bolt", origin + dir * 1.6)
-		var aim := Vector3(target.x, st.ground(target.x, target.z) + 0.9, target.z)
+		var aim := target + Vector3.UP * 0.9
 		if Defs.shot_air("bolt"):
 			var up := _flyer_under(target)
 			if up != null:
 				aim.y = st.ground(up.pos.x, up.pos.z) + 1.0 + up.lift
 		shot.dir = (aim - shot.pos).normalized()
 		shot.speed = float(w["speed"])
-		shot.dur = minf((aim - shot.pos).length() + 7.0, float(w["range"])) / shot.speed
-		shot.dmg = float(w["dmg"])
+		# Дальность отсчитывается от центра башни по земле, болт стартует впереди и выше.
+		var span := Vector2(shot.dir.x, shot.dir.z).length()
+		var travel := (st.weapon_range(s.weapon) - _xz(origin, shot.pos)) / maxf(span, 0.001)
+		shot.dur = minf((aim - shot.pos).length() + 7.0, travel) / shot.speed
+		shot.dmg = st.weapon_damage(s.weapon)
 		shot.pierce = int(w["pierce"])
 		shot.owner = owner
 		shot.soldier_id = soldier_id
 		shot.launch = s.id
 	else:
-		dist = clampf(dist, float(w["min"]), float(w["range"]))
-		var land := origin + dir * dist
-		land.y = st.ground(land.x, land.z)
 		var shot := _shot("boulder", origin + Vector3(0, 0.8, 0))
 		shot.from = shot.pos
-		shot.to = land
+		shot.to = target
 		shot.dur = 1.0 + dist / 45.0
 		shot.arc = 5.0 + dist * 0.13
-		shot.dmg = float(w["dmg"])
+		shot.dmg = st.weapon_damage(s.weapon)
 		shot.radius = float(w["radius"])
 		shot.owner = owner
 		shot.soldier_id = soldier_id
@@ -6666,7 +6697,11 @@ func _tick_shots(dt: float) -> void:
 				st.shots.erase(s.id)
 			continue
 		var prev := s.pos
-		s.pos += s.dir * s.speed * dt
+		# Последний шаг болта заканчивается на границе дальности, даже между тиками.
+		var flight := dt
+		if s.t > s.dur and s.kind == "bolt" and s.launch >= 0 and st.structs[s.launch].weapon == "ballista":
+			flight -= s.t - s.dur
+		s.pos += s.dir * s.speed * flight
 		# Болт за тик пролетает около 2 м — смотрим весь отрезок, не одну конечную точку.
 		var block_t := _shot_line(prev, s.pos, s.launch)
 		var done := false
@@ -7723,7 +7758,7 @@ func _worker_do_fix(u: GameState.Soldier, dt: float) -> void:
 ## То же списание, что у героя, но прочность растёт вдвое медленнее.
 func _worker_mend(u: GameState.Soldier, s: GameState.Struct, dt: float) -> void:
 	var res := String(Defs.STRUCT[s.kind]["repair"])
-	var amount := minf(Defs.REPAIR_RATE * Defs.WORKER_REPAIR_MUL * dt, s.max_hp - s.hp)
+	var amount := minf(_repair_rate(s) * Defs.WORKER_REPAIR_MUL * dt, s.max_hp - s.hp)
 	u.fix_acc += amount / Defs.REPAIR_PER_RES
 	if u.fix_acc >= 1.0:
 		if int(st.stock.get(res, 0)) < 1:
@@ -7808,7 +7843,7 @@ func _worker_shovel(u: GameState.Soldier, target: Vector3, dt: float) -> void:
 	u.working = true
 	u.moving = false
 	_face_soldier(u, target, dt)
-	u.fix_acc += dt
+	u.fix_acc += dt * (1.0 + st.workshop_bonus("fill"))
 	if u.fix_acc < Defs.CRATER_SHOVEL_EVERY:
 		return
 	u.fix_acc -= Defs.CRATER_SHOVEL_EVERY
@@ -9953,11 +9988,10 @@ func _crew_mark(tower: GameState.Struct) -> Array:
 
 ## Ближайший враг волны, до которого болт долетает. Разброс — поворот направления.
 func _crew_mark_bolt(tower: GameState.Struct) -> Array:
-	var w: Dictionary = Defs.WEAPONS["ballista"]
 	var origin := Vector3(tower.pos.x, tower.top + 1.5, tower.pos.z)
 	var best: GameState.Enemy = null
 	var best_aim := Vector3.ZERO
-	var reach := float(w["range"])
+	var reach := st.weapon_range(tower.weapon)
 	var best_d := reach
 	var night := 1.0 if st.is_night() else 0.0
 	for e: GameState.Enemy in st.enemies.values():
@@ -9998,7 +10032,7 @@ func _crew_mark_stone(tower: GameState.Struct) -> Array:
 	var w: Dictionary = Defs.WEAPONS["catapult"]
 	var origin := Vector3(tower.pos.x, tower.top + 1.5, tower.pos.z)
 	var lo := float(w["min"])
-	var hi := float(w["range"])
+	var hi := st.weapon_range(tower.weapon)
 	var radius := float(w["radius"])
 	var foes: Array[GameState.Enemy] = []
 	var night := 1.0 if st.is_night() else 0.0

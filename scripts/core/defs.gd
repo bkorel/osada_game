@@ -576,6 +576,20 @@ const WORKSHOP_PATH_COST := {"wood": 40, "stone": 30, "iron": 10}
 const BARRACKS_PATH_COST := {"wood": 35, "stone": 20, "iron": 8}
 const FORTIFICATION_HP := 1.2
 const ARTILLERY_CD := 0.8
+const WORKSHOP_UPGRADES := {
+	"repair": {"path": "", "text": "Скорость ремонта героями и работягами", "bonus": 0.30,
+		"cost": {"wood": 35, "stone": 25, "iron": 8}},
+	"fill": {"path": "", "text": "Скорость засыпки воронок", "bonus": 0.40,
+		"cost": {"wood": 25, "stone": 20, "iron": 5}},
+	"masonry": {"path": "fortifications", "text": "Скорость ремонта стен и ворот ещё", "bonus": 0.25,
+		"cost": {"wood": 30, "stone": 35, "iron": 10}},
+	"gates": {"path": "fortifications", "text": "Прочность всех ворот, в том числе будущих", "bonus": 0.25,
+		"cost": {"wood": 45, "stone": 30, "iron": 15}},
+	"range": {"path": "artillery", "text": "Дальность башенных орудий", "bonus": 0.15,
+		"cost": {"wood": 40, "stone": 25, "iron": 10}},
+	"damage": {"path": "artillery", "text": "Урон башенных орудий", "bonus": 0.15,
+		"cost": {"wood": 35, "stone": 40, "iron": 15}},
+}
 const RECRUIT_PLACES := 1
 const ELITE_VETERAN_HP_BONUS := 0.15
 

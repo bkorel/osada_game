@@ -786,7 +786,7 @@ func _input_frame(dt: float) -> void:
 		if h.mount >= 0:
 			# у орудия без мыши прицел по земле водят клавиши движения
 			var tower := st.structs[h.mount]
-			var reach := float(Defs.WEAPONS[tower.weapon]["range"]) if tower.weapon != "" else 40.0
+			var reach := st.weapon_range(tower.weapon) if tower.weapon != "" else 40.0
 			var off := Vector3(_aim.x - tower.pos.x, 0, _aim.z - tower.pos.z) + dir * 34.0 * dt
 			off = off.limit_length(reach)
 			_aim = Vector3(tower.pos.x + off.x, 0, tower.pos.z + off.z)
@@ -1936,7 +1936,7 @@ func _update_camera(dt: float) -> void:
 	if _aim_mark.visible:
 		var weapon: String = st.structs[h.mount].weapon
 		var spread := float(Defs.WEAPONS[weapon].get("radius", 1.2)) if weapon != "" else 1.2
-		_draw_aim_mark(_aim, spread)        # размер метки = радиус поражения
+		_draw_aim_mark(st.weapon_target(st.structs[h.mount], _aim), spread)        # размер метки = радиус поражения
 	elif h != null and h.alive and hud.abilities.selected != 0 and st.over == "" and not _look:
 		_aim_mark.visible = get_viewport().get_visible_rect().has_point(_ability_mouse) and not hud.over_panel(_ability_mouse)
 		if _aim_mark.visible:
@@ -2217,7 +2217,7 @@ func _struct_lines(s: GameState.Struct) -> PackedStringArray:
 	if s.weapon != "":
 		var w: Dictionary = Defs.WEAPONS.get(s.weapon, {})
 		if w.has("dmg"):
-			lines.append("Атака %d" % int(round(float(w["dmg"]))))
+			lines.append("Атака %d" % roundi(st.weapon_damage(s.weapon)))
 	return lines
 
 

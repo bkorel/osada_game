@@ -295,6 +295,7 @@ var forge_bow := 0
 var forge_musket := 0
 # Выбор принадлежит замку, даже когда от постройки остались руины.
 var workshop_path := ""
+var workshop_upgrades: Array[String] = []
 var barracks_path := ""
 var meal := ""                       # общий заказ на ближайшую ночь, в силу вступает на закате
 var specialties: Array[String] = []
@@ -2276,6 +2277,30 @@ func fortification_hp(base: float) -> float:
 	return base * Defs.FORTIFICATION_HP if workshop_path == "fortifications" else base
 
 
+func workshop_bonus(key: String) -> float:
+	return float(Defs.WORKSHOP_UPGRADES[key].bonus) if key in workshop_upgrades else 0.0
+
+
+func weapon_range(kind: String) -> float:
+	return float(Defs.WEAPONS[kind]["range"]) * (1.0 + workshop_bonus("range"))
+
+
+func weapon_damage(kind: String) -> float:
+	return float(Defs.WEAPONS[kind]["dmg"]) * (1.0 + workshop_bonus("damage"))
+
+
+## И метка игрока, и выстрел хоста ограничены одной окружностью на земле.
+func weapon_target(tower: Struct, target: Vector3) -> Vector3:
+	var flat := Vector3(target.x - tower.pos.x, 0, target.z - tower.pos.z)
+	var dist := flat.length()
+	if dist < 0.5 or tower.weapon == "":
+		return target
+	var low := float(Defs.WEAPONS[tower.weapon].get("min", 0.0))
+	var point := tower.pos + flat * (clampf(dist, low, weapon_range(tower.weapon)) / dist)
+	point.y = ground(point.x, point.z)
+	return point
+
+
 ## Базовое время для героя и подсказки. У расчёта остаётся свой множитель.
 func weapon_reload(kind: String) -> float:
 	var base := float(Defs.WEAPONS[kind]["cd"])
@@ -2303,6 +2328,24 @@ func _castle_paths(s: Struct) -> Dictionary:
 		elif not Defs.can_pay(stock, cost):
 			blocked = "Не хватает " + shortage_text(cost)
 		offers[path] = {"s": s, "what": path, "cost": cost, "text": labels[path], "blocked": blocked, "selected": path == chosen}
+	return offers
+
+
+## Общие покупки открыты сразу. Специализация даёт ещё две независимые кнопки.
+func _workshop_offers(site: Struct) -> Dictionary:
+	var offers := {}
+	for key: String in Defs.WORKSHOP_UPGRADES:
+		var info: Dictionary = Defs.WORKSHOP_UPGRADES[key]
+		if info.path != "" and info.path != workshop_path:
+			continue
+		var selected := key in workshop_upgrades
+		var blocked := ""
+		if selected:
+			blocked = "Куплено"
+		elif not Defs.can_pay(stock, info.cost):
+			blocked = "Нужно ещё · " + shortage_text(info.cost)
+		var text := "%s +%d%%" % [info.text, roundi(float(info.bonus) * 100)]
+		offers[key] = {"s": site, "text": text, "cost": info.cost, "blocked": blocked, "selected": selected}
 	return offers
 
 
@@ -2342,6 +2385,8 @@ func options_for(h: Hero) -> Dictionary:
 			continue
 		if s.alive() and (s.kind == "workshop" or s.kind.begins_with("barracks_")):
 			out["castle_paths"] = _castle_paths(s)
+			if s.kind == "workshop":
+				out["workshop"] = _workshop_offers(s)
 		if s.built and s.kind != "hut" and Defs.STRUCT[s.kind].has("train") and d < best_train:
 			# До улучшения лазарет людей не готовит: круг и строка «0 из 0» не нужны.
 			if s.kind != "infirmary" or s.tier >= 2:
@@ -2625,6 +2670,9 @@ func apply(ev: Array) -> void:
 			for u: Soldier in soldiers.values():
 				if u.veteran():
 					u.max_hp = soldier_max_hp(u)
+		"workshop":
+			if ev[1] not in workshop_upgrades:
+				workshop_upgrades.append(ev[1])
 		"specialty":
 			if ev[1] not in specialties:
 				specialties.append(ev[1])
@@ -3098,7 +3146,7 @@ func pack_full() -> Dictionary:
 		if String(bags[id].kind) != "":
 			row.append(bags[id].kind)
 		bs.append(row)
-	return {"seed": map.seed_value, "structs": ss, "nodes": ns, "berries": berries, "plants": plants, "craters": craters, "orders": crater_orders.duplicate(), "stock": stock, "bases": base_stock.duplicate(true), "phase": ["phase", phase, day, phase_left], "wave": ["wave", wave_faction, wave_dirs, wave_total], "wave_left": wave_left, "flank": flank_event(flank_dir, flank_left), "over": over, "bags": bs, "heroes": hero_rows, "soldiers": _pack_soldiers(), "army_orders": _army_orders.duplicate(), "specialties": specialties.duplicate(), "meal": meal, "forge_arms": forge_arms_event(), "castle_paths": castle_paths_event(), "torches": ["torches", torch_lit.duplicate()]}
+	return {"seed": map.seed_value, "structs": ss, "berries": berries, "nodes": ns, "plants": plants, "craters": craters, "orders": crater_orders.duplicate(), "stock": stock, "bases": base_stock.duplicate(true), "phase": ["phase", phase, day, phase_left], "wave": ["wave", wave_faction, wave_dirs, wave_total], "wave_left": wave_left, "flank": flank_event(flank_dir, flank_left), "over": over, "bags": bs, "heroes": hero_rows, "soldiers": _pack_soldiers(), "army_orders": _army_orders.duplicate(), "specialties": specialties.duplicate(), "meal": meal, "forge_arms": forge_arms_event(), "castle_paths": castle_paths_event(), "workshop": workshop_upgrades.duplicate(), "torches": ["torches", torch_lit.duplicate()]}
 
 
 func unpack_full(data: Dictionary) -> void:
@@ -3141,6 +3189,7 @@ func unpack_full(data: Dictionary) -> void:
 		apply(data["forge_arms"])
 	apply(data.get("castle_paths", ["castle_paths", "", ""]))
 	_army_orders = data.get("army_orders", {}).duplicate()
+	workshop_upgrades.assign(data.get("workshop", []))
 	specialties.assign(data.get("specialties", []))
 	meal = data.get("meal", "")
 	if data.has("soldiers"):

@@ -39,6 +39,8 @@ var _title: Label
 var _paths: Array[Button] = []
 var _keys: Array[String] = []
 var _notice: Label
+var _workshop := GridContainer.new()
+var _purchases := {}
 var _close: Button
 var _dialog := PanelContainer.new()
 var _pending := ""
@@ -94,6 +96,18 @@ func _ready() -> void:
 		_paths.append(button)
 	_notice = _label(_development, "", 19, DIM)
 	_notice.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_workshop.columns = 2
+	_workshop.add_theme_constant_override("h_separation", 14)
+	_workshop.add_theme_constant_override("v_separation", 10)
+	_development.add_child(_workshop)
+	for key: String in Defs.WORKSHOP_UPGRADES:
+		var buy := _button(_workshop, "", 380, 100)
+		buy.name = "Workshop_" + key
+		buy.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		buy.add_theme_font_size_override("font_size", 18)
+		buy.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		buy.pressed.connect(_buy_workshop.bind(key))
+		_purchases[key] = buy
 	_close = _button(main, "Закрыть   ·   Esc", 230, 42)
 	_close.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	_close.pressed.connect(closed.emit)
@@ -339,6 +353,11 @@ func open(st: GameState, my_id: int, opts: Dictionary) -> void:
 		_roster_tab.grab_focus()
 	elif not _paths[0].disabled:
 		_paths[0].grab_focus()
+	else:
+		for buy: Button in _purchases.values():
+			if buy.visible and not buy.disabled:
+				buy.grab_focus()
+				break
 
 
 func _refresh_roster(opts: Dictionary) -> void:
@@ -425,6 +444,23 @@ func _refresh_meals() -> void:
 		dish.cmd = offer.cmd
 
 
+func _refresh_workshop(offers: Dictionary) -> void:
+	for key: String in _purchases:
+		var buy: Button = _purchases[key]
+		buy.visible = offers.has(key)
+		if not buy.visible:
+			continue
+		var offer: Dictionary = offers[key]
+		var price := Defs.cost_text(offer.cost)
+		if offer.selected:
+			price = "Куплено до конца партии"
+		elif offer.blocked != "":
+			price += "\n" + String(offer.blocked)
+		buy.text = "%s\n%s" % [offer.text, price]
+		buy.disabled = offer.blocked != ""
+		buy.add_theme_color_override("font_disabled_color", GREEN if offer.selected else DIM)
+
+
 func refresh(opts: Dictionary) -> bool:
 	if site_for(opts) != _site:
 		return false
@@ -461,8 +497,16 @@ func refresh(opts: Dictionary) -> bool:
 		button.text = "%s\n%s" % [offer.text, price]
 		button.disabled = offer.blocked != ""
 		button.add_theme_color_override("font_disabled_color", GREEN if offer.selected else Color("af9f8c"))
+	_workshop.visible = not _tabs.visible
 	_notice.text = "У всех казарм один общий путь, у мастерской свой. Оба решения действуют до конца партии."
-	if blocked != "":
+	if _workshop.visible:
+		_refresh_workshop(opts.get("workshop", {}))
+		_notice.text = "Каждое улучшение можно купить один раз для всего замка."
+		if not chosen:
+			_notice.text = "Два общих улучшения доступны сразу. Выбор пути откроет ещё два."
+		if blocked != "":
+			_notice.text = "Для выбора пути " + blocked.to_lower() + ". Общие улучшения покупаются отдельно."
+	elif blocked != "":
 		_notice.text = blocked
 	_notice.add_theme_color_override("font_color", WARN if blocked != "" else DIM)
 	# Пока игрок читал подтверждение, напарник мог выбрать другой путь или потратить запас.
@@ -515,6 +559,14 @@ func _buy_meal(kind: String) -> void:
 	var dish: Dictionary = _dishes[kind]
 	if not dish.buy.disabled:
 		requested.emit(dish.cmd)
+
+
+func _buy_workshop(key: String) -> void:
+	if not _workshop.is_visible_in_tree() or _current().is_empty():
+		return
+	var buy: Button = _purchases[key]
+	if buy.visible and not buy.disabled:
+		requested.emit(["workshop", key])
 
 
 func _ask(key: String) -> void:

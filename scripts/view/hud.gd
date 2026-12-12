@@ -1123,7 +1123,7 @@ func _update_prompts(h: GameState.Hero) -> void:
 		var revive: Dictionary = opts["revive"]
 		lines.append(["E", String(revive["text"]), true])
 	elif offers_army(opts):
-		var action := "Развитие мастерской"
+		var action := "Мастерская · выбор пути и улучшения"
 		if opts.has("army"):
 			var points := st.specialty_points()
 			action = "Состав войска, развитие, обед и специализации"
@@ -1145,6 +1145,9 @@ func _update_prompts(h: GameState.Hero) -> void:
 		var ready := line.find("не хватает") < 0 and line.find("стоит") < 0
 		lines.append(["", line, ready])
 	if h.mount >= 0:
+		var weapon := st.structs[h.mount].weapon
+		if weapon != "":
+			lines.append(["", "%s  ·  Урон %s  ·  Дальность %s м" % [Defs.WEAPONS[weapon].name, str(st.weapon_damage(weapon)), str(st.weapon_range(weapon))], true])
 		lines.append(["ЛКМ / P", "Стрелять в метку прицела. Метку ведёт мышь, без мыши — WASD", true])
 	if opts.has("weapons"):
 		lines.append(["E", "Выбрать орудие для башни", true])

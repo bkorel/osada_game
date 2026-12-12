@@ -435,6 +435,10 @@ func _suite() -> bool:
 	ok = _run("knife_seek", _knife_seek) and ok
 	ok = _run("knife_hp", _knife_hp) and ok
 	ok = _run("knife_night", _knife_night) and ok
+	ok = _run("workshop_orders", _workshop_orders) and ok
+	ok = _run("workshop_repairs", _workshop_repairs) and ok
+	ok = _run("workshop_gates", _workshop_gates) and ok
+	ok = _run("workshop_artillery", _workshop_artillery) and ok
 	ok = _run("castle_paths", _castle_paths) and ok
 	ok = _run("castle_fortifications", _castle_fortifications) and ok
 	ok = _run("castle_veterans", _castle_veterans) and ok
@@ -11172,6 +11176,236 @@ func _knife_night() -> bool:
 
 
 # ---------- пути развития замка ----------
+
+func _workshop_game() -> Sim:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var shop := _of_kind(st, "workshop")
+	shop.built = true
+	st.stock = {"wood": 500, "stone": 500, "iron": 200, "crystal": 0}
+	for id in [1, 2]:
+		sim.add_hero(id).pos = shop.pos
+	return sim
+
+
+## Два игрока нажали одну кнопку. До выбора пути доступны лишь общие покупки.
+func _workshop_orders() -> bool:
+	var sim := _workshop_game()
+	var st := sim.st
+	var h: GameState.Hero = st.heroes[1]
+	var yard := _army_arm(st)
+	var shop := _of_kind(st, "workshop")
+	var offers: Dictionary = st.options_for(h).get("workshop", {})
+	if offers.size() != 2 or not offers.has("repair") or not offers.has("fill"):
+		return false
+	var before := st.stock.duplicate()
+	for key in ["gates", "range", "unknown"]:
+		sim.command(1, ["workshop", key])
+	shop.hp = 0.0
+	sim.command(1, ["workshop", "repair"])
+	shop.hp = shop.max_hp
+	h.alive = false
+	sim.command(1, ["workshop", "repair"])
+	h.alive = true
+	h.mount = shop.id
+	sim.command(1, ["workshop", "repair"])
+	h.mount = -1
+	h.pos = yard.pos
+	sim.command(1, ["workshop", "repair"])
+	if st.stock != before or st.options_for(h).has("workshop"):
+		return false
+	sim.command(1, ["castle_path", "recruits"])
+	var cap := st.train_cap(yard)
+	h.pos = shop.pos
+	before = st.stock.duplicate()
+	_army_stock(st, 0, 0)
+	sim.command(1, ["workshop", "repair"])
+	if st.options_for(h).workshop.repair.blocked == "" or st.options_for(h).workshop.repair.selected:
+		return false
+	st.stock = before.duplicate()
+	var client := GameState.new(st.map)
+	client.unpack_full(st.pack_full())
+	sim.events.clear()
+	for key: String in ["repair", "fill"]:
+		var cost: Dictionary = offers[key].cost
+		for res: String in ["wood", "stone", "iron"]:
+			if cost.get(res, 0) <= 0:
+				return false
+			before[res] -= cost[res]
+		sim.command(1, ["workshop", key])
+		sim.command(2, ["workshop", key])
+	for ev in sim.events:
+		client.apply(ev)
+	var late := GameState.new(st.map)
+	late.unpack_full(st.pack_full())
+	for side: GameState in [st, client, late]:
+		if side.stock != before or side.barracks_path != "recruits" or side.workshop_path != "" or side.train_cap(side.structs[yard.id]) != cap:
+			return false
+		var bought: Dictionary = side.options_for(side.heroes[2]).get("workshop", {})
+		if bought.size() != 2:
+			return false
+		for offer: Dictionary in bought.values():
+			if not offer.selected or offer.blocked == "":
+				return false
+	var fresh := _workshop_game()
+	var new_st := fresh.st
+	print("  общие покупки, склад ", st.stock, ", мест в казарме ", cap)
+	return not new_st.options_for(new_st.heroes[1]).workshop.repair.selected and new_st.barracks_path == ""
+
+
+func _workshop_repairs() -> bool:
+	var sim := _workshop_game()
+	var st := sim.st
+	var h: GameState.Hero = st.heroes[1]
+	var shop := _of_kind(st, "workshop")
+	var wall := _of_kind(st, "wall")
+	var worker := sim._spawn_soldier(_of_kind(st, "hut"), "worker")
+	sim.command(1, ["workshop", "repair"])
+	wall.hp = 100.0
+	h.pos = wall.pos
+	var stone := int(st.stock.stone)
+	for i in 10:
+		sim._repair(h, 0.1)
+	if not _near(wall.hp, 217.0) or stone - st.stock.stone != 3 or not _near(h.repair_acc, 0.9):
+		return false
+	sim.command(2, ["castle_path", "fortifications"])
+	sim.command(2, ["workshop", "masonry"])
+	sim.command(2, ["workshop", "fill"])
+	var start := wall.hp
+	stone = int(st.stock.stone)
+	for i in 10:
+		sim._repair(h, 0.1)
+		sim._worker_mend(worker, wall, 0.1)
+	if not _near(wall.hp - start, 139.5 + 69.75) or stone - st.stock.stone != 7:
+		return false
+	shop.hp = 0.0
+	h.pos = shop.pos
+	sim._repair(h, 0.1)
+	if not _near(shop.hp, 11.7):
+		return false
+	var at := WorldMap.cell_center(_crater_spot(st))
+	st.apply(["crater", at.x, at.z, 2.7, 5.0])
+	var depth := st.map.dug_at(at.x, at.z)
+	worker.fix_acc = 0.0
+	sim._worker_shovel(worker, at, Defs.CRATER_SHOVEL_EVERY / 1.4 - 0.01)
+	if not _near(st.map.dug_at(at.x, at.z), depth):
+		return false
+	sim._worker_shovel(worker, at, 0.02)
+	print("  ремонт стены вдвоём ", wall.hp - start, ", мастерской ", shop.hp, ", черпак ", depth - st.map.dug_at(at.x, at.z))
+	return _near(depth - st.map.dug_at(at.x, at.z), Defs.CRATER_SHOVEL)
+
+
+func _workshop_gates() -> bool:
+	var sim := _workshop_game()
+	var st := sim.st
+	var h: GameState.Hero = st.heroes[1]
+	var gate := _of_kind(st, "gate")
+	gate.hp *= 0.5
+	var broken := _of_kind(st, "cdoor")
+	broken.hp = 0.0
+	sim.command(1, ["castle_path", "fortifications"])
+	var offers: Dictionary = st.options_for(h).get("workshop", {})
+	if offers.size() != 4 or not offers.has("masonry") or not offers.has("gates"):
+		return false
+	var client := GameState.new(st.map)
+	client.unpack_full(st.pack_full())
+	sim.events.clear()
+	sim.command(2, ["workshop", "gates"])
+	var before := st.stock.duplicate()
+	sim.command(1, ["workshop", "gates"])
+	sim.command(1, ["workshop", "damage"])
+	if st.stock != before:
+		return false
+	var north := _north_segment(st)
+	_north_place(st, h, north, 3.2)
+	sim.command(1, ["use"])
+	var sec := _struct_near(st, "rwall", Vector3(12, 0, Defs.RING))
+	h.pos = sec.pos + Vector3(0, 0, 5.2)
+	sim.command(1, ["use"])
+	var ring := _struct_near(st, "rgate", Vector3(0, 0, Defs.RING))
+	for ev in sim.events:
+		client.apply(ev)
+	var late := GameState.new(st.map)
+	late.unpack_full(st.pack_full())
+	for side: GameState in [st, client, late]:
+		if not _near(side.structs[gate.id].hp, 1125) or not _near(side.structs[gate.id].max_hp, 2250):
+			return false
+		if side.structs[broken.id].alive() or not _near(side.structs[broken.id].max_hp, 1650):
+			return false
+		if not _near(side.structs[north.id].hp, 2250) or not _near(side.structs[ring.id].hp, Defs.RING_GATE_HP * 1.5):
+			return false
+		if not _near(side.structs[sec.id].hp, Defs.RING_HP * 1.2) or not side.options_for(side.heroes[2]).workshop.gates.selected:
+			return false
+	print("  ворота, юг / север / кольцо ", gate.hp, " / ", north.hp, " / ", ring.hp)
+	return true
+
+
+func _workshop_artillery() -> bool:
+	var sim := _workshop_game()
+	var st := sim.st
+	var h: GameState.Hero = st.heroes[1]
+	var scout: GameState.Hero = st.heroes[2]
+	var man := sim._spawn_soldier(_of_kind(st, "barracks_bow"), "archer")
+	sim.command(1, ["castle_path", "artillery"])
+	var before := st.stock.duplicate()
+	sim.command(1, ["workshop", "gates"])
+	sim.command(2, ["workshop", "masonry"])
+	if st.stock != before:
+		return false
+	var client := GameState.new(st.map)
+	client.unpack_full(st.pack_full())
+	sim.events.clear()
+	sim.command(1, ["workshop", "range"])
+	if st.stock == before:
+		return false
+	var tower := _crew_gate(st, "ballista")
+	sim._loose_weapon(tower, _sight_field(tower, 68), 1, 1.0)
+	if not _near(st.shots.values()[0].dmg, 75.0):
+		return false
+	st.shots.clear()
+	sim.command(2, ["workshop", "damage"])
+	for ev in sim.events:
+		client.apply(ev)
+	var late := GameState.new(st.map)
+	late.unpack_full(st.pack_full())
+	for side: GameState in [client, late]:
+		if not _near(side.call("weapon_range", "ballista"), 69.0) or not _near(side.call("weapon_damage", "catapult"), 126.5):
+			return false
+	var fresh := _workshop_game()
+	if not _near(fresh.st.call("weapon_range", "ballista"), 60.0) or not _near(fresh.st.call("weapon_damage", "catapult"), 110.0):
+		return false
+	_sight_night(st)
+	for kind: String in ["ballista", "catapult"]:
+		tower = _crew_gate(st, kind)
+		var reach := float(Defs.WEAPONS[kind].range) * 1.15
+		var aim := _sight_field(tower, reach + 6.0)
+		var foe := _plant(sim, "orc", aim)
+		scout.pos = aim
+		if not sim._crew_mark(tower).is_empty():
+			return false
+		foe.pos = _sight_field(tower, reach - 1.0)
+		for hero in [true, false]:
+			tower.cd = 0.0
+			if hero:
+				h.mount = tower.id
+				sim.command(1, ["fire", aim])
+				h.mount = -1
+			else:
+				sim._crew_weapon(man, tower)
+			if st.shots.size() != 1:
+				return false
+			var shot: GameState.Shot = st.shots.values()[0]
+			if not _near(shot.dmg, float(Defs.WEAPONS[kind].dmg) * 1.15):
+				return false
+			if hero:
+				var end := shot.to if kind == "catapult" else shot.pos + shot.dir * shot.speed * shot.dur
+				if not _near(sim._xz(tower.pos, end), reach):
+					return false
+			st.shots.clear()
+		st.enemies.erase(foe.id)
+		print("  орудие ", kind, ", дальность героя и расчёта ", reach)
+	return true
+
 
 ## Оба героя видят одну цену. Пока открыт выбор, другой игрок может потратить запас или выбрать путь.
 func _castle_paths() -> bool:
