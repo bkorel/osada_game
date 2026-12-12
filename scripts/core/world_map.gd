@@ -131,6 +131,9 @@ func _init(p_seed: int = 1) -> void:
 	_build_decor()
 	_build_nest()
 	_reserve_fields()
+	# Пашня не занимает клеток в block. Ставим последней, сохраняя номера остальных строений.
+	for p: Vector2 in Defs.FARM_CENTERS:
+		_add("farm", Vector3(p.x, height(p.x, p.y), p.y), 0.0, PackedInt32Array(), {"blocks": false})
 
 
 # ---------- рельеф ----------

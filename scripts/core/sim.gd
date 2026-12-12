@@ -114,6 +114,7 @@ var _siege_wait := {}  # id осадного → [точка, секунда], �
 var _haul_bad := {}    # id залежи → секунда, до которой к ней не идём: прямая упёрлась
 var _rite := {}        # некромант: когда снова поднимать
 var _eat: Array = []   # трупы, забранные в этом тике; стираем после обхода врагов
+var _food_time := 0.0
 var _burn_rate := {}   # id строения → прочность в секунду. Чей огонь зажёг последним
 var _pitch_wait := {}  # id сегмента → секунд до следующего плеска смолы
 var _breath_at := Vector3.ZERO
@@ -315,7 +316,8 @@ func _spend(cost: Dictionary) -> bool:
 		return false
 	var stock: Dictionary = st.stock.duplicate()
 	for key in cost:
-		stock[key] = int(stock[key]) - int(cost[key])
+		if int(cost[key]) > 0:
+			stock[key] = int(stock[key]) - int(cost[key])
 	_emit(["stock", stock])
 	return true
 
@@ -992,6 +994,15 @@ func _repair(h: GameState.Hero, dt: float) -> void:
 	var s: GameState.Struct = st.options_for(h).get("repair")
 	if s == null:
 		return
+	# Обычная починка списывает дерево после первых 30 ед. прочности.
+	# У поля даже 1 ед. уже вернула бы урожай, поэтому руины оплачиваются целиком.
+	if s.kind == "farm" and not s.alive():
+		if _pay(h.id, Defs.FARM_RESTORE):
+			s.hp = s.max_hp
+			h.working = true
+			_struct_changed(s)
+			_fx("repair", s.pos, s.id)
+		return
 	var res: String = Defs.STRUCT[s.kind]["repair"]
 	var amount := minf(Defs.REPAIR_RATE * dt, s.max_hp - s.hp)
 	h.repair_acc += amount / Defs.REPAIR_PER_RES
@@ -1232,6 +1243,7 @@ func tick(dt: float) -> void:
 	st.time += dt
 	_tick_phase(dt)
 	_tick_planting(dt)
+	_tick_food(dt)
 	_tick_heroes(dt)
 	_tick_spawns(dt)
 	_field_wait -= dt
@@ -1329,6 +1341,18 @@ func tick(dt: float) -> void:
 		if s.cd > 0.0:
 			s.cd = maxf(s.cd - dt, 0.0)
 	st.sight_close()
+
+
+## Еда поступает сразу на общий склад. У рога и рассвета нет своего урожая.
+func _tick_food(dt: float) -> void:
+	_food_time += dt
+	var harvests := floori((_food_time + 0.000001) / Defs.FOOD_EVERY)
+	if harvests == 0:
+		return
+	_food_time -= harvests * Defs.FOOD_EVERY
+	var stock := st.stock.duplicate()
+	stock["food"] = int(stock.get("food", 0)) + harvests * st.food_yield()
+	_emit(["stock", stock])
 
 
 func _tick_phase(dt: float) -> void:
@@ -1562,6 +1586,10 @@ func _plant_free(cell: int, near: Array[Vector2]) -> bool:
 		return false
 	if WorldMap.road_mask(x, z) > 0.05:
 		return false
+	# Поля не занимают block, но лесник оставляет свободным и проход у края.
+	for field in st.farms:
+		if st.farm_gap(field, p) <= Defs.CELL:
+			return false
 	var at := Vector2(x, z)
 	for spot in near:
 		if at.distance_to(spot) < Defs.PLANT_GAP:
@@ -2416,7 +2444,7 @@ func _tick_heroes(dt: float) -> void:
 		if inside and h.carried() > 0:
 			var stock: Dictionary = st.stock.duplicate()
 			for key in h.carry:
-				stock[key] = int(stock[key]) + int(h.carry[key])
+				stock[key] = int(stock.get(key, 0)) + int(h.carry[key])
 				h.carry[key] = 0
 			_emit(["stock", stock])
 			_fx("deposit", h.pos)
@@ -2718,8 +2746,7 @@ func _damage_struct(s: GameState.Struct, amount: float, at: Vector3, by: String 
 	var after := s.hp / s.max_hp
 	if s.hp <= 0.0:
 		s.burn = 0.0
-		_dirty = true
-	elif before >= 0.4 and after < 0.4:
+	if s.kind != "farm" and (s.hp <= 0.0 or before >= 0.4 and after < 0.4):
 		_dirty = true
 	_struct_changed(s)
 	_fx("struct_hit", at, s.id, blow)
@@ -2777,6 +2804,14 @@ func _move_enemy(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
 	if String(d["role"]) == "hauler":
 		_haul_step(e, d, dt)
 		return
+	# Поле загорается на пути штурмующих. Цель и направление движения не меняем.
+	if e.camp < 0 and d["move"] != "fly" and not e.air:
+		for field in st.farms:
+			if absf(e.pos.z - field.pos.z) > Defs.FARM_HALF.y + Defs.FARM_FIRE_REACH:
+				continue
+			if field.alive() and field.burn <= 0.0 and st.farm_gap(field, e.pos) <= Defs.FARM_FIRE_REACH:
+				_ignite(field, Defs.FARM_FIRE)
+				_struct_changed(field)
 	e.cd = maxf(e.cd - dt, 0.0)
 	e.repath -= dt
 	# Башня стыкуется со стеной. Цеппелин летит: бомбит стену и высаживается за ней.
@@ -4016,7 +4051,7 @@ func _drake_bite(e: GameState.Enemy, d: Dictionary, job: Dictionary) -> void:
 
 ## Дерево, которое имеет смысл жечь: живое, чинится деревом, не мост.
 func _wood_target(s: GameState.Struct) -> bool:
-	if s == null or not s.alive() or not s.breakable() or s.kind == "bridge":
+	if s == null or not s.alive() or not s.breakable() or s.kind == "bridge" or s.kind == "farm":
 		return false
 	return String(Defs.STRUCT[s.kind].get("repair", "")) == "wood"
 
@@ -6384,7 +6419,7 @@ func _tick_burn(dt: float) -> void:
 			if _burn_rate.has(s.id):
 				_burn_rate.erase(s.id)
 			continue
-		if not s.alive() or not _wood_target(s):
+		if not s.alive() or (s.kind != "farm" and not _wood_target(s)):
 			s.burn = 0.0
 			_burn_rate.erase(s.id)
 			_struct_changed(s)
@@ -6400,14 +6435,15 @@ func _tick_burn(dt: float) -> void:
 		if s.hp <= 0.0:
 			s.burn = 0.0
 			_burn_rate.erase(s.id)
-			_dirty = true
+			if s.kind != "farm":
+				_dirty = true
 			_struct_changed(s)
 			_fx("collapse", s.pos, s.id)
 			if s.kind == "sanctuary":
 				_emit(["over", "defeat"])
 			continue
 		var crossed := before >= 0.4 and after < 0.4
-		if crossed:
+		if crossed and s.kind != "farm":
 			_dirty = true
 		var moved := absf(s.hp - float(_sent_hp.get(s.id, -999.0))) > s.max_hp * 0.04
 		if s.burn <= 0.0 or moved or crossed:

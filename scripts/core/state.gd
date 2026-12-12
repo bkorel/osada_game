@@ -63,7 +63,7 @@ class Hero:
 	var hp := Defs.HERO_HP
 	var alive := true
 	var respawn := 0.0
-	var carry := {"wood": 0, "stone": 0, "iron": 0, "crystal": 0}
+	var carry := {"wood": 0, "stone": 0, "iron": 0, "crystal": 0, "food": 0}
 	var mount := -1                # id башни, на которой герой стоит у орудия
 	var aim := Vector3.ZERO
 	var act := ""                  # последняя разовая анимация: attack, shoot, work
@@ -253,6 +253,7 @@ var night_time := 0.0
 var stock := {}
 var base_stock: Array = []        # склады четырёх баз: дерево, камень, железо. Ночь не тратит
 var structs: Array[Struct] = []
+var farms: Array[Struct] = []
 var nodes: Array[ResNode] = []
 var heroes := {}
 var enemies := {}
@@ -310,6 +311,8 @@ func _init(p_map: WorldMap) -> void:
 		s.model = d.get("model", "?")
 		s.model_at = d.get("model_at", s.pos)
 		structs.append(s)
+		if s.kind == "farm":
+			farms.append(s)
 		for cell in s.cells:
 			if s.kind == "bridge":
 				bridge_at[cell] = i + 1
@@ -337,6 +340,21 @@ func _init(p_map: WorldMap) -> void:
 
 
 # ---------- вопросы к состоянию ----------
+
+## Огород во дворе работает и после потери обоих полей.
+func food_yield() -> int:
+	var food := Defs.GARDEN_FOOD
+	for field in farms:
+		if field.alive() and field.burn <= 0.0:
+			food += Defs.FARM_FOOD
+	return food
+
+
+## До ближайшей точки прямоугольника, в том числе у длинной стороны и на углу.
+func farm_gap(field: Struct, pos: Vector3) -> float:
+	var delta := Vector2(pos.x - field.pos.x, pos.z - field.pos.z).abs() - Defs.FARM_HALF
+	return delta.max(Vector2.ZERO).length()
+
 
 func ground(x: float, z: float) -> float:
 	var y := map.height(x, z)
@@ -1809,6 +1827,8 @@ func options_for(h: Hero) -> Dictionary:
 		if s.camp >= 0:
 			continue
 		var d := Vector2(s.pos.x - h.pos.x, s.pos.z - h.pos.z).length()
+		if s.kind == "farm":
+			d = farm_gap(s, h.pos)
 		var reach := _use_reach(s)
 		if d > reach:
 			continue

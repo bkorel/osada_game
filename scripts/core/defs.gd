@@ -72,10 +72,18 @@ const GATE_TOWER_TOP := 9.92
 const SANCTUARY := Vector3(0, 0, 2)
 const HERO_SPAWN := Vector3(0, 0, 7.5)
 
-const RES := ["wood", "stone", "iron", "crystal"]
-const RES_NAME := {"wood": "Дерево", "stone": "Камень", "iron": "Железо", "crystal": "Кристаллы"}
-const RES_COLOR := {"wood": Color(0.72, 0.5, 0.28), "stone": Color(0.72, 0.72, 0.7), "iron": Color(0.55, 0.62, 0.72), "crystal": Color(0.45, 0.9, 1.0)}
-const START_STOCK := {"wood": 30, "stone": 20, "iron": 0, "crystal": 0}
+const RES := ["wood", "stone", "iron", "crystal", "food"]
+const RES_NAME := {"wood": "Дерево", "stone": "Камень", "iron": "Железо", "crystal": "Кристаллы", "food": "Еда"}
+const RES_COLOR := {"wood": Color(0.72, 0.5, 0.28), "stone": Color(0.72, 0.72, 0.7), "iron": Color(0.55, 0.62, 0.72), "crystal": Color(0.45, 0.9, 1.0), "food": Color(0.95, 0.78, 0.28)}
+# Стартового запаса хватает на командира и пятерых мечников даже без урожая.
+const START_STOCK := {"wood": 30, "stone": 20, "iron": 0, "crystal": 0, "food": 26}
+# За обычный день 65 еды, с одним огородом 13 — хватит вернуть командира и мечника.
+const FOOD_EVERY := 10.0
+const GARDEN_FOOD := 1
+const FARM_FOOD := 2
+const FARM_RESTORE := {"wood": 4}
+const FARM_FIRE_REACH := 1.5
+const FARM_FIRE := {"time": 4.0, "dps": 40.0}
 
 # Сутки
 const FIRST_DAY := 100.0
@@ -253,11 +261,11 @@ const STRUCT := {
 	"turret": {"name": "Башенка", "hp": 0.0, "top": 10.1},
 	"keep": {"name": "Донжон", "hp": 0.0, "top": 18.5},
 	# Гнездо на крыше донжона. hp 0 — как сам донжон, враги его не ломают.
-	# В начале партии чаши нет. Шесть кристаллов — на один больше, чем у башни магов,
-	# и с двух россыпей хватает ещё и на самого грифона. Клеток у гнезда нет.
+	# В начале партии чаши нет. Кристаллы нужны на гнездо, сам грифон стоит еды.
 	# cap 1: пока грифон жив, второго нет. every — срок следующего, не пачка за один тик.
 	"griffin_nest": {"name": "Гнездо грифона", "hp": 0.0, "cost": {"crystal": 6}, "hint": "один грифон на замок", "train": ["griffin"], "cap": 1, "every": 28.0},
 	"sanctuary": {"name": "Камень души", "hp": 1500.0, "top": 4.6},
+	"farm": {"name": "Ферма", "hp": 120.0, "repair": "wood"},
 	"bridge": {"name": "Мост", "hp": 160.0, "repair": "wood"},
 	"workshop": {"name": "Мастерская", "hp": 300.0, "repair": "wood", "cost": {"wood": 40, "stone": 20}, "hint": "открывает орудия на башнях", "top": 4.8},
 	# upgrade — ножи работягам, клавиша F. Ярус становится 2 и не сбрасывается, если кузницу разрушили.
@@ -531,18 +539,20 @@ const VETERAN_HP_BONUS := 0.05
 # ball_cd и frost_cd — свои сроки двух заклинаний. slow — доля скорости замороженного, slow_time — секунд.
 # line — прямая пуля: идёт с отрядом мечников, пробивает pierce целей подряд, своих не задевает.
 const DOCTORS_PER_SQUAD := 2
+# Прежние статьи цены оставлены нулевыми для прямого чтения по ключу.
+# У бойцов списывается только еда. Работяги по-прежнему стоят дерева.
 const SOLDIERS := {
-	"swordsman": {"name": "Мечник", "hp": 90.0, "speed": 4.6, "dmg": 14.0, "cd": 0.9, "reach": 1.7, "r": 0.45, "h": 1.85, "cost": {"wood": 5, "stone": 5}, "hit": 0.45, "alen": 0.55},
-	"commander": {"name": "Командир", "hp": 150.0, "speed": 4.6, "dmg": 18.0, "cd": 0.9, "reach": 1.8, "r": 0.45, "h": 1.95, "cost": {"wood": 10, "stone": 10}, "hit": 0.45, "alen": 0.6},
-	"archer": {"name": "Лучник", "hp": 60.0, "speed": 4.6, "dmg": 0.0, "cd": 1.6, "reach": 0.0, "r": 0.45, "h": 1.85, "cost": {"wood": 6, "stone": 3}, "hit": 14.0 / 24.0, "alen": 24.0 / 30.0, "march": false, "range": 26.0, "shot": 9.0},
+	"swordsman": {"name": "Мечник", "hp": 90.0, "speed": 4.6, "dmg": 14.0, "cd": 0.9, "reach": 1.7, "r": 0.45, "h": 1.85, "cost": {"food": 4, "wood": 0, "stone": 0}, "hit": 0.45, "alen": 0.55},
+	"commander": {"name": "Командир", "hp": 150.0, "speed": 4.6, "dmg": 18.0, "cd": 0.9, "reach": 1.8, "r": 0.45, "h": 1.95, "cost": {"food": 6, "wood": 0, "stone": 0}, "hit": 0.45, "alen": 0.6},
+	"archer": {"name": "Лучник", "hp": 60.0, "speed": 4.6, "dmg": 0.0, "cd": 1.6, "reach": 0.0, "r": 0.45, "h": 1.85, "cost": {"food": 4, "wood": 0, "stone": 0}, "hit": 14.0 / 24.0, "alen": 24.0 / 30.0, "march": false, "range": 26.0, "shot": 9.0},
 	"worker": {"name": "Работяга", "hp": 40.0, "speed": 4.4, "dmg": 0.0, "cd": 1.6, "reach": 1.5, "r": 0.4, "h": 1.75, "cost": {"wood": 8}, "hit": 0.5, "alen": 1.6, "march": false},
 	# alen — взмах кадила, 24 кадра. dmg и reach нулевые: доктор не бьёт и к врагу не идёт.
-	"doctor": {"name": "Доктор", "hp": 55.0, "speed": 4.6, "dmg": 0.0, "cd": 4.0, "reach": 0.0, "r": 0.45, "h": 2.0, "cost": {"wood": 10, "stone": 5}, "hit": 0.5, "alen": 0.8, "heal": {"hp": 14.0, "range": 6.0, "every": 4.0}},
-	"mage": {"name": "Маг", "hp": 40.0, "speed": 4.2, "dmg": 0.0, "cd": 1.0, "reach": 0.0, "r": 0.4, "h": 1.8, "cost": {"crystal": 3}, "hit": 0.5, "alen": 0.8, "march": false, "range": 24.0, "shot": 22.0, "splash": 3.2, "ball_cd": 5.0, "frost_cd": 5.0, "slow": 0.5, "slow_time": 4.0},
+	"doctor": {"name": "Доктор", "hp": 55.0, "speed": 4.6, "dmg": 0.0, "cd": 4.0, "reach": 0.0, "r": 0.45, "h": 2.0, "cost": {"food": 5}, "hit": 0.5, "alen": 0.8, "heal": {"hp": 14.0, "range": 6.0, "every": 4.0}},
+	"mage": {"name": "Маг", "hp": 40.0, "speed": 4.2, "dmg": 0.0, "cd": 1.0, "reach": 0.0, "r": 0.4, "h": 1.8, "cost": {"food": 7, "crystal": 0}, "hit": 0.5, "alen": 0.8, "march": false, "range": 24.0, "shot": 22.0, "splash": 3.2, "ball_cd": 5.0, "frost_cd": 5.0, "slow": 0.5, "slow_time": 4.0},
 	# Залп — кадр 14 из 30. dmg 0: в упор беспомощен, прикладом не бьёт.
-	"musketeer": {"name": "Мушкетёр", "hp": 55.0, "speed": 4.6, "dmg": 0.0, "cd": 2.8, "reach": 0.0, "r": 0.45, "h": 1.9, "cost": {"wood": 4, "iron": 4}, "hit": 14.0 / 30.0, "alen": 1.0, "march": true, "range": 18.0, "shot": 22.0, "pierce": 3, "line": true},
+	"musketeer": {"name": "Мушкетёр", "hp": 55.0, "speed": 4.6, "dmg": 0.0, "cd": 2.8, "reach": 0.0, "r": 0.45, "h": 1.9, "cost": {"food": 5, "wood": 0, "iron": 0}, "hit": 14.0 / 30.0, "alen": 1.0, "march": true, "range": 18.0, "shot": 22.0, "pierce": 3, "line": true},
 	# Удар атаки — 12-й кадр из 24, клип 0.8 с.
-	"griffin": {"name": "Грифон", "hp": 480.0, "speed": 9.2, "dmg": 22.0, "cd": 2.4, "reach": 2.6, "r": 1.15, "h": 2.6, "cost": {"crystal": 4, "iron": 16}, "hit": 0.5, "alen": 0.8, "march": false, "alt": 9.0, "dive": 12.0, "talon": 1.4},
+	"griffin": {"name": "Грифон", "hp": 480.0, "speed": 9.2, "dmg": 22.0, "cd": 2.4, "reach": 2.6, "r": 1.15, "h": 2.6, "cost": {"food": 12, "crystal": 0, "iron": 0}, "hit": 0.5, "alen": 0.8, "march": false, "alt": 9.0, "dive": 12.0, "talon": 1.4},
 }
 
 # Работяги. Удар по залежи — как у героя, только реже; починка — то же правило, вдвое медленнее.
@@ -751,6 +761,6 @@ static func can_pay(stock: Dictionary, cost: Dictionary) -> bool:
 static func cost_text(cost: Dictionary) -> String:
 	var parts: Array[String] = []
 	for key in RES:
-		if cost.has(key):
+		if int(cost.get(key, 0)) > 0:
 			parts.append("%s %d" % [String(RES_NAME[key]).to_lower(), int(cost[key])])
 	return ", ".join(parts)

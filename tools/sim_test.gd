@@ -526,6 +526,10 @@ func _suite() -> bool:
 	ok = _run("ice_breath", _ice_breath) and ok
 	ok = _run("faction_bases", _faction_bases) and ok
 	ok = _run("farm_land", _farm_land) and ok
+	ok = _run("farm_pass", _farm_pass) and ok
+	ok = _run("farm_food", _farm_food) and ok
+	ok = _run("food_recruits", _food_recruits) and ok
+	ok = _run("farm_fire", _farm_fire) and ok
 	ok = _run("map_wide", _map_wide) and ok
 	ok = _run("cliff_far", _cliff_far) and ok
 	ok = _run("haul_camps", _haul_camps) and ok
@@ -3596,6 +3600,8 @@ func _army_arm(st: GameState) -> GameState.Struct:
 
 func _army_stock(st: GameState, wood: int, stone: int) -> void:
 	st.stock = {"wood": wood, "stone": stone, "iron": 0, "crystal": 0}
+	# В опытах с полным складом казарма должна начинать сразу, до первого урожая.
+	st.stock["food"] = int(Defs.START_STOCK.get("food", 0)) if wood > 0 or stone > 0 else 0
 
 
 func _army_ticks(sim: Sim, seconds: float) -> void:
@@ -3651,6 +3657,7 @@ func _army_produce() -> bool:
 		print("  производство: первым нет, командиров 0, мечников 0, всего 0, дерево −0, камень −0")
 		return false
 	_army_stock(st, 100, 100)
+	var food0 := int(st.stock["food"])
 	var wood0 := int(st.stock["wood"])
 	var stone0 := int(st.stock["stone"])
 	_army_ticks(sim, every + 0.1)
@@ -3664,6 +3671,8 @@ func _army_produce() -> bool:
 	var swords := _army_kinds(later, "swordsman")
 	var wood := wood0 - int(st.stock["wood"])
 	var stone := stone0 - int(st.stock["stone"])
+	if _food_spent(st, food0) != int(Defs.SOLDIERS["commander"]["cost"].get("food", 0)) + int(Defs.SOLDIERS["swordsman"]["cost"].get("food", 0)) * (cap - 1):
+		return false
 	var want_wood := int(Defs.SOLDIERS["commander"]["cost"]["wood"]) + int(Defs.SOLDIERS["swordsman"]["cost"]["wood"]) * (cap - 1)
 	var want_stone := int(Defs.SOLDIERS["commander"]["cost"]["stone"]) + int(Defs.SOLDIERS["swordsman"]["cost"]["stone"]) * (cap - 1)
 	sim._dirty = true
@@ -3686,7 +3695,13 @@ func _army_empty() -> bool:
 		print("  пустой склад: за минуту 0, сразу после ресурсов 0, через срок нет")
 		return false
 	_army_stock(st, 0, 0)
+	# С двумя полями склад пополнится уже через 10 с. Огород кормит командира лишь к концу минуты.
+	for field in st.structs:
+		if field.kind == "farm":
+			field.hp = 0.0
 	_army_ticks(sim, 60.0)
+	if yard.train > Defs.TICK:
+		return false
 	var none := _army_living(st).size()
 	_army_stock(st, 40, 40)
 	_army_ticks(sim, 1.0)
@@ -5637,6 +5652,7 @@ func _bow_produce() -> bool:
 		print("  лучники: всего 0, командиров 0, дерево −0, камень −0, путь 0")
 		return false
 	_army_stock(st, 200, 200)
+	var food0 := int(st.stock["food"])
 	var wood0 := int(st.stock["wood"])
 	var stone0 := int(st.stock["stone"])
 	_army_ticks(sim, every * float(cap) + 0.4)
@@ -5647,6 +5663,8 @@ func _bow_produce() -> bool:
 	var commanders := _army_kinds(later, "commander")
 	var wood := wood0 - int(st.stock["wood"])
 	var stone := stone0 - int(st.stock["stone"])
+	if _food_spent(st, food0) != int(cost["food"]) * cap:
+		return false
 	sim._dirty = true
 	sim._rebuild_fields()
 	var worst := 0
@@ -10561,6 +10579,10 @@ func _train_short() -> bool:
 		print("  круг, нехватка: доля 1.00, текст «» / «дерево 10, камень 10»")
 		return false
 	_army_stock(st, 0, 0)
+	# С двумя полями склад пополнится уже через 10 с. Огород кормит командира лишь к концу минуты.
+	for field in st.structs:
+		if field.kind == "farm":
+			field.hp = 0.0
 	_army_ticks(sim, 30.0)
 	var view: Dictionary = st.train_ring(yard)
 	var kind := String(view.get("kind", ""))
@@ -11628,6 +11650,7 @@ func _musket_iron() -> bool:
 		print("  мушкетёры: 0, железо постройки %d, на набор −0 (ждали 0)" % price)
 		return false
 	_army_stock(st, 200, 200)
+	var food0 := int(st.stock["food"])
 	st.stock["iron"] = 80
 	var iron0 := int(st.stock["iron"])
 	_army_ticks(sim, every * float(cap) + 0.4)
@@ -11635,6 +11658,8 @@ func _musket_iron() -> bool:
 	_army_ticks(sim, every + 0.3)
 	var later := _living_kind(st, "musketeer").size()
 	var spent := iron0 - int(st.stock["iron"])
+	if _food_spent(st, food0) != int(cost["food"]) * cap:
+		return false
 	var want := int(cost["iron"]) * cap
 	print("  мушкетёры: %d, железо постройки %d, на набор −%d (ждали %d)" % [later, price, spent, want])
 	return born == cap and later == cap and spent == want
@@ -13011,6 +13036,8 @@ func _mage_produce() -> bool:
 	var cost: Dictionary = Defs.SOLDIERS["mage"]["cost"]
 	var each := int(cost["crystal"])
 	st.stock = {"wood": 0, "stone": 0, "iron": 0, "crystal": each * cap + 4}
+	st.stock["food"] = int(cost["food"]) * cap
+	var food0 := int(st.stock["food"])
 	var crystal0 := int(st.stock["crystal"])
 	_army_ticks(sim, every * float(cap) + 0.4)
 	var n := _living_kind(st, "mage").size()
@@ -13018,6 +13045,8 @@ func _mage_produce() -> bool:
 	_army_ticks(sim, every + 0.3)
 	var later := _living_kind(st, "mage").size()
 	var again := crystal0 - int(st.stock["crystal"])
+	if _food_spent(st, food0) != int(cost["food"]) * cap:
+		return false
 	print("  маги: всего %d, предел %d, кристаллы −%d (ждали %d)" % [later, cap, spent, each * cap])
 	return n == cap and later == cap and spent == each * cap and again == spent
 
@@ -13223,6 +13252,7 @@ func _mage_spire() -> bool:
 		var waiting := tower.post > 0 and tower.post_kind == "mage" and st.crew_man(tower) == null
 		var mage_cost: Dictionary = Defs.SOLDIERS["mage"]["cost"]
 		st.stock["crystal"] = int(mage_cost["crystal"])
+		st.stock["food"] = int(mage_cost["food"])
 		tower.train = float(info["every"]) - 0.05
 		var born: GameState.Soldier = null
 		for _j in int(round(3.0 / Defs.TICK)):
@@ -14207,6 +14237,8 @@ func _griffin_one() -> bool:
 	var each_i := int(cost["iron"])
 	var every := float(Defs.STRUCT["griffin_nest"]["every"])
 	st.stock = {"wood": 0, "stone": 0, "iron": each_i * 4, "crystal": each_c * 4}
+	st.stock["food"] = int(cost["food"]) * 4
+	var food0 := int(st.stock["food"])
 	var crystal0 := int(st.stock["crystal"])
 	var iron0 := int(st.stock["iron"])
 	var most := _griffin_most(sim, every * 2.0 + 0.4)
@@ -14220,6 +14252,8 @@ func _griffin_one() -> bool:
 	var after := _living_kind(st, "griffin").size()
 	var spent_c := crystal0 - int(st.stock["crystal"])
 	var spent_i := iron0 - int(st.stock["iron"])
+	if _food_spent(st, food0) != int(cost["food"]) * 2:
+		return false
 	print("  грифон, один: живых %d, после гибели %d, двое разом %d, кристаллы −%d, железо −%d" % [n, after, most, spent_c, spent_i])
 	return n == 1 and after == 1 and most <= 1 and spent_c == each_c * 2 and spent_i == each_i * 2
 
@@ -14243,6 +14277,7 @@ func _griffin_nest() -> bool:
 	var crystal_only := cost.size() == 1 and cost.has("crystal") and price >= 5
 	# Таймер почти вышел и на грифона хватает: у готовой чаши он появился бы за секунду.
 	st.stock = {"wood": 40, "stone": 40, "iron": g_i, "crystal": price - 1}
+	st.stock["food"] = int(gcost["food"])
 	nest.train = every - 0.05
 	_run_sim(sim, 1.0)
 	var bare := _living_kind(st, "griffin").size()
@@ -14267,9 +14302,13 @@ func _griffin_nest() -> bool:
 	var wood_spent := wood0 - int(st.stock["wood"])
 	var closed := st.nest_offer(nest).is_empty()
 	st.stock["crystal"] = g_c
+	if int(st.stock["food"]) != int(gcost["food"]):
+		return false
 	nest.train = every - 0.05
 	_run_sim(sim, 1.0)
 	var n := _living_kind(st, "griffin").size()
+	if int(st.stock["food"]) != 0:
+		return false
 	var cells := nest.cells.size()
 	print("  гнездо: в начале %d грифонов %d, подсказка %d, без кристаллов %d (осталось %d), после %d кристаллы −%d дерево −%d железо −%d, грифон %d, клетки %d" % [1 if bare_built else 0, bare, 1 if hint_ok else 0, 1 if poor else 0, poor_c, 1 if built else 0, spent, wood_spent, iron_spent, n, cells])
 	return crystal_only and not bare_built and bare == 0 and bare_c == price - 1 and hint_ok and not poor and poor_c == price - 1 and built and spent == price and wood_spent == 0 and iron_spent == 0 and closed and n == 1 and cells == 0 and not nest.blocks
@@ -14808,6 +14847,219 @@ func _farm_land() -> bool:
 					return false
 	print("  две площадки 8 × 6 м, свободный обход 2 м, пять карт")
 	return true
+
+
+## В опытах набора оба поля целы весь срок. Вычитаем урожай из изменения склада.
+func _food_spent(st: GameState, start: int) -> int:
+	var harvests := floori(st.time / Defs.FOOD_EVERY)
+	return start + harvests * st.food_yield() - int(st.stock["food"])
+
+
+## Поля не участвуют ни в сетке пути, ни в выборе цели огненным лучником.
+func _farm_pass() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var count := 0
+	for s in st.structs:
+		if s.kind == "farm":
+			count += 1
+			if not s.alive() or s.blocks or s.hp != s.max_hp or sim._wood_target(s):
+				return false
+	if count != 2:
+		return false
+	for s in st.structs:
+		if s.kind in ["rwall", "rgate"]:
+			s.built = true
+			s.blocks = true
+	st._fill_moat()
+	var before := _path_at_spawns(sim)
+	var grid := sim._open_grid()
+	for p: Vector2 in Defs.FARM_CENTERS:
+		var s := _struct_near(st, "farm", Vector3(p.x, 0, p.y))
+		if s == null or Vector2(s.pos.x, s.pos.z) != p:
+			return false
+		var area := Rect2(p - Defs.FARM_HALF, Defs.FARM_HALF * 2.0).grow(Defs.CELL)
+		for c in st.map._cells_rect(area.position.x, area.end.x, area.position.y, area.end.y):
+			if st.block[c] != 0 or st.moat_at(c) or not st.hero_can_enter(c) or grid[c] != 1:
+				return false
+			if not sim._enemy_can_enter(c, false) or sim._plant_free(c, []):
+				return false
+		s.hp = 0.0
+	print("  поля с кольцом: %d, пути от входов %s" % [count, before])
+	return before == _path_at_spawns(sim) and grid == sim._open_grid()
+
+
+## С пустого склада огород должен дать нового командира и без помощи героя.
+func _farm_food() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var start := int(st.stock.get("food", 0))
+	var fields := st.farms
+	if start <= 0 or fields.size() != 2:
+		return false
+	var both := st.food_yield()
+	_army_ticks(sim, Defs.FOOD_EVERY - 1.0)
+	if int(st.stock["food"]) != start:
+		return false
+	_army_ticks(sim, 1.0)
+	if int(st.stock["food"]) != start + both:
+		return false
+	fields[0].hp = 0.0
+	var one := st.food_yield()
+	_army_span(sim, 2.0 * Defs.FOOD_EVERY)
+	if int(st.stock["food"]) != start + both + one * 2:
+		return false
+	fields[1].hp = 0.0
+	var garden := st.food_yield()
+	if garden <= 0 or one <= 2 * garden or both - one != one - garden:
+		return false
+	var yard := _army_arm(st)
+	for key in st.stock:
+		st.stock[key] = 0
+	var cost := int(Defs.SOLDIERS["commander"]["cost"].get("food", 0))
+	var lack := String(st.train_ring(yard)["short"])
+	if cost <= 0 or not lack.contains("еда") or not st.barracks_line(yard).contains(lack):
+		return false
+	_army_ticks(sim, 5.0)
+	if yard.train != 0.0:
+		return false
+	_army_ticks(sim, Defs.DAY_LEN - 5.0)
+	var spent := 0
+	for u: GameState.Soldier in st.soldiers.values():
+		spent += int(Defs.SOLDIERS[u.kind]["cost"]["food"])
+	print("  еда: старт %d, за 10 с %d/%d/%d, без полей за день бойцов %d, расход %d, остаток %d" % [start, both, one, garden, st.soldiers.size(), spent, st.stock["food"]])
+	return _army_leader(st) != null and int(st.stock["food"]) + spent == floori(Defs.DAY_LEN / Defs.FOOD_EVERY) * garden
+
+
+## Списание только на выходе. После гибели новый боец оплачивается заново.
+func _food_recruits() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	for kind in Defs.SOLDIERS:
+		var cost: Dictionary = Defs.SOLDIERS[kind]["cost"]
+		if kind == "worker":
+			if cost != {"wood": 8}:
+				return false
+		else:
+			var price := int(cost.get("food", 0))
+			if price <= 0 or Defs.cost_text(cost) != "еда %d" % price:
+				return false
+			for key in cost:
+				if key != "food" and int(cost[key]) != 0:
+					return false
+	var sword := _army_arm(st)
+	var other := st.stock.duplicate()
+	other.erase("food")
+	var n := 0
+	for yard in st.structs:
+		if not Defs.STRUCT[yard.kind].has("train") or yard.kind == "hut":
+			continue
+		yard.built = true
+		if yard.kind == "infirmary":
+			yard.tier = 2
+		var kind := st.recruit_kind(yard)
+		var food := int(Defs.SOLDIERS[kind]["cost"]["food"])
+		st.stock["food"] = food
+		yard.train = float(Defs.STRUCT[yard.kind]["every"]) - 0.5
+		sim._tick_barracks(0.25)
+		if int(st.stock["food"]) != food:
+			return false
+		sim._tick_barracks(0.25)
+		n += 1
+		if int(st.stock["food"]) != 0 or st.soldiers.size() != n or _living_kind(st, kind).size() != 1:
+			return false
+	var leader := _army_leader(st)
+	if leader == null:
+		return false
+	leader.alive = false
+	sword.train = float(Defs.STRUCT[sword.kind]["every"]) - 0.5
+	st.stock["food"] = int(Defs.SOLDIERS["commander"]["cost"].get("food", 0))
+	sim._tick_barracks(0.5)
+	if int(st.stock["food"]) != 0:
+		return false
+	# Рассвет уже оплаченных солдат не списывает ещё раз.
+	var reserve := int(Defs.START_STOCK.get("food", 0))
+	st.stock["food"] = reserve
+	st.phase = "night"
+	st.night_time = Defs.NIGHT_MIN
+	sim._tick_phase(Defs.TICK)
+	if st.phase != "day" or int(st.stock["food"]) != reserve:
+		return false
+	var left := st.stock.duplicate()
+	left.erase("food")
+	print("  набор: %d построек, замена командира, остальные ресурсы %s" % [n, left])
+	return n == 6 and _army_leader(st) != null and left == other
+
+
+## Клиент получает поджог, руины, урожай и восстановление теми же событиями, что и хост.
+func _farm_fire() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var field := _of_kind(st, "farm")
+	if field == null:
+		return false
+	var full_yield := st.food_yield()
+	var client := GameState.new(WorldMap.new(7))
+	var at := field.pos + Vector3(Defs.FARM_HALF.x + 0.5, 0, 0)
+	var bat := sim.spawn_enemy("bat", at)
+	sim.tick(Defs.TICK)
+	if field.burn > 0.0:
+		return false
+	st.enemies.erase(bat.id)
+	var orc := sim.spawn_enemy("orc", at)
+	sim.tick(Defs.TICK)
+	if field.burn <= 0.0 or orc.target_struct == field.id:
+		return false
+	st.enemies.erase(orc.id)
+	for ev in sim.events:
+		client.apply(ev)
+	sim.events.clear()
+	if client.structs[field.id].burn <= 0.0:
+		return false
+	var start := int(st.stock["food"])
+	for i in 300:
+		sim.tick(Defs.TICK)
+	for ev in sim.events:
+		client.apply(ev)
+	sim.events.clear()
+	if field.alive() or client.structs[field.id].alive() or client.stock != st.stock or int(st.stock["food"]) <= start:
+		return false
+	var joined := GameState.new(WorldMap.new(7))
+	joined.unpack_full(st.pack_full().duplicate(true))
+	if joined.structs[field.id].alive() or joined.stock != st.stock:
+		return false
+	if joined.food_yield() != full_yield - Defs.FARM_FOOD or int(st.stock["food"]) != start + joined.food_yield():
+		return false
+	var h := sim.add_hero(1)
+	h.pos = field.pos + Vector3(12, 0, 0)
+	if st.options_for(h).get("repair") == field:
+		return false
+	h.pos = at
+	if st.options_for(h).get("repair") != field:
+		return false
+	st.stock["wood"] = 0
+	sim.command(h.id, ["repair"])
+	sim.tick(Defs.TICK)
+	if field.alive():
+		return false
+	var h2 := sim.add_hero(2)
+	h2.pos = at
+	st.stock["wood"] = 20
+	sim.command(h.id, ["repair"])
+	sim.command(h2.id, ["repair"])
+	for i in 60:
+		sim.tick(Defs.TICK)
+	for ev in sim.events:
+		client.apply(ev)
+		joined.apply(ev)
+	var wood := 20 - int(st.stock["wood"])
+	if st.food_yield() != full_yield or client.food_yield() != full_yield or joined.food_yield() != full_yield:
+		return false
+	print("  поджог и руины, восстановление вдвоём за %d дерева, склад %s" % [wood, st.stock])
+	for mirror in [client, joined]:
+		if mirror.stock != st.stock or mirror.struct_event(mirror.structs[field.id]) != st.struct_event(field):
+			return false
+	return field.hp == field.max_hp and not field.blocks and wood == int(Defs.FARM_RESTORE["wood"]) and wood > 0 and field.burn == 0.0
 
 
 ## Сторона 384 м: замок и входы на старых метрах, новый пояс проходим, рощи не уехали.
