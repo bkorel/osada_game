@@ -5,6 +5,7 @@ media-tmp/
 .preview/
 .backup/
 .agent-tasks.md
+.agent-tasks.archive.md
 .kimi-code/
 tools/blender/__pycache__/
 meshy_output/
