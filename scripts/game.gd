@@ -8,6 +8,8 @@ signal finished
 ## Лобби выбора собрало вид партии: меню убирает экран фигур.
 signal entered
 
+const _AutoTechniques := preload("res://scripts/core/auto_techniques.gd")
+
 var mode := "solo"
 var my_id := 1
 var args := {}
@@ -64,6 +66,7 @@ var _hero_light: OmniLight3D
 var _clock := 0.0
 var _shot_done := false
 var _free_cam := false
+var _auto_wait := 0.0
 var _ability_mouse := Vector2.INF # до движения мыши в окне приём идёт по взгляду
 var _kb_aim := false            # прицел с клавиатуры: включается клавишами P и O, выключается движением мыши
 var _look := false              # обзор: Z зажата, мышь двигает камеру, курсор захвачен
@@ -655,7 +658,35 @@ func _cast_ability(slot: int, mouse: Vector2, click: bool) -> void:
 		point = h.pos + forward * Defs.BOLT_RANGE
 		point.y = st.ground(point.x, point.z)
 	hud.abilities.selected = 0
+	_auto_wait = Defs.ABILITY_LOCK
 	_cmd(["ability", slot, point])
+
+
+## Выбор остаётся личным. Хост проверяет тот же запрос, что и при нажатии 1–3.
+func _auto_ability(h: GameState.Hero, dt: float) -> void:
+	_auto_wait = maxf(0.0, _auto_wait - dt)
+	var mask := hud.abilities.auto_mask
+	if mask == 0 or _auto_wait > 0.0 or hud.abilities.selected != 0 or _dodge > 0.0:
+		return
+	if h.mount >= 0 or _key(KEY_SPACE) or _key(KEY_E) or _key(KEY_R):
+		return
+	# Не сканируем толпу каждый кадр и не повторяем заявку между сетевыми снимками.
+	_auto_wait = 0.12
+	var ready := false
+	for i in 3:
+		if mask & (1 << i) and HeroTechniques.ready(h, i + 1):
+			ready = true
+			break
+	if not ready:
+		return
+	var targets: Array[GameState.Enemy] = []
+	for e: GameState.Enemy in st.enemies.values():
+		if e.alive and fog.seen(e.pos.x, e.pos.z):
+			targets.append(e)
+	var cmd := _AutoTechniques.choose(st, h, mask, targets)
+	if not cmd.is_empty():
+		_auto_wait = Defs.ABILITY_LOCK
+		_cmd(cmd)
 
 
 func _input_frame(dt: float) -> void:
@@ -744,6 +775,7 @@ func _input_frame(dt: float) -> void:
 		_wait_mouse_release = false
 	if not h.alive or hud.choice_open():
 		return
+	_auto_ability(h, dt)
 	var can_attack := hud.abilities.selected == 0
 	if can_attack and ((left and not _wait_mouse_release) or _key(KEY_P)):
 		if h.mount >= 0:

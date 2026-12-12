@@ -275,6 +275,7 @@ func _suite() -> bool:
 	ok = _run("hero_growth_net", _hero_growth_net) and ok
 	ok = _run("hero_snapshot", _hero_snapshot) and ok
 	ok = _run("hero_techniques", _hero_techniques) and ok
+	ok = _run("auto_techniques", _auto_techniques) and ok
 	ok = _run("hero_kill_fx", _hero_kill_fx) and ok
 	ok = _run("combo_hit_fx", _combo_hit_fx) and ok
 	ok = _run("bark_pool", _bark_pool) and ok
@@ -3394,6 +3395,112 @@ func _hero_snapshot() -> bool:
 
 func _hero_techniques() -> bool:
 	return preload("res://tools/techniques_test.gd").new().run()
+
+
+func _auto_techniques() -> bool:
+	const Auto := preload("res://scripts/core/auto_techniques.gd")
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(42, "hero_meshy")
+	var r := sim.add_hero(7, "hero_red")
+	var start := Vector3(1, st.ground(1, 41), 41)
+	h.pos = start
+	r.pos = start
+	var a := sim.spawn_enemy("orc", start + Vector3.BACK * 3.0)
+	var b := sim.spawn_enemy("orc", start + Vector3.FORWARD * 2.0)
+	var c := sim.spawn_enemy("orc", start + Vector3.RIGHT)
+	var pair: Array[GameState.Enemy] = [a, b]
+	var one: Array[GameState.Enemy] = [a]
+	var ok := Auto.choose(st, h, 0, pair).is_empty() and Auto.choose(st, h, 1, one).is_empty()
+	ok = ok and Auto.choose(st, h, 2, one).is_empty()
+	h.ability_cd[0] = 1.0
+	ok = ok and Auto.choose(st, h, 1, pair).is_empty()
+	h.ability_cd[0] = 0.0
+	h.mount = 1
+	ok = ok and Auto.choose(st, h, 1, pair).is_empty()
+	h.mount = -1
+	h.ability_levels = [1, 1, 1]
+	r.ability_levels = [1, 1, 1]
+	var before := HeroTechniques.pack(h)
+	var cmd := Auto.choose(st, h, 1, pair)
+	ok = ok and cmd.size() == 3 and cmd[0] == "ability" and cmd[1] == 1 and cmd[2] is Vector3
+	ok = ok and HeroTechniques.pack(h) == before and h.pos == start and pair == [a, b]
+	b.lift = Defs.SWORD_LIFT + 1.0
+	ok = ok and Auto.choose(st, h, 1, pair).is_empty()
+	b.lift = 0.0
+	b.alive = false
+	ok = ok and Auto.choose(st, h, 1, pair).is_empty()
+	b.alive = true
+	print("  маска, готовность, видимость и круговой удар: ", ok)
+
+	var u := GameState.Soldier.new()
+	u.pos = start
+	u.kind = "swordsman"
+	st.soldiers[u.id] = u
+	var cry := Auto.choose(st, h, 4, one).is_empty()
+	u.attack_t = 0.0
+	cmd = Auto.choose(st, h, 4, one)
+	cry = cry and cmd.size() == 3 and cmd[1] == 3 and Auto.choose(st, h, 4, []).is_empty()
+	u.crew = 2
+	cry = cry and Auto.choose(st, h, 4, one).is_empty()
+	u.crew = -1
+	u.kind = "worker"
+	cry = cry and Auto.choose(st, h, 4, one).is_empty()
+	print("  клич рядом с бойцом в бою: ", cry)
+
+	var arrows := Auto.choose(st, r, 1, pair).is_empty()
+	a.pos = start + Vector3(-1, 0, -12)
+	b.pos = start + Vector3(1, 0, -12)
+	c.pos = start + Vector3(0, 0, -13)
+	var group: Array[GameState.Enemy] = [a, b, c]
+	cmd = Auto.choose(st, r, 1, pair)
+	arrows = arrows and cmd.size() == 3 and cmd[1] == 1 and cmd[2] in [a.pos, b.pos]
+	arrows = arrows and Auto.choose(st, r, 4, pair).is_empty()
+	cmd = Auto.choose(st, r, 4, group)
+	arrows = arrows and cmd.size() == 3 and cmd[1] == 3 and cmd[2] in [a.pos, b.pos, c.pos]
+	c.pos = start + Vector3.RIGHT * 12.0
+	arrows = arrows and Auto.choose(st, r, 4, group).is_empty()
+	print("  сектор веера и группа для дождя: ", arrows)
+
+	var safe := true
+	for hero: GameState.Hero in [h, r]:
+		hero.pos = start
+		a.pos = start + Vector3.BACK * 4.01
+		safe = safe and Auto.choose(st, hero, 2, one).is_empty()
+		a.pos = start + Vector3.BACK * 4.0
+		a.kind = "hauler"
+		safe = safe and Auto.choose(st, hero, 2, one).is_empty()
+		a.kind = "orc"
+		cmd = Auto.choose(st, hero, 2, one)
+		safe = safe and cmd == ["ability", 2, a.pos] and hero.pos == start
+		var sign_z := 1.0 if hero == h else -1.0
+		var cell := WorldMap.cell_of(start.x, start.z + sign_z * 2.0)
+		st.moat[cell] = 1
+		safe = safe and Auto.choose(st, hero, 2, one).is_empty()
+		st.moat[cell] = 0
+		b.pos = start + Vector3(0, 0, sign_z * 5.0)
+		c.pos = b.pos + Vector3.RIGHT
+		safe = safe and Auto.choose(st, hero, 2, group).is_empty()
+		a.lift = Defs.WALL_TOP
+		safe = safe and Auto.choose(st, hero, 2, one).is_empty()
+		a.lift = 0.0
+		hero.pos = Vector3(13, 0, 23)
+		a.pos = Vector3(13, 0, 26.1)
+		b.pos = Vector3(13, 0, 22)
+		safe = safe and Auto.choose(st, hero, 2, one).is_empty()
+		safe = safe and Auto.choose(st, hero, 1, pair).is_empty()
+		b.pos = Vector3(14, 0, 26.1)
+		safe = safe and Auto.choose(st, hero, 1, pair).is_empty()
+		hero.pos = start
+		a.pos = start + Vector3.BACK * 2.0
+		cmd = Auto.choose(st, hero, 2, one)
+		if cmd.is_empty():
+			return false
+		sim.command(hero.id, cmd)
+		var expected := 2.0 if hero == h else -Defs.BACKSTEP_RANGE
+		safe = safe and is_equal_approx(hero.pos.z, start.z + expected) and hero.ability_cd[1] > 0.0
+	print("  угроза до 4 м, ров, толпа, высота и стена: ", safe)
+	return ok and cry and arrows and safe
 
 
 func _fly_shots(sim: Sim, seconds: float) -> void:

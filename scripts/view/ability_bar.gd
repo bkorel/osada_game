@@ -11,10 +11,12 @@ const MASTERY_EFFECTS := [
 ]
 
 var selected := 0
+var auto_mask := 0
 var _buttons: Array[Button] = []
 var _titles: Array[Label] = []
 var _states: Array[Label] = []
 var _plus: Array[Button] = []
+var _auto_buttons: Array[Button] = []
 var _offers: Array[Dictionary] = []
 var _rank_until: Array[int] = []
 var _rank_frame := _style("684019", "ffda83")
@@ -35,6 +37,8 @@ func _ready() -> void:
 	var active := _style("62421bf5", "ffda83")
 	var dim := _style("171513e8", "6d6151")
 	var gold := _style("e3b65e", "ffe29a")
+	var auto_on := _style("20443df5", "74d7be")
+	var auto_hover := _style("30574ff5", "c1ffed")
 	_setup_progress(dim)
 	_setup_mastery(hover, active, dim)
 	var row := HBoxContainer.new()
@@ -64,10 +68,15 @@ func _ready() -> void:
 		_states.append(_label(button, Vector2(39, 32), 16, Color("ffeac2")))
 
 		# Отдельные кнопки: потратить очко можно только начав и закончив щелчок на плюсе.
+		var actions := VBoxContainer.new()
+		actions.custom_minimum_size.x = 72
+		actions.add_theme_constant_override("separation", 2)
+		pair.add_child(actions)
 		var plus := Button.new()
-		plus.custom_minimum_size.x = 46
+		# После открытия второй щелчок в той же точке должен снова попасть в «+».
+		plus.custom_minimum_size.y = 34
 		plus.focus_mode = Control.FOCUS_NONE
-		plus.add_theme_font_size_override("font_size", 28)
+		plus.add_theme_font_size_override("font_size", 21)
 		plus.add_theme_color_override("font_color", Color("332211"))
 		plus.add_theme_color_override("font_hover_color", Color("fff0ba"))
 		plus.add_theme_color_override("font_pressed_color", Color("fff0ba"))
@@ -77,10 +86,47 @@ func _ready() -> void:
 		plus.add_theme_stylebox_override("pressed", active)
 		plus.add_theme_stylebox_override("disabled", dim)
 		plus.pressed.connect(_upgrade.bind(slot - 1))
-		pair.add_child(plus)
+		actions.add_child(plus)
 		_plus.append(plus)
+
+		var toggle := Button.new()
+		toggle.custom_minimum_size.y = 28
+		toggle.focus_mode = Control.FOCUS_NONE
+		toggle.toggle_mode = true
+		toggle.add_theme_font_size_override("font_size", 13)
+		toggle.add_theme_color_override("font_color", Color("d7c6a9"))
+		toggle.add_theme_color_override("font_disabled_color", Color("948978"))
+		toggle.add_theme_color_override("font_pressed_color", Color("c1ffed"))
+		toggle.add_theme_color_override("font_hover_pressed_color", Color("c1ffed"))
+		toggle.add_theme_stylebox_override("normal", normal)
+		toggle.add_theme_stylebox_override("disabled", dim)
+		toggle.add_theme_stylebox_override("hover", hover)
+		toggle.add_theme_stylebox_override("pressed", auto_on)
+		toggle.add_theme_stylebox_override("hover_pressed", auto_hover)
+		toggle.toggled.connect(_toggle_auto.bind(slot - 1))
+		toggle.disabled = true
+		actions.add_child(toggle)
+		_auto_buttons.append(toggle)
 		_offers.append({})
 		_rank_until.append(0)
+
+
+func _toggle_auto(enabled: bool, i: int) -> void:
+	if enabled:
+		auto_mask |= 1 << i
+	else:
+		auto_mask &= ~(1 << i)
+	_refresh_auto(i)
+
+
+func _refresh_auto(i: int) -> void:
+	var toggle := _auto_buttons[i]
+	toggle.disabled = _offers[i].level == 0
+	if toggle.disabled:
+		auto_mask &= ~(1 << i)
+	var enabled := (auto_mask & (1 << i)) != 0
+	toggle.set_pressed_no_signal(enabled)
+	toggle.text = "Авто вкл" if enabled else "Авто выкл"
 
 
 func _draw_rank(i: int) -> void:
@@ -229,6 +275,7 @@ func refresh(st: GameState, h: GameState.Hero, blocked: bool) -> void:
 		var offer := st.ability_offer(h, slot)
 		_refresh_rank(i, offer.level, now)
 		_offers[i] = offer
+		_refresh_auto(i)
 		_plus[i].disabled = not offer.ok
 		_plus[i].text = "✓" if offer.max else "+"
 		var button := _buttons[i]
@@ -261,6 +308,13 @@ func tip_at(h: GameState.Hero, at: Vector2) -> PackedStringArray:
 					lines.append(mastery.reason)
 				return lines
 	for i in _buttons.size():
+		var toggle := _auto_buttons[i]
+		if toggle.get_global_rect().has_point(at) and not _offers[i].is_empty():
+			if toggle.disabled:
+				return PackedStringArray([_offers[i].title + "  ·  Авто", "Сначала откройте приём кнопкой «+».",
+					_auto_condition(h.look, i + 1)])
+			return PackedStringArray([_offers[i].title + "  ·  " + toggle.text,
+				_auto_condition(h.look, i + 1)])
 		if not _buttons[i].get_global_rect().has_point(at) and not _plus[i].get_global_rect().has_point(at):
 			continue
 		var offer := _offers[i]
@@ -276,6 +330,21 @@ func tip_at(h: GameState.Hero, at: Vector2) -> PackedStringArray:
 			lines.append(offer.reason)
 		return lines
 	return []
+
+
+func _auto_condition(look: String, slot: int) -> String:
+	match slot:
+		1:
+			if look == "hero_red":
+				return "Веер сработает, когда в секторе стрельбы хотя бы два врага."
+			return "Круговой удар сработает, когда рядом хотя бы два врага."
+		2:
+			return "Приём сработает только при угрозе вблизи."
+		3:
+			if look == "hero_red":
+				return "Дождь стрел накроет группу из трёх и более врагов."
+			return "Клич сработает, когда рядом сражаются свои бойцы."
+	return ""
 
 
 func _number(value: float) -> String:

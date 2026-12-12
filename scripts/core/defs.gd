@@ -227,6 +227,13 @@ const RAIN_INTERVAL := 0.45
 const RAIN_DAMAGE := 16.0
 const RAIN_TIME := RAIN_WAVES * RAIN_INTERVAL
 
+# Автоприменение проверяет обстановку перед отправкой обычной команды.
+const AUTO_SPIN_MIN := 2
+const AUTO_FAN_MIN := 2
+const AUTO_RAIN_MIN := 3
+const AUTO_THREAT_RANGE := 4.0
+const AUTO_STEP_HEIGHT := 1.0   # допустимый перепад земли относительно старта
+
 const REACH := 4.2                # дальность взаимодействия
 const GATHER_REACH := 3.4         # дальность удара по дереву или залежи
 const REPAIR_RATE := 90.0         # ед. прочности в секунду

@@ -280,15 +280,16 @@ static func _push(sim: Sim, e: GameState.Enemy, dir: Vector3, distance: float) -
 		e.pos = next
 
 
+static func aura_ally(u: GameState.Soldier, pos: Vector3) -> bool:
+	return u.alive and not u.hidden and u.crew < 0 and u.kind in ["commander", "swordsman", "archer", "musketeer"] \
+		and u.pos.distance_to(pos) <= Defs.AURA_RADIUS
+
+
 ## Сокращаем только остаток между атаками. Замах бойца и момент попадания остаются прежними.
 static func _hasten(st: GameState, h: GameState.Hero, dt: float) -> void:
 	var bonus := dt * Defs.AURA_HASTE * power(h, 3)
 	for u: GameState.Soldier in st.soldiers.values():
-		if not u.alive or u.hidden or u.crew >= 0 or u.cd <= 0.0:
-			continue
-		if u.kind not in ["commander", "swordsman", "archer", "musketeer"]:
-			continue
-		if u.pos.distance_to(h.pos) <= Defs.AURA_RADIUS:
+		if u.cd > 0.0 and aura_ally(u, h.pos):
 			u.cd = maxf(u.cd - bonus, 0.0)
 
 
