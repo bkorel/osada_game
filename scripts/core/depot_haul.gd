@@ -44,10 +44,21 @@ static func _empty(u: GameState.Soldier) -> void:
 
 static func _load(sim: Sim, u: GameState.Soldier, depot: GameState.Struct) -> void:
 	var room := Defs.DEPOT_CART_CAP
-	u.cart_wood = mini(room, depot.depot_wood)
-	room -= u.cart_wood
-	u.cart_stone = mini(room, depot.depot_stone)
-	u.cart_iron = mini(room - u.cart_stone, depot.depot_iron)
+	# По одной единице каждого вида за круг, иначе постоянный приток
+	# древесины заполнит каждую телегу и железо останется лежать.
+	room = mini(room, depot.depot_wood + depot.depot_stone + depot.depot_iron)
+	for _round in room:
+		if room == 0:
+			break
+		if u.cart_wood < depot.depot_wood:
+			u.cart_wood += 1
+			room -= 1
+		if room > 0 and u.cart_stone < depot.depot_stone:
+			u.cart_stone += 1
+			room -= 1
+		if room > 0 and u.cart_iron < depot.depot_iron:
+			u.cart_iron += 1
+			room -= 1
 	depot.depot_wood -= u.cart_wood
 	depot.depot_stone -= u.cart_stone
 	depot.depot_iron -= u.cart_iron

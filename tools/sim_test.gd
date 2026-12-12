@@ -9555,6 +9555,14 @@ func _depot_cart() -> bool:
 	if u == null:
 		return _worker_fail("  Нет возчика для рейса")
 	var main := _of_kind(st, "storehouse")
+	# Непрерывная рубка не должна навсегда задержать руду и камень.
+	depot.depot_wood = 90
+	depot.depot_stone = 10
+	depot.depot_iron = 8
+	Sim.DepotHaul._load(sim, u, depot)
+	if u.cart_wood != 12 or u.cart_stone != 10 or u.cart_iron != 8 or depot.depot_wood != 78:
+		return _worker_fail("  Древесина вытеснила другой груз из повозки")
+	Sim.DepotHaul._empty(u)
 	var before := st.stock.duplicate()
 	depot.depot_wood = 11
 	depot.depot_iron = 6
