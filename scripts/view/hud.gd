@@ -835,7 +835,8 @@ func primary_gather_target(h: GameState.Hero, dir: Vector3) -> Dictionary:
 
 
 func over_panel(at: Vector2) -> bool:
-	if choice_open():
+	# При выборе места для мини-склада нужна вся свободная часть карты.
+	if choice_open() and not placing_depot():
 		return true
 	# Миникарта и состав пропускают события мыши, но не служат целью приёма.
 	for panel in _panels:
