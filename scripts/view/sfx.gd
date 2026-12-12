@@ -14,6 +14,7 @@ const IMPORTANT := {
 	"orc_hurt": true, "ogre_hurt": true, "orc_die": true, "ogre_die": true, "die_big": true,
 }
 const VARIANTS := {
+	"ranger_rain": true,
 	"step_armor": true, "step_leather": true, "step_cloth": true, "step_gob": true,
 	"step_skel": true, "step_zom": true, "step_wolf": true, "sword_flesh": true, "bow_loose": true,
 }
@@ -274,7 +275,9 @@ func on_fx(kind: String, pos: Vector3, a: Variant, b: Variant) -> void:
 		_ability(pos, a, b)
 		return
 	if kind == "rain":
-		_queue_combat("bow_loose", far * 0.45, 1.08, Priority.HERO)
+		# Тетива уже прозвучала при выпуске. Здесь слышны подлёт и касание.
+		var pitch := [1.08, 0.94, 1.0, 1.12, 0.9]
+		_queue_combat("ranger_rain", far * 0.34, pitch[(int(b) - 1) % pitch.size()], Priority.HERO)
 		return
 	if kind == "combo_hit":
 		# Между маркером и hit может прийти цифра урона. Снимка героя не ждём.
