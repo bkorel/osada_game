@@ -8,6 +8,8 @@ extends Node3D
 ## Партию не ведёт — ни GameState, ни Sim. Фигуры и огонь те же, что в игре (UnitView, Models).
 ## Земля, постановка фигуры, огонь и небо общие со сценой победы: та подменяет числа и _compose.
 
+const _TitleFlight := preload("res://scripts/view/title_flight.gd")
+
 # Камера ниже и ближе прежней: герой на ~11 м занимает около пятой части высоты
 # при вертикальном fov 46. Шеренги держатся в полосе 16°…33° от оси, чтобы не
 # залезать под столбец меню и не прилипать к краю на 16:10.
@@ -529,11 +531,8 @@ func _build_defenders() -> void:
 	for at in archer_at:
 		_ally("archer", at)
 	_ally_model("mage", "restyle_necro/mage_meshy", Vector3(3.35, 0.0, -3.4))
-	# В воздухе слева, на той же высоте, где справа кружит летун фракции.
-	var griffin_at := Vector3(6.4, 4.6, -0.4)
-	var griffin_h := float(Defs.SOLDIERS["griffin"]["h"])
-	_keep(Vector2(griffin_at.x, griffin_at.z))
-	_actor("restyle_necro/griffin_meshy", griffin_at, _FACE_DEF, griffin_h, "attack", {}, false, true, false)
+	# Дуга над своим строем, ниже и глубже прежнего места у верхней кромки.
+	_flyer("griffin", "restyle_necro/griffin_meshy", Vector3(7.3, 3.9, 7.0), 2.65, 0.95)
 
 
 ## Орда — первая фракция круга. Летуна у неё нет: небо над строем пустое.
@@ -573,6 +572,8 @@ func _build_beasts() -> void:
 	_foe("wolf", Vector3(-8.6, 0.0, 10.6), false)
 	# Выше 7 м летун уходит за верх кадра: в небе оставалась только лапа.
 	_flyer("dragon", "restyle_necro/dragon_meshy", Vector3(-8.5, 5.0, 6.5), 4.5, 0.22)
+	_flyer("wyvern", "wyvern", Vector3(-10.4, 5.3, 24.0), 3.3, -0.98)
+	_flyer("wyvern", "wyvern", Vector3(-18.5, 6.8, 29.5), 3.8, 0.88)
 
 
 ## Осаждающие — лагерь с осадной техникой, над ним дрейфует цеппелин.
@@ -857,23 +858,16 @@ func _hastening_title_cast(view: UnitView, when: float) -> void:
 			return
 
 
-## Летун фракции — один над строем, кружит тем же приёмом, что нетопыри над лагерем.
+## Центр маршрута задан в координатах строя: при смене летун уходит со своей фракцией.
 func _flyer(kind: String, model: String, center: Vector3, radius: float, speed: float) -> void:
-	var spec: Dictionary = Defs.ENEMIES[kind]
-	var light: Dictionary = {}
-	if spec.has("light"):
-		light = spec["light"]
-	var ph := _rng.randf() * TAU
-	var pos := Vector3(center.x + cos(ph) * radius, center.y, center.z + sin(ph) * radius * 0.55)
-	var view := _actor(model, pos, _air_yaw(ph), float(spec["h"]), "attack", light, false, true, false)
-	_air.append({
-		"view": view,
-		"c": center,
-		"r": radius,
-		"w": speed,
-		"ph": ph,
-		"bob": _rng.randf_range(0.35, 0.75),
-	})
+	var spec: Dictionary = Defs.SOLDIERS[kind] if kind == "griffin" else Defs.ENEMIES[kind]
+	# Длинные модели пролетают за передним рядом; на ближнем витке хвост остаётся в кадре.
+	if kind in ["dragon", "ice_dragon", "zeppelin"]:
+		center += Vector3(-1.0, -0.55, 10.0)
+	var view := _actor(model, center, 0.0, float(spec["h"]), "", spec.get("light", {}), false, true, false)
+	var flight := _TitleFlight.new(view, kind, center, radius, speed, _rng.randf() * TAU)
+	_air.append({"view": view, "flight": flight})
+	flight.pose(_time)
 
 
 ## Силуэт сквозь стену на заставке выключен: здесь нет тумана войны, цветной призрак читался бы как ошибка.
@@ -1183,29 +1177,10 @@ func _make_title_orb(kind: String) -> Node3D:
 	return node
 
 
-func _tick_air(dt: float) -> void:
-	for item in _air:
-		var rec: Dictionary = item
-		var ph: float = float(rec["ph"]) + _time * float(rec["w"])
-		var center: Vector3 = rec["c"]
-		var radius: float = float(rec["r"])
-		var bob: float = float(rec["bob"])
-		var pos := Vector3(
-			center.x + cos(ph) * radius,
-			center.y + sin(_time * 0.85 + ph) * bob,
-			center.z + sin(ph) * radius * 0.55
-		)
-		var view: UnitView = rec["view"]
-		var yaw := _air_yaw(ph)
-		if _turn_yaw != 0.0 and _ours != null and _ours.is_ancestor_of(view):
-			yaw += _turn_yaw
-		view.follow(pos, yaw, false, dt)
-
-
-func _air_yaw(ph: float) -> float:
-	var vx := -sin(ph)
-	var vz := cos(ph) * 0.55
-	return atan2(-vx, -vz)
+func _tick_air(_dt: float) -> void:
+	for rec: Dictionary in _air:
+		var flight: _TitleFlight = rec["flight"]
+		flight.pose(_time)
 
 
 func _tick_lamps(dt: float) -> void:
