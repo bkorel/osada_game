@@ -1,11 +1,13 @@
 class_name HeroEffects
 extends MeshInstance3D
-## Один прозрачный слой для двух героев. Долгие эффекты восстанавливаются
+## Один прозрачный слой для героев и защиты врагов. Долгие эффекты восстанавливаются
 ## из снимков, короткие оставляют след там, где прошёл удар или рывок.
 
 const GOLD := Color(1.0, 0.79, 0.33)
 const FROST := Color(0.44, 0.87, 1.0)
 const FIRE := Color(1.0, 0.53, 0.25)
+const BANNER := Color(1.0, 0.34, 0.16)
+const SHIELD := Color(0.62, 0.82, 1.0)
 
 class Trace:
 	var kind := ""
@@ -18,6 +20,7 @@ class Trace:
 var _traces: Array[Trace] = []
 var _batch := ImmediateMesh.new()
 var _drawing := false
+var _banners: Array[GameState.Enemy] = []
 
 
 func _ready() -> void:
@@ -138,10 +141,59 @@ func _rain(st: GameState, fog: FogView, h: GameState.Hero) -> void:
 		_quad(low - edge, low + edge, low + slope * 1.75 + edge, low + slope * 1.75 - edge, GOLD, 0.48 + 0.52 * phase, 0.05)
 
 
-func sync(st: GameState, fog: FogView, dt: float) -> void:
+func visible_protection(e: GameState.Enemy) -> float:
+	return GameState.protection_from(e, _banners)
+
+
+## Маленький щит над полоской. Все значки входят в тот же меш, что и круг.
+func _shield(view: UnitView, fog: FogView, camera: Basis, color: Color) -> void:
+	# Фигура на клиенте догоняет снимок и может ещё быть по ту сторону тумана.
+	if not fog.seen(view.position.x, view.position.z):
+		return
+	var at := view.position + Vector3.UP * (view.height + 0.45) + camera.y * 0.39
+	var side := camera.x * 0.20
+	var top := at + camera.y * 0.21
+	var low := at - camera.y * 0.04
+	_quad(top - side, top + side, low + side, low - side, color, 0.9, 0.58)
+	_vertex(low - side, color, 0.58)
+	_vertex(low + side, color, 0.58)
+	_vertex(at - camera.y * 0.23, color, 0.83)
+
+
+func _enemy_guards(st: GameState, fog: FogView, views: Dictionary, camera: Basis) -> void:
+	_banners.clear()
+	for id in st.enemies:
+		var e: GameState.Enemy = st.enemies[id]
+		if not e.alive or (e.kind != "banner_orc" and e.kind != "shieldbearer"):
+			continue
+		if not fog.seen(e.pos.x, e.pos.z):
+			continue
+		if e.kind == "banner_orc":
+			_banners.append(e)
+			_circle(st, fog, e.pos, Defs.BANNER_RADIUS, 0.22, BANNER, 0.42)
+		elif visible_protection(e) > 0.0:
+			var view: UnitView = views.get(id)
+			if view != null and view.visible:
+				_shield(view, fog, camera, SHIELD)
+	if _banners.is_empty():
+		return
+	# В волне до двух знамён. Все защищённые бойцы получают метку в одном кадре.
+	for id in views:
+		var view: UnitView = views[id]
+		if not view.visible:
+			continue
+		var e: GameState.Enemy = st.enemies.get(id)
+		if e == null or e.kind == "shieldbearer" or not fog.seen(e.pos.x, e.pos.z):
+			continue
+		if visible_protection(e) > 0.0:
+			_shield(view, fog, camera, BANNER)
+
+
+func sync(st: GameState, fog: FogView, dt: float, views: Dictionary, camera: Basis) -> void:
 	if _batch.get_surface_count() > 0:
 		_batch.clear_surfaces()
 	_drawing = false
+	_enemy_guards(st, fog, views, camera)
 	for h: GameState.Hero in st.heroes.values():
 		if not h.alive:
 			continue

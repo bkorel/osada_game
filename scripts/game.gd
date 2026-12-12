@@ -384,6 +384,7 @@ func ready_view() -> void:
 	_update_fog(0.0)
 	_sync_heroes(0.0)
 	_sync_enemies(0.0)
+	_hero_effects.sync(st, fog, 0.0, _enemies, cam.global_basis)
 	_sync_soldiers(0.0)
 	_sync_shots(0.0)
 	_sync_bags()
@@ -471,7 +472,7 @@ func _process(dt: float) -> void:
 	_sync_bags()
 	_update_camera(dt)
 	_update_fog(dt)
-	_hero_effects.sync(st, fog, dt)
+	_hero_effects.sync(st, fog, dt, _enemies, cam.global_basis)
 	_numbers.advance(dt, cam, _heroes, fog)
 	_sync_burn()
 	_update_light(dt)
@@ -1404,6 +1405,8 @@ func _sync_enemies(dt: float) -> void:
 		if shown:
 			# В серой зоне фигура есть, но полоска и силуэт поверх тумана не рисуются. Факел остаётся.
 			view.set_marks(fog.seen(e.pos.x, e.pos.z))
+			if e.kind == "shieldbearer":
+				view.shield_down = e.shield_down
 			view.follow(pos, e.yaw, e.moving, dt)
 			var show_bar: bool = Defs.ENEMIES[e.kind].get("bar", false)
 			view.set_hp(e.hp / e.max_hp, show_bar)
@@ -1882,6 +1885,8 @@ func _hover_under_cursor() -> Dictionary:
 			continue
 		best_t = t
 		best = _struct_tip(s, true)
+	# Защиту от орудий запрашиваем один раз, даже если луч пересёк весь строй.
+	var foe: GameState.Enemy = null
 	for id in st.enemies:
 		var e: GameState.Enemy = st.enemies[id]
 		# В серой зоне фигура ещё есть, но игрок её сейчас не разбирает — как полоску здоровья.
@@ -1891,7 +1896,7 @@ func _hover_under_cursor() -> Dictionary:
 		if t < 0.0 or t >= best_t:
 			continue
 		best_t = t
-		best = _enemy_tip(e, true)
+		foe = e
 	for id in st.soldiers:
 		var u: GameState.Soldier = st.soldiers[id]
 		if not u.alive or u.hidden:
@@ -1900,8 +1905,9 @@ func _hover_under_cursor() -> Dictionary:
 		if t < 0.0 or t >= best_t or not fog.seen(u.pos.x, u.pos.z):
 			continue
 		best_t = t
+		foe = null
 		best = _soldier_tip(u, true)
-	return best
+	return _enemy_tip(foe, true) if foe != null else best
 
 
 ## Южные ворота: их одни, северные прорубы лежат на меньшем z.
@@ -2049,6 +2055,26 @@ func _enemy_lines(e: GameState.Enemy) -> PackedStringArray:
 	lines.append(String(info["name"]))
 	lines.append("Здоровье %d / %d" % [maxi(int(ceil(e.hp)), 0), maxi(int(ceil(e.max_hp)), 1)])
 	lines.append("Атака %d" % int(round(float(info["dmg"]))))
+	var reduction := _hero_effects.visible_protection(e)
+	if e.kind == "shieldbearer":
+		if e.shield_down:
+			lines.append("Щит опущен навсегда.")
+			lines.append("Расчёты наносят полный урон.")
+			return lines
+		lines.append("Щит поднят · урон от расчётов −%d%%" % roundi(reduction * 100.0))
+		lines.append("В ближнем бою навсегда опустит щит.")
+		lines.append("Удар по зданию тоже считается.")
+	elif reduction > 0.0:
+		lines.append("Под знаменем · урон от расчётов −%d%%" % roundi(reduction * 100.0))
+		if e.kind == "banner_orc":
+			lines.append("Защищает себя и наземных бойцов Орды")
+			lines.append("в радиусе %d м. Защита не складывается." % roundi(Defs.BANNER_RADIUS))
+		else:
+			lines.append("Дальше %d м от знамени защита исчезнет." % roundi(Defs.BANNER_RADIUS))
+		lines.append("Убей знаменосца, чтобы снять защиту.")
+	else:
+		return lines
+	lines.append("При ручной стрельбе урон полный.")
 	return lines
 
 

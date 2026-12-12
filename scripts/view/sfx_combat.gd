@@ -13,6 +13,7 @@ const HEAR_FAR := 28.0
 ## Удар по телу. Нет ключа — молчим, чужой звук не подставляем.
 const BODY := {
 	"orc": "axe_flesh",
+	"banner_orc": "axe_flesh",
 	"goblin": "club_flesh",
 	"ogre": "ogre_flesh",
 	"skeleton": "bone_flesh",
@@ -154,7 +155,7 @@ static func _sword(st: GameState, id: Variant) -> String:
 		var got: Variant = st.enemies.get(int(id))
 		if got is GameState.Enemy:
 			kind = (got as GameState.Enemy).kind
-	if kind == "knight":
+	if kind == "knight" or kind == "shieldbearer":
 		return "sword_armor"
 	if kind == "skeleton" or kind == "skel_archer":
 		return "sword_bone"
@@ -239,7 +240,7 @@ static func _struct(st: GameState, id: Variant, by_v: Variant) -> String:
 		if mat == "stone":
 			return "ram_stone"
 		return ""
-	if by == "orc" or by == "goblin":
+	if by in ["orc", "banner_orc", "goblin"]:
 		if mat == "wood":
 			return "axe_wood"
 		if mat == "stone":

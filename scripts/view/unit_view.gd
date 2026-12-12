@@ -18,6 +18,7 @@ var player: AnimationPlayer
 var height := 2.0
 var walk_speed := 1.0
 var run_on_move := false
+var shield_down := false
 
 var _busy := ""
 var _swing := "attack"
@@ -118,7 +119,7 @@ func setup(model_name: String, _tint: Color, bar_color: Color, fallback_height: 
 			_looped[model_name] = true
 			for name in player.get_animation_list():
 				var clip := String(name).get_file()
-				if clip == "idle" or clip.begins_with("walk") or (model_name == "hero_knight" and clip in ["run", "guard"]):
+				if clip in ["idle", "idle_open"] or clip.begins_with("walk") or (model_name == "hero_knight" and clip in ["run", "guard"]):
 					player.get_animation(name).loop_mode = Animation.LOOP_LINEAR
 	else:
 		height = fallback_height
@@ -835,9 +836,9 @@ func follow(pos: Vector3, yaw: float, moving: bool, dt: float) -> void:
 		if moving:
 			if _gait == "":
 				_gait = "run" if run_on_move and player != null and player.has_animation("run") else _variant("walk")
-			_play(_gait, walk_speed)
+			_play("walk_open" if shield_down else _gait, walk_speed)
 		else:
-			_play("idle", 1.0)
+			_play("idle_open" if shield_down else "idle", 1.0)
 	if _light != null:
 		if _light_hold != null:
 			# Смещение едет вместе с фигурой: у машины факелы на носу, и при развороте свет должен идти за ними.
