@@ -333,8 +333,14 @@ func add_hero(id: int, look: String = "") -> GameState.Hero:
 	h.slot = 0 if not used.has(0) else 1
 	# Слот — только точка спавна. Облик выбирают на экране, в ключах — рыцарь, потом следопытка.
 	h.look = _hero_look(look)
-	var previous: GameState.Hero = _away_heroes.get(h.look)
-	if previous != null:
+	var saved: Dictionary = _away_heroes.get(h.look, {})
+	if not saved.is_empty():
+		var previous: GameState.Hero = saved.hero
+		# В паузе и при ожидании сети срок не убывает. Сам приём заново не запускаем.
+		var elapsed := maxf(st.time - float(saved.left_at), 0.0)
+		for i in h.ability_cd.size():
+			h.ability_cd[i] = maxf(previous.ability_cd[i] - elapsed, 0.0)
+		h.ability_lock = maxf(previous.ability_lock - elapsed, 0.0)
 		h.xp = previous.xp
 		h.ability_points = previous.ability_points
 		h.ability_levels.assign(previous.ability_levels)
@@ -366,8 +372,8 @@ func remove_hero(id: int) -> void:
 	if h.mount >= 0:
 		st.structs[h.mount].user = -1
 		_struct_changed(st.structs[h.mount])
-	if h.xp > 0 or h.gear != "":
-		_away_heroes[h.look] = h
+	# Первый приём доступен ещё до первого очка опыта.
+	_away_heroes[h.look] = {"hero": h, "left_at": st.time}
 	st.heroes.erase(id)
 	players = maxi(st.heroes.size(), 1)
 

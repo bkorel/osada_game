@@ -586,6 +586,7 @@ func _suite() -> bool:
 	ok = _run("army_roster_access", _army_roster_access) and ok
 	ok = _run("hero_work", _hero_work) and ok
 	ok = _run("hero_look", _hero_look) and ok
+	ok = _run("hero_reconnect_cd", _hero_reconnect_cd) and ok
 	ok = _run("ring_moat", _ring_moat) and ok
 	ok = _run("music_pool", _music_pool) and ok
 	ok = _run("amb_bed", _amb_bed) and ok
@@ -4101,6 +4102,42 @@ func _hero_chill_net() -> bool:
 		c1.slow, c1.slow_mul, "своё" if own_pos else "сбито",
 		c2.slow, c2.slow_mul, "хоста" if other_pos else "мимо"])
 	return own_chill and own_pos and other_chill and other_pos
+
+
+## Смена сетевого id не даёт повторить приём. Пока игрока нет, часы идут только у Sim.
+func _hero_reconnect_cd() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var host := sim.add_hero(1)
+	var h := sim.add_hero(2)
+	sim.command(h.id, ["ability", 1, h.pos + Vector3.BACK])
+	var first := h.ability_cd[0]
+	sim.remove_hero(h.id)
+	h = sim.add_hero(3)
+	var instant := first > 0.0 and h.ability_cd[0] == first and h.ability_lock == Defs.ABILITY_LOCK
+	# Даже без опыта и покупки у героя могут быть неистраченные очки.
+	h.ability_points = 2
+	sim.remove_hero(h.id)
+	_run_sim(sim, 0.5)
+	h = sim.add_hero(4)
+	var points := h.xp == 0 and h.ability_points == 2 and h.gear == ""
+	var partial := is_equal_approx(h.ability_cd[0], first - 0.5) and h.ability_lock == 0.0
+	sim.command(h.id, ["ability", 1, h.pos + Vector3.BACK])
+	var blocked := h.act_seq == 0 and not HeroTechniques.ready(h, 1)
+	h.gear = "power"
+	h.ability_levels[2] = 1
+	sim.command(h.id, ["ability", 3, h.pos + Vector3.BACK])
+	var third := h.ability_cd[2]
+	sim.remove_hero(h.id)
+	_run_sim(sim, first)
+	h = sim.add_hero(5)
+	var expired := h.ability_cd[0] == 0.0 and HeroTechniques.ready(h, 1)
+	var other := third > first and is_equal_approx(h.ability_cd[2], third - first) and not HeroTechniques.ready(h, 3)
+	var kept := h.xp == 0 and h.gear == "power" and h.ability_points == 2 and h.ability_levels == [1, 0, 1]
+	var separate := host.ability_cd[0] == 0.0 and host.ability_cd[2] == 0.0 and host.ability_points == 0
+	print("  возврат: сразу %s, очки %s, часть срока %s, повтор закрыт %s" % [instant, points, partial, blocked])
+	print("  возврат: истёк %s, третий %s, развитие %s, отдельно %s" % [expired, other, kept, separate])
+	return instant and points and partial and blocked and expired and other and kept and separate
 
 
 ## Облик не выводится из слота и доезжает в снимке героев. Вражеская запись остаётся 12 байт.
