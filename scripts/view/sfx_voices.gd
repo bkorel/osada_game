@@ -16,6 +16,7 @@ const HURT_GAP_MS := 1500
 const HIT_CHANCE := 0.35
 const HEAR_M := 10.0
 const STEP_AT_ONCE := 2
+const HERO_STEP_GAP := 0.5
 ## Выше этого ноги уже не на земле: тот же порог, что у укуса вампира в правилах.
 const AIR_M := 0.35
 
@@ -88,6 +89,7 @@ const RISE := {
 ## Шаг только у тех, кого каталог назвал. Вражеский рыцарь — латы, не голос героя.
 const STEP := {
 	"hero_meshy": "step_armor",
+	"hero_red": "step_leather",
 	"commander": "step_armor",
 	"knight": "step_armor",
 	"archer": "step_cloth",
@@ -203,6 +205,10 @@ static func step_gap(speed: float, stride: float, slow: float, fast: float) -> f
 	return 1.0 / clampf(speed / stride, slow, fast)
 
 
+static func step_hear_gain(dist: float) -> float:
+	return clampf(1.0 - dist / HEAR_M, 0.0, 1.0)
+
+
 static func on_fx(sfx: Sfx, kind: String, a: Variant, b: Variant, far: float = 1.0) -> void:
 	_bind(sfx)
 	match kind:
@@ -236,10 +242,8 @@ static func tick(sfx: Sfx, my_id: int, dt: float) -> void:
 		_watch_seq(sfx, "h:%d" % h.id, h.act_seq, fire, h.look, false, _far(h.pos, me.pos))
 		if not h.alive or h.mount >= 0 or not h.moving:
 			continue
-		if voice_name(h.look, "step") == "":
-			continue
 		# У героя walk_speed уже 2: цикл ног полсекунды, pace в Defs нет.
-		_push_step(steps, "h:%d" % h.id, h.look, h.pos, me.pos, 0.5, h.id == my_id)
+		_push_step(sfx, steps, "h:%d" % h.id, h.look, h.pos, me.pos, HERO_STEP_GAP, h.id == my_id)
 	for id in sfx.st.soldiers:
 		var u: GameState.Soldier = sfx.st.soldiers[id]
 		if not u.alive or u.hidden:
@@ -260,7 +264,7 @@ static func tick(sfx: Sfx, my_id: int, dt: float) -> void:
 		var spec: Dictionary = Defs.SOLDIERS[u.kind]
 		# 2.4 и зажим 0.6..2.2 — уже walk_speed солдата, новый темп не вводим.
 		var gap := step_gap(float(spec["speed"]), 2.4, 0.6, 2.2)
-		_push_step(steps, "s:%d" % u.id, u.kind, u.pos, me.pos, gap)
+		_push_step(sfx, steps, "s:%d" % u.id, u.kind, u.pos, me.pos, gap)
 	for id in sfx.st.enemies:
 		var e: GameState.Enemy = sfx.st.enemies[id]
 		if not e.alive:
@@ -290,7 +294,7 @@ static func tick(sfx: Sfx, my_id: int, dt: float) -> void:
 		# Зажим 0.45..2.3 — тот же, что у walk_speed врага.
 		var gap := step_gap(float(d["speed"]), stride, 0.45, 2.3)
 		var step_who := "wolf" if e.kind == "ghoul" and e.form else e.kind
-		_push_step(steps, "e:%d" % e.id, step_who, e.pos, me.pos, gap)
+		_push_step(sfx, steps, "e:%d" % e.id, step_who, e.pos, me.pos, gap)
 	_play_steps(sfx, steps, dt)
 	_play_wing(sfx, wings)
 
@@ -401,12 +405,12 @@ static func _xz(a: Vector3, b: Vector3) -> float:
 	return sqrt(dx * dx + dz * dz)
 
 
-static func _push_step(bag: Array[Dictionary], key: String, who: String, pos: Vector3, hear: Vector3, gap: float, own: bool = false) -> void:
+static func _push_step(sfx: Sfx, bag: Array[Dictionary], key: String, who: String, pos: Vector3, hear: Vector3, gap: float, own: bool = false) -> void:
 	var clip := voice_name(who, "step")
 	if clip == "":
 		return
 	var dist := _xz(pos, hear)
-	if dist >= HEAR_M:
+	if dist >= HEAR_M or not sfx.has_cue(clip):
 		return
 	bag.append({"key": key, "clip": clip, "dist": dist, "gap": gap, "own": own})
 
@@ -421,8 +425,7 @@ static func _push_wing(bag: Array[Dictionary], who: String, pos: Vector3, hear: 
 	bag.append({"clip": clip, "dist": dist})
 
 
-## Двое ближайших. Остальные в этот кадр молчат: третий шаг не стартует.
-## Интервал — цикл ходьбы. Файл длиннее цикла, у этих двоих клипы могут лечь друг на друга.
+## Двое ближайших. После задержки кадра играем один шаг и сохраняем фазу цикла.
 static func _play_steps(sfx: Sfx, bag: Array[Dictionary], dt: float) -> void:
 	var live := {}
 	for item in _nearest(bag, STEP_AT_ONCE):
@@ -436,9 +439,9 @@ static func _play_steps(sfx: Sfx, bag: Array[Dictionary], dt: float) -> void:
 			acc = randf() * gap
 		acc += dt
 		if acc >= gap:
-			acc = 0.0
+			acc = fposmod(acc, gap)
 			var clip := String(item["clip"])
-			_cue(sfx, clip, bool(item.get("own", false)))
+			_cue(sfx, clip, bool(item["own"]), step_hear_gain(float(item["dist"])))
 		_step_acc[key] = acc
 	for key in _step_acc.keys():
 		if not live.has(key):

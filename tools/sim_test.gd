@@ -16409,7 +16409,7 @@ func _voice_name() -> bool:
 	ok = ok and SfxVoices.voice_name("hero_meshy", "step") == "step_armor"
 	ok = ok and SfxVoices.voice_name("commander", "step") == "step_armor"
 	ok = ok and SfxVoices.voice_name("knight", "step") == "step_armor"
-	ok = ok and SfxVoices.voice_name("hero_red", "step") == ""
+	ok = ok and SfxVoices.voice_name("hero_red", "step") == "step_leather"
 	ok = ok and SfxVoices.voice_name("archer", "step") == "step_cloth"
 	ok = ok and SfxVoices.voice_name("mage", "step") == "step_cloth"
 	ok = ok and SfxVoices.voice_name("worker", "step") == "step_cloth"
@@ -16428,6 +16428,7 @@ func _voice_name() -> bool:
 	ok = ok and SfxVoices.voice_name("ram", "die") == ""
 	ok = ok and SfxVoices.voice_name("zeppelin", "wing") == ""
 	ok = ok and is_equal_approx(SfxVoices.cue_gain("step_armor", true), SfxVoices.OWN_STEP_GAIN)
+	ok = ok and is_equal_approx(SfxVoices.cue_gain("step_leather", true), SfxVoices.OWN_STEP_GAIN)
 	ok = ok and is_equal_approx(SfxVoices.cue_gain("step_armor", false), SfxVoices.STEP_GAIN)
 	ok = ok and is_equal_approx(SfxVoices.cue_gain("step_cloth", false), SfxVoices.STEP_GAIN)
 	ok = ok and is_equal_approx(SfxVoices.cue_gain("step_gob", false), SfxVoices.STEP_GAIN)
@@ -16435,8 +16436,10 @@ func _voice_name() -> bool:
 	ok = ok and is_equal_approx(SfxVoices.cue_gain("gob_hurt", false), SfxVoices.QUIET)
 	ok = ok and is_equal_approx(SfxVoices.cue_gain("gob_die", false), SfxVoices.HORDE_DIE)
 	ok = ok and is_equal_approx(SfxVoices.cue_gain("orc_die", false), SfxVoices.HORDE_DIE)
+	ok = ok and is_equal_approx(SfxVoices.cue_gain("orc_hurt", false), 1.0)
 	ok = ok and is_equal_approx(SfxVoices.cue_gain("troll_die", false), SfxVoices.HORDE_DIE)
 	ok = ok and is_equal_approx(SfxVoices.cue_gain("ogre_die", false), SfxVoices.HORDE_DIE)
+	ok = ok and is_equal_approx(SfxVoices.cue_gain("ogre_hurt", false), 1.0)
 	ok = ok and is_equal_approx(SfxVoices.cue_gain("cyc_die", false), SfxVoices.HORDE_DIE)
 	ok = ok and is_equal_approx(SfxVoices.cue_gain("sham_die", false), SfxVoices.HORDE_DIE)
 	ok = ok and is_equal_approx(SfxVoices.cue_gain("drag_die", false), 1.0)
@@ -16448,7 +16451,38 @@ func _voice_name() -> bool:
 	ok = ok and is_equal_approx(SfxCombat.hear_gain(40.0), 0.0)
 	ok = ok and is_equal_approx(SfxVoices.cue_gain("hero_m_hit", false), 1.0)
 	ok = ok and is_equal_approx(SfxVoices.cue_gain("hero_f_hit", false), 1.0)
+	ok = ok and is_equal_approx(SfxVoices.HERO_STEP_GAP, 0.5)
+	ok = ok and is_equal_approx(SfxVoices.step_hear_gain(0.0), 1.0)
+	ok = ok and is_equal_approx(SfxVoices.step_hear_gain(5.0), 0.5)
+	ok = ok and is_zero_approx(SfxVoices.step_hear_gain(10.0))
 	print("  голоса: герой, вражеский рыцарь, лёд, шаг, крыло, смерть орды, даль боя")
+	return _sfx_mix() and ok
+
+
+func _sfx_mix() -> bool:
+	var sfx := Sfx.new()
+	var stream := AudioStreamWAV.new()
+	sfx._streams["horn"] = stream
+	sfx._streams["sword_flesh"] = stream
+	sfx._streams["sword_flesh_2"] = stream
+	sfx._streams["sword_flesh_3"] = stream
+	sfx._streams["bow_loose"] = stream
+	sfx._streams["bow_loose_2"] = null
+	sfx._streams["bow_loose_3"] = stream
+	var ok := _pass("один боевой клип без вариантов", sfx.has_cue("horn") and sfx._clip_names("horn").size() == 1)
+	ok = _pass("пропустить отсутствующий вариант", sfx._clip_names("bow_loose") == ["bow_loose", "bow_loose_3"]) and ok
+	sfx._queue_combat("sword_flesh", 0.0)
+	ok = _pass("неслышимый удар не попадает в очередь", sfx._combat_pending.is_empty()) and ok
+	sfx._queue_combat("sword_flesh", 0.25)
+	sfx.on_fx("hit", Vector3.ZERO, -1, "sword")
+	sfx._queue_combat("bow_loose", 0.5)
+	sfx._queue_combat("bow_loose", 0.3)
+	var hit: Dictionary = sfx._combat_pending.get("sword_flesh", {})
+	var shot: Dictionary = sfx._combat_pending.get("bow_loose", {})
+	ok = _pass("одинаковые удары и залпы складываются по самому громкому клипу",
+			sfx._combat_pending.size() == 2 and is_equal_approx(float(hit.get("gain", 0.0)), 1.0)
+			and is_equal_approx(float(shot.get("gain", 0.0)), 0.5)) and ok
+	sfx.free()
 	return ok
 
 

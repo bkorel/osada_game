@@ -3,7 +3,35 @@ extends Node
 ## Разовые звуки по событиям fx, выстрелу орудия и фазе суток.
 
 const DIR := "res://assets/audio/sfx/"
-const VOICES := 6
+const VOICES := 24
+## Шаги и обычные эффекты берут только каналы за резервом.
+const RESERVED_VOICES := 8
+const MIN_GAIN := 0.001
+## Соседние кадры и сетевые пакеты могут принести части одного залпа.
+const COMBAT_WINDOW_MS := 45
+const IMPORTANT := {
+	"horn": true, "dawn": true, "bell": true, "dusk": true, "boulder": true, "crack": true,
+	"orc_hurt": true, "ogre_hurt": true, "orc_die": true, "ogre_die": true, "die_big": true,
+}
+const VARIANTS := {
+	"step_armor": true, "step_leather": true, "step_cloth": true, "step_gob": true,
+	"step_skel": true, "step_zom": true, "step_wolf": true, "sword_flesh": true, "bow_loose": true,
+}
+## Замах звучит под ударом. Залп и голоса магов оставляют место крикам раненых.
+const COMBAT_GAIN := {
+	"sword_air": 0.24, "musket_shot": 0.55, "firearrow_loose": 0.6,
+	"mage_cast_fire": 0.36, "mage_cast_frost": 0.4, "dark_cast": 0.42,
+	"sham_cast": 0.4, "necro_cast": 0.4, "lich_cast": 0.45,
+	"ice_breath": 0.5, "dragon_fire": 0.5, "skel_rise": 0.55, "skarch_rise": 0.55,
+	"zom_rise": 0.55, "lich_rise": 0.55,
+}
+enum Priority { STEP, EFFECT, IMPORTANT }
+
+class Voice:
+	var player := AudioStreamPlayer.new()
+	var priority := Priority.STEP
+	var gain := 0.0
+
 const BARK_CHANCE := 0.25
 const BARK_PAUSE_MS := 8000
 ## Доля жребия, при которой берётся свой набор, а не обычный выкрик.
@@ -45,8 +73,10 @@ const BARK_CUSTOM := {
 const BARK_PREFIX := {"hero_meshy": "hero_m_bark_", "hero_red": "hero_f_bark_"}
 
 var _streams: Dictionary = {}
-var _players: Array[AudioStreamPlayer] = []
-var _next := 0
+var _voices: Array[Voice] = []
+var _clips := {}
+var _next_variant := {}
+var _combat_pending := {}
 ## Состояние партии: по id в fx видно вид врага и залежи. Вид его не меняет.
 var st: GameState
 ## Чей герой слушает. Нет героя — удар на полную, сервер без вида сюда не доходит.
@@ -67,10 +97,10 @@ func _ready() -> void:
 	for clip: String in SfxCombat.CLIPS:
 		_load_clip(clip)
 	for _i in VOICES:
-		var p := AudioStreamPlayer.new()
-		p.bus = "Master"
-		add_child(p)
-		_players.append(p)
+		var voice := Voice.new()
+		voice.player.bus = "Master"
+		add_child(voice.player)
+		_voices.append(voice)
 
 	# Отдельный голосовой канал: обычные эффекты переиспользуют свой пул.
 	_hero_voice = AudioStreamPlayer.new()
@@ -84,67 +114,120 @@ func _ready() -> void:
 				_streams[name] = load(path)
 
 
-## Сначала wav (repair_wood, musket_shot), иначе mp3. Нет файла — имя просто не заводится.
-func _load_clip(name: String) -> void:
+func _process(_dt: float) -> void:
+	var now := Time.get_ticks_msec()
+	for name: String in _combat_pending.keys():
+		_flush_combat(name, now)
+
+
+## У каждого варианта сначала ищем wav, затем mp3. Отсутствие тоже запоминаем.
+func _load_clip(name: String) -> AudioStream:
 	if _streams.has(name):
-		return
-	var wav := DIR + name + ".wav"
-	var mp3 := DIR + name + ".mp3"
-	var path := ""
-	if ResourceLoader.exists(wav):
-		path = wav
-	elif ResourceLoader.exists(mp3):
-		path = mp3
-	if path == "":
-		return
-	var stream: Variant = load(path)
-	if stream != null:
-		_streams[name] = stream
+		return _streams[name]
+	var stream: AudioStream
+	for ext in [".wav", ".mp3"]:
+		var path := DIR + name + String(ext)
+		if ResourceLoader.exists(path):
+			stream = load(path) as AudioStream
+			if stream != null:
+				break
+	_streams[name] = stream
+	return stream
 
 
-func play(name: String, gain: float = 1.0) -> void:
-	var stream: Variant = _streams.get(name)
-	if stream == null or _players.is_empty():
-		return
-	var p: AudioStreamPlayer = _players[_next]
-	_next = (_next + 1) % _players.size()
-	p.stream = stream
-	# Пул общий: громкость прошлого клипа иначе останется на этом плеере.
-	p.volume_db = -80.0 if gain <= 0.0001 else linear_to_db(gain)
-	p.play()
+func _clip_names(name: String) -> Array[String]:
+	if _clips.has(name):
+		return _clips[name]
+	var choices: Array[String] = []
+	if not name.is_empty():
+		if _load_clip(name) != null:
+			choices.append(name)
+		if VARIANTS.has(name):
+			for suffix in ["_2", "_3"]:
+				var variant := name + String(suffix)
+				if _load_clip(variant) != null:
+					choices.append(variant)
+	_clips[name] = choices
+	return choices
 
 
-## Голос фигур в общий пул. wav, если он уже лежит, иначе mp3.
-func play_cue(name: String, gain: float = 1.0) -> bool:
-	if name == "":
+func has_cue(name: String) -> bool:
+	return not _clip_names(name).is_empty()
+
+
+func play(name: String, gain: float = 1.0) -> bool:
+	if gain <= MIN_GAIN:
 		return false
-	if not _streams.has(name):
-		_streams[name] = _cue_stream(name)
-	if _streams[name] == null:
+	var choices := _clip_names(name)
+	if choices.is_empty():
 		return false
-	play(name, gain)
+	var priority := Priority.EFFECT
+	if IMPORTANT.has(name):
+		priority = Priority.IMPORTANT
+	elif name.begins_with("step_"):
+		priority = Priority.STEP
+	var voice := _pick_voice(priority, gain)
+	if voice == null:
+		return false
+	var index := int(_next_variant.get(name, 0))
+	var clip := choices[index]
+	var stream: AudioStream = _streams[clip]
+	if choices.size() > 1:
+		_next_variant[name] = (index + 1) % choices.size()
+	voice.priority = priority
+	voice.gain = gain
+	voice.player.stream = stream
+	voice.player.volume_db = linear_to_db(gain)
+	voice.player.play()
 	return true
 
 
+func play_cue(name: String, gain: float = 1.0) -> bool:
+	return play(name, gain)
+
+
+func _pick_voice(priority: Priority, gain: float) -> Voice:
+	var first := 0 if priority == Priority.IMPORTANT else RESERVED_VOICES
+	var weakest: Voice
+	for i in range(first, _voices.size()):
+		var voice := _voices[i]
+		if not voice.player.playing:
+			return voice
+		if voice.priority == Priority.IMPORTANT or voice.priority > priority:
+			continue
+		if voice.priority == priority and voice.gain >= gain:
+			continue
+		if weakest == null or voice.priority < weakest.priority or (voice.priority == weakest.priority and voice.gain < weakest.gain):
+			weakest = voice
+	return weakest
+
+
 func cue_length(name: String) -> float:
-	if name == "":
-		return 0.0
-	if not _streams.has(name):
-		_streams[name] = _cue_stream(name)
-	var stream: AudioStream = _streams[name]
-	if stream == null:
-		return 0.0
-	return stream.get_length()
+	var stream := _load_clip(name) if not name.is_empty() else null
+	return stream.get_length() if stream != null else 0.0
 
 
-func _cue_stream(name: String) -> AudioStream:
-	var wav := DIR + name + ".wav"
-	if ResourceLoader.exists(wav):
-		return load(wav) as AudioStream
-	var mp3 := DIR + name + ".mp3"
-	if ResourceLoader.exists(mp3):
-		return load(mp3) as AudioStream
-	return null
+## Один клип на группу совпавших ударов или выстрелов, на громкости ближайшего.
+func _queue_combat(name: String, gain: float) -> bool:
+	if not has_cue(name):
+		return false
+	if gain > MIN_GAIN:
+		var now := Time.get_ticks_msec()
+		_flush_combat(name, now)
+		if _combat_pending.has(name):
+			var pending: Dictionary = _combat_pending[name]
+			pending["gain"] = maxf(float(pending["gain"]), gain)
+		else:
+			_combat_pending[name] = {"until": now + COMBAT_WINDOW_MS, "gain": gain}
+	return true
+
+
+func _flush_combat(name: String, now: int) -> void:
+	var pending: Dictionary = _combat_pending.get(name, {})
+	if pending.is_empty() or now < int(pending["until"]):
+		return
+	_combat_pending.erase(name)
+	play(name, float(pending["gain"]) * float(COMBAT_GAIN.get(name, 1.0)))
 
 
 ## События fx с сервера. Рог, колокол, закат и фраза героя без дистанции.
@@ -155,10 +238,7 @@ func on_fx(kind: String, pos: Vector3, a: Variant, b: Variant) -> void:
 	var cue := combat_cue
 	combat_cue = ""
 	# Каталог играет сам. Меч, баллиста и катапульта не дублируют его своим старым файлом.
-	var ready: Variant = _streams.get(cue)
-	var played := cue != "" and ready != null
-	if played:
-		play(cue, far)
+	var has_combat := _queue_combat(cue, far)
 	match kind:
 		"horn":
 			play("horn")
@@ -168,19 +248,19 @@ func on_fx(kind: String, pos: Vector3, a: Variant, b: Variant) -> void:
 			play("bell")
 		"hit":
 			# Валун здесь не подменяем. Старый меч — только если каталожного файла нет.
-			if String(b) == "sword" and not played:
-				play("sword", far)
+			if String(b) == "sword" and not has_combat:
+				_queue_combat("sword", far)
 		"boom":
 			# Валун в _land: свой 1.6, вражеский 0.8. Шар 1.1 и бочка 1.3 — звук каталога выше.
 			var r := float(a)
 			if is_equal_approx(r, 1.6) or is_equal_approx(r, 0.8):
-				play("boulder", far)
+				_queue_combat("boulder", far)
 		"struct_hit":
 			# Новый удар уже звучит сам. Треск — только там, где своего клипа нет.
-			if not played:
-				play("crack", far)
+			if not has_combat:
+				_queue_combat("crack", far)
 		"collapse":
-			play("crack", far)
+			_queue_combat("crack", far)
 		"die":
 			# Свой крик смерти уже сыграл SfxVoices. Нет файла — крупный враг как раньше.
 			if _big_enemy(String(b)) and not SfxVoices.has_death(String(b)):
@@ -267,14 +347,12 @@ func on_phase(phase: String, _day: Variant, left: Variant) -> void:
 func on_fire(weapon: String, at: Vector3) -> void:
 	var far := _hear_mul(at)
 	var name := SfxCombat.fire(weapon)
-	var ready: Variant = _streams.get(name)
-	if name != "" and ready != null:
-		play(name, far)
+	if _queue_combat(name, far):
 		return
 	if weapon == "ballista":
-		play("ballista", far)
+		_queue_combat("ballista", far)
 	elif weapon == "catapult":
-		play("catapult", far)
+		_queue_combat("catapult", far)
 
 
 ## Крупный для крика: техника, драконы, огр/циклоп/тролль. Не путать с bar (полоска HP).
