@@ -135,29 +135,31 @@ def _head(b, veteran):
 
 	# Кольчужный капюшон и парные нащёчники уходят под поля котелка.
 	coif = _mail([(.157, -.17), (.153, -.129), (.159, -.09), (.168, -.052),
-		(.17, -.014), (.17, .048)], 16, .81)
+		(.17, -.014), (.17, .048)], 12, .81)
 	b.add(move(coif, at=h + Vector((0, -.042, 0))), "head")
 	cheek = prism([(-.052, .058), (.069, .05), (.058, -.077),
-		(-.006, -.134), (-.055, -.101)], .023, col=STEEL, mat=METAL(), bevel=.006, seg=1)
+		(-.006, -.134), (-.055, -.101)], .023, col=STEEL, mat=METAL())
 	move(cheek, at=h + Vector((.154, .053, 0)), rot=(90, 0, -75))
 	b.add([cheek, mirror(cheek)], "head")
 
 	dome = lathe([(.174, .049), (.167, .102), (.15, .137), (.104, .166), (.048, .18),
-		(0, .182)], seg=20, scale=(1, 1.055, 1), mat=METAL(), smooth=180)
+		(0, .182)], seg=16, scale=(1, 1.055, 1), mat=METAL(), smooth=180)
 	b.add(move(paint_grad(dome, NAVY if veteran else IRON, "#4475cc" if veteran else EDGE), at=h), "head")
 	brim = lathe([(.168, .035), (.224, .018), (.228, .032), (.182, .069),
-		(.184, .084), (.182, .101)], seg=24, scale=(1, 1.045, 1), mat=METAL())
+		(.184, .084), (.182, .101)], seg=20, scale=(1, 1.045, 1), mat=METAL())
 	paint_faces(brim, lambda p, n: IRON if n.z < -.1 else trim if p.z < .034 else
 		STEEL if p.z < .07 else NAVY if p.z < .085 else trim)
 	for v in brim.data.vertices:
 		v.co.z += .029 * max(0, v.co.y / .23) ** 2
 	b.add(move(brim, at=h), "head")
 	# Полоса поперёк светового пятна заметна даже с камеры над двором.
+	# На макушке оставляем высоту прежней фаски в 4 мм без скругления всех рёбер.
+	peak = .192 - .004 * .014 / sqrt(.104**2 + .014**2)
 	rib = [(-.189, .08), (-.179, .11), (-.156, .146), (-.102, .178),
-		(0, .192), (.104, .178), (.158, .146), (.183, .092)]
+		(0, peak), (.104, .178), (.158, .146), (.183, .092)]
 	width = .064 if veteran else .027
 	strip = prism(rib + [(y * .91, z - .023) for y, z in reversed(rib)], width,
-		col=trim, mat=METAL(), bevel=.004, seg=1)
+		col=trim, mat=METAL())
 	move(strip, rot=(90, 0, 90))
 	b.add(move(strip, at=h - Vector((width / 2, 0, 0))), "head")
 
@@ -168,7 +170,8 @@ def _strap(b, trim):
 	bm = bmesh.new()
 	last = None
 	for z, x, r, depth in [
-		(.97, -.125, .18, .142), (1.07, -.096, .19, .16), (1.15, -.05, .215, .185),
+		(.97, -.125, .18, .142), (1.019, -.111, .199, .16),
+		(1.07, -.096, .19, .16), (1.15, -.05, .215, .185),
 		(1.218, 0, .23, .201), (1.31, .074, .23, .202), (1.36, .116, .23, .199),
 		(1.395, .141, .234, .204), (1.44, .157, .205, .18), (1.458, .162, .191, .125),
 		(1.46, .167, .21, 0),
@@ -185,18 +188,18 @@ def _strap(b, trim):
 		last = ring
 	bm.faces.new(last)
 	b.add(_finish(bm, "strap", HIDE, None, 45), "chest")
-	b.add(cyl(.048, .032, at=(0, .207, 1.218), rot=(90, 0, 0), seg=12, col=trim, mat=METAL()), "chest")
-	b.add(cyl(.027, .013, at=(0, .224, 1.218), rot=(90, 0, 0), seg=8, col=NAVY), "chest")
+	b.add(cyl(.048, .032, at=(0, .207, 1.218), rot=(90, 0, 0), seg=10, col=trim, mat=METAL()), "chest")
+	b.add(cyl(.027, .013, at=(0, .224, 1.218), rot=(90, 0, 0), seg=6, col=NAVY), "chest")
 
 
 def _body(b, veteran):
 	trim = BRASS if veteran else P.steel
 	# Пояс остаётся на тазу. Нижний край кирасы заходит за него при скручивании.
 	coat = lathe([(.178, .837), (.189, .916), (.167, 1.052)],
-		seg=12, scale=(1, .75, 1))
+		seg=8, scale=(1, .75, 1))
 	b.add(paint_grad(coat, BLUE, NAVY), "hips")
 	belt = lathe([(.205, .914), (.214, .925), (.203, 1.003), (.193, 1.012)],
-		seg=16, scale=(1, .83, 1))
+		seg=12, scale=(1, .83, 1))
 	b.add(paint_grad(belt, P.leather_dark, P.leather), "hips")
 	b.add(box((.127, .035, .096), at=(0, .173, .963), col=trim, mat=METAL(), bevel=.009, seg=1), "hips")
 	b.add(box((.093, .015, .062), at=(0, .19, .963), col=P.leather_dark, bevel=0), "hips")
@@ -211,7 +214,7 @@ def _body(b, veteran):
 		(1.05, .186, .151, 0, 0), (1.125, .199, .164, 0, 0),
 		(1.225, .244, .184, 0, .004), (1.306, .247, .18, 0, .005),
 		(1.4, .232, .153, 0, 0), (1.458, .144, .126, 0, 0),
-	], IRON, seg=16, metal=True)
+	], IRON, seg=12, metal=True)
 	paint_grad(plate, IRON, EDGE if veteran else STEEL)
 	paint_faces(plate, lambda p, n: trim if 1.019 < p.z < 1.038 else None)
 	for v in plate.data.vertices:
@@ -284,7 +287,7 @@ def _legs(b, side, sx, trim):
 	pants = _shell([
 		(.413, .07, .068, x, .01), (.474, .09, .09, x, .01),
 		(.542, .087, .09, x, .006), (.59, .101, .092, x, .008),
-		(.68, .105, .118, sx * .118, 0), (.863, .099, .12, sx * .105, 0),
+		(.68, .105, .118, sx * .118, 0),
 	], "#343b50", seg=8)
 	b.add(pants, thigh)
 	# Заострённый щиток по передней стороне колена, с ребром и узкой окантовкой.
@@ -300,7 +303,7 @@ def _legs(b, side, sx, trim):
 
 	boot = _shell([
 		(.008, .093, .163, 0, .063), (.033, .095, .165, 0, .063),
-		(.074, .089, .155, 0, .064), (.094, .084, .143, 0, .058), (.112, .076, .105, 0, .019),
+		(.094, .084, .143, 0, .058), (.112, .076, .105, 0, .019),
 		(.152, .072, .084, 0, -.002), (.18, .077, .089, 0, -.006),
 		(.214, .078, .089, 0, -.006), (.288, .094, .099, 0, -.009),
 		(.299, .109, .114, 0, -.006), (.366, .102, .107, 0, 0),
@@ -332,7 +335,7 @@ def _glove(b, side, sx):
 		(.033, .063, .071, 0, 0), (.039, .057, .066, 0, 0),
 		(.068, .059, .063, 0, 0),
 		(.078, .049, .053, 0, 0),
-	], HIDE, seg=7, smooth=65)
+	], HIDE, seg=6, smooth=65)
 	paint_grad(glove, P.leather_dark, HIDE)
 	for v in glove.data.vertices:
 		p = v.co
@@ -353,13 +356,13 @@ def _arms(b, side, sx, veteran):
 	shoulder, elbow = j["shoulder_" + side], j["elbow_" + side]
 	arm, fore = "arm_" + side, "fore_" + side
 	sleeve = _mail([(.065, -.32), (.082, -.284), (.089, -.25), (.095, -.214),
-		(.099, -.178), (.105, -.126), (.093, .01)], 10)
+		(.099, -.178), (.093, .01)], 8)
 	b.add(move(sleeve, at=shoulder, rot=(0, -11 * sx, 0)), arm)
 
 	# Верх наплечника вытянут к шее, нижний край образует угол над бицепсом.
 	# У ветерана из-под него выступает ещё одна пластина.
 	if veteran:
-		lame = lathe([(.107, -.191), (.109, -.176), (.098, -.094)], seg=10,
+		lame = lathe([(.107, -.191), (.109, -.176), (.098, -.094)], seg=8,
 			scale=(1, 1.12, 1), col=STEEL, mat=METAL())
 		paint_grad(lame, STEEL, IRON)
 		b.add(move(lame, at=shoulder, rot=(0, -16 * sx, 0)), arm)
@@ -380,10 +383,10 @@ def _arms(b, side, sx, veteran):
 	# Обтяжка локтя входит в рукав и раструб наруча при полном сгибе.
 	lining = _shell([
 		(-.122, .069, .067, 0, 0), (-.038, .082, .082, 0, -.006),
-		(.018, .077, .072, 0, -.009), (.058, .059, .051, 0, 0),
-	], P.leather_dark, seg=7, smooth=62)
+		(.036, .072, .065, 0, -.004),
+	], P.leather_dark, seg=6, smooth=62)
 	cuff = lathe([(.056, -.285), (.068, -.253), (.069, -.232), (.063, -.226),
-		(.092, -.102), (.094, -.081), (.086, -.074), (.082, -.046)],
+		(.092, -.102), (.094, -.081), (.082, -.046)],
 		seg=8, mat=METAL(), scale=(1, 1.05, 1))
 	paint_grad(cuff, IRON if veteran else P.leather_dark, STEEL if veteran else P.leather)
 	paint_faces(cuff, lambda p, n: trim if -.102 < p.z < -.081 or -.253 < p.z < -.232
@@ -404,8 +407,19 @@ def _shield(b, veteran):
 	parts = []
 
 	def layer(points, depth, thickness, col, metal=False, bevel=0):
-		parts.append(prism([(x, -z) for x, z in points], thickness, at=(0, 0, depth),
-			col=col, mat=METAL() if metal else None, bevel=bevel, seg=1))
+		ob = prism([(x, -z) for x, z in points], thickness, at=(0, 0, depth),
+			col=col, mat=METAL() if metal else None, bevel=bevel, seg=1)
+		# У накладок тыльная грань утоплена в предыдущий слой. Дерево
+		# набито с обратной стороны, а у металлической основы видны оба торца.
+		if not metal:
+			bm = bmesh.new()
+			bm.from_mesh(ob.data)
+			bm.normal_update()
+			back = [f for f in bm.faces if f.normal.z * depth < 0]
+			bmesh.ops.delete(bm, geom=back, context="FACES")
+			bm.to_mesh(ob.data)
+			bm.free()
+		parts.append(ob)
 
 	layer(outline, -.034, .058, BRASS if veteran else EDGE, True, .01)
 	for factor, depth, col in [(.92, -.051, P.wood_dark), (.91, .017, NAVY), (.855, .032, BLUE)]:
@@ -423,9 +437,9 @@ def _shield(b, veteran):
 			layer([(-.139, z), (0, z - .059), (.139, z), (.139, z - .055),
 				(0, z - .123), (-.139, z - .055)], .051, .015, BRASS)
 	for x in (-.188, .188):
-		parts.append(cyl(.014, .012, at=(x, -.208, .055), seg=8,
+		parts.append(cyl(.014, .012, at=(x, -.208, .055), seg=6,
 			col=BRASS if veteran else EDGE, mat=METAL()))
-	parts.append(box((.038, .23, .052), at=(0, 0, -.068), col=HIDE, bevel=.008, seg=1))
+	parts.append(box((.038, .23, .052), at=(0, 0, -.068), col=HIDE, bevel=0))
 	ob = join(parts, "shield")
 	# Компенсируем сгиб локтя в покое. Щит остаётся жёстким во всех клипах.
 	orient = Matrix.Rotation(.74, 3, 'Z') @ Matrix.Rotation(-1.37, 3, 'X')

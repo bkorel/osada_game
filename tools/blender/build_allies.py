@@ -1151,6 +1151,9 @@ def swordsman(veteran=False):
 	dress(b, veteran)
 	b.sword("r", length=0.76 * scale_of(b), guard=P.gold)
 	b.build().anims("slash")
+	count = tris(b.rig.mesh)
+	if count > 5000:
+		raise ValueError(f"{name}: {count} треугольников, у мечника предел 5000")
 	publish(b, "attack f%d" % SLASH_HIT, common_shots([
 		("attack", dict(action="attack", frame=SLASH_HIT, yaw=62, pitch=14, zoom=0.9)),
 		("windup", dict(action="attack", frame=4, yaw=62, pitch=16, zoom=0.9)),
