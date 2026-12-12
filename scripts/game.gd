@@ -1411,6 +1411,13 @@ func _sync_soldiers(dt: float) -> void:
 				_soldiers.erase(id)
 			continue
 		var model_name := Models.soldier_model(u.kind, u.kind == "worker" and st.knives())
+		var veteran := u.veteran()
+		var veteran_model := veteran and u.kind == "swordsman" and Models.has("swordsman_veteran")
+		if veteran_model:
+			model_name = "swordsman_veteran"
+			# Опыт приходит в момент попадания. Дадим мечнику закончить взмах в прежнем облике.
+			if view != null and view.busy() and view.visible and u.alive:
+				model_name = String(view.get_meta("model"))
 		var replaced := false
 		var held_seq := 0
 		if view != null and String(view.get_meta("model", "")) != model_name and not view.is_dead():
@@ -1433,6 +1440,8 @@ func _sync_soldiers(dt: float) -> void:
 			view.place(u.pos, u.yaw)
 			_soldiers[id] = view
 		var shown := fog.known(u.pos.x, u.pos.z) and _unit_in_frame(view, u.pos)
+		if not veteran_model and (veteran or view.has_meta("veteran_mark")):
+			_soldier_mark(view, veteran and u.alive and shown and fog.seen(u.pos.x, u.pos.z))
 		if not u.alive:
 			if not view.is_dead():
 				if not shown or (fresh and not replaced):
@@ -1487,6 +1496,28 @@ func _sync_soldiers(dt: float) -> void:
 			node.visible = false
 			node.queue_free()
 		_soldiers.erase(id)
+
+
+## Знак следует за фигурой и удаляется вместе с ней. В тумане и после гибели его нет.
+func _soldier_mark(view: UnitView, show_mark: bool) -> void:
+	var mark: Label3D
+	if view.has_meta("veteran_mark"):
+		mark = view.get_meta("veteran_mark")
+		mark.visible = show_mark
+	elif show_mark:
+		mark = Label3D.new()
+		mark.text = "★"
+		mark.font_size = 48
+		mark.pixel_size = 0.008
+		# Смещение на самой надписи сохраняет знамя командира при повороте камеры.
+		mark.offset = Vector2(-72, 0)
+		mark.modulate = Color(1.0, 0.8, 0.16)
+		mark.outline_size = 10
+		mark.outline_modulate = Color(0.18, 0.09, 0.02)
+		mark.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		mark.position.y = view.height + 1.05
+		view.add_child(mark)
+		view.set_meta("veteran_mark", mark)
 
 
 func _sync_shots(dt: float) -> void:
@@ -1825,7 +1856,7 @@ func _hover_under_cursor() -> Dictionary:
 		if not u.alive or u.hidden:
 			continue
 		var t := _ray_soldier(origin, dir, u)
-		if t < 0.0 or t >= best_t:
+		if t < 0.0 or t >= best_t or not fog.seen(u.pos.x, u.pos.z):
 			continue
 		best_t = t
 		best = _soldier_tip(u, true)
@@ -1856,7 +1887,7 @@ func _first_seen_enemy() -> GameState.Enemy:
 func _first_soldier() -> GameState.Soldier:
 	for id in st.soldiers:
 		var u: GameState.Soldier = st.soldiers[id]
-		if u.alive and not u.hidden:
+		if u.alive and not u.hidden and fog.seen(u.pos.x, u.pos.z):
 			return u
 	return null
 
@@ -1906,8 +1937,27 @@ func _soldier_tip(u: GameState.Soldier, follow_mouse: bool) -> Dictionary:
 		"at": Vector3(u.pos.x, 0.0, u.pos.z),
 		"radius": radius,
 		"lines": _soldier_lines(u),
-		"anchor": _tip_anchor(focus, follow_mouse),
+		"anchor": _soldier_anchor(_tip_anchor(focus, follow_mouse)),
 	}
+
+
+## Оставляем место под часы, нижние подсказки и правую колонку с составом.
+func _soldier_anchor(at: Vector2) -> Vector2:
+	var screen := get_viewport().get_visible_rect().size
+	# Шесть строк с отступом от курсора, включая длинное «Командир · Новичок».
+	var room := Vector2(300, 210)
+	var right := screen.x - Hud.Roster.PANEL_W - 32.0
+	var bottom := minf(screen.y - 130.0, hud._prompts.get_parent_control().global_position.y)
+	if at.x + room.x > right:
+		at.x = minf(at.x, right) - room.x
+	if at.y + room.y > bottom:
+		at.y = minf(at.y, bottom) - room.y
+	at.y = maxf(at.y, 110.0)
+	if hud._banner_t > 0.0 or hud._dead.text != "":
+		var banner := hud._banner.get_parent_control().get_global_rect()
+		if banner.intersects(Rect2(at, room)):
+			at.y = banner.end.y
+	return at
 
 
 func _tip_anchor(focus: Vector3, follow_mouse: bool) -> Vector2:
@@ -1964,7 +2014,7 @@ func _enemy_lines(e: GameState.Enemy) -> PackedStringArray:
 func _soldier_lines(u: GameState.Soldier) -> PackedStringArray:
 	var info: Dictionary = Defs.SOLDIERS[u.kind]
 	var lines := PackedStringArray()
-	lines.append(String(info["name"]))
+	lines.append("%s · %s" % [info["name"], "Ветеран" if u.veteran() else "Новичок"])
 	lines.append("Здоровье %d / %d" % [maxi(int(ceil(u.hp)), 0), maxi(int(ceil(u.max_hp)), 1)])
 	# У стрелков урон в выстреле, у работяги и доктора атаки нет вовсе — строки не будет.
 	var dmg := float(info.get("dmg", 0.0))
@@ -1972,6 +2022,9 @@ func _soldier_lines(u: GameState.Soldier) -> PackedStringArray:
 		dmg = float(info["shot"])
 	if dmg > 0.0:
 		lines.append("Атака %d" % int(round(dmg)))
+	lines.append("Убийства %d" % u.kills)
+	lines.append("Опыт %d" % u.xp)
+	lines.append("Пережито ночей %d" % u.nights)
 	return lines
 
 
