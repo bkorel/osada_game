@@ -23,6 +23,9 @@ const AIR_M := 0.35
 const HERO_PREFIX := {"hero_meshy": "hero_m", "hero_red": "hero_f"}
 const SOLDIER_PREFIX := {
 	"swordsman": "sword",
+	"guardian": "sword",
+	"greatsword": "sword",
+	"longbow": "arch",
 	"commander": "cmd",
 	"archer": "arch",
 	"musketeer": "musk",
@@ -94,6 +97,9 @@ const STEP := {
 	"hero_meshy": "step_armor",
 	"hero_red": "step_leather",
 	"commander": "step_armor",
+	"guardian": "step_armor",
+	"greatsword": "step_armor",
+	"longbow": "step_cloth",
 	"knight": "step_armor",
 	"shieldbearer": "step_armor",
 	"archer": "step_cloth",
