@@ -73,6 +73,7 @@ var _loop: CheckButton
 var _anim_players: Array[AnimationPlayer] = []
 var _anim_keys := PackedStringArray()
 var _playing_index := -1
+var _slow: CheckButton
 
 
 func _ready() -> void:
@@ -121,7 +122,7 @@ func _arm_shot() -> void:
 		show_name = "hero_meshy"
 	elif _model_names.size() > 0:
 		show_name = _model_names[0]
-	if show_name != "":
+	if show_name != "" and _slots.is_empty():
 		_add_model(show_name)
 	await get_tree().create_timer(maxf(at, 0.2)).timeout
 	await Game.save_shot(self, path)
@@ -336,6 +337,32 @@ func _add_model(model_name: String) -> void:
 	_slots.append(slot)
 	_relayout()
 	_select(_slots.size() - 1, true)
+	if model_name == "hero_knight" or model_name.begins_with("knight_oak_"):
+		_equip_knight(slot.model, "guard")
+		_pitch = 0.12
+		_distance = 4.65
+		_pivot.y = 1.12
+		_apply_camera()
+		_loop.set_pressed_no_signal(true)
+		var clip := "guard"
+		for raw in OS.get_cmdline_user_args():
+			var arg := String(raw).trim_prefix("--")
+			if arg.begins_with("clip="):
+				clip = arg.trim_prefix("clip=")
+		for i in _anim_keys.size():
+			if _anim_keys[i].get_file() == clip:
+				_play_index(i)
+				break
+
+
+func _equip_knight(model: Node3D, clip: String) -> void:
+	if not model.find_child("shield_hand", true, false) or not model.find_child("sword_belt", true, false):
+		return
+	var armed := clip.get_file() not in ["idle", "run", "walk", "work", "shoot"]
+	for part: String in ["sword_hand", "sword_belt", "shield_hand", "shield_back"]:
+		var item := model.find_child(part, true, false) as Node3D
+		if item != null:
+			item.visible = part.ends_with("_hand") == armed
 
 
 func _relayout() -> void:
@@ -767,7 +794,16 @@ func _build_right() -> PanelContainer:
 	_loop.add_theme_font_size_override("font_size", 16)
 	_loop.add_theme_color_override("font_color", _INK)
 	_loop.toggled.connect(_on_loop_toggled)
-	box.add_child(_loop)
+	var playback := HBoxContainer.new()
+	playback.add_child(_loop)
+	_slow = CheckButton.new()
+	_slow.text = "×0,35"
+	_slow.tooltip_text = "Замедлить движение для проверки позы"
+	_slow.toggled.connect(func(on: bool) -> void:
+		if _playing_index >= 0:
+			_anim_players[_playing_index].speed_scale = 0.35 if on else 1.0)
+	playback.add_child(_slow)
+	box.add_child(playback)
 	return panel
 
 
@@ -1005,6 +1041,8 @@ func _play_index(index: int) -> void:
 		for other: AnimationPlayer in _players_of(_slots[_selected].model):
 			if other != player:
 				other.stop(true)
+		_equip_knight(_slots[_selected].model, key)
+	player.speed_scale = 0.35 if _slow.button_pressed else 1.0
 	player.play(_PREVIEW_LIB + "/" + _PREVIEW_CLIP)
 	_playing_index = index
 	_anim_list.select(index)
