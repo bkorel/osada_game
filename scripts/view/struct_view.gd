@@ -95,6 +95,10 @@ func setup(p_struct: GameState.Struct, p_state: GameState, p_fx: Fx) -> void:
 	match s.kind:
 		"tower", "turret", "keep":
 			_static = _add_model(s.kind)
+			if s.kind == "keep":
+				# Грядки в цитадели рядом с донжоном, вне дороги к камню души.
+				var garden := _add_model("kitchen_garden")
+				garden.position = (Vector3(-6.0, 0.0, -6.5) - s.pos).rotated(Vector3.UP, -s.yaw)
 		"gatetower":
 			if s.model != "":
 				_static = _add_model(s.model)
@@ -128,6 +132,12 @@ func refresh() -> void:
 	if _is_yard():
 		_refresh_yard()
 	match s.kind:
+		"farm":
+			if _static == null or _alive != s.alive():
+				if _static != null:
+					_static.queue_free()
+				_alive = s.alive()
+				_static = _add_model("farm" if _alive else "farm_burnt")
 		"griffin_nest":
 			_sync_nest()
 		"wall", "cwall":
@@ -1021,6 +1031,8 @@ func _pitch_local() -> Vector3:
 ## Три языка на воротах, чтобы огонь читался с камеры над полем. Остальное — пара языков на крыше.
 func _burn_spots() -> Array:
 	match s.kind:
+		"farm":
+			return [Vector3(-2.2, 0.44, 0.7), Vector3(0, 0.45, -1.05), Vector3(2.4, 0.4, 0.35)]
 		"gate":
 			return [Vector3(-1.15, 2.95, -0.2), Vector3(0.0, 3.2, -0.15), Vector3(1.15, 2.85, -0.2)]
 		"cdoor":

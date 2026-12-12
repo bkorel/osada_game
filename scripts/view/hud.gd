@@ -380,6 +380,7 @@ class Roster:
 
 
 var _res_labels := {}
+var _harvest: Label
 var _carry: Label
 var _clock: Label
 var _sub: Label
@@ -447,6 +448,9 @@ func setup(p_state: GameState, p_fog: FogView, p_id: int) -> void:
 		item.add_child(label)
 		_res_labels[key] = label
 		row.add_child(item)
+	_harvest = _label(15, Color(0.99, 0.82, 0.47))
+	_harvest.tooltip_text = "Еда идёт на пополнение гарнизона. Сгоревшее поле можно восстановить за дерево."
+	res_box.add_child(_harvest)
 	_carry = _label(15, DIM)
 	res_box.add_child(_carry)
 
@@ -847,6 +851,9 @@ func _process(dt: float) -> void:
 		return
 	for key in Defs.RES:
 		_res_labels[key].text = str(int(st.stock.get(key, 0)))
+	var yield_now := st.food_yield()
+	var fields := (yield_now - Defs.GARDEN_FOOD) / Defs.FARM_FOOD
+	_harvest.text = "Еда  +%d за %d с   ·   Поля  %d/%d" % [yield_now, int(Defs.FOOD_EVERY), fields, st.farms.size()]
 	var h: GameState.Hero = st.heroes.get(my_id)
 	if h != null:
 		var parts: Array[String] = []
