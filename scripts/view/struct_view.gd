@@ -81,6 +81,8 @@ var _ring_track_mat: StandardMaterial3D
 var _ring_arc_mat: StandardMaterial3D
 var _outer: Array[Node3D] = []
 var _outer_up := false
+var _outline: Node3D
+var _preview_mat: StandardMaterial3D
 var _moat: Node3D
 var _stair: Node3D
 var _stair_key := -2
@@ -708,12 +710,12 @@ func _paint_ring(mesh: ImmediateMesh, frac: float, lift: float) -> void:
 ## Секция кольца — куски нынешней стены, ворота — те же створки. Ров рисуется сам, без модели.
 func _sync_outer() -> void:
 	if not s.built:
-		if s.kind == "rwall" and _static == null:
-			_static = _make_plot()
 		return
-	if _static != null:
-		_static.queue_free()
-		_static = null
+	if _outline != null:
+		_outline.hide()
+		_outline.queue_free()
+		_outline = null
+		_preview_mat = null
 	if s.kind == "rwall" and not _outer_up:
 		_build_outer_wall()
 		_outer_up = true
@@ -788,7 +790,33 @@ func _cell_local(cell: int) -> Vector3:
 	return (c - s.pos).rotated(Vector3.UP, -s.yaw)
 
 
-func _build_outer_wall() -> void:
+## Показываем только ближайший участок. Метка привязана к тому же центру,
+## от которого считается доступность постройки, и не перекрывает проход.
+func preview_wall(weight: float) -> void:
+	if weight <= 0.0:
+		if _outline != null:
+			_outline.hide()
+		return
+	if _outline == null:
+		_outline = Node3D.new()
+		_outline.name = "WallPreview"
+		add_child(_outline)
+		_preview_mat = StandardMaterial3D.new()
+		_preview_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		_preview_mat.shading_mode = BaseMaterial3D.SHADING_MODE_PER_PIXEL
+		_preview_mat.emission_enabled = true
+		_preview_mat.emission = Color("6dc7d6")
+		_preview_mat.emission_energy_multiplier = 0.4
+		_build_outer_wall(true)
+	_outline.show()
+	_preview_mat.albedo_color = Color(0.55, 0.89, 1.0, 0.31 * weight)
+
+
+func wall_preview_visible() -> bool:
+	return _outline != null and _outline.visible
+
+
+func _build_outer_wall(preview: bool = false) -> void:
 	var pts: Array[Vector3] = []
 	for raw in s.cells:
 		pts.append(_cell_local(int(raw)))
@@ -808,8 +836,16 @@ func _build_outer_wall() -> void:
 		if chunks != null:
 			chunks.visible = false
 		piece.position = mid
-		add_child(piece)
-		_outer.append(piece)
+		if preview:
+			if chunks != null:
+				chunks.free()
+			for mesh: MeshInstance3D in piece.find_children("*", "MeshInstance3D", true, false):
+				mesh.material_override = _preview_mat
+				mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			_outline.add_child(piece)
+		else:
+			add_child(piece)
+			_outer.append(piece)
 
 
 func _show_outer_hp() -> void:

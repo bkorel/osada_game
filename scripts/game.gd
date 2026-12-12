@@ -42,6 +42,7 @@ var env: Environment
 var sky_mat: ProceduralSkyMaterial
 
 var _structs: Array[StructView] = []
+var _outer_sites: Array[StructView] = []
 var _heroes := {}
 var _enemies := {}
 var _soldiers := {}
@@ -275,6 +276,8 @@ func _build_view() -> void:
 		add_child(view)
 		view.setup(s, st, fx)
 		_structs.append(view)
+		if s.kind == "rwall" and not s.built:
+			_outer_sites.append(view)
 	fog = FogView.new()
 	add_child(fog)
 	fog.setup(terrain.noise_tex, cam)
@@ -393,6 +396,7 @@ func ready_view() -> void:
 	_sync_shots(0.0)
 	_sync_bags()
 	_sync_burn()
+	_preview_outer_wall()
 	if hud != null:
 		hud._process(0.0)
 		if hud.minimap != null:
@@ -479,6 +483,7 @@ func _process(dt: float) -> void:
 	_hero_effects.sync(st, fog, dt, _enemies, cam.global_basis)
 	_numbers.advance(dt, cam, _heroes, fog)
 	_sync_burn()
+	_preview_outer_wall()
 	_update_light(dt)
 	_update_enemy_shadows(dt)
 	_update_hover()
@@ -1768,6 +1773,27 @@ func _arrow_lit(node: Node3D, on: bool) -> void:
 				p.restart()
 
 
+func _preview_outer_wall() -> void:
+	var hero: GameState.Hero = st.heroes.get(my_id)
+	var nearest: StructView = null
+	var distance := INF
+	if hero != null and hero.alive and hero.mount < 0 and st.over == "":
+		for view in _outer_sites:
+			var site := view.s
+			if site.built or not fog.seen(site.pos.x, site.pos.z):
+				continue
+			var d := Vector2(site.pos.x - hero.pos.x, site.pos.z - hero.pos.z).length()
+			if d < distance:
+				distance = d
+				nearest = view
+	for view in _outer_sites:
+		var strength := 0.0
+		if view == nearest:
+			var reach := st._use_reach(view.s)
+			strength = 1.0 - smoothstep(reach, reach + 4.0, distance)
+		view.preview_wall(strength)
+
+
 func _sync_burn() -> void:
 	for view in _structs:
 		if view.has_burn():
@@ -1989,6 +2015,10 @@ func _first_soldier() -> GameState.Soldier:
 
 
 func _struct_seen(s: GameState.Struct) -> bool:
+	if s.kind == "rwall" and not s.built and not _structs[s.id].wall_preview_visible():
+		return false
+	if s.kind == "rgate" and not s.built:
+		return false
 	if s.cells.is_empty():
 		return fog.seen(s.pos.x, s.pos.z)
 	for i in s.cells.size():
