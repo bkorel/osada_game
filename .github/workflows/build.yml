@@ -52,11 +52,14 @@ jobs:
           cd "$ROOT"
           curl -fsSL -o editor.zip "$BASE/${{ matrix.editor_zip }}"
           curl -fsSL -o templates.tpz "$BASE/Godot_v${VER}-stable_export_templates.tpz"
-          unzip -q editor.zip
-          unzip -q templates.tpz -d tpl
           if [[ "${{ runner.os }}" == "Windows" ]]; then
+            # В Git Bash на Windows больше нет unzip.
+            python -m zipfile -e editor.zip .
+            python -m zipfile -e templates.tpz tpl
             TPL="${APPDATA}/Godot/export_templates/${VER}.stable"
           else
+            unzip -q editor.zip
+            unzip -q templates.tpz -d tpl
             TPL="${HOME}/Library/Application Support/Godot/export_templates/${VER}.stable"
           fi
           mkdir -p "$TPL"
