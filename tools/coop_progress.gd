@@ -131,11 +131,35 @@ func _match(look: String) -> bool:
 			and client.st.has_building("forge") and _same_world(), "начальный снимок"):
 		return false
 	print("Хост ", look, ", клиент ", client.st.heroes[client.my_id].look, " — начальный снимок совпал")
-	return _heroes() and _gear() and _fields() and _army() and _reconnect(look)
+	return _heroes() and _gear() and _fields() and _army() and _mastery() and _reconnect(look)
+
+
+func _mastery() -> bool:
+	var a: GameState.Hero = host.st.heroes[1]
+	var b: GameState.Hero = host.st.heroes[client.my_id]
+	host.sim._hero_xp(a, Defs.HERO_LEVEL_XP[9] - a.xp)
+	host.sim._hero_xp(b, Defs.HERO_LEVEL_XP[11] - b.xp)
+	if not _sync("опыт мастерства") or a.mastery_points != 1 or b.mastery_points != 3:
+		return false
+	host._cmd(host.st.mastery_offer(a, "damage").cmd)
+	var own: GameState.Hero = client.st.heroes[b.id]
+	var cmd: Array = client.st.mastery_offer(own, "health").cmd
+	client._cmd(cmd)
+	client._cmd(cmd)
+	client._cmd(client.st.mastery_offer(own, "recovery").cmd)
+	if not _wait(func(): return b.mastery[2] == 1, "покупка мастерства"):
+		return false
+	if not _sync("мастерство") or not _check(a.mastery == [0, 1, 0] and a.mastery_points == 0
+			and b.mastery == [1, 0, 1] and b.mastery_points == 1 and own.max_hp == b.max_hp and b.max_hp > a.max_hp,
+			"личные бонусы, остаток очков и повтор запроса"):
+		return false
+	print("Мастерство — три усиления, повторная команда и запас здоровья совпали")
+	return true
 
 
 func _progress(h: GameState.Hero) -> Array:
-	return [h.look, h.slot, h.xp, h.level, h.ability_points, h.ability_levels.duplicate(), h.gear]
+	return [h.look, h.slot, h.xp, h.level, h.ability_points, h.ability_levels.duplicate(), h.gear,
+		h.mastery_points, h.mastery.duplicate(), h.max_hp]
 
 
 func _same_world() -> bool:
@@ -391,7 +415,7 @@ func _reconnect(look: String) -> bool:
 	client._cmd(["ability_up", 2, 0])
 	if not _wait(func(): return h.ability_levels[1] == 1, "команда нового пира"):
 		return false
-	if not _sync("после возврата") or not _check(h.ability_points == 0, "трата сохранённого очка"):
+	if not _sync("после возврата") or not _check(h.ability_points == int(saved[4]) - 1 and h.mastery_points == 1, "трата сохранённого очка"):
 		return false
 	if not _check(not client.casts.has(h.id) and not HeroTechniques.ready(h, 3)
 			and is_equal_approx(remote.ability_cd[2], cooldown - (host.st.time - left_at)),

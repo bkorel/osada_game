@@ -218,8 +218,9 @@ func _cycle(active: bool) -> String:
 	var heroes := PackedStringArray()
 	for b in bots:
 		var h := b.h
-		heroes.append("%d/%d/%d%d%d/%s" % [h.level, h.xp, h.ability_levels[0], h.ability_levels[1], h.ability_levels[2], h.gear if h.gear != "" else "-"])
-	print("НОЧЬ %d %s волна=%d секунд=%.2f пик=%d у_стен=%d пролом=%s павшие=%d падения=%d стены=%.1f урон_героев=%.1f урон_обороны=%.1f приёмы=%d герои(ур/опыт/ранги/вещь)=%s поля_потеряны=%d еда_за_сутки_на_найм=%d камень=%d остаток=%d %s" % [
+		heroes.append("%d/%d/%d%d%d/%s/%d%d%d" % [h.level, h.xp, h.ability_levels[0], h.ability_levels[1],
+			h.ability_levels[2], h.gear if h.gear != "" else "-", h.mastery[0], h.mastery[1], h.mastery[2]])
+	print("НОЧЬ %d %s волна=%d секунд=%.2f пик=%d у_стен=%d пролом=%s павшие=%d падения=%d стены=%.1f урон_героев=%.1f урон_обороны=%.1f приёмы=%d герои(ур/опыт/ранги/вещь/мастерство)=%s поля_потеряны=%d еда_за_сутки_на_найм=%d камень=%d остаток=%d %s" % [
 		day, "бой" if active else "покой", st.wave_total, st.night_time, peak, wall_peak, breach, fallen, downs,
 		sim.wall_damage, sim.hero_damage, sim.defense_damage, abilities, ",".join(heroes), farm_losses, sim.food_spent, st.sanctuary.hp, st.wave_left, result])
 	if not sim.soul_hits.is_empty() or result == "поражение":
@@ -617,6 +618,13 @@ func _gather(b: Bot) -> void:
 
 
 func _learn(h: GameState.Hero) -> void:
+	if h.mastery_points > 0:
+		# В обеих стратегиях одинаковая прокачка. Так измеряем разницу именно между замками.
+		var choices := ["health", "damage", "recovery"]
+		var spent := h.mastery[0] + h.mastery[1] + h.mastery[2]
+		var boost := st.mastery_offer(h, choices[spent % choices.size()])
+		if boost.ok:
+			sim.command(h.id, boost.cmd)
 	if h.ability_points < Defs.ABILITY_COST:
 		return
 	for slot: int in [2, 3, 1]:
