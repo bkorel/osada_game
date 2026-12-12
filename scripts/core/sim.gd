@@ -159,6 +159,7 @@ var _dial_max := 0
 var _dial_lim := 0
 var _dial_dist := PackedInt32Array()
 var _dial_pen := PackedInt32Array()
+var _dial_craters: Dictionary[int, int] = {}  # один снимок на все части обхода
 var _dial_cells := PackedInt32Array()
 var _dial_cnt := PackedInt32Array()
 var _dial_extra: Array = []
@@ -198,30 +199,16 @@ func _init(p_state: GameState, p_seed: int) -> void:
 # ---------- события ----------
 
 func _emit(ev: Array) -> void:
-	# Взрыв и засыпка меняют глубину не одной клетки: следим за квадратом вокруг,
-	# любое пересечение порога глубины — повод пересчитать пути.
-	var watch: Array = []
-	if ev[0] == "crater":
-		var cell := WorldMap.cell_of(float(ev[1]), float(ev[2]))
-		var g := Defs.GRID
-		var cx := cell % g
-		var cz := int(cell / g)
-		for dz in [-1, 0, 1]:
-			var nz: int = cz + dz
-			if nz < 0 or nz >= g:
-				continue
-			for dx in [-1, 0, 1]:
-				var nx: int = cx + dx
-				if nx < 0 or nx >= g:
-					continue
-				var c: int = nz * g + nx
-				watch.append([c, st.map.crater_blocks(c)])
+	var crater_rev := map.crater_revision
+	var deep_rev := map.deep_revision
 	st.apply(ev)
 	events.append(ev)
-	for w in watch:
-		if st.map.crater_blocks(int(w[0])) != bool(w[1]):
-			_dirty = true
-			break
+	if map.deep_revision != deep_rev:
+		_dirty = true
+	elif map.crater_revision != crater_rev:
+		# Мелкая яма меняет только цену для врагов. Как при рубке, объединяем
+		# попадания за секунду, не сбрасывая готовые маршруты своих.
+		_nodes_dirty = true
 	# Остаток нуля снимает преграду сразу (маска в apply). Поле путей — не чаще раза в секунду:
 	# один выстрел катапульты валит несколько деревьев.
 	if ev[0] == "node" and int(ev[2]) <= 0:
@@ -2451,6 +2438,7 @@ func _haul_skirt(e: GameState.Enemy, d: Dictionary, target: Vector3, dt: float) 
 		var out := e.pos + dir * minf(step, dist)
 		if _haul_skirt_ok(e, out, bump, here):
 			_haul_lap.erase(e.id)
+			out = st.crater_step(e.pos, out)
 			e.pos = Vector3(out.x, st.ground(out.x, out.z), out.z)
 			e.moving = true
 			e.yaw = lerp_angle(e.yaw, atan2(-dir.x, -dir.z), minf(10.0 * dt, 1.0))
@@ -2474,6 +2462,7 @@ func _haul_skirt(e: GameState.Enemy, d: Dictionary, target: Vector3, dt: float) 
 	if best_sign == 0.0:
 		return
 	_haul_lap[e.id] = best_sign
+	best_at = st.crater_step(e.pos, best_at)
 	e.pos = Vector3(best_at.x, st.ground(best_at.x, best_at.z), best_at.z)
 	e.moving = true
 	e.yaw = lerp_angle(e.yaw, atan2(-lat.x * best_sign, -lat.z * best_sign), minf(10.0 * dt, 1.0))
@@ -3666,6 +3655,7 @@ func _mage_yield(e: GameState.Enemy, d: Dictionary, dt: float) -> bool:
 		return false
 	if _xz(pick, e.pos) < 0.001:
 		return false
+	pick = st.crater_step(e.pos, pick)
 	e.pos = Vector3(pick.x, st.ground(pick.x, pick.z), pick.z)
 	e.moving = true
 	return true
@@ -5739,6 +5729,8 @@ func _steer(e: GameState.Enemy, d: Dictionary, target: Vector3, dt: float, mul: 
 				np = slid
 				v = free
 				_slid = true
+	if not st.craters.is_empty() and e.lift <= 0.0 and not _flies(e) and not d.get("machine", false):
+		np = st.crater_step(e.pos, np)
 	e.pos = Vector3(np.x, st.ground(np.x, np.z), np.z)
 	e.yaw = lerp_angle(e.yaw, atan2(-v.x, -v.z), minf(10.0 * dt, 1.0))
 	e.moving = true
@@ -9212,6 +9204,8 @@ func _step_soldier(u: GameState.Soldier, target: Vector3, speed: float, dt: floa
 	var dir := to / dist
 	var step := dir * minf(speed * dt, dist)
 	var np := _foot_step(u.pos, step)
+	if u.kind != "worker":
+		np = st.crater_step(u.pos, np)
 	var lim := Defs.YARD_LEASH if leash_r < 0.0 else leash_r
 	if leash and _xz(np, anchor) > lim and _xz(np, anchor) >= _xz(u.pos, anchor) - 0.001:
 		u.moving = false
@@ -10644,6 +10638,7 @@ func _step_inside(u: GameState.Soldier, target: Vector3, speed: float, dt: float
 	if _xz(np, was) < 0.001:
 		u.moving = false
 		return
+	np = st.crater_step(was, np)
 	u.pos = Vector3(np.x, st.ground(np.x, np.z), np.z)
 	var face := Vector3(u.pos.x - was.x, 0.0, u.pos.z - was.z)
 	if face.length() > 0.001:
@@ -12203,6 +12198,12 @@ func _dial(climb: bool) -> PackedInt32Array:
 func _dial_take() -> PackedInt32Array:
 	var out := _dial_dist
 	_dial_dist = PackedInt32Array()
+	# Обратный обход включил цену входа в расстояния предшественников.
+	# При выборе соседа нужна и цена входа в него самого, иначе с соседней
+	# клетки срежут через яму. Добавляем один раз при публикации поля.
+	for c: int in _dial_craters:
+		if _dial_craters[c] > 0 and st.bridge_at[c] == 0 and out[c] < INF:
+			out[c] += _dial_craters[c]
 	return out
 
 
@@ -12210,6 +12211,7 @@ func _dial_pen_of(climb: bool) -> PackedInt32Array:
 	# В тяжёлый обход входит только прежний квадрат. Пояс за 88 м дописывается полосой,
 	# иначе старт поля читает всю новую сетку и не влезает в долгий тик.
 	_belt_climb = climb
+	_dial_craters = map.crater_cost.duplicate()
 	var n := Defs.GRID * Defs.GRID
 	var pen := PackedInt32Array()
 	pen.resize(n)
@@ -12234,7 +12236,6 @@ func _pen_fill(pen: PackedInt32Array, climb: bool, cx0: int, cx1: int, cz0: int,
 	var bridges := st.bridge_at
 	var nodes := st.node_block
 	var structs := st.structs
-	var craters := map.deep_cells > 0
 	var cz := za
 	while cz <= zb:
 		var row := cz * g
@@ -12245,7 +12246,7 @@ func _pen_fill(pen: PackedInt32Array, climb: bool, cx0: int, cx1: int, cz0: int,
 			var sb: int = block[c]
 			var nb: int = nodes[c]
 			if t == 0 and sb == 0 and nb == 0:
-				pen[c] = -1 if craters and map.crater_blocks(c) else 0
+				pen[c] = 0
 				cx += 1
 				continue
 			var p := 0
@@ -12271,13 +12272,21 @@ func _pen_fill(pen: PackedInt32Array, climb: bool, cx0: int, cx1: int, cz0: int,
 						p = 40
 					else:
 						p = _penalty(s)
-			# В клетке руин тоже может быть воронка. Как и в _enemy_can_enter,
-			# глубина закрывает проход независимо от состояния постройки.
-			if nb != 0 or (craters and map.crater_blocks(c)):
-				p = -1
-			pen[c] = p
+			pen[c] = -1 if nb != 0 else p
 			cx += 1
 		cz += 1
+	# Цена ямы складывается с ценой брода или преграды. Глубокая
+	# воронка закрывает даже клетку руин и проход под воротами.
+	for c: int in _dial_craters:
+		var x := c % g
+		var z := c / g
+		if x < xa or x > xb or z < za or z > zb or pen[c] < 0:
+			continue
+		var cost := _dial_craters[c]
+		if cost < 0:
+			pen[c] = -1
+		elif bridges[c] == 0:
+			pen[c] += cost
 	return pen
 
 

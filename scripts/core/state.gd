@@ -398,6 +398,22 @@ func ground(x: float, z: float) -> float:
 	return y
 
 
+## Берём фактический шаг после скольжения вдоль преград. На склоне холма
+## даже выход из углубления может идти под гору, тогда скорость прежняя.
+func crater_step(pos: Vector3, to: Vector3) -> Vector3:
+	if craters.is_empty():
+		return to
+	var depth := map.crater_depth(pos.x, pos.z)
+	if depth <= 0.0 or map.crater_depth(to.x, to.z) >= depth - 0.00001:
+		return to
+	# Взрыв мог закрыть клетку под ногами. Выход из неё оставляем свободным.
+	if map.deep_cells > 0 and map.crater_blocks(WorldMap.cell_of(pos.x, pos.z)):
+		return to
+	if ground(to.x, to.z) <= ground(pos.x, pos.z) + 0.00001:
+		return to
+	return pos.lerp(to, Defs.CRATER_UPHILL)
+
+
 func struct_at(cell: int) -> Struct:
 	var b := block[cell]
 	return structs[b - 1] if b > 0 else null

@@ -806,7 +806,8 @@ func _input_frame(dt: float) -> void:
 		# Хост принимает уже посчитанный шаг. Ров режет и клиента, и хоста одной функцией.
 		speed *= st.moat_mul(h.pos.x, h.pos.z, false)
 		var move := dir * speed
-		if _dodge > 0.0:
+		var dodging := _dodge > 0.0
+		if dodging:
 			_dodge -= dt
 			# Рывок тоже в потолок холода: иначе клиент ускачет, а хост оттянет.
 			var dodge_speed := Defs.DODGE_SPEED
@@ -815,7 +816,7 @@ func _input_frame(dt: float) -> void:
 			dodge_speed *= st.moat_mul(h.pos.x, h.pos.z, false)
 			move = _dodge_dir * dodge_speed
 		var from := h.pos
-		var pos := _slide(from, move * dt)
+		var pos := _slide(from, move * dt, dodging)
 		h.pos = Vector3(pos.x, st.hero_surface_y(pos.x, pos.z, from), pos.z)
 		h.moving = move.length() > 0.1
 		_face_lock -= dt
@@ -1012,8 +1013,11 @@ func _unhandled_input(event: InputEvent) -> void:
 
 
 ## Шаг героя: земля, лестница во двор и верх стены. Правило одно с сервером.
-func _slide(pos: Vector3, step: Vector3) -> Vector3:
-	return st.hero_try_step(pos, step)
+func _slide(pos: Vector3, step: Vector3, dodging := false) -> Vector3:
+	var to := st.hero_try_step(pos, step)
+	if dodging or st.craters.is_empty() or st.on_wall_walk(pos):
+		return to
+	return st.crater_step(pos, to)
 
 
 # ---------- события ----------

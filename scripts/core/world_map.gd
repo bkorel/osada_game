@@ -96,6 +96,9 @@ var seed_value := 1
 var heights := PackedFloat32Array()
 var dug := PackedFloat32Array()   # сколько земли вынуто взрывами против исходной высоты, м; меняется теми же событиями, что heights
 var deep_cells := 0               # клеток, где воронка глубже порога проходимости; 0 — можно не проверять воронки на каждой клетке
+var crater_cost: Dictionary[int, int] = {}  # только задетые клетки, -1 — непроходимая
+var crater_revision := 0
+var deep_revision := 0
 var cells := PackedByteArray()
 var structs: Array = []
 var nodes: Array = []
@@ -286,7 +289,8 @@ func dig(x: float, z: float, radius: float, depth: float) -> Rect2i:
 				var i := iz * N + ix
 				heights[i] += bowl + rim
 				# Глубина мерится от исходной земли: валик выше неё вынутым не считается.
-				_note_dug(i, ix, iz, maxf(0.0, _raw_height(ix - Defs.HALF, iz - Defs.HALF) - heights[i]))
+				dug[i] = maxf(0.0, _raw_height(ix - Defs.HALF, iz - Defs.HALF) - heights[i])
+	_update_craters(x0, z0, x1, z1)
 	return Rect2i(x0, z0, x1 - x0, z1 - z0)
 
 
@@ -306,22 +310,37 @@ func fill(x: float, z: float, radius: float, amount: float) -> Rect2i:
 				continue
 			var raw := _raw_height(ix - Defs.HALF, iz - Defs.HALF)
 			heights[i] = minf(raw, heights[i] + amount * (1.0 - d * d))
-			_note_dug(i, ix, iz, maxf(0.0, raw - heights[i]))
+			dug[i] = maxf(0.0, raw - heights[i])
+	_update_craters(x0, z0, x1, z1)
 	return Rect2i(x0, z0, x1 - x0, z1 - z0)
 
 
-## Новая глубина отсчёта. Заодно счётчик клеток-преград: пока он нулевой,
-## проходимость воронками не занята, и проверять её на каждой клетке не надо.
-func _note_dug(i: int, ix: int, iz: int, v: float) -> void:
-	var was := dug[i] >= Defs.CRATER_DEEP
-	dug[i] = v
-	var now := v >= Defs.CRATER_DEEP
-	if was == now or ix % 2 == 0 or iz % 2 == 0:
-		return
-	if now:
-		deep_cells += 1
-	else:
-		deep_cells -= 1
+## Пересчитываем только затронутые клетки. На стыке четырёх клеток малая
+## воронка может не задеть ни одного центра. Для обхода учитываем ещё края
+## и углы, для запрета прохода важна по-прежнему только глубина в центре.
+func _update_craters(x0: int, z0: int, x1: int, z1: int) -> void:
+	var g := Defs.GRID
+	for cz in range(maxi(0, (z0 - 1) / 2), mini(g, z1 / 2 + 1)):
+		for cx in range(maxi(0, (x0 - 1) / 2), mini(g, x1 / 2 + 1)):
+			var cell := cz * g + cx
+			var i := (cz * 2 + 1) * N + cx * 2 + 1
+			var sum := 0.0
+			for row in range(i - N, i + N + 1, N):
+				sum += dug[row - 1] + dug[row] + dug[row + 1]
+			var cost := Defs.CRATER_PEN if sum >= 9.0 * Defs.CRATER_AVOID else 0
+			if dug[i] >= Defs.CRATER_DEEP:
+				cost = -1
+			var old: int = crater_cost.get(cell, 0)
+			if cost == old:
+				continue
+			if cost < 0 or old < 0:
+				deep_cells += 1 if cost < 0 else -1
+				deep_revision += 1
+			if cost == 0:
+				crater_cost.erase(cell)
+			else:
+				crater_cost[cell] = cost
+			crater_revision += 1
 
 
 ## Глубина вмятины в точке по ближайшему отсчёту. Шаг отсчётов метр, точнее и не надо.
@@ -329,6 +348,17 @@ func dug_at(x: float, z: float) -> float:
 	var ix := clampi(int(roundf(x + Defs.HALF)), 0, N - 1)
 	var iz := clampi(int(roundf(z + Defs.HALF)), 0, N - 1)
 	return dug[iz * N + ix]
+
+
+## Для короткого шага нужен тот же плавный склон, что у земли. Глубина от
+## исходной поверхности отделяет подъём из воронки от обычных холмов.
+func crater_depth(x: float, z: float) -> float:
+	var fx := clampf(x + Defs.HALF, 0.0, N - 1.001)
+	var fz := clampf(z + Defs.HALF, 0.0, N - 1.001)
+	var i := int(fz) * N + int(fx)
+	var a := lerpf(dug[i], dug[i + 1], fx - int(fx))
+	var b := lerpf(dug[i + N], dug[i + N + 1], fx - int(fx))
+	return lerpf(a, b, fz - int(fz))
 
 
 ## Глубокая воронка — преграда: глубина в центре клетки за порогом. Центры клеток на нечётных

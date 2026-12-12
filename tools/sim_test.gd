@@ -558,6 +558,10 @@ func _suite() -> bool:
 	ok = _run("gate_crater_route", _gate_crater_route) and ok
 	ok = _run("crater_block", _crater_block) and ok
 	ok = _run("crater_fill", _crater_fill) and ok
+	ok = _run("crater_walk", _crater_walk) and ok
+	ok = _run("crater_detour", _crater_detour) and ok
+	ok = _run("crater_only_path", _crater_only_path) and ok
+	ok = _run("crater_refill", _crater_refill) and ok
 	ok = _run("necro_nights", _necro_nights) and ok
 	ok = _run("corpse_lie", _corpse_lie) and ok
 	ok = _run("necro_raise", _necro_raise) and ok
@@ -16831,6 +16835,140 @@ func _gate_crater_route() -> bool:
 			crossed = true
 	print("  воронка в створе: орк %.2f, %.2f" % [e.pos.x, e.pos.z])
 	return crossed and st.inside_walls(e.pos) and sim._field[blocked] >= Sim.INF and sim._field_climb[blocked] >= Sim.INF
+
+
+## Один и тот же короткий шаг внутри метрового квадрата. Округление глубины до
+## ближайшего отсчёта здесь пропустило бы склон и на хосте, и на клиенте.
+func _crater_walk() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var game := Game.new()
+	game.st = st
+	var at := Vector3(1, 0, 49)
+	var p := at + Vector3.RIGHT * 0.6
+	var step := Vector3.RIGHT * 0.2
+	sim._emit(["crater", at.x, at.z, 2.7, 0.85])
+	var up := game._slide(p, step)
+	var down := game._slide(p, -step)
+	var hill := Vector3(1, 0, 55)
+	var slope := st.ground(hill.x + step.x, hill.z) - st.ground(hill.x, hill.z)
+	if slope < 0.0:
+		hill += step
+	var uphill := step * signf(slope)
+	var natural := slope != 0.0 and game._slide(hill, uphill).is_equal_approx(hill + uphill)
+	var flat := Vector3(1, 0, 31)
+	var level := game._slide(flat, step).is_equal_approx(flat + step)
+	var client := GameState.new(WorldMap.new(7))
+	client.unpack_full(st.pack_full())
+	game.st = client
+	var remote := game._slide(p, step)
+	game.free()
+	var u := GameState.Soldier.new()
+	u.kind = "swordsman"
+	u.pos = p
+	sim._step_soldier(u, p + step, 2.0, 0.1, p, false)
+	var e := sim.spawn_enemy("orc", p)
+	var d: Dictionary = Defs.ENEMIES[e.kind]
+	var dt := 0.2 / float(d["speed"])
+	sim._steer(e, d, p + step, dt, 1.0)
+	var foe := _xy(e.pos, p)
+	e.pos = p
+	sim._steer(e, d, p - step, dt, 1.0)
+	var fly := sim.spawn_enemy("wyvern", p)
+	var air: Dictionary = Defs.ENEMIES[fly.kind]
+	sim._steer(fly, air, p + step, 0.2 / float(air["speed"]), 1.0)
+	print("  подъём, шаг 0.20 м: герой %.3f, клиент %.3f, мечник %.3f, орк %.3f, спуск %.3f, летун %.3f" % [_xy(up, p), _xy(remote, p), _xy(u.pos, p), foe, _xy(down, p), _xy(fly.pos, p)])
+	var hero := up.is_equal_approx(p + step * 0.8) and remote.is_equal_approx(up) and down.is_equal_approx(p - step)
+	var foot := absf(_xy(u.pos, p) - 0.16) < 0.001 and absf(foe - 0.16) < 0.001
+	return natural and level and hero and foot and absf(_xy(e.pos, p) - 0.2) < 0.001 and absf(_xy(fly.pos, p) - 0.2) < 0.001
+
+
+## Отдельно проверяем шаг с соседней клетки: само поле может знать цену воронки,
+## а при выборе соседа орк всё равно срежет путь через её центр.
+func _crater_detour() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var pit := WorldMap.cell_of(1, 49)
+	var start := pit + Defs.GRID
+	var straight := sim._best_neighbor(sim._field, start)
+	sim._emit(["crater", 1.0, 49.0, 1.7, 0.45])
+	_army_ticks(sim, 3.0)
+	var walk := sim._best_neighbor(sim._field, start)
+	var climb := sim._best_neighbor(sim._field_climb, start)
+	var e := sim.spawn_enemy("orc", WorldMap.cell_center(start))
+	var crossed := false
+	for i in 90:
+		sim._follow(e, Defs.ENEMIES[e.kind], Defs.TICK)
+		if WorldMap.cell_of(e.pos.x, e.pos.z) == pit:
+			crossed = true
+	print("  обход: прямо %d, яма %d, пеший %d, паук %d, орк зашёл %s, дошёл до %.2f" % [straight, pit, walk, climb, crossed, e.pos.z])
+	return straight == pit and walk >= 0 and walk != pit and climb >= 0 and climb != pit and not crossed and e.pos.z < 48.0
+
+
+func _crater_only_path() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var pit := WorldMap.cell_of(1, 49)
+	var row := pit - pit % Defs.GRID
+	for c in range(row, row + Defs.GRID):
+		if c != pit:
+			st.map.cells[c] = WorldMap.ROCK
+	var sim := Sim.new(st, 7)
+	var start := pit + Defs.GRID
+	var before := sim._field[start]
+	sim._emit(["crater", 1.0, 49.0, 1.7, 0.45])
+	sim._rebuild_fields()
+	var after := sim._field[start]
+	var e := sim.spawn_enemy("orc", WorldMap.cell_center(start))
+	var entered := false
+	for i in 90:
+		sim._follow(e, Defs.ENEMIES[e.kind], Defs.TICK)
+		if WorldMap.cell_of(e.pos.x, e.pos.z) == pit:
+			entered = true
+	print("  единственный проход: цена %d → %d, орк вошёл %s, дошёл до %.2f" % [before, after, entered, e.pos.z])
+	return after > before and after < Sim.INF and sim._best_neighbor(sim._field, start) == pit and entered and e.pos.z < 48.0
+
+
+## Полная засыпка мелкой ямы тем же событием, что у работяг. Порог 4 м
+## не пересекали ни разу, поле должно обновиться в обе стороны само.
+func _crater_refill() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var pit := WorldMap.cell_of(1, 49)
+	var before := sim._field[pit]
+	var gen := sim._wpath_gen
+	sim._emit(["crater", 1.0, 49.0, 1.7, 0.45])
+	_army_ticks(sim, 3.0)
+	var dug := sim._field[pit]
+	sim._emit(["crater", 1.0, 49.0, Defs.CRATER_FILL_R, -Defs.CRATER_SHOVEL])
+	sim._emit(["crater", 1.0, 49.0, Defs.CRATER_FILL_R, -Defs.CRATER_SHOVEL])
+	_army_ticks(sim, 3.0)
+	var p := Vector3(1.6, 0, 49)
+	var step := Vector3.RIGHT * 0.2
+	var game := Game.new()
+	game.st = st
+	var clear := game._slide(p, step).is_equal_approx(p + step)
+	game.free()
+	print("  засыпка: цена %d → %d → %d, полный шаг %s" % [before, dug, sim._field[pit], clear])
+	if not clear or dug <= before or dug >= Sim.INF or sim._field[pit] != before or sim._wpath_gen != gen:
+		return false
+	if sim._best_neighbor(sim._field, pit + Defs.GRID) != pit:
+		return false
+	# Работяги останавливаются раньше полного выравнивания. Оставшийся
+	# склон уже проходим, но по-прежнему замедляет и стоит дороже.
+	for i in 5:
+		sim._emit(["crater", 1.0, 49.0, 2.7, 0.85])
+	_army_ticks(sim, 2.0)
+	if not st.crater_step(p, p + step).is_equal_approx(p + step):
+		return false
+	if sim._field[pit] < Sim.INF or st.hero_can_enter(pit):
+		return false
+	for i in 5:
+		sim._emit(["crater", 1.0, 49.0, Defs.CRATER_FILL_R, -Defs.CRATER_SHOVEL])
+	_army_ticks(sim, 2.0)
+	var slope := Vector3(2.2, 0, 49)
+	var restored := st.crater_step(slope, slope + step)
+	print("  остаток %.2f м: цена %d, шаг %.3f" % [st.map.dug_at(1, 49), sim._field[pit], _xy(slope, restored)])
+	return st.hero_can_enter(pit) and sim._field[pit] > before and sim._field[pit] < Sim.INF and restored.is_equal_approx(slope + step * 0.8)
 
 
 ## Глубокая воронка — преграда: враг и герой не зайдут, поле врагов её обходит. Мелкая проходима.
