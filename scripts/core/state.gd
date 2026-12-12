@@ -276,6 +276,9 @@ var forge_musket := 0
 # Выбор принадлежит замку, даже когда от постройки остались руины.
 var workshop_path := ""
 var barracks_path := ""
+var _army_orders := {}               # роль → ручная квота
+var _army_home := {}                 # роль → постройка, в том числе ещё не построенная
+var _army_yards: Array[Struct] = []
 
 var block := PackedInt32Array()    # клетка -> id строения + 1, если оно стоит на клетке
 var bridge_at := PackedInt32Array()
@@ -316,6 +319,10 @@ func _init(p_map: WorldMap) -> void:
 		structs.append(s)
 		if s.kind == "farm":
 			farms.append(s)
+		if s.camp < 0 and s.kind != "hut" and Defs.STRUCT[s.kind].has("train"):
+			_army_yards.append(s)
+			for kind: String in Defs.STRUCT[s.kind]["train"]:
+				_army_home[kind] = s
 		for cell in s.cells:
 			if s.kind == "bridge":
 				bridge_at[cell] = i + 1
@@ -977,7 +984,7 @@ func train_cap(s: Struct) -> int:
 	if s.kind == "infirmary":
 		if s.tier < 2 or not s.built or not s.alive():
 			return 0
-		return sword_squads().size() * Defs.DOCTORS_PER_SQUAD
+		return _army_commanders() * Defs.DOCTORS_PER_SQUAD
 	var info: Dictionary = Defs.STRUCT.get(s.kind, {})
 	var cap := int(info.get("cap", 0))
 	if s.tier >= 3 and info.has("cap3"):
@@ -1029,12 +1036,11 @@ func sword_squads() -> Array[int]:
 
 
 ## Числа панели состава. Командир и мечник не делят train_cap:
-## командиров столько, сколько отрядов у живой казармы, мечников — место в отряде без командира.
+## командиров столько, сколько отрядов у живой казармы, мечников — по заказу.
 ## Лучники: своб, стена, оруд. Слово «вышка» есть только пока живая вышка построена.
 ## Маг на площадке в эту строку не входит. Производство казарм эта функция не двигает.
 func roster_caps() -> Dictionary:
-	var squads := sword_squads().size()
-	var men := squad_cap(sword_barracks()) - 1 if squads > 0 else 0
+	var squads := _army_commanders()
 	var commanders := 0
 	var swords := 0
 	var free := 0
@@ -1087,7 +1093,7 @@ func roster_caps() -> Dictionary:
 		"commander_n": commanders,
 		"commander_cap": squads,
 		"swordsman_n": swords,
-		"swordsman_cap": men * squads,
+		"swordsman_cap": _army_quota("swordsman") if squads > 0 else 0,
 		"archer_free": free,
 		"archer_wall": on_wall,
 		"archer_gun": guns,
@@ -1096,55 +1102,185 @@ func roster_caps() -> Dictionary:
 	}
 
 
-## Кого лазарет готовит следующим. Пусто — нет улучшения, нет отряда или предел уже взят.
-## Сначала добивается отряд 0, потом 1, в каждом не больше DOCTORS_PER_SQUAD.
-func _doctor_plan(s: Struct) -> Dictionary:
-	if s.tier < 2 or not s.built or not s.alive():
+## Вклад каждой действующей постройки считаем один раз, даже если у неё две роли.
+func army_capacity() -> int:
+	var total := 0
+	for s: Struct in _army_yards:
+		if s.alive():
+			total += train_cap(s)
+	return total
+
+
+## Свободно для заказа. Перенос места не увольняет живого, выпуск дождётся вакансии.
+func army_available() -> int:
+	var free := army_capacity()
+	for kind: String in Defs.ARMY_ROLES:
+		free -= _army_quota(kind)
+	return maxi(0, free)
+
+
+func _army_commanders() -> int:
+	var sword: Struct = _army_home["commander"]
+	return squad_count(sword) if sword.alive() else 0
+
+
+## Храним только правки. Нетронутые роли растут вместе с постройками, а руины
+## не стирают заказ. В лазарете исходное число зависит от яруса казармы мечников.
+func _army_quota(kind: String) -> int:
+	if _army_orders.has(kind):
+		return int(_army_orders[kind])
+	var s: Struct = _army_home[kind]
+	if not s.built:
+		return 0
+	match kind:
+		"commander":
+			return _army_commanders()
+		"swordsman":
+			return train_cap(s) - squad_count(s)
+		"doctor":
+			var sword: Struct = _army_home["commander"]
+			return squad_count(sword) * Defs.DOCTORS_PER_SQUAD if sword.built and s.tier >= 2 else 0
+	return train_cap(s)
+
+
+func _army_requirement(kind: String) -> String:
+	var s: Struct = _army_home[kind]
+	if not s.alive():
+		var reason := "нужен ремонт" if s.built else "нужна постройка"
+		return "%s — %s" % [Defs.STRUCT[s.kind]["name"], reason]
+	if kind == "doctor":
+		if s.tier < 2:
+			return "Нужно улучшить лазарет"
+		if _army_commanders() == 0:
+			return "Нужна казарма мечников"
+	return ""
+
+
+func _army_cap(kind: String) -> int:
+	if kind == "commander":
+		return _army_commanders()
+	if _army_requirement(kind) != "":
+		return 0
+	if kind == "griffin":
+		return train_cap(_army_home[kind])
+	return maxi(0, army_capacity() - _army_commanders())
+
+
+func _army_can_change(kind: String, delta: int) -> bool:
+	if not _army_home.has(kind) or kind == "commander":
+		return false
+	var quota := _army_quota(kind)
+	if delta == -1:
+		return quota > 0
+	return delta == 1 and quota < _army_cap(kind) and army_available() > 0
+
+
+## Хост повторно проверяет именно ту казарму, у которой было открыто окно.
+## В событии абсолютное значение, чтобы повторное применение не прибавляло место.
+func army_quota_event(h: Hero, yard_id: int, kind: String, delta: int) -> Array:
+	var yard: Struct = options_for(h).get("army")
+	if yard == null or yard.id != yard_id or not _army_can_change(kind, delta):
+		return []
+	return ["army_quota", kind, _army_quota(kind) + delta]
+
+
+func army_roster() -> Array[Dictionary]:
+	var rows: Array[Dictionary] = []
+	var counts := {}
+	for u: Soldier in soldiers.values():
+		if u.alive:
+			counts[u.kind] = int(counts.get(u.kind, 0)) + 1
+	for kind: String in Defs.ARMY_ROLES:
+		var n := int(counts.get(kind, 0))
+		var quota := _army_quota(kind)
+		var cost := recruit_cost(kind)
+		rows.append({
+			"kind": kind, "alive": n, "quota": quota, "cap": _army_cap(kind),
+			"queued": maxi(0, quota - n), "cost": cost, "short": shortage_text(cost),
+			"requirement": _army_requirement(kind),
+			"can_add": _army_can_change(kind, 1), "can_remove": _army_can_change(kind, -1),
+		})
+	return rows
+
+
+## Выход бойца занимает настоящее место. Для каждого отряда одно из них
+## оставляем командиру, даже пока он погиб и казарма готовит замену.
+func _army_has_room(leader: bool) -> bool:
+	# Пока игрок ничего не менял, каждая казарма восполняет свой прежний состав.
+	if _army_orders.is_empty():
+		return true
+	var free := army_capacity()
+	var reserved := _army_commanders()
+	for u: Soldier in soldiers.values():
+		if u.alive and u.kind != "worker":
+			free -= 1
+			if u.kind == "commander":
+				reserved -= 1
+	return free > 0 if leader else free > maxi(0, reserved)
+
+
+## Первые бойцы сохраняют прежний порядок набора по отрядам. Дополнительные
+## идут в меньший отряд. Если квота снижена, прежние бойцы остаются на местах.
+func _army_squad(s: Struct, kind: String, per: int) -> int:
+	if _army_commanders() < 2:
+		return 0
+	var first := _count_squad(s.id, 0, kind)
+	var second := _count_squad(s.id, 1, kind)
+	if first < per or (second >= per and first <= second):
+		return 0
+	return 1
+
+
+func _sword_plan(s: Struct) -> Dictionary:
+	var per := squad_cap(s) - 1
+	var men := 0
+	var leads := 0
+	for u: Soldier in soldiers.values():
+		if u.alive and u.home == s.id:
+			if u.kind == "commander":
+				leads += 1
+			else:
+				men += 1
+	var want := _army_quota("swordsman")
+	var squads := squad_count(s)
+	if leads >= squads and men >= want:
 		return {}
-	var rooms := sword_squads()
-	if rooms.is_empty() or soldiers_alive(s.id) >= train_cap(s):
-		return {}
-	for i in rooms.size():
-		var squad := rooms[i]
-		if _count_squad(s.id, squad, "doctor") < Defs.DOCTORS_PER_SQUAD:
-			return {"kind": "doctor", "squad": squad}
+	var squad := _army_squad(s, "swordsman", per)
+	# Пока первый отряд неполон, второй ждёт, как и до ручной правки.
+	for i in squads:
+		if _count_squad(s.id, i, "commander") == 0:
+			if _army_has_room(true):
+				return {"kind": "commander", "squad": i}
+			return {}
+		if i == squad and men < want and _army_has_room(false):
+			return {"kind": "swordsman", "squad": i}
 	return {}
 
 
-## Кого и в какой отряд готовить следующим. Пустой словарь — предел или не казарма.
-## Сначала добивается отряд 0, потом 1. В отряде сперва командир, если живого нет.
-## Погибшего восполняют в первый недобор: при равной нехватке это тоже первый.
-## Лазарет — отдельно: доктор идёт в отряд мечников, а не в собственный список.
 func recruit_plan(s: Struct) -> Dictionary:
-	if s.kind == "infirmary":
-		return _doctor_plan(s)
 	var info: Dictionary = Defs.STRUCT.get(s.kind, {})
-	if not info.has("train"):
+	if not info.has("train") or not s.alive():
 		return {}
-	var roster: Array = info["train"]
-	if roster.is_empty():
+	if s.kind == "barracks_sword":
+		return _sword_plan(s)
+	var kind := String(info["train"][0])
+	var n := soldiers_alive(s.id)
+	if kind == "worker":
+		return {"kind": kind, "squad": 0} if n < train_cap(s) else {}
+	if n >= _army_quota(kind) or _army_requirement(kind) != "" or not _army_has_room(false):
 		return {}
-	if soldiers_alive(s.id) >= train_cap(s):
-		return {}
-	if roster.size() < 2:
-		return {"kind": String(roster[0]), "squad": 0}
-	var leader := String(roster[0])
-	var second := String(roster[1])
-	var per := squad_cap(s)
-	for squad in squad_count(s):
-		var leads := _count_squad(s.id, squad, leader)
-		var men := _count_squad(s.id, squad, second)
-		if leads + men >= per:
-			continue
-		if leads < 1:
-			return {"kind": leader, "squad": squad}
-		return {"kind": second, "squad": squad}
-	return {}
+	var squad := _army_squad(s, kind, Defs.DOCTORS_PER_SQUAD) if kind == "doctor" else 0
+	return {"kind": kind, "squad": squad}
 
 
 ## Кого казарма готовит следующим. Пустая строка — предел или казарма этого не делает.
 func recruit_kind(s: Struct) -> String:
 	return String(recruit_plan(s).get("kind", ""))
+
+
+## Цена одна для состава, подготовки у казармы и списания при выходе бойца.
+func recruit_cost(kind: String) -> Dictionary:
+	return Defs.SOLDIERS[kind]["cost"]
 
 
 func shortage_text(cost: Dictionary) -> String:
@@ -1173,11 +1309,11 @@ func train_ring(s: Struct) -> Dictionary:
 	var frac := 0.0
 	if every > 0.0:
 		frac = clampf(s.train / every, 0.0, 1.0)
-	var cost: Dictionary = Defs.SOLDIERS[kind]["cost"]
+	var cost := recruit_cost(kind)
 	var short := ""
 	if not Defs.can_pay(stock, cost):
 		short = shortage_text(cost)
-	return {"kind": kind, "frac": frac, "short": short}
+	return {"kind": kind, "frac": frac, "short": short, "cost": cost}
 
 
 ## Подсказка у построенной казармы: сколько из скольких и что держит производство.
@@ -1197,13 +1333,17 @@ func barracks_line(s: Struct) -> String:
 		return "Лазарет: лечение и возрождение"
 	if s.kind == "infirmary" and cap <= 0:
 		return "Лазарет: нет отряда мечников — докторов не готовит"
+	if not _army_orders.is_empty() and s.kind != "hut":
+		cap = 0
+		for role: String in info["train"]:
+			cap += _army_quota(role)
 	var line := "%s: %d из %d" % [name, n, cap]
 	if s.kind == "barracks_sword" and s.tier >= 2:
 		line += ", отрядов два"
 	var kind := recruit_kind(s)
 	if kind == "":
 		return line
-	var cost: Dictionary = Defs.SOLDIERS[kind]["cost"]
+	var cost := recruit_cost(kind)
 	if not Defs.can_pay(stock, cost):
 		return "%s — не хватает %s" % [line, shortage_text(cost)]
 	return line
@@ -1875,6 +2015,7 @@ func options_for(h: Hero) -> Dictionary:
 	var best_use := 1e9
 	var best_rep := 1e9
 	var best_train := 1e9
+	var best_army := 1e9
 	var best_crew := 1e9
 	var crew_s: Struct = null
 	for s in structs:
@@ -1929,6 +2070,9 @@ func options_for(h: Hero) -> Dictionary:
 			best_use = d
 			var cost: Dictionary = cut["cost"]
 			out["use"] = {"what": "gate", "s": s, "cost": cost, "text": "Прорубить %s (%s)" % [String(cut["title"]), Defs.cost_text(cost)]}
+		if s.kind.begins_with("barracks_") and s.alive() and d < best_army:
+			best_army = d
+			out["army"] = s
 		var offer := barracks_upgrade(s)
 		if not offer.is_empty() and d < best_use:
 			best_use = d
@@ -1961,7 +2105,9 @@ func options_for(h: Hero) -> Dictionary:
 	if not revive.is_empty():
 		out["revive"] = revive
 	# Выбор на E не перехватывает прежние действия у соседнего строения.
-	if out.has("revive") or out.has("use"):
+	if out.has("revive") or best_use < best_army:
+		out.erase("army")
+	if out.has("revive") or out.has("use") or out.has("army"):
 		out.erase("weapons")
 	return out
 
@@ -2119,6 +2265,8 @@ func apply(ev: Array) -> void:
 			for u: Soldier in soldiers.values():
 				if u.veteran():
 					u.max_hp = soldier_max_hp(u)
+		"army_quota":
+			_army_orders[ev[1]] = ev[2]
 		"forge_arms":
 			forge_sword = clampi(int(ev[1]), 0, 2)
 			forge_bow = clampi(int(ev[2]), 0, 2)
@@ -2510,7 +2658,7 @@ func pack_full() -> Dictionary:
 		if String(bags[id].kind) != "":
 			row.append(bags[id].kind)
 		bs.append(row)
-	return {"seed": map.seed_value, "structs": ss, "nodes": ns, "plants": plants, "craters": craters, "orders": crater_orders.duplicate(), "stock": stock, "bases": base_stock.duplicate(true), "phase": ["phase", phase, day, phase_left], "wave": ["wave", wave_faction, wave_dirs, wave_total], "over": over, "bags": bs, "heroes": hero_rows, "soldiers": _pack_soldiers(), "forge_arms": forge_arms_event(), "castle_paths": castle_paths_event(), "torches": ["torches", torch_lit.duplicate()]}
+	return {"seed": map.seed_value, "structs": ss, "nodes": ns, "plants": plants, "craters": craters, "orders": crater_orders.duplicate(), "stock": stock, "bases": base_stock.duplicate(true), "phase": ["phase", phase, day, phase_left], "wave": ["wave", wave_faction, wave_dirs, wave_total], "over": over, "bags": bs, "heroes": hero_rows, "soldiers": _pack_soldiers(), "army_orders": _army_orders.duplicate(), "forge_arms": forge_arms_event(), "castle_paths": castle_paths_event(), "torches": ["torches", torch_lit.duplicate()]}
 
 
 func unpack_full(data: Dictionary) -> void:
@@ -2548,6 +2696,7 @@ func unpack_full(data: Dictionary) -> void:
 	if data.has("forge_arms"):
 		apply(data["forge_arms"])
 	apply(data.get("castle_paths", ["castle_paths", "", ""]))
+	_army_orders = data.get("army_orders", {}).duplicate()
 	if data.has("soldiers"):
 		_unpack_soldiers(data["soldiers"])
 	for item in data.get("heroes", []):

@@ -740,6 +740,11 @@ func command(id: int, cmd: Array) -> void:
 		"castle_path":
 			if cmd.size() == 2 and cmd[1] is String:
 				_castle_path(h, cmd[1])
+		"army_quota":
+			if cmd.size() == 4 and cmd[1] is int and cmd[2] is String and cmd[3] is int:
+				var ev := st.army_quota_event(h, cmd[1], cmd[2], cmd[3])
+				if not ev.is_empty():
+					_emit(ev)
 		"forge_arms":
 			if cmd.size() > 1:
 				_forge_arms(h, String(cmd[1]))
@@ -6843,7 +6848,7 @@ func _tick_barracks(dt: float) -> void:
 		if s.train < float(info["every"]):
 			continue
 		var kind := String(show["kind"])
-		var cost: Dictionary = Defs.SOLDIERS[kind]["cost"]
+		var cost: Dictionary = show["cost"]
 		if not _spend(cost):
 			continue
 		s.train = 0.0
@@ -6862,7 +6867,11 @@ func _spawn_soldier(s: GameState.Struct, kind: String) -> GameState.Soldier:
 	u.slot = _stand_at(s, u.slot_i, u.squad)
 	# Доктор живёт у лазарета, а стоит и ходит с отрядом мечников.
 	if kind == "doctor":
-		u.slot = _doctor_pad(u)
+		var yard := st.sword_barracks()
+		if yard != null and u.slot_i >= Defs.DOCTORS_PER_SQUAD:
+			u.slot = _extra_stand(st.muster_point(yard, u.squad))
+		else:
+			u.slot = _doctor_pad(u)
 	u.pos = u.slot
 	if kind == "griffin":
 		u.pos = Vector3(s.pos.x, s.pos.y, s.pos.z)
@@ -6882,7 +6891,8 @@ func _spawn_soldier(s: GameState.Struct, kind: String) -> GameState.Soldier:
 func _free_slot(s: GameState.Struct, kind: String, squad: int) -> int:
 	var used := {}
 	for u: GameState.Soldier in st.soldiers.values():
-		if u.alive and u.home == s.id and u.squad == squad:
+		# Стрелки меняют отряд в бою, но возвращаются на одну площадку.
+		if u.alive and u.home == s.id and (u.squad == squad or kind in ["archer", "mage", "musketeer"]):
 			used[u.slot_i] = true
 	var info: Dictionary = Defs.STRUCT[s.kind]
 	var roster: Array = info["train"]
@@ -6890,15 +6900,39 @@ func _free_slot(s: GameState.Struct, kind: String, squad: int) -> int:
 	# иначе все лучники сели бы в одну точку.
 	if roster.size() >= 2 and kind == String(roster[0]):
 		return 0
-	var limit := st.squad_cap(s)
-	var start := 1 if roster.size() >= 2 else 0
-	for i in range(start, limit):
-		if not used.has(i):
-			return i
-	return start
+	var index := 1 if roster.size() >= 2 else 0
+	while used.has(index):
+		index += 1
+	return index
+
+
+## Сверх штатной шеренги ищем свободное место во дворе около своей площадки.
+## Смотрим на закреплённые места: ушедший на пост лучник может вернуться.
+func _extra_stand(anchor: Vector3) -> Vector3:
+	# Первый ряд остаётся свободен для командира, даже если его готовят позже.
+	for ring in range(2, 9):
+		for z in range(-ring, ring + 1):
+			for x in range(-ring, ring + 1):
+				if maxi(absi(x), absi(z)) != ring:
+					continue
+				var p := anchor + Vector3(x, 0.0, z) * Defs.SORTIE_ROW_GAP
+				if not _inside_stand(p.x, p.z):
+					continue
+				var free := true
+				for mate: GameState.Soldier in st.soldiers.values():
+					if mate.alive and _xz(p, mate.slot) < 1.0:
+						free = false
+						break
+				if free:
+					p.y = st.ground(p.x, p.z)
+					return p
+	return anchor
 
 
 func _stand_at(s: GameState.Struct, index: int, squad: int = 0) -> Vector3:
+	var slots := st.squad_cap(s) if s.kind == "barracks_sword" else st.train_cap(s)
+	if index >= slots and s.kind != "infirmary":
+		return _extra_stand(st.muster_point(s, squad))
 	var p := st.formation_slot(s, index, squad)
 	if st.hero_fits(p.x, p.z):
 		return p
@@ -8417,6 +8451,8 @@ func _doctor_dest(u: GameState.Soldier, band: Band) -> Vector3:
 		if _xz(u.pos, leader.pos) > 7.0:
 			return leader.pos
 		return _doctor_behind(leader, u)
+	if u.slot_i >= Defs.DOCTORS_PER_SQUAD and st.sword_barracks() != null:
+		return u.slot
 	return _doctor_pad(u)
 
 
@@ -8430,6 +8466,8 @@ func _doctor_behind(leader: GameState.Soldier, u: GameState.Soldier) -> Vector3:
 		if other.id < u.id:
 			index += 1
 		n += 1
+	if n > Defs.DOCTORS_PER_SQUAD:
+		return _doctor_fit(_rank_point(leader, index, n, Defs.SORTIE_FORM_BACK + 2.2))
 	var mid := (float(maxi(n, 1)) - 1.0) * 0.5
 	var lateral := (float(index) - mid) * 1.4
 	var fwd := Vector3(-sin(leader.yaw), 0.0, -cos(leader.yaw))
@@ -9245,6 +9283,20 @@ func _musket_travel(u: GameState.Soldier, band: Band, spec: Dictionary, dt: floa
 		_step_soldier(u, dest, float(spec["speed"]), dt, Vector3.ZERO, false)
 
 
+## При большом заказе крайние не должны сами останавливать командира
+## за пределом SORTIE_WAIT. Короткая шеренга остаётся по центру.
+func _rank_point(leader: GameState.Soldier, index: int, n: int, back: float) -> Vector3:
+	var col := index % Defs.SORTIE_COLUMNS
+	var row := int(index / Defs.SORTIE_COLUMNS)
+	var width := mini(Defs.SORTIE_COLUMNS, n - row * Defs.SORTIE_COLUMNS)
+	var lateral := (float(col) - float(width - 1) * 0.5) * Defs.SORTIE_FORM_SIDE
+	var fwd := Vector3(-sin(leader.yaw), 0.0, -cos(leader.yaw))
+	var right := Vector3(fwd.z, 0.0, -fwd.x)
+	var p := leader.pos - fwd * (back + row * Defs.SORTIE_ROW_GAP) + right * lateral
+	p.y = st.ground(p.x, p.z)
+	return p
+
+
 func _musket_rank(u: GameState.Soldier, band: Band) -> Vector3:
 	var leader: GameState.Soldier = band.leader
 	if leader == null:
@@ -9254,13 +9306,7 @@ func _musket_rank(u: GameState.Soldier, band: Band) -> Vector3:
 		if band.guns[i] == u:
 			index = i
 			break
-	var mid := (float(band.guns.size()) - 1.0) * 0.5
-	var lateral := (float(index) - mid) * Defs.SORTIE_FORM_SIDE
-	var fwd := Vector3(-sin(leader.yaw), 0.0, -cos(leader.yaw))
-	var right := Vector3(fwd.z, 0.0, -fwd.x)
-	var p := leader.pos - fwd * (Defs.SORTIE_FORM_BACK + Defs.MUSKET_BACK) + right * lateral
-	p.y = st.ground(p.x, p.z)
-	return p
+	return _rank_point(leader, index, band.guns.size(), Defs.SORTIE_FORM_BACK + Defs.MUSKET_BACK)
 
 
 ## Попадание только по врагу, который к падению ещё у точки прицела.
@@ -10192,11 +10238,15 @@ func _archer_spot(u: GameState.Soldier, band: Band) -> Vector3:
 		var seg: GameState.Struct = plats[index]
 		return Vector3(seg.pos.x, st.ground(seg.pos.x, seg.pos.z) + Defs.WALL2_TOP, seg.pos.z)
 	var along := band.post.x if side <= 1 else band.post.z
-	var half := Defs.ARCHER_GAP * float(maxi(mates.size() - 1, 0)) * 0.5
+	# Длинный строй заворачивает вторым рядом, не уходит за угол стены.
+	var columns := 1 + int(32.0 / Defs.ARCHER_GAP)
+	var row := int(index / columns)
+	var width := mini(columns, mates.size() - row * columns)
+	var mid := float(width - 1) * 0.5
+	var half := Defs.ARCHER_GAP * mid
 	along = clampf(along, -16.0 + half, 16.0 - half)
-	var mid := float(mates.size() - 1) * 0.5
-	var at := along + (float(index) - mid) * Defs.ARCHER_GAP
-	var depth := Defs.WALL - 1.0 - Defs.ARCHER_INSET
+	var at := along + (float(index % columns) - mid) * Defs.ARCHER_GAP
+	var depth := Defs.WALL - 1.0 - Defs.ARCHER_INSET - float(row) * Defs.SORTIE_ROW_GAP
 	var p := Vector3.ZERO
 	if side == 0:
 		p = Vector3(at, 0.0, depth)
@@ -11029,13 +11079,7 @@ func _form_point(leader: GameState.Soldier, u: GameState.Soldier, followers: Arr
 		if followers[i] == u:
 			index = i
 			break
-	var mid := (float(followers.size()) - 1.0) * 0.5
-	var lateral := (float(index) - mid) * Defs.SORTIE_FORM_SIDE
-	var fwd := Vector3(-sin(leader.yaw), 0.0, -cos(leader.yaw))
-	var right := Vector3(fwd.z, 0.0, -fwd.x)
-	var p := leader.pos - fwd * Defs.SORTIE_FORM_BACK + right * lateral
-	p.y = st.ground(p.x, p.z)
-	return p
+	return _rank_point(leader, index, followers.size(), Defs.SORTIE_FORM_BACK)
 
 
 func _clear_line(a: Vector3, b: Vector3) -> bool:

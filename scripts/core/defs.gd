@@ -546,6 +546,7 @@ const ELITE_VETERAN_HP_BONUS := 0.15
 # У мага shot — урон огненного шара, splash — радиус, в котором шар задевает толпу.
 # ball_cd и frost_cd — свои сроки двух заклинаний. slow — доля скорости замороженного, slow_time — секунд.
 # line — прямая пуля: идёт с отрядом мечников, пробивает pierce целей подряд, своих не задевает.
+const ARMY_ROLES := ["commander", "swordsman", "archer", "musketeer", "mage", "doctor", "griffin"]
 const DOCTORS_PER_SQUAD := 2
 # Прежние статьи цены оставлены нулевыми для прямого чтения по ключу.
 # У бойцов списывается только еда. Работяги по-прежнему стоят дерева.
@@ -630,6 +631,8 @@ const SORTIE_AGGRO := 12.0        # враг ближе этого к коман
 const SORTIE_LEASH := 16.0        # дальше этого от командира в бою не отходят
 const SORTIE_REPLY := 5.0         # перезарядка, замах и полёт до попадания по обидчику
 const SORTIE_WAIT := 12.0         # командир ждёт, если свой мечник отстал дальше
+const SORTIE_COLUMNS := 10       # широкая шеренга оставила бы крайних дальше SORTIE_WAIT
+const SORTIE_ROW_GAP := 1.1
 const SORTIE_FORM_BACK := 2.6     # метры шеренги позади командира
 const SORTIE_FORM_SIDE := 1.55    # шаг шеренги в стороны
 const SORTIE_PATH_EVERY := 1.0    # секунд между пересчётами пути одного отряда

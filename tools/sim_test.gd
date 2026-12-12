@@ -573,6 +573,15 @@ func _suite() -> bool:
 	ok = _run("release_notes", _release_notes) and ok
 	ok = _run("release_patch", _release_patch) and ok
 	ok = _run("roster_caps", _roster_caps) and ok
+	ok = _run("army_reserved", _army_reserved) and ok
+	ok = _run("army_extra_bow", _army_extra_bow) and ok
+	ok = _run("army_pool", _army_pool) and ok
+	ok = _run("army_extra", _army_extra) and ok
+	ok = _run("army_rebuild", _army_rebuild) and ok
+	ok = _run("army_recruit_cost", _army_recruit_cost) and ok
+	ok = _run("army_quota_net", _army_quota_net) and ok
+	ok = _run("army_quota_post", _army_quota_post) and ok
+	ok = _run("army_roster_access", _army_roster_access) and ok
 	ok = _run("hero_work", _hero_work) and ok
 	ok = _run("hero_look", _hero_look) and ok
 	ok = _run("ring_moat", _ring_moat) and ok
@@ -10681,6 +10690,355 @@ func _squad_snap() -> bool:
 		got = int(back[0].squad)
 	print("  снимок отряда: было %d, стало %d" % [int(man.squad), got])
 	return got == 1
+
+
+## Общее окно остаётся доступным и после последнего улучшения любой казармы.
+func _army_roster_access() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	for yard: GameState.Struct in [_army_arm(st), _bow_arm(st), _musket_arm(st)]:
+		h.pos = yard.pos
+		yard.tier = 3 if yard.kind == "barracks_bow" else 2
+		if st.options_for(h).get("army") != yard:
+			print("  нет окна армии у %s после последнего улучшения" % yard.kind)
+			return false
+		yard.hp = 0.0
+		if st.options_for(h).has("army"):
+			return false
+		yard.hp = yard.max_hp
+		h.alive = false
+		if st.options_for(h).has("army"):
+			return false
+		h.alive = true
+	h.pos = Vector3.ZERO
+	print("  состав доступен у всех трёх казарм")
+	return not st.options_for(h).has("army")
+
+
+## Полная казарма. Меньшая квота не отзывает живого с поста и не отменяет сам пост.
+func _army_quota_post() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	var bow := _bow_arm(st)
+	var tower := _crew_gate(st, "ballista")
+	if tower == null or not _bow_fill(sim, st):
+		return false
+	_crew_hero_at(st, h, tower)
+	sim.command(1, ["crew"])
+	var man := st.crew_man(tower)
+	if man == null:
+		return false
+	_stand_hero(st, h, bow)
+	var every := float(Defs.STRUCT[bow.kind]["every"])
+	var cap := st.train_cap(bow)
+	var cost: Dictionary = Defs.SOLDIERS["archer"]["cost"]
+	st.stock = cost.duplicate()
+	sim.command(1, ["army_quota", bow.id, "archer", -1])
+	if st.crew_man(tower) != man or man.kind != "archer" or st.soldiers_alive(bow.id) != cap:
+		return false
+	sim._damage_soldier(man, man.hp)
+	sim._tick_barracks(every)
+	if st.soldiers_alive(bow.id) != cap - 1 or st.stock != cost or tower.post <= 0 or st.crew_man(tower) != null:
+		print("  после снижения квоты казарма не должна заменять погибшего")
+		return false
+	sim.command(1, ["army_quota", bow.id, "archer", 1])
+	sim._tick_barracks(every)
+	var replacement := st.crew_man(tower)
+	for key in cost:
+		if int(st.stock[key]) != 0:
+			return false
+	print("  пост дождался замены после возврата квоты, цена %s" % Defs.cost_text(cost))
+	return replacement != null and replacement != man and replacement.kind == "archer" and st.soldiers_alive(bow.id) == cap
+
+
+## Два шага по одному составу до следующего тика. Подключение с нуля и поток событий
+## должны дать ту же очередь, даже если на клиенте нет симуляции.
+func _army_quota_net() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var bow := _bow_arm(st)
+	var h := sim.add_hero(1)
+	var other := sim.add_hero(2)
+	_stand_hero(st, h, bow)
+	other.pos = h.pos
+	var before := st.stock.duplicate()
+	var client := GameState.new(st.map)
+	client.unpack_full(st.pack_full())
+	sim.events.clear()
+	var less := ["army_quota", bow.id, "archer", -1]
+	sim.command(1, less)
+	sim.command(2, less)
+	if st.stock != before or sim.events.size() != 2:
+		print("  два шага квоты до тика, событий %d" % sim.events.size())
+		return false
+	for ev in sim.events:
+		client.apply(ev)
+	var late := GameState.new(st.map)
+	late.unpack_full(st.pack_full())
+	# Оба игрока прибавляют последнее место. Лишнее нажатие не создаёт третьего.
+	sim.events.clear()
+	var more := ["army_quota", bow.id, "archer", 1]
+	sim.command(1, more)
+	sim.command(1, more)
+	sim.command(2, more)
+	h.pos = Vector3.ZERO
+	sim.command(1, less)
+	sim.command(2, ["army_quota", bow.id, "archer", -2])
+	sim.command(2, ["army_quota", bow.id, "worker", -1])
+	sim.command(2, ["army_quota", bow.id, "mage", 1])
+	sim.command(2, ["army_quota", -1, "archer", -1])
+	if sim.events.size() != 2 or st.stock != before:
+		return false
+	var cap := st.train_cap(bow)
+	var host_n := _fill_home(sim, bow)
+	var client_n := _fill_home(Sim.new(client, 7), client.structs[bow.id])
+	var late_n := _fill_home(Sim.new(late, 7), late.structs[bow.id])
+	print("  квота лучников по событиям %d, по снимку %d, после возврата мест %d" % [client_n, late_n, host_n])
+	return client_n == cap - 2 and late_n == client_n and host_n == cap
+
+
+## Подготовка и списание должны использовать ту же цену, которую видит игрок.
+func _army_recruit_cost() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var yard := _army_arm(st)
+	var every := float(Defs.STRUCT[yard.kind]["every"])
+	for kind: String in ["commander", "swordsman"]:
+		var price: Dictionary = Defs.SOLDIERS[kind]["cost"]
+		st.stock = {}
+		var ring := st.train_ring(yard)
+		if ring.get("cost") != price or ring.get("short") != st.shortage_text(price):
+			print("  цена подготовки %s не совпала с ценой найма" % kind)
+			return false
+		sim._tick_barracks(every)
+		if not _living_kind(st, kind).is_empty():
+			return false
+		st.stock = price.duplicate()
+		sim._tick_barracks(every)
+		if _living_kind(st, kind).size() != 1:
+			return false
+		for key in price:
+			if int(st.stock[key]) != 0:
+				return false
+		print("  %s, списано %s" % [kind, Defs.cost_text(price)])
+	return true
+
+
+func _army_row(st: GameState, kind: String) -> Dictionary:
+	for row: Dictionary in st.call("army_roster"):
+		if row["kind"] == kind:
+			return row
+	return {}
+
+
+func _army_shift(sim: Sim, yard: GameState.Struct, from: String, to: String, count: int) -> void:
+	for i in count:
+		sim.command(1, ["army_quota", yard.id, from, -1])
+		sim.command(1, ["army_quota", yard.id, to, 1])
+
+
+## Живые занимают физические места, даже когда игрок уже распределил их иначе.
+func _army_pool() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var sword := _army_arm(st)
+	var bow := _bow_arm(st)
+	var h := sim.add_hero(1)
+	var other := sim.add_hero(2)
+	_stand_hero(st, h, sword)
+	_stand_hero(st, other, bow)
+	if not st.has_method("army_roster"):
+		print("  нет общего состава армии")
+		return false
+	var cap := st.train_cap(sword) + st.train_cap(bow)
+	if st.call("army_capacity") != cap or st.call("army_available") != 0:
+		return false
+	_fill_home(sim, sword)
+	_fill_home(sim, bow)
+	var veteran: GameState.Soldier = _living_kind(st, "swordsman")[0]
+	veteran.xp = 12
+	var commander := _army_row(st, "commander")
+	if commander["can_add"] or commander["can_remove"] or commander["quota"] != 1:
+		return false
+	sim.command(1, ["army_quota", sword.id, "commander", -1])
+	sim.command(1, ["army_quota", sword.id, "swordsman", -1])
+	if st.call("army_available") != 1 or not _army_row(st, "archer")["can_add"]:
+		return false
+	# Разные казармы и разные роли, последнее место одно.
+	sim.command(2, ["army_quota", bow.id, "archer", 1])
+	sim.command(1, ["army_quota", sword.id, "swordsman", 1])
+	var row := _army_row(st, "archer")
+	if row["queued"] != 1 or row["can_add"] or row["quota"] != st.train_cap(bow) + 1 or st.call("army_available") != 0:
+		return false
+	if not veteran.alive or veteran.kind != "swordsman" or veteran.xp != 12 or st.recruit_kind(bow) != "":
+		return false
+	sim._damage_soldier(veteran, veteran.hp)
+	if st.recruit_kind(sword) != "" or st.recruit_kind(bow) != "archer":
+		return false
+	var price: Dictionary = row["cost"]
+	st.stock = {}
+	if _army_row(st, "archer")["short"] != st.shortage_text(price):
+		return false
+	st.stock = price.duplicate()
+	sim._tick_barracks(float(Defs.STRUCT[bow.kind]["every"]))
+	var n := st.soldiers_alive(bow.id)
+	print("  общее место после гибели мечника занял лучник, лучников %d, всего %d" % [n, _army_living(st).size()])
+	return n == st.train_cap(bow) + 1 and _army_living(st).size() == cap and st.recruit_kind(bow) == ""
+
+
+## После переноса мест строй не повторяет номера и отряд по-прежнему выбирает цель.
+func _army_extra() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var sword := _army_arm(st)
+	var bow := _bow_arm(st)
+	var h := sim.add_hero(1)
+	_stand_hero(st, h, bow)
+	var n := st.train_cap(bow)
+	_army_shift(sim, bow, "archer", "swordsman", n)
+	var count := _fill_home(sim, sword)
+	if count != st.train_cap(sword) + n or st.recruit_kind(bow) != "":
+		print("  после переноса мест мечников с командиром %d" % count)
+		return false
+	if st.roster_caps()["swordsman_cap"] != count - 1 or st.barracks_line(sword).find("%d из %d" % [count, count]) < 0:
+		print("  подсказка и состав должны учитывать заказ: ", st.barracks_line(sword))
+		return false
+	var slots := {}
+	var places := {}
+	for u: GameState.Soldier in _army_living(st):
+		if u.squad != 0 or slots.has(u.slot_i) or places.has(u.slot) or not st.hero_fits(u.slot.x, u.slot.z):
+			return false
+		slots[u.slot_i] = true
+		places[u.slot] = true
+	st.phase = "night"
+	st.night_time = 1.0
+	st.wave_dirs = [0]
+	_queue_lane(sim, "orc", 0, 1)
+	var arrived := _wait_south(sim, st, 50.0)
+	print("  мечников с командиром %d, разных мест %d, дошли до южной цели %s" % [count, places.size(), arrived])
+	return arrived and _sq_n(st, 0, "commander") == 1 and _sq_n(st, 0, "swordsman") == count - 1
+
+
+func _army_rebuild() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var sword := _army_arm(st)
+	var bow := _bow_arm(st)
+	var h := sim.add_hero(1)
+	_stand_hero(st, h, sword)
+	if not st.has_method("army_roster"):
+		return false
+	var cap := st.train_cap(sword) + st.train_cap(bow)
+	var inf := _of_kind(st, "infirmary")
+	inf.built = true
+	inf.hp = inf.max_hp
+	if _army_row(st, "doctor")["requirement"] == "" or _army_row(st, "mage")["can_add"]:
+		return false
+	inf.tier = 2
+	var nest := _of_kind(st, "griffin_nest")
+	nest.built = true
+	cap += st.train_cap(inf) + st.train_cap(nest)
+	_army_shift(sim, sword, "archer", "swordsman", 2)
+	sim.command(1, ["army_quota", sword.id, "archer", -1])
+	sim.command(1, ["army_quota", sword.id, "griffin", 1])
+	sim.command(1, ["army_quota", sword.id, "mage", 1])
+	if st.call("army_available") != 1 or _army_row(st, "griffin")["quota"] != 1 or _army_row(st, "doctor")["quota"] != Defs.DOCTORS_PER_SQUAD:
+		return false
+	var desired: int = _army_row(st, "swordsman")["quota"]
+	sword.hp = 0.0
+	var ruined := _army_row(st, "swordsman")
+	if ruined["quota"] != desired or ruined["requirement"] == "" or st.recruit_kind(sword) != "" or st.recruit_kind(inf) != "":
+		return false
+	var fresh := GameState.new(st.map)
+	fresh.unpack_full(st.pack_full())
+	if fresh.call("army_capacity") != st.train_cap(bow) + 1 or _army_row(fresh, "swordsman")["quota"] != desired:
+		return false
+	sword.hp = sword.max_hp
+	fresh.apply(st.struct_event(sword))
+	print("  после восстановления мест %d, заказ мечников %d" % [fresh.call("army_capacity"), desired])
+	return fresh.call("army_capacity") == cap and fresh.call("army_available") == 1 and _army_row(fresh, "swordsman")["quota"] == desired and fresh.recruit_kind(fresh.structs[sword.id]) == "commander"
+
+
+## Места стрелков общие для двух отрядов. Ушедший во второй отряд
+## возвращается к той же казарме и не должен потерять место при замене соседа.
+func _army_extra_bow() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var sword := _army_arm(st)
+	var bow := _bow_arm(st)
+	var musket := _musket_arm(st)
+	var h := sim.add_hero(1)
+	_stand_hero(st, h, musket)
+	bow.tier = 2
+	var men := st.train_cap(sword) - 1
+	_army_shift(sim, musket, "swordsman", "archer", men)
+	_army_shift(sim, musket, "musketeer", "archer", st.train_cap(musket))
+	var want := st.train_cap(bow) + st.train_cap(musket) + men
+	if _fill_home(sim, sword) != 1 or _fill_home(sim, bow) != want:
+		return false
+	var places := {}
+	for u: GameState.Soldier in _bow_archers(st):
+		if places.has(u.slot) or not sim._inside_stand(u.slot.x, u.slot.z):
+			return false
+		places[u.slot] = true
+	sword.tier = 2
+	if _fill_home(sim, sword) != 1 or _sq_n(st, 1, "commander") != 1:
+		return false
+	sim._prepare_bands()
+	var victim: GameState.Soldier = _bow_archers(st).back()
+	sim._damage_soldier(victim, victim.hp)
+	if _fill_home(sim, bow) != 1:
+		return false
+	sim._prepare_bands()
+	var slots := {}
+	for u: GameState.Soldier in _bow_archers(st):
+		if slots.has(u.slot_i):
+			return false
+		slots[u.slot_i] = true
+	var a := _sq_n(st, 0, "archer")
+	var b := _sq_n(st, 1, "archer")
+	print("  лучники после замены %d/%d, мест %d, заказ %d" % [a, b, slots.size(), want])
+	return absi(a - b) <= 1 and a + b == want and slots.size() == want
+
+
+## Место командира не отдаётся соседнему зданию, даже если его казарма
+## ещё не успела выпустить первого бойца. Работяги в расход мест не входят.
+func _army_reserved() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var sword := _army_arm(st)
+	var bow := _bow_arm(st)
+	var h := sim.add_hero(1)
+	_stand_hero(st, h, sword)
+	var hut := _of_kind(st, "hut")
+	hut.built = true
+	hut.hp = hut.max_hp
+	_fill_home(sim, hut)
+	var inf := _of_kind(st, "infirmary")
+	inf.built = true
+	inf.hp = inf.max_hp
+	inf.tier = 2
+	var men := st.train_cap(sword) - 1
+	_army_shift(sim, sword, "swordsman", "doctor", men)
+	_army_shift(sim, sword, "archer", "doctor", st.train_cap(bow))
+	var want := men + st.train_cap(bow) + st.train_cap(inf)
+	if _fill_home(sim, inf) != want or st.recruit_kind(sword) != "commander":
+		return false
+	var places := {}
+	for u: GameState.Soldier in _living_kind(st, "doctor"):
+		if not sim._inside_stand(u.slot.x, u.slot.z) or places.has(u.slot) or _xy(u.slot, st.muster_point(sword)) > Defs.SORTIE_WAIT:
+			print("  нет подходящего места доктора у отряда: ", u.slot)
+			return false
+		places[u.slot] = true
+	var leader := sim._spawn_soldier(sword, "commander")
+	_army_shift(sim, sword, "doctor", "archer", 1)
+	sim._damage_soldier(leader, leader.hp)
+	if st.recruit_kind(bow) != "" or st.recruit_kind(sword) != "commander":
+		return false
+	print("  мест докторов %d, место командира сохранено, работяг %d" % [places.size(), st.soldiers_alive(hut.id)])
+	return st.soldiers_alive(hut.id) == st.train_cap(hut)
 
 
 ## Панель состава: командир — число отрядов, мечники — место без командира.
