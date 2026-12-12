@@ -62,6 +62,10 @@ class ResNode:
 			return 0
 		return int(Defs.NODES[kind]["gain"])
 
+	## Удар уменьшает запас ствола целиком. Дробить порцию нельзя.
+	func needs_wood_room(room: int) -> bool:
+		return kind == "tree" and room < hit_gain()
+
 
 class Hero:
 	var id := 1
@@ -871,6 +875,8 @@ func gather_target(h: Hero, dir: Vector3) -> Dictionary:
 		return {}
 	var info: Dictionary = Defs.NODES[node.kind]
 	var got := {"what": "node", "node": node, "res": String(info["res"]), "gain": node.hit_gain(), "pos": node.pos}
+	if node.needs_wood_room(carry_cap() - h.carried()):
+		got["room_hint"] = "Нужно %d мест в мешке — отнеси добычу в замок" % node.hit_gain()
 	# Второй ресурс залежи (домики хутора дают и дерево, и камень) — необязательные ключи Defs.NODES.
 	if info.has("res2"):
 		got["res2"] = String(info["res2"])

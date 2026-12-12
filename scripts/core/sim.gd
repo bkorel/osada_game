@@ -2944,6 +2944,9 @@ func _sword_hit(h: GameState.Hero) -> void:
 		_damage_struct(s, dmg, (h.pos + s.pos) * 0.5 + Vector3(0, 1.2, 0), "sword", h.id)
 	var got: Dictionary = st.gather_target(h, dir)
 	if not got.is_empty():
+		if got.has("room_hint"):
+			_say(h.id, got["room_hint"])
+			return
 		var room := st.carry_cap() - h.carried()
 		if room <= 0:
 			_say(h.id, "Мешок полон — отнеси добычу в замок")
@@ -8071,9 +8074,9 @@ func _worker_chop(u: GameState.Soldier, n: GameState.ResNode, dt: float) -> void
 	u.working = true
 	u.job = "chop"
 	_face_soldier(u, n.pos, dt)
-	if u.cd <= 0.0:
+	if u.cd <= 0.0 and not n.needs_wood_room(Defs.WORKER_CARRY - u.carry_n):
 		_worker_hit(u, n)
-	if u.carry_n >= Defs.WORKER_CARRY or n.left <= 0:
+	if u.carry_n >= Defs.WORKER_CARRY or n.left <= 0 or n.needs_wood_room(Defs.WORKER_CARRY - u.carry_n):
 		u.node_id = -1
 		u.job = "haul" if u.carry_n > 0 else ""
 		u.working = false

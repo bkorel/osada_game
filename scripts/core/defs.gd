@@ -393,7 +393,7 @@ const CASTLE_SIGHT_NIGHT := 37.0
 # При нулевом радиусе проход свободен. Пролесок даёт добычу только последним
 # ударом, саженец лесника до превращения в дерево вообще не рубят.
 const NODES := {
-	"tree": {"res": "wood", "hits": 5, "gain": 3, "r": 0.50},
+	"tree": {"res": "wood", "hits": 5, "gain": 5, "r": 0.50},
 	"tree_thin": {"res": "wood", "hits": 3, "gain": 2, "r": 0.0},
 	"sapling": {"res": "wood", "hits": 1, "gain": 0, "r": 0.0},
 	"stone": {"res": "stone", "hits": 6, "gain": 3, "r": 1.00},

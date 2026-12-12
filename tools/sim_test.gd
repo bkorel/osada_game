@@ -153,18 +153,24 @@ func _opening() -> bool:
 		if n.kind == "tree":
 			tree = n
 			break
+	if tree == null or tree.left != 5:
+		return false
 	h.pos = tree.pos + Vector3(1.5, 0, 0)
 	for i in 5:
 		sim.command(1, ["atk", Vector3(-1, 0, 0)])
 		for k in 20:
 			sim.tick(Defs.TICK)
+		if tree.left != 4 - i or int(h.carry["wood"]) != 5 * (i + 1):
+			print("  удар %d: осталось %d, в мешке %d" % [i + 1, tree.left, h.carry["wood"]])
+			return false
 	print("  дерево: осталось ударов %d, в мешке дерева %d" % [tree.left, h.carry["wood"]])
-	ok = ok and _pass("tree.left == 0 and int(h.carry[\"wood\"]) == 15", tree.left == 0 and int(h.carry["wood"]) == 15)
+	ok = ok and _pass("tree.left == 0 and int(h.carry[\"wood\"]) == 25", tree.left == 0 and int(h.carry["wood"]) == 25)
 	# сдача в замке
 	h.pos = Vector3(0, 0, 15)
 	sim.tick(Defs.TICK)
 	print("  склад: %s" % [st.stock])
-	ok = ok and _pass("int(st.stock[\"wood\"]) == 45", int(st.stock["wood"]) == 45)
+	ok = ok and _pass("int(st.stock[\"wood\"]) == 55", int(st.stock["wood"]) == 55)
+	ok = ok and _pass("мешок пуст", int(h.carry["wood"]) == 0)
 	# ночь: волна идёт и ломает замок
 	sim.command(1, ["horn"])
 	var ticks := 0
@@ -615,6 +621,8 @@ func _suite() -> bool:
 	ok = _run("camp_watch_view", _camp_watch_view) and ok
 	ok = _run("map_belt", _map_belt) and ok
 	ok = _run("thin_map", _thin_map) and ok
+	ok = _run("tree_room", _tree_room) and ok
+	ok = _run("tree_trips", _tree_trips) and ok
 	ok = _run("thin_chop", _thin_chop) and ok
 	ok = _run("thin_worker", _thin_worker) and ok
 	ok = _run("map_mills", _map_mills) and ok
@@ -796,6 +804,53 @@ func _thin_map() -> bool:
 		print("  пролесок, зерно %d: ближний %d, дальний %d" % [seed, inner, thin.size() - inner])
 		ok = ok and inner > 0 and thin.size() > inner and models.size() == 2 and models.has("tree_thin_a") and models.has("tree_thin_b")
 	return ok
+
+
+## В мешке героя остаётся меньше порции, затем ровно пять мест.
+func _tree_room() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	var n := _work_face(st, h, "tree")
+	if n == null:
+		return false
+	for room in [4, 5]:
+		h.carry.stone = st.carry_cap() - room
+		h.attack_cd = 0.0
+		sim.events.clear()
+		var target := st.gather_target(h, Vector3.LEFT)
+		sim.command(h.id, ["atk", Vector3.LEFT])
+		sim._tick_heroes(Defs.SWING_DELAY + Defs.TICK)
+		print("  мест %d, древесины %d, осталось ударов %d" % [room, h.carry.wood, n.left])
+		if room == 4:
+			if n.left != 5 or h.carry.wood != 0 or not target.has("room_hint"):
+				return false
+			if ["say", h.id, target.room_hint] not in sim.events:
+				return false
+		elif n.left != 4 or h.carry.wood != 5 or target.has("room_hint"):
+			return false
+	return true
+
+
+func _tree_trips() -> bool:
+	var pack := _worker_world()
+	var sim: Sim = pack.sim
+	sim.fill_hut()
+	var u: GameState.Soldier = _worker_list(sim.st)[0]
+	var n := _work_face(sim.st, pack.hero, "tree")
+	if n == null:
+		return false
+	var start := int(sim.st.stock.wood)
+	var trips := []
+	for i in 5:
+		u.node_id = n.id
+		u.cd = 0.0
+		sim._worker_chop(u, n, Defs.TICK)
+		if u.job == "haul":
+			trips.append(u.carry_n)
+			sim._worker_deposit(u)
+	print("  рейсы %s, на склад поступило %d" % [trips, sim.st.stock.wood - start])
+	return trips == [10, 10, 5] and n.left == 0 and sim.st.stock.wood == start + 25
 
 
 func _thin_chop() -> bool:
@@ -3606,7 +3661,7 @@ func _mastery_damage() -> bool:
 	var left := tree.left
 	sim.command(h.id, ["atk", Vector3.LEFT])
 	sim._tick_heroes(Defs.SWING_DELAY + Defs.TICK)
-	return tree.left == left - 1 and h.carry.wood == 3
+	return tree.left == left - 1 and h.carry.wood == 5
 
 
 func _mastery_recovery() -> bool:
@@ -18055,8 +18110,8 @@ func _forester() -> bool:
 	var night := false
 	var grown := false
 	var chopped := false
-	var gain := int(Defs.NODES["tree"]["gain"])
-	var hits := int(Defs.NODES["tree"]["hits"])
+	var gain := 5
+	var hits := 5
 	if sap != null and _forester_dusk(sim, st):
 		var night_left := Defs.PLANT_EVERY + 1.0
 		while night_left > 0.01 and st.phase == "night":

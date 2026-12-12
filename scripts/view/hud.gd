@@ -1246,7 +1246,9 @@ func _update_prompts(h: GameState.Hero) -> void:
 				if node_info.has("name"):
 					what = "Разобрать: %s" % String(node_info["name"]).to_lower()
 			var room := st.carry_cap() - h.carried()
-			if got["what"] == "berry":
+			if got.has("room_hint"):
+				lines.append(["ЛКМ / P", got["room_hint"], false])
+			elif got["what"] == "berry":
 				var hint := "Мешок полон" if room <= 0 else "%s (+%d еды)" % [what, mini(room, int(got["gain"]))]
 				lines.append(["ЛКМ / P", hint, room > 0])
 			elif got["what"] == "node" and got["node"].kind == "tree_thin":
