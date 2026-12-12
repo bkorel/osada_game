@@ -10,6 +10,8 @@ signal entered
 
 const BerryView := preload("res://scripts/view/berry_view.gd")
 const _DragonView := preload("res://scripts/view/dragon_view.gd")
+const CartView := preload("res://scripts/view/cart_view.gd")
+const DepotPlacement := preload("res://scripts/view/depot_placement.gd")
 const _AutoTechniques := preload("res://scripts/core/auto_techniques.gd")
 
 var mode := "solo"
@@ -45,6 +47,7 @@ var sun: DirectionalLight3D
 var env: Environment
 var sky_mat: ProceduralSkyMaterial
 
+var _placement: DepotPlacement
 var _structs: Array[StructView] = []
 var _outer_sites: Array[StructView] = []
 var _heroes := {}
@@ -219,6 +222,18 @@ func begin_match() -> void:
 
 # ---------- сборка сцены ----------
 
+## Начальная расстановка и новые постройки из событий хоста сохраняют индексы GameState.
+func _append_struct_views() -> void:
+	while _structs.size() < st.structs.size():
+		var s := st.structs[_structs.size()]
+		var view := StructView.new()
+		add_child(view)
+		view.setup(s, st, fx)
+		_structs.append(view)
+		if s.kind == "rwall" and not s.built:
+			_outer_sites.append(view)
+
+
 func _build_view() -> void:
 	env = Environment.new()
 	sky_mat = ProceduralSkyMaterial.new()
@@ -280,13 +295,7 @@ func _build_view() -> void:
 	castle_torches = CastleTorchesView.new()
 	add_child(castle_torches)
 	castle_torches.build(st)
-	for s in st.structs:
-		var view := StructView.new()
-		add_child(view)
-		view.setup(s, st, fx)
-		_structs.append(view)
-		if s.kind == "rwall" and not s.built:
-			_outer_sites.append(view)
+	_append_struct_views()
 	fog = FogView.new()
 	_magic.ground = st.ground
 	_magic.seen = fog.seen
@@ -304,6 +313,13 @@ func _build_view() -> void:
 	hud.abilities.dash_requested.connect(_shield_dash)
 	hud.army_requested.connect(_cmd)
 	hud.choice_closed.connect(func() -> void:
+		if _placement != null:
+			_placement.hide()
+			_placement.queue_free()
+			_placement = null
+			var h: GameState.Hero = st.heroes.get(my_id)
+			if h != null:
+				_cam_at = h.pos
 		# Удержание не должно превращаться в шаг, удар или рывок после Esc.
 		for code: Key in [KEY_W, KEY_A, KEY_S, KEY_D, KEY_UP, KEY_DOWN, KEY_LEFT, KEY_RIGHT, KEY_P, KEY_O, KEY_SPACE, KEY_R, KEY_E]:
 			if Input.is_physical_key_pressed(code) and code not in _held_in_menu:
@@ -768,9 +784,9 @@ func _input_frame(dt: float) -> void:
 	var h: GameState.Hero = st.heroes.get(my_id)
 	if h == null:
 		return
-	if hud.abilities.selected == 0 and (_key(KEY_P) or _key(KEY_O)):
+	if not hud.placing_depot() and hud.abilities.selected == 0 and (_key(KEY_P) or _key(KEY_O)):
 		_kb_aim = true
-	if not _kb_aim and not _look:
+	if not hud.placing_depot() and not _kb_aim and not _look:
 		var mouse := _ability_mouse if hud.abilities.selected != 0 else get_viewport().get_mouse_position()
 		if mouse.is_finite():
 			var hit: Variant = terrain.pick(cam.project_ray_origin(mouse), cam.project_ray_normal(mouse))
@@ -779,6 +795,8 @@ func _input_frame(dt: float) -> void:
 	if st.over != "":
 		return
 	var dir := _movement_input()
+	if hud.placing_depot():
+		_cam_at = DepotPlacement.pan(_cam_at, dir, _cam_yaw, _zoom, dt, st)
 	if hud.choice_open() and not hud.choosing_weapon():
 		dir = Vector3.ZERO
 		_dodge = 0.0
@@ -876,12 +894,46 @@ func _input_frame(dt: float) -> void:
 		fx.puff(h.pos + Vector3(0, 0.3, 0), Color(0.6, 0.55, 0.45), 6, 1.2, 0.5)
 
 
+func _storehouse_action(h: GameState.Hero, storehouse: GameState.Struct) -> void:
+	if storehouse.tier < 2:
+		var offer: Dictionary = st.storehouse_offer(h)
+		if offer.ok:
+			_cmd(offer.cmd)
+		else:
+			hud.toast(offer.reason)
+		return
+	drop_look()
+	_kb_aim = false
+	_placement = DepotPlacement.new()
+	add_child(_placement)
+	hud.open_depot(h)
+
+
+func _depot_click(event: InputEventMouseButton) -> void:
+	if event.button_index == MOUSE_BUTTON_RIGHT:
+		hud.close_choice()
+	elif event.button_index == MOUSE_BUTTON_LEFT:
+		if hud.minimap.get_global_rect().has_point(event.position):
+			_cam_at = hud.depot_map_point(event.position)
+			return
+		# Перепроверяем под самим щелчком, даже если мышь не двигалась с прошлого кадра.
+		var offer := _placement.preview(hud, terrain, cam, event.position, true)
+		if offer.get("ok", false):
+			hud.close_choice()
+			_cmd(offer.cmd)
+
+
 func _input(event: InputEvent) -> void:
 	if not _shown:
 		return
 	if event is InputEventKey and not event.echo:
 		_held_in_menu.erase(event.physical_keycode)
 	if hud.choice_open():
+		if hud.placing_depot() and event is InputEventMouseButton and event.pressed \
+				and event.button_index in [MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT]:
+			get_viewport().set_input_as_handled()
+			_depot_click(event)
+			return
 		if event is InputEventKey and event.pressed:
 			if event.physical_keycode == KEY_ESCAPE:
 				get_viewport().set_input_as_handled()
@@ -927,8 +979,13 @@ func drop_look() -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	if st == null or mode == "server" or not _shown or hud.choice_open():
+	if st == null or mode == "server" or not _shown:
 		return
+	if hud.choice_open():
+		if not hud.placing_depot():
+			return
+		if event is InputEventKey and event.physical_keycode not in [KEY_MINUS, KEY_EQUAL]:
+			return
 	if event is InputEventMouseButton and event.pressed:
 		if event.button_index == MOUSE_BUTTON_LEFT and hud.abilities.selected != 0:
 			if hud.abilities.selected == 4:
@@ -995,6 +1052,8 @@ func _unhandled_input(event: InputEvent) -> void:
 				elif hud.offers_spells(opts):
 					drop_look()
 					hud.open_spells(opts)
+				elif hud.offers_storehouse(opts):
+					_storehouse_action(h, opts.storehouse)
 				elif hud.offers_gear(opts):
 					drop_look()
 					hud.open_forge(opts)
@@ -1025,6 +1084,7 @@ func _slide(pos: Vector3, step: Vector3, dodging := false) -> Vector3:
 func _on_event(ev: Array, following: Array) -> void:
 	match ev[0]:
 		"struct":
+			_append_struct_views()
 			var view := _structs[ev[1]]
 			view.quiet = not fog.known(view.s.pos.x, view.s.pos.z)
 			view.refresh()
@@ -1616,6 +1676,8 @@ func _sync_soldiers(dt: float) -> void:
 			_soldier_mark(view, veteran and u.alive and shown and fog.seen(u.pos.x, u.pos.z))
 		if not u.alive:
 			if not view.is_dead():
+				if u.kind == "worker":
+					_sync_cart(view, u, dt, false)
 				if not shown or (fresh and not replaced):
 					view.visible = shown
 					view.place(u.pos, u.yaw)
@@ -1639,6 +1701,7 @@ func _sync_soldiers(dt: float) -> void:
 			view.place(u.pos, u.yaw)
 		view.set_hp(u.hp / u.max_hp)
 		if u.kind == "worker":
+			_sync_cart(view, u, dt, shown)
 			if u.act_seq != int(view.get_meta("seq")):
 				view.set_meta("seq", u.act_seq)
 				if shown and u.attack_t >= 0.0:
@@ -1668,6 +1731,21 @@ func _sync_soldiers(dt: float) -> void:
 			node.visible = false
 			node.queue_free()
 		_soldiers.erase(id)
+
+
+func _sync_cart(view: UnitView, u: GameState.Soldier, dt: float, shown: bool) -> void:
+	var cart := view.get_node_or_null("Cart") as CartView
+	if not u.alive or u.depot_id < 0:
+		if cart != null:
+			cart.queue_free()
+		return
+	if not shown:
+		return
+	if cart == null:
+		cart = CartView.new()
+		cart.name = "Cart"
+		view.add_child(cart)
+	cart.sync(u.cart_wood, u.cart_stone, u.cart_iron, dt)
 
 
 ## Знак следует за фигурой и удаляется вместе с ней. В тумане и после гибели его нет.
@@ -1947,7 +2025,7 @@ func _update_camera(dt: float) -> void:
 				_draw_aim_mark(_aim, radius, Color(tint if valid else Color("d45e65"), 0.8), 0.105)
 			else:
 				_draw_aim_mark(_aim, 0.65)
-	if h != null and not _free_cam and not _look and _look_back <= 0.0:
+	if h != null and not hud.placing_depot() and not _free_cam and not _look and _look_back <= 0.0:
 		var focus := h.pos
 		if mounted:
 			var tower := st.structs[h.mount]
@@ -1963,7 +2041,9 @@ func _update_camera(dt: float) -> void:
 			_look_back = maxf(_look_back - dt, 0.0)
 	# Поворот обзора: 10 с держится, потом цель сходит на нет.
 	# Текущий угол всегда догоняет цель с одной скоростью: 45° за секунду.
-	if _yaw_back > 0.0:
+	if hud.placing_depot():
+		_cam_yaw_goal = _cam_yaw
+	elif _yaw_back > 0.0:
 		_yaw_back = maxf(_yaw_back - dt, 0.0)
 	else:
 		_cam_yaw_goal = 0.0
@@ -2000,6 +2080,11 @@ func _update_hover() -> void:
 	if hud == null or cam == null or _hover_ring == null:
 		return
 	var mouse := get_viewport().get_mouse_position()
+	if hud.placing_depot():
+		_hover_ring.visible = false
+		hud.depot_focus = _cam_at
+		_placement.preview(hud, terrain, cam, mouse)
+		return
 	if hud.abilities.visible and hud.abilities.get_global_rect().has_point(mouse):
 		_hover_ring.visible = false
 		hud.hover_tip(hud.abilities.tip_at(st.heroes.get(my_id), mouse), mouse)
@@ -2108,6 +2193,8 @@ func _first_soldier() -> GameState.Soldier:
 
 
 func _struct_seen(s: GameState.Struct) -> bool:
+	if s.kind == "depot":
+		return fog.known(s.pos.x, s.pos.z)
 	if s.kind == "rwall" and not s.built and not _structs[s.id].wall_preview_visible():
 		return false
 	if s.kind == "rgate" and not s.built:
@@ -2211,6 +2298,10 @@ func _struct_lines(s: GameState.Struct) -> PackedStringArray:
 		lines.append("Здоровье %d / %d" % [maxi(int(ceil(s.hp)), 0), int(round(s.max_hp))])
 	else:
 		lines.append("Здоровье —")
+	if s.kind == "depot":
+		lines.append("Дерево %d   ·   Камень %d   ·   Железо %d" % [s.depot_wood, s.depot_stone, s.depot_iron])
+		if not s.alive():
+			lines.append("Запасы сохранятся до восстановления")
 	if _struct_has_tier(info, s.kind):
 		lines.append("Ярус %d" % s.tier)
 	# Орудие на башне. Стена и ворота оружия не несут — строки атаки у них нет.
@@ -2253,7 +2344,11 @@ func _enemy_lines(e: GameState.Enemy) -> PackedStringArray:
 func _soldier_lines(u: GameState.Soldier) -> PackedStringArray:
 	var info: Dictionary = Defs.SOLDIERS[u.kind]
 	var lines := PackedStringArray()
-	lines.append("%s · %s" % [info["name"], "Ветеран" if u.veteran() else "Новичок"])
+	if u.kind == "worker" and u.depot_id >= 0:
+		lines.append("Возчик")
+		lines.append("Дерево %d   ·   Камень %d   ·   Железо %d" % [u.cart_wood, u.cart_stone, u.cart_iron])
+	else:
+		lines.append("%s · %s" % [info["name"], "Ветеран" if u.veteran() else "Новичок"])
 	lines.append("Здоровье %d / %d" % [maxi(int(ceil(u.hp)), 0), maxi(int(ceil(u.max_hp)), 1)])
 	# У стрелков урон в выстреле, у работяги и доктора атаки нет вовсе — строки не будет.
 	var dmg := float(info.get("dmg", 0.0))
@@ -2268,6 +2363,8 @@ func _soldier_lines(u: GameState.Soldier) -> PackedStringArray:
 
 
 func _struct_height(s: GameState.Struct) -> float:
+	if s.kind == "depot" and not s.alive():
+		return 0.75
 	if s.top > 0.0:
 		return s.top
 	var info: Dictionary = Defs.STRUCT.get(s.kind, {})

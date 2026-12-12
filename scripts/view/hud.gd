@@ -9,6 +9,11 @@ signal growth_requested(cmd: Array)
 signal spell_requested
 signal army_requested(cmd: Array)
 
+var _depot_marks: Control
+var _depot_panel: PanelContainer
+var _depot_title: Label
+var _depot_hint: Label
+var depot_focus := Vector3.ZERO
 var _choice: PanelContainer
 var _tower: GameState.Struct
 var _weapons: Dictionary[String, Button] = {}
@@ -572,6 +577,12 @@ func setup(p_state: GameState, p_fog: FogView, p_id: int) -> void:
 	minimap.size = Vector2(216, 216)
 	minimap.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.add_child(minimap)
+	# Сигнал draw самой миникарты приходит до отрисовки местности.
+	_depot_marks = Control.new()
+	_depot_marks.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	minimap.add_child(_depot_marks)
+	_depot_marks.draw.connect(_draw_depots)
+	minimap.draw.connect(_depot_marks.queue_redraw)
 
 	# состав своих — тот же правый край, сразу под миникартой
 	_roster = Roster.new()
@@ -634,6 +645,19 @@ func setup(p_state: GameState, p_fog: FogView, p_id: int) -> void:
 	_prompts.alignment = BoxContainer.ALIGNMENT_CENTER
 	_prompts.add_theme_constant_override("separation", 3)
 	bottom.add_child(_prompts)
+	_depot_panel = _panel()
+	_depot_panel.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	_depot_panel.hide()
+	bottom.add_child(_depot_panel)
+	var depot_box := VBoxContainer.new()
+	_depot_panel.add_child(depot_box)
+	_depot_title = _label(20, INK)
+	_depot_hint = _label(17, DIM)
+	var keys := _label(15, DIM)
+	keys.text = "ЛКМ — построить   ·   WASD или миникарта — обзор   ·   Esc / ПКМ — отмена"
+	for label: Label in [_depot_title, _depot_hint, keys]:
+		label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		depot_box.add_child(label)
 	abilities = AbilityBar.new()
 	bottom.add_child(abilities)
 	abilities.upgrade_requested.connect(growth_requested.emit)
@@ -645,7 +669,7 @@ func setup(p_state: GameState, p_fog: FogView, p_id: int) -> void:
 	root.resized.connect(_place_primary)
 	_place_primary()
 	_refresh_primary()
-	_panels = [res_panel, top, minimap, _roster, hero_panel, abilities, primary_button, _prompts]
+	_panels = [res_panel, top, minimap, _roster, hero_panel, abilities, primary_button, _prompts, _depot_panel]
 	_help = _label(14, DIM)
 	_help.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_help.text = _weapon_help
@@ -825,7 +849,50 @@ func choosing_weapon() -> bool:
 
 
 func choice_open() -> bool:
-	return choosing_weapon() or _gear.visible or _army.visible
+	return choosing_weapon() or _gear.visible or _army.visible or placing_depot()
+
+
+func placing_depot() -> bool:
+	return _depot_panel.visible
+
+
+func open_depot(h: GameState.Hero) -> void:
+	_begin_choice(_depot_panel)
+	depot_focus = h.pos
+	var offer: Dictionary = st.depot_offer(h, h.pos)
+	_depot_title.text = "Мини-склад у дерева, камня или железа   ·   %s" % Defs.cost_text(offer.cost)
+	depot_status({})
+
+
+func depot_status(offer: Dictionary) -> void:
+	if offer.is_empty():
+		_depot_hint.text = "Выбери место на разведанной земле"
+		_depot_hint.add_theme_color_override("font_color", DIM)
+	else:
+		_depot_hint.text = "Здесь можно строить" if offer.ok else String(offer.reason)
+		_depot_hint.add_theme_color_override("font_color", Color("99ffb2") if offer.ok else Color("ff9987"))
+
+
+func _draw_depots() -> void:
+	for i in range(st.map.structs.size(), st.structs.size()):
+		var s := st.structs[i]
+		if s.kind != "depot" or not _fog.known(s.pos.x, s.pos.z):
+			continue
+		var point := minimap._to_map(s.pos)
+		_depot_marks.draw_rect(Rect2(point - Vector2(4, 4), Vector2(8, 8)), Color("30261c"))
+		_depot_marks.draw_rect(Rect2(point - Vector2(3, 3), Vector2(6, 6)), Color("ffca67") if s.alive() else Color("a99a88"))
+	if placing_depot():
+		_depot_marks.draw_arc(minimap._to_map(depot_focus), 8, 0, TAU, 28, Color.WHITE, 1.5, true)
+
+
+func depot_map_point(mouse: Vector2) -> Vector3:
+	var rect := minimap.get_global_rect()
+	var at := ((mouse - rect.position) / rect.size * 2.0 - Vector2.ONE) * Defs.HALF
+	return Vector3(at.x, st.ground(at.x, at.y), at.y)
+
+
+func offers_storehouse(opts: Dictionary) -> bool:
+	return opts.has("storehouse") and not opts.has("revive") and not opts.has("use") and not opts.has("weapons") and not offers_army(opts)
 
 
 func offers_army(opts: Dictionary) -> bool:
@@ -883,6 +950,7 @@ func open_choice(tower: GameState.Struct) -> void:
 
 func close_choice() -> void:
 	_tower = null
+	_depot_panel.hide()
 	_choice.hide()
 	_gear.hide()
 	_army.hide()
@@ -1111,6 +1179,8 @@ func _update_prompts(h: GameState.Hero) -> void:
 	var lines: Array = []
 	var opts := st.options_for(h)
 	if choice_open():
+		if placing_depot() and st.over == "" and opts.has("storehouse") and opts.storehouse.tier >= 2:
+			return
 		if _army.visible and st.over == "" and _army.refresh(opts):
 			return
 		if _gear.visible and st.over == "" and _gear.refresh(opts):
@@ -1134,6 +1204,15 @@ func _update_prompts(h: GameState.Hero) -> void:
 		lines.append(["E", "Камень души   ·   Исцеление и заклинания", true])
 	elif opts.has("use"):
 		lines.append(["E", opts["use"]["text"], true if not opts["use"].has("cost") else Defs.can_pay(st.stock, opts["use"]["cost"])])
+	elif offers_storehouse(opts):
+		if opts.storehouse.tier >= 2:
+			var site: Dictionary = st.depot_offer(h, h.pos)
+			lines.append(["E", "Выбрать место для мини-склада (%s)" % Defs.cost_text(site.cost), true])
+		else:
+			var up: Dictionary = st.storehouse_offer(h)
+			lines.append(["E", "Улучшить склад и открыть мини-склады (%s)" % Defs.cost_text(up.cost), up.ok])
+			if not up.ok:
+				lines.append(["", up.reason, false])
 	elif offers_gear(opts):
 		lines.append(["E", "Кузница   ·   Снаряжение, зачарования и оружие войска", true])
 	if opts.has("crew"):

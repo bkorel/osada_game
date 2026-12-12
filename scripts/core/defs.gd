@@ -111,6 +111,9 @@ const HERO_SIGHT_NIGHT := 15.0
 const HERO_SIGHT_MOUNT := 2.0     # у орудия круг обзора во столько раз шире
 const HERO_CARRY := 30
 const HERO_CARRY_STORE := 60
+const DEPOT_NEAR := 8.0           # от центра до дерева, валуна или залежи камня и железа
+const DEPOT_GAP := 10.0           # в том числе до руин
+const DEPOT_RESTORE := {"wood": 6}
 const HERO_RESPAWN := 9.0
 const INFIRMARY_RESPAWN_MUL := 0.5 # лазарет: множитель времени возрождения
 const REVIVE_REACH := 2.2          # «рядом» для подъёма лежащего напарника, м
@@ -309,7 +312,8 @@ const STRUCT := {
 	# Сколько живых готовить, считает GameState.train_cap: двое на отряд мечников.
 	# cap: 0 — до улучшения никого; ключ нужен общему коду слотов, живой предел он не задаёт.
 	"infirmary": {"name": "Лазарет", "hp": 300.0, "repair": "wood", "cost": {"wood": 30, "stone": 10, "crystal": 2}, "hint": "возрождение, лечение и доктора после улучшения", "top": 4.2, "train": ["doctor"], "cap": 0, "every": 20.0, "upgrade": {"wood": 40, "stone": 25, "crystal": 1}},
-	"storehouse": {"name": "Склад", "hp": 300.0, "repair": "wood", "cost": {"wood": 30}, "hint": "герой несёт вдвое больше", "top": 4.0},
+	"storehouse": {"name": "Склад", "hp": 300.0, "repair": "wood", "cost": {"wood": 30}, "hint": "герой несёт вдвое больше", "top": 4.0, "upgrade": {"wood": 40, "stone": 20, "iron": 10}},
+	"depot": {"name": "Мини-склад", "hp": 160.0, "repair": "wood", "cost": {"wood": 25, "stone": 10}, "hint": "принимает дерево, камень и железо", "top": 2.5},
 	# Прочность 350: вышка крепче прежней (было 200) и по-прежнему чинится деревом.
 	# upgrade — лёгкий самострел, клавиша F у целой вышки, один раз. Нужна живая
 	# мастерская игрока, не мастерская лагеря. Ярус становится 2 и не сбрасывается
@@ -640,6 +644,8 @@ const SOLDIERS := {
 # Спрятаться можно, дойдя до хижины. К стоянке не подходят ближе, чем агро твари (14) плюс запас.
 const WORKER_STRIKE := 1.6
 const WORKER_CARRY := 12
+const DEPOT_CART_CAP := 30
+const DEPOT_WORK_RADIUS := 16.0  # приоритетные залежи вокруг мини-склада, м
 const WORKER_REPAIR_MUL := 0.5
 const WORKER_CAMP_CLEAR := 20.0
 const WORKER_HIDE := 4.8

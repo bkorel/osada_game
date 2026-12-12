@@ -400,6 +400,10 @@ func _suite() -> bool:
 	ok = _run("field_fresh", _field_fresh) and ok
 	ok = _run("field_pace", _field_pace) and ok
 	ok = _run("army_slow", _army_slow) and ok
+	ok = _run("depot_workers", _depot_workers) and ok
+	ok = _run("depot_iron", _depot_iron) and ok
+	ok = _run("depot_cart", _depot_cart) and ok
+	ok = _run("depot_replace", _depot_replace) and ok
 	ok = _run("worker_produce", _worker_produce) and ok
 	ok = _run("worker_wood", _worker_wood) and ok
 	ok = _run("worker_stone", _worker_stone) and ok
@@ -584,6 +588,12 @@ func _suite() -> bool:
 	ok = _run("food_recruits", _food_recruits) and ok
 	ok = _run("field_meal", _field_meal) and ok
 	ok = _run("farm_fire", _farm_fire) and ok
+	ok = _run("depot_start", _depot_start) and ok
+	ok = _run("depot_sites", _depot_sites) and ok
+	ok = _run("depot_path", _depot_path) and ok
+	ok = _run("depot_net", _depot_net) and ok
+	ok = _run("depot_restore", _depot_restore) and ok
+	ok = _run("depot_map", _depot_map) and ok
 	ok = _run("map_wide", _map_wide) and ok
 	ok = _run("cliff_far", _cliff_far) and ok
 	ok = _run("haul_camps", _haul_camps) and ok
@@ -9388,6 +9398,275 @@ func _worker_list(st: GameState) -> Array:
 func _worker_fail(line: String) -> bool:
 	print(line)
 	return false
+
+
+## Вторая героиня разведала место у дальней рощи, первая осталась у склада.
+func _haul_site(sim: Sim, side: int = 1) -> GameState.Struct:
+	var st := sim.st
+	var main := _of_kind(st, "storehouse")
+	var h: GameState.Hero = st.heroes[1]
+	if not main.built:
+		st.stock["wood"] = 1000
+		st.stock["stone"] = 1000
+		st.stock["iron"] = 1000
+		h.pos = main.pos + Vector3(0, 0, 4)
+		sim.command(1, ["use"])
+		sim.command(1, ["storehouse_up"])
+		if not main.alive() or main.tier != 2:
+			return null
+		sim.add_hero(2)
+	for n in st.nodes:
+		if side == 0:
+			if n.kind != "iron":
+				continue
+		elif n.kind != "tree" or n.pos.z < 65 or n.pos.z > 110 or n.pos.x * side < 30 or n.pos.x * side > 70:
+			continue
+		if sim._worker_camp(n):
+			continue
+		for off: Vector3 in [Vector3.RIGHT, Vector3.LEFT, Vector3.BACK, Vector3.FORWARD]:
+			var p := n.pos + off * 6.0
+			var cell := WorldMap.cell_of(p.x, p.z)
+			var at := WorldMap.cell_center(cell)
+			if not st.hero_fits(at.x, at.z) or st.block[cell] != 0:
+				continue
+			st.heroes[2].pos = n.pos
+			var before := st.structs.size()
+			sim.command(1, ["depot", at])
+			if st.structs.size() > before:
+				sim._rebuild_fields()
+				return st.structs.back()
+	return null
+
+
+func _haul_driver(st: GameState, depot: GameState.Struct) -> GameState.Soldier:
+	for u: GameState.Soldier in st.soldiers.values():
+		if u.alive and u.kind == "worker" and u.depot_id == depot.id:
+			return u
+	return null
+
+
+func _depot_workers() -> bool:
+	var pack := _worker_world()
+	var sim: Sim = pack.sim
+	var st := sim.st
+	sim.fill_hut()
+	var depot := _haul_site(sim)
+	if depot == null:
+		return _worker_fail("  Не удалось поставить мини-склад у леса")
+	var u: GameState.Soldier = _worker_list(st)[0]
+	var before := st.stock.duplicate()
+	sim._worker_claim(u)
+	if u.node_id < 0 or _xy(st.nodes[u.node_id].pos, depot.pos) > Defs.DEPOT_WORK_RADIUS:
+		return _worker_fail("  Рабочий не выбрал дальнюю рощу")
+	for i in int(90.0 / Defs.TICK):
+		st.time += Defs.TICK
+		sim._move_worker(u, Defs.TICK)
+		if depot.depot_wood > 0:
+			break
+	if depot.depot_wood <= 0 or st.stock != before or u.carry_n != 0:
+		return _worker_fail("  Древесина не сдана у рощи, занятие %s, место %s" % [u.job, u.pos])
+	var copy := GameState.new(st.map)
+	copy.unpack_full(st.pack_full())
+	u.job = "haul"
+	u.carry_res = "stone"
+	u.carry_n = 5
+	sim.events.clear()
+	for i in 60:
+		st.time += Defs.TICK
+		sim._move_worker(u, Defs.TICK)
+		if u.carry_n == 0:
+			break
+	for ev in sim.events:
+		if ev[0] == "struct":
+			copy.apply(ev)
+	print("  Мини-склад в %s, дерево %d, камень %d" % [depot.pos, depot.depot_wood, depot.depot_stone])
+	if depot.depot_stone != 5 or copy.structs[depot.id].depot_stone != 5 or st.stock != before:
+		return false
+	u.job = "haul"
+	u.carry_res = "crystal"
+	u.carry_n = 4
+	for i in int(90.0 / Defs.TICK):
+		st.time += Defs.TICK
+		sim._move_worker(u, Defs.TICK)
+		if u.carry_n == 0:
+			break
+	return st.stock.crystal == before.crystal + 4 and depot.depot_stone == 5
+
+
+func _depot_iron() -> bool:
+	var pack := _worker_world()
+	var sim: Sim = pack.sim
+	var st := sim.st
+	sim.fill_hut()
+	if st.hut_mode_names().has(Defs.HUT_IRON):
+		return false
+	var depot := _haul_site(sim, 0)
+	if depot == null:
+		return _worker_fail("  Не удалось поставить мини-склад у жилы")
+	var hut: GameState.Struct = pack.hut
+	hut.mode = st.hut_mode_names().find(Defs.HUT_IRON)
+	if hut.mode < 0:
+		return _worker_fail("  В хижине не появилось железо у мини-склада")
+	# У жилы убираем только конкурирующие местные цели. У замка их по-прежнему много.
+	for node in st.nodes:
+		if node.kind in ["tree", "stone", "rock"] and _xy(node.pos, depot.pos) <= Defs.DEPOT_WORK_RADIUS:
+			sim._emit(["node", node.id, 0])
+	sim._rebuild_fields()
+	var u: GameState.Soldier = _worker_list(st)[0]
+	for mode in ["камень", "камень и дерево", "все ресурсы"]:
+		hut.mode = st.hut_mode_names().find(mode)
+		st.stock.wood = 100
+		st.stock.stone = 100
+		st.stock.iron = 0
+		st.time += Defs.TICK
+		sim._worker_claim(u)
+		var ore := u.node_id >= 0 and st.nodes[u.node_id].kind == "iron"
+		if ore != (mode == "все ресурсы"):
+			return _worker_fail("  Неверный выбор железа в режиме «%s»" % mode)
+	hut.mode = st.hut_mode_names().find(Defs.HUT_IRON)
+	st.time += Defs.TICK
+	var before := st.stock.duplicate()
+	var left := _iron_left(st)
+	sim._worker_claim(u)
+	if u.node_id < 0 or st.nodes[u.node_id].kind != "iron" or _xy(st.nodes[u.node_id].pos, depot.pos) > Defs.DEPOT_WORK_RADIUS:
+		return false
+	for i in int(120.0 / Defs.TICK):
+		st.time += Defs.TICK
+		sim._move_worker(u, Defs.TICK)
+		if depot.depot_iron > 0:
+			break
+	print("  Жила у %s, добыто %d железа, рабочий в %s" % [depot.pos, depot.depot_iron, u.pos])
+	return depot.depot_iron > 0 and depot.depot_iron == (left - _iron_left(st)) * int(Defs.NODES.iron.gain) and st.stock == before
+
+
+func _depot_cart() -> bool:
+	var pack := _worker_world()
+	var sim: Sim = pack.sim
+	var st := sim.st
+	sim.fill_hut()
+	var depot := _haul_site(sim)
+	if depot == null:
+		return false
+	sim._tick_barracks(float(Defs.STRUCT.hut.every))
+	var u := _haul_driver(st, depot)
+	if u == null:
+		return _worker_fail("  Нет возчика для рейса")
+	var main := _of_kind(st, "storehouse")
+	var before := st.stock.duplicate()
+	depot.depot_wood = 11
+	depot.depot_iron = 6
+	depot.depot_stone = 9
+	for i in int(90.0 / Defs.TICK):
+		st.time += Defs.TICK
+		sim._move_worker(u, Defs.TICK)
+		if _xy(u.pos, depot.pos) <= Defs.REACH:
+			break
+	st.time += Defs.TICK
+	sim._move_worker(u, Defs.TICK)
+	if _xy(u.pos, depot.pos) > Defs.REACH or depot.depot_wood != 11 or depot.depot_stone != 9 or depot.depot_iron != 6:
+		return _worker_fail("  Возчик не дождался полной телеги у склада, место %s" % u.pos)
+	depot.depot_iron += 8
+	main.hp = 0.0
+	sim._move_worker(u, Defs.TICK)
+	main.hp = main.max_hp
+	depot.hp = 0.0
+	sim._move_worker(u, Defs.TICK)
+	if depot.depot_wood + depot.depot_stone + depot.depot_iron != 34:
+		return _worker_fail("  Забрали груз при разрушенном складе")
+	depot.hp = depot.max_hp
+	for i in int(90.0 / Defs.TICK):
+		st.time += Defs.TICK
+		sim._move_worker(u, Defs.TICK)
+		if u.cart_wood + u.cart_stone + u.cart_iron > 0:
+			break
+	if u.cart_wood + u.cart_stone + u.cart_iron != 30 or st.stock != before or depot.depot_wood + depot.depot_stone + depot.depot_iron != 4:
+		return _worker_fail("  Телега должна забрать ровно 30 без начисления в пути")
+	var copy := GameState.new(st.map)
+	copy.unpack_full(st.pack_full())
+	var mirror: GameState.Soldier = copy.soldiers[u.id]
+	if mirror.depot_id != depot.id or mirror.cart_wood != u.cart_wood or mirror.cart_stone != u.cart_stone or mirror.cart_iron != u.cart_iron or u.cart_iron <= 0:
+		return false
+	main.hp = 0.0
+	for i in int(65.0 / Defs.TICK):
+		st.time += Defs.TICK
+		sim._move_worker(u, Defs.TICK)
+	if st.stock != before or u.cart_wood + u.cart_stone + u.cart_iron != 30:
+		return _worker_fail("  Груз не дождался восстановления склада")
+	main.hp = main.max_hp
+	var delivered := false
+	for i in int(100.0 / Defs.TICK):
+		st.time += Defs.TICK
+		sim._move_worker(u, Defs.TICK)
+		if not delivered and st.stock != before:
+			if _xy(u.pos, main.pos) > Defs.REACH or not st.inside_walls(u.pos):
+				return _worker_fail("  Груз зачислен до прибытия к главному складу")
+			delivered = true
+		if delivered and _xy(u.pos, depot.pos) <= Defs.REACH:
+			break
+	if st.stock.wood + st.stock.stone + st.stock.iron != before.wood + before.stone + before.iron + 30 or _xy(u.pos, depot.pos) > Defs.REACH:
+		return _worker_fail("  Нет обратного рейса после ремонта, место %s" % u.pos)
+	st.phase_left = Defs.BELL_BEFORE
+	for i in int(90.0 / Defs.TICK):
+		st.time += Defs.TICK
+		sim._move_worker(u, Defs.TICK)
+		if i == 1:
+			for part in st.pack_dynamic():
+				copy.unpack_dynamic(part, -1)
+			if mirror.cart_wood + mirror.cart_stone + mirror.cart_iron != 4:
+				return _worker_fail("  В снимке пропал вечерний груз")
+			st.phase = "night"
+		if u.hidden:
+			break
+	for part in st.pack_dynamic():
+		copy.unpack_dynamic(part, -1)
+	print("  Вечер, доставлено %d дерева, %d камня и %d железа, в укрытии %s" % [st.stock.wood - before.wood, st.stock.stone - before.stone, st.stock.iron - before.iron, u.hidden])
+	var exact: bool = st.stock.wood == before.wood + 11 and st.stock.stone == before.stone + 9 and st.stock.iron == before.iron + 14
+	var empty := depot.depot_wood + depot.depot_stone + depot.depot_iron == 0 and u.cart_wood + u.cart_stone + u.cart_iron == 0
+	return exact and empty and u.hidden and mirror.hidden and mirror.cart_wood + mirror.cart_stone + mirror.cart_iron == 0
+
+
+func _depot_replace() -> bool:
+	var pack := _worker_world()
+	var sim: Sim = pack.sim
+	var st := sim.st
+	var hut: GameState.Struct = pack.hut
+	sim.fill_hut()
+	var depot := _haul_site(sim)
+	var second := _haul_site(sim, -1)
+	if depot == null or second == null:
+		return false
+	var every := float(Defs.STRUCT.hut.every)
+	hut.hp = 0.0
+	sim._tick_barracks(every)
+	hut.hp = hut.max_hp
+	sim._tick_barracks(every * 0.5)
+	if _worker_list(st).size() != st.train_cap(hut):
+		return false
+	for i in 4:
+		sim._tick_barracks(every)
+	var u := _haul_driver(st, depot)
+	if u == null or _haul_driver(st, second) == null or _worker_list(st).size() != st.train_cap(hut) + 2:
+		return _worker_fail("  Нужно по одному возчику на каждый склад сверх мест хижины")
+	if st.soldiers_alive(hut.id) != st.train_cap(hut) or sim._worker_fix_cap() != 2:
+		return false
+	u.cart_wood = 11
+	u.cart_stone = 15
+	u.cart_iron = 4
+	depot.hp = 0.0
+	sim._damage_soldier(u, u.hp)
+	sim._tick_barracks(every)
+	if depot.depot_wood != 11 or depot.depot_stone != 15 or depot.depot_iron != 4 or _haul_driver(st, depot) != null:
+		return false
+	depot.hp = depot.max_hp
+	st.phase = "night"
+	sim._tick_barracks(every)
+	if _haul_driver(st, depot) != null:
+		return false
+	st.phase = "day"
+	sim._tick_barracks(every)
+	var fresh := _haul_driver(st, depot)
+	print("  После гибели возчика всего живых %d, обычных %d" % [_worker_list(st).size(), st.soldiers_alive(hut.id)])
+	return fresh != null and fresh != u and fresh.cart_wood + fresh.cart_stone + fresh.cart_iron == 0 and _worker_list(st).size() == st.train_cap(hut) + 2
 
 
 ## Хижина построена, склад полон — ровно трое, и списано по цене, без добычи в этот счёт.
@@ -21479,3 +21758,277 @@ func _dmg_float() -> bool:
 	return hit_ok and rest_ok and heal_ok and wall_ok and cloud_ok and magic_ok
 
 
+
+
+const _DEPOT_FAR := Vector3(-105, 0, 101)
+const _DEPOT_NEAR := Vector3(-37, 0, 31)
+
+
+## Одна роща в обзоре башни, вторая за туманом. Дерево и камень не зависят от посева.
+func _depot_world(up: bool = true) -> Sim:
+	var map := WorldMap.new(7)
+	map.nodes.clear()
+	map.decor.clear()
+	map._node("tree", "tree_oak_a", -101, 103, 1.0)
+	map._node("rock", "rock_c", -37, 35, 1.0)
+	map._node("stone", "stone_node", 5, 47, 1.0)
+	map._node("iron", "iron_node", -105, 117, 1.0)
+	var st := GameState.new(map)
+	var sim := Sim.new(st, 7)
+	st.enemies.clear()
+	st.stock = {"wood": 200, "stone": 100, "iron": 10, "crystal": 0, "food": 0}
+	var h := sim.add_hero(1)
+	h.pos = _of_kind(st, "storehouse").pos + Vector3(0, 0, 4)
+	sim.command(1, ["use"])
+	if up:
+		sim.command(1, ["storehouse_up"])
+	return sim
+
+
+func _depot_start() -> bool:
+	var sim := _depot_world(false)
+	var st := sim.st
+	var h: GameState.Hero = st.heroes[1]
+	var store := _of_kind(st, "storehouse")
+	if st.carry_cap() != 60 or store.tier != 1 or st.options_for(h).get("storehouse") != store:
+		return false
+	var at := h.pos
+	sim.command(1, ["depot", _DEPOT_NEAR])
+	h.pos = Vector3.ZERO
+	sim.command(1, ["storehouse_up"])
+	h.pos = at
+	st.stock.iron = 9
+	sim.command(1, ["storehouse_up"])
+	st.stock.iron = 10
+	if store.tier != 1 or st.stock.wood != 170 or st.structs.size() != st.map.structs.size():
+		return false
+	var offer: Dictionary = st.storehouse_offer(h)
+	if not offer.ok or offer.cmd != ["storehouse_up"] or offer.cost != {"wood": 40, "stone": 20, "iron": 10}:
+		return false
+	sim.command(1, offer.cmd)
+	st.stock.iron = 10
+	sim.command(1, offer.cmd)
+	print("  склад, ярус %d, мешок %d, остаток %s" % [store.tier, st.carry_cap(), st.stock])
+	return store.tier == 2 and st.carry_cap() == 60 and st.stock.wood == 130 and st.stock.stone == 80 and st.stock.iron == 10
+
+
+func _depot_sites() -> bool:
+	var sim := _depot_world()
+	var st := sim.st
+	var h: GameState.Hero = st.heroes[1]
+	var store := _of_kind(st, "storehouse")
+	if store.tier != 2:
+		return false
+	var size := st.structs.size()
+	var at := h.pos
+	var other := sim.add_hero(2)
+	other.pos = _DEPOT_NEAR
+	sim.command(1, ["depot", _DEPOT_NEAR])
+	sim.command(2, ["depot", _DEPOT_NEAR])
+	other.pos = at
+	h.pos = Vector3.ZERO
+	sim.command(1, ["depot", _DEPOT_NEAR])
+	h.pos = at
+	var e := _plant(sim, "orc", _DEPOT_NEAR)
+	sim.command(1, ["depot", _DEPOT_NEAR])
+	st.enemies.erase(e.id)
+	var u := GameState.Soldier.new()
+	u.kind = "worker"
+	u.pos = _DEPOT_NEAR
+	st.soldiers[42] = u
+	sim.command(1, ["depot", _DEPOT_NEAR])
+	st.soldiers.clear()
+	st.stock.wood = 24
+	sim.command(1, ["depot", _DEPOT_NEAR])
+	st.stock.wood = 130
+	sim.command(1, ["depot"])
+	sim.command(1, ["depot", 12])
+	for p: Vector3 in [_DEPOT_FAR, Vector3(INF, 0, 0), Vector3(301, 0, 21), Vector3(1, 0, 45), st.nodes[1].pos, Vector3(-37, 0, 21), _of_kind(st, "bridge").pos]:
+		sim.command(1, ["depot", p])
+	if st.structs.size() != size or st.stock.wood != 130 or st.stock.stone != 80:
+		return false
+	# Собранную поляну можно застроить, а живую малину не прячем под складом.
+	st.berries.append(_DEPOT_NEAR + Vector3.UP)
+	sim.command(1, ["depot", _DEPOT_NEAR])
+	if st.structs.size() != size or st.depot_offer(h, _DEPOT_NEAR).ok:
+		return false
+	st.berries.clear()
+	var pick := _DEPOT_NEAR + Vector3(0.7, 81, -0.5)
+	var offer: Dictionary = st.depot_offer(h, pick)
+	if not offer.ok or offer.cmd != ["depot", offer.pos] or offer.cost != {"wood": 25, "stone": 10}:
+		print("  мини-склад, отказ ", offer)
+		return false
+	sim.command(1, ["depot", pick])
+	sim.command(2, offer.cmd)
+	var s := _of_kind(st, "depot")
+	if s == null or s.id != size or s.hp != 160.0 or s.pos != offer.pos or not s.alive():
+		return false
+	var cell := WorldMap.cell_of(_DEPOT_NEAR.x, _DEPOT_NEAR.z)
+	print("  мини-склад, место %s, остаток %s" % [s.pos, st.stock])
+	return st.stock.wood == 105 and st.stock.stone == 70 and st.structs.size() == size + 1 and s.cells == PackedInt32Array([cell]) and s.pos == Vector3(-37, st.ground(-37, 31), 31) and st.struct_at(cell) == s and not st.hero_can_enter(cell) and not sim._enemy_can_enter(cell, false) and sim._dirty
+
+
+func _depot_path() -> bool:
+	var sim := _depot_world()
+	var st := sim.st
+	if _of_kind(st, "storehouse").tier != 2:
+		return false
+	var cell := WorldMap.cell_of(_DEPOT_NEAR.x, _DEPOT_NEAR.z)
+	# За стройкой остался бы карман в одну клетку, из него нельзя выйти по диагонали.
+	for offset: int in [-1 - Defs.GRID, -1 + Defs.GRID]:
+		st.map.cells[cell + offset] = WorldMap.ROCK
+	var at := WorldMap.cell_center(cell - 2)
+	var id := st.nodes.size()
+	sim._emit(["sprout", id, "tree_oak_a", at.x, at.z, 0.0, 1.0, 5, "tree", 0])
+	sim.command(1, ["depot", _DEPOT_NEAR])
+	if st.struct_at(cell) != null:
+		return false
+	sim._emit(["node", id, 0])
+	sim.command(1, ["depot", _DEPOT_NEAR])
+	print("  мини-склад, есть обход после открытия второго выхода ", st.struct_at(cell) != null)
+	return st.struct_at(cell) != null and not sim._friend_open_cell(cell)
+
+
+func _depot_net() -> bool:
+	var sim := _depot_world()
+	var st := sim.st
+	var scout := sim.add_hero(2)
+	var client := GameState.new(st.map)
+	var start := st.pack_full().duplicate(true)
+	client.unpack_full(start)
+	sim.events.clear()
+	sim.tick(Defs.TICK)
+	if st.depot_known(_DEPOT_FAR):
+		return false
+	scout.pos = _DEPOT_FAR
+	sim.tick(Defs.TICK)
+	scout.pos = _of_kind(st, "storehouse").pos + Vector3(0, 0, 4)
+	sim.tick(Defs.TICK)
+	if st.sight_at(_DEPOT_FAR.x, _DEPOT_FAR.z, 0.0):
+		return false
+	for ev in sim.events:
+		client.apply(ev)
+	sim.events.clear()
+	var late := GameState.new(st.map)
+	late.unpack_full(st.pack_full().duplicate(true))
+	if not late.depot_offer(late.heroes[1], _DEPOT_FAR).ok:
+		return false
+	sim.command(1, ["depot", _DEPOT_FAR])
+	var s := _of_kind(st, "depot")
+	if s == null:
+		return false
+	var hint: Dictionary = client.depot_offer(client.heroes[1], _DEPOT_FAR)
+	if not hint.ok:
+		return false
+	sim.command(1, ["depot", _DEPOT_FAR + Vector3(8, 0, 0)])
+	if st.structs.size() != s.id + 1:
+		return false
+	sim.command(1, ["depot", _DEPOT_FAR + Vector3(10, 0, 0)])
+	var iron := _DEPOT_FAR + Vector3(0, 0, 12)
+	if not st.depot_offer(st.heroes[1], iron).ok:
+		return false
+	sim.command(1, ["depot", iron])
+	s.depot_wood = 14
+	s.depot_stone = 11
+	s.depot_iron = 5
+	sim._struct_changed(s)
+	for ev in sim.events:
+		client.apply(ev)
+		client.apply(ev)
+	var joined := GameState.new(st.map)
+	joined.unpack_full(st.pack_full().duplicate(true))
+	var size := st.map.structs.size()
+	for mirror: GameState in [client, joined]:
+		if not mirror.depot_known(iron) or mirror.structs.size() != size + 3 or mirror.stock != st.stock or mirror.block != st.block:
+			return false
+		var copy := mirror.structs[size]
+		if copy.pos != s.pos or copy.depot_wood != 14 or copy.depot_stone != 11 or copy.depot_iron != 5:
+			return false
+		mirror.unpack_full(start)
+		var fresh: Dictionary = mirror.depot_offer(mirror.heroes[1], _DEPOT_FAR)
+		if mirror.structs.size() != size or mirror.struct_at(s.cells[0]) != null or fresh.ok:
+			return false
+	print("  мини-склады, общая разведка, 10 м, повтор события, подключение и сброс, запасы 14/11/5")
+	return true
+
+
+func _depot_restore() -> bool:
+	var sim := _depot_world()
+	var st := sim.st
+	sim.command(1, ["depot", _DEPOT_NEAR])
+	var s := _of_kind(st, "depot")
+	if s == null:
+		return false
+	s.depot_wood = 7
+	s.depot_stone = 6
+	s.depot_iron = 3
+	var client := GameState.new(st.map)
+	client.unpack_full(st.pack_full().duplicate(true))
+	sim.events.clear()
+	var e := _plant(sim, "orc", s.pos + Vector3(2, 0, 0))
+	for i in 720:
+		sim._tick_enemy(e, Defs.TICK)
+		if not s.alive():
+			break
+	for ev in sim.events:
+		client.apply(ev)
+	if s.alive() or client.structs[s.id].alive() or not st.hero_can_enter(s.cells[0]) or not s.built:
+		return false
+	if client.structs[s.id].depot_iron != 3 or s.depot_iron != 3 or not sim._enemy_can_enter(s.cells[0], false):
+		return false
+	sim.events.clear()
+	st.enemies.erase(e.id)
+	var h: GameState.Hero = st.heroes[1]
+	h.pos = s.pos
+	sim.command(1, ["use"])
+	if s.alive():
+		return false
+	h.pos = s.pos + Vector3(2, 0, 0)
+	st.stock.wood = 0
+	sim.command(1, ["use"])
+	if s.alive() or st.options_for(h).get("repair") == s:
+		return false
+	st.stock.wood = 25
+	sim.command(1, ["use"])
+	sim.command(1, ["use"])
+	for ev in sim.events:
+		client.apply(ev)
+	print("  мини-склад, после восстановления %d, затраты %d дерева" % [s.hp, 25 - st.stock.wood])
+	return s.hp == 160.0 and st.stock.wood == 19 and s.depot_wood == 7 and s.depot_stone == 6 and s.depot_iron == 3 and not st.hero_can_enter(s.cells[0]) and client.struct_event(client.structs[s.id]) == st.struct_event(s)
+
+
+## До первой покупки герой разведал рудник. Клиент строит карту заново по зерну.
+func _depot_map() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	var ore := Vector3.ZERO
+	for n in st.nodes:
+		if n.kind == "iron" and n.pos.x < -100:
+			ore = n.pos
+			break
+	if ore == Vector3.ZERO:
+		return false
+	h.pos = ore + Vector3(3, 0, 0)
+	sim.tick(Defs.TICK)
+	var store := _of_kind(st, "storehouse")
+	h.pos = store.pos + Vector3(0, 0, 4)
+	st.stock = {"wood": 95, "stone": 30, "iron": 10, "crystal": 0, "food": 0}
+	sim.command(1, ["use"])
+	sim.command(1, ["storehouse_up"])
+	var joined := GameState.new(WorldMap.new(7))
+	joined.unpack_full(bytes_to_var(var_to_bytes(st.pack_full())))
+	for dz in range(-3, 4):
+		for dx in range(-3, 4):
+			var at := ore + Vector3(dx, 0, dz) * Defs.CELL
+			var offer := joined.depot_offer(joined.heroes[1], at)
+			if not offer.ok:
+				continue
+			sim.events.clear()
+			sim.command(1, offer.cmd)
+			for ev in sim.events:
+				joined.apply(bytes_to_var(var_to_bytes(ev)))
+			var s := _of_kind(joined, "depot")
+			print("  мини-склад, разведка до покупки, жила %s, место %s" % [ore, offer.pos])
+			return s != null and s.pos == offer.pos and joined.block == st.block and joined.stock.wood == 0 and joined.stock.stone == 0 and joined.stock.iron == 0
+	return false

@@ -26,6 +26,9 @@ const _SPIRE_TIP := 5.69
 const _SPIRE_SY := 0.51
 const _SPIRE_S := 0.34
 
+const DepotView := preload("res://scripts/view/depot_view.gd")
+
+var _depot: DepotView
 var s: GameState.Struct
 var st: GameState
 var fx: Fx
@@ -132,7 +135,13 @@ func refresh() -> void:
 	if s.kind == "gate" and not _gate_ready:
 		_mount_gate()
 	# Цена в Defs — это двор или вышка. Новые постройки попадают сюда сами, без списка видов.
-	if _is_yard():
+	if s.kind == "depot":
+		if _depot == null:
+			_depot = DepotView.new()
+			add_child(_depot)
+		position.y = st.ground(position.x, position.z)
+		_depot.sync(s)
+	elif _is_yard():
 		_refresh_yard()
 		_sync_castle_decor()
 	match s.kind:
@@ -1085,6 +1094,8 @@ func _pitch_local() -> Vector3:
 ## Три языка на воротах, чтобы огонь читался с камеры над полем. Остальное — пара языков на крыше.
 func _burn_spots() -> Array:
 	match s.kind:
+		"depot":
+			return [Vector3(-0.45, 1.55, -0.5), Vector3(0.5, 0.6, 0.3)]
 		"farm":
 			return [Vector3(-2.2, 0.44, 0.7), Vector3(0, 0.45, -1.05), Vector3(2.4, 0.4, 0.35)]
 		"gate":

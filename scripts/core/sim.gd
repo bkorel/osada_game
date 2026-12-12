@@ -4,6 +4,7 @@ extends RefCounted
 ## Принимает команды игроков, двигает врагов и снаряды, меняет GameState и
 ## складывает в events всё, что должно увидеть представление или уйти по сети.
 
+const DepotHaul := preload("res://scripts/core/depot_haul.gd")
 const INF := 1 << 28
 const WALLISH := ["wall", "cwall", "gate", "cdoor", "rwall", "rgate"]
 const _DIAL_W := 512
@@ -191,6 +192,7 @@ func _init(p_state: GameState, p_seed: int) -> void:
 	rng.seed = p_seed * 31 + 5
 	st.berries = map.berry_sites(st.day)
 	_plan_flanks()
+	st.depots.start(st)
 	_rebuild_fields()
 	_spawn_camps()
 	_haul_fill_all()
@@ -763,6 +765,21 @@ func command(id: int, cmd: Array) -> void:
 		"workshop":
 			if cmd.size() == 2 and cmd[1] is String:
 				_workshop(h, cmd[1])
+		"storehouse_up":
+			if cmd.size() == 1:
+				var offer := st.storehouse_offer(h)
+				if offer.ok and _pay(id, offer.cost):
+					var store: GameState.Struct = offer.s
+					store.tier = 2
+					_struct_changed(store)
+					_fx("built", store.pos, store.id)
+		"depot":
+			if cmd.size() == 2 and cmd[1] is Vector3:
+				var offer := st.depot_offer(h, cmd[1])
+				if offer.ok and _pay(id, offer.cost):
+					_raise_depot(Depots.make(st.structs.size(), offer.pos))
+				elif not offer.ok:
+					_say(id, offer.reason)
 		"castle_path":
 			if cmd.size() == 2 and cmd[1] is String:
 				_castle_path(h, cmd[1])
@@ -970,6 +987,9 @@ func _use(h: GameState.Hero) -> void:
 					_open_ring_gate(s)
 				_eject()
 				_fx("built", s.pos, s.id)
+		"depot":
+			if _pay(h.id, opt["cost"]):
+				_raise_depot(s)
 		"bridge":
 			if _pay(h.id, opt["cost"]):
 				s.hp = s.max_hp
@@ -1005,6 +1025,15 @@ func _use(h: GameState.Hero) -> void:
 			_emit(["crater_order", at.x, at.z, true])
 			_fx("shovel", Vector3(at.x, st.ground(at.x, at.z) + 0.5, at.z))
 			_say(h.id, "Засыпьте воронку!")
+
+
+## Первый struct создаёт склад сразу на обеих сторонах. У руин остаются номер и груз.
+func _raise_depot(s: GameState.Struct) -> void:
+	s.hp = s.max_hp
+	_struct_changed(s)
+	_dirty = true
+	_eject()
+	_fx("built", s.pos, s.id)
 
 
 ## Строение стало преградой (построили, подняли из руин): героев и бойцов, оказавшихся
@@ -1476,6 +1505,9 @@ func tick(dt: float) -> void:
 	for s in st.structs:
 		if s.cd > 0.0:
 			s.cd = maxf(s.cd - dt, 0.0)
+	var explored := st.depots.explore(st)
+	if not explored.is_empty():
+		_emit(["depot_known", explored])
 	st.sight_close()
 
 
@@ -1664,7 +1696,7 @@ func _forester_awake() -> bool:
 	if hut == null:
 		return false
 	for u: GameState.Soldier in st.soldiers.values():
-		if u.alive and u.kind == "worker" and u.home == hut.id:
+		if u.alive and u.kind == "worker" and u.depot_id < 0 and u.home == hut.id:
 			return true
 	return false
 
@@ -2928,6 +2960,8 @@ func _damage_soldier(u: GameState.Soldier, amount: float, by: String = "", tone:
 	u.node_id = -1
 	u.bag_id = -1
 	u.fix_id = -1
+	if u.depot_id >= 0:
+		DepotHaul.return_cargo(self, u)
 	u.carry_n = 0
 	u.carry_res = ""
 	u.cd = 0.6
@@ -3231,6 +3265,15 @@ func _move_enemy(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
 		if _aim.mount < 0:
 			_steer(e, d, aim_pos, dt, 1.0)
 			return
+	# Мини-склад стоит в стороне от дорог. Пешие по пути ломают его в упор,
+	# но за ним не сворачивают и ближнюю цель среди защитников не бросают.
+	if st.structs.size() > map.structs.size() and d["role"] == "melee":
+		for i in range(map.structs.size(), st.structs.size()):
+			var depot := st.structs[i]
+			if depot.kind == "depot" and depot.alive() and _dist_struct(e.pos, depot) <= float(d["reach"]):
+				_face(e, depot.pos, dt)
+				_begin(e, -1, depot.id)
+				return
 	if d["role"] == "siege":
 		if bool(d.get("lob", false)):
 			if _lob_act(e, d, dt):
@@ -7168,6 +7211,8 @@ func _tick_barracks(dt: float) -> void:
 			if Defs.STRUCT[s.kind].has("train"):
 				_yards.append(s)
 	for s: GameState.Struct in _yards:
+		if s.kind == "hut":
+			DepotHaul.train(self, s, dt)
 		# Кого готовить и можно ли копить — одно правило с кругом на земле.
 		var show: Dictionary = st.train_ring(s)
 		if show.is_empty() or String(show.get("short", "")) != "":
@@ -7289,6 +7334,9 @@ func _move_worker(u: GameState.Soldier, dt: float) -> void:
 	u.cd = maxf(u.cd - dt, 0.0)
 	_unstick(u)
 	var home := st.structs[u.home]
+	if u.depot_id >= 0:
+		DepotHaul.drive(self, u, home, dt)
+		return
 	if u.hidden:
 		if not home.alive():
 			_worker_expose(u, home)
@@ -7346,7 +7394,8 @@ func _move_worker(u: GameState.Soldier, dt: float) -> void:
 		if u.carry_n <= 0:
 			u.job = ""
 		else:
-			_worker_travel(u, _hut_door(home), dt)
+			if not DepotHaul.drop(self, u, dt):
+				_worker_travel(u, _hut_door(home), dt)
 			return
 	if u.job == "fix":
 		if not _worker_keep_fix(u):
@@ -7579,6 +7628,7 @@ func _worker_deposit(u: GameState.Soldier) -> void:
 	stock[u.carry_res] = int(stock.get(u.carry_res, 0)) + u.carry_n
 	u.carry_n = 0
 	u.carry_res = ""
+	u.drop_id = -1
 	_emit(["stock", stock])
 	_fx("deposit", u.pos)
 
@@ -7701,7 +7751,7 @@ func _worker_fix_cap() -> int:
 	var n := 0
 	for o in st.soldiers.values():
 		var u: GameState.Soldier = o
-		if u.alive and u.kind == "worker" and not u.hidden:
+		if u.alive and u.kind == "worker" and u.depot_id < 0 and not u.hidden:
 			n += 1
 	return (n + 1) / 2
 
@@ -7862,7 +7912,7 @@ func _worker_do_node(u: GameState.Soldier, dt: float) -> void:
 	var n: GameState.ResNode = null
 	if u.node_id >= 0 and u.node_id < st.nodes.size():
 		n = st.nodes[u.node_id]
-	if n == null or n.left <= 0:
+	if n == null or n.left <= 0 or (n.kind == "iron" and not st.near_work_depot(n.pos)):
 		u.node_id = -1
 		u.job = "haul" if u.carry_n > 0 else ""
 		if u.job == "haul":
@@ -7915,12 +7965,12 @@ func _worker_hit(u: GameState.Soldier, n: GameState.ResNode) -> void:
 ## «железо» встаёт в середину круга, когда построена шахта, и номера плывут.
 func _worker_res(s: GameState.Struct, u: GameState.Soldier = null) -> String:
 	var names := st.hut_mode_names()
-	var label := String(names[clampi(s.mode, 0, names.size() - 1)])
+	var label := String(names[s.mode if s.mode >= 0 and s.mode < names.size() else 0])
 	match label:
 		"камень":
 			return "stone"
 		"железо":
-			return "iron" if st.built_pit("mine") != null else "wood"
+			return "iron"
 		"камень и дерево":
 			return "stone" if int(st.stock.get("stone", 0)) < int(st.stock.get("wood", 0)) else "wood"
 		"все ресурсы":
@@ -7933,7 +7983,7 @@ func _worker_res(s: GameState.Struct, u: GameState.Soldier = null) -> String:
 ## Место отдаём ресурсу, чья доля среди уже занятых сильнее всего отстаёт от веса.
 func _worker_res_all(s: GameState.Struct, u: GameState.Soldier) -> String:
 	var kinds: Array = ["wood", "stone"]
-	if st.built_pit("mine") != null:
+	if st.built_pit("mine") != null or st.depot_has_ore():
 		kinds.append("iron")
 	var weights := {}
 	var total := 0.0
@@ -7981,9 +8031,8 @@ func _worker_node_res(u: GameState.Soldier) -> String:
 
 
 func _worker_wants(n: GameState.ResNode, res: String) -> bool:
-	# Железо из залежей носит только герой. Работяги в этом режиме идут в шахту.
 	if res == "iron":
-		return false
+		return n.kind == "iron" and st.near_work_depot(n.pos)
 	var info: Dictionary = Defs.NODES[n.kind]
 	if String(info["res"]) != res:
 		return false
@@ -8013,8 +8062,8 @@ func _pit_node(kind: String) -> int:
 	return MINE_NODE if kind == "mine" else QUARRY_NODE
 
 
-## Клетки, на которых стоит сравнивать шаг, за один проход по залежам. Железо — только
-## шахта, камень — ещё каменоломня. Метка ложится ровно на ту клетку, которую потом
+## Клетки для сравнения за один проход по залежам, включая жилы у мини-складов.
+## Для железа и камня учитываем также шахту и каменоломню. Метка ложится на клетку, которую потом
 ## читает выбор: сама точка стояния, если проходима, иначе ближайшая проходимая.
 ## Метку на закрытой клетке обход никогда не достигнет и зальёт всю карту.
 ## В offers, если это массив, складываем залежь, точку и клетку: выбор без второго прохода.
@@ -8024,7 +8073,8 @@ func _claim_marks(u: GameState.Soldier, res: String, offers: Variant = null) -> 
 	var n := Defs.GRID * Defs.GRID
 	var marks := PackedByteArray()
 	marks.resize(n)
-	if res != "iron":
+	var depots := st.structs.size() > map.structs.size()
+	if res != "iron" or depots:
 		for node in st.nodes:
 			if node.left <= 0 or node.kind == "sapling" or not _worker_wants(node, res) or _worker_camp(node):
 				continue
@@ -8076,7 +8126,18 @@ func _reach_cell(stand: Vector3, reach: PackedInt32Array) -> int:
 	return cell
 
 
-## Обход от хижины один раз: отсюда берётся и «ближайшая», и «не дальше».
+## Выход к залежи и выбор места сдачи делят тот же бюджет обходов, что и движение.
+func _worker_reach(origin: int, marks: PackedByteArray) -> PackedInt32Array:
+	_friend_dial_at = st.time
+	_heavy = true
+	if _tick_fields > 0:
+		_path_overlap += 1
+	var t0 := Time.get_ticks_usec()
+	var reach := _dial_friend(origin, PackedInt32Array(), marks)
+	_us_path = maxi(_us_path, Time.get_ticks_usec() - t0)
+	return reach
+
+
 func _worker_claim(u: GameState.Soldier) -> void:
 	# Обход один на тик: кому не досталось — переспросит завтрашним тиком. _heavy не смотрим.
 	if _friend_dial_at == st.time:
@@ -8092,20 +8153,32 @@ func _worker_claim(u: GameState.Soldier) -> void:
 	var origin := WorldMap.cell_of(u.pos.x, u.pos.z)
 	if not _friend_open_cell(origin):
 		origin = _friend_goal_cell(u.pos)
-	_friend_dial_at = st.time
-	# Двор смотрит на этот флаг и в тот же тик уже не строится. Сами из-за него не отказываемся:
-	# проверка обхода валуна ставит флаг заранее и всё равно должна получить путь.
-	_heavy = true
-	if _tick_fields > 0:
-		_path_overlap += 1
-	var t0 := Time.get_ticks_usec()
-	# Пустой список целей обходил всю карту. Метки — точки залежей: дальше ближайшей не идём.
 	var offers: Array = []
-	var reach := _dial_friend(origin, PackedInt32Array(), _claim_marks(u, res, offers))
-	_us_path = maxi(_us_path, Time.get_ticks_usec() - t0)
-	if res == "iron":
-		_worker_take_mine(u, reach)
+	var marks := _claim_marks(u, res, offers)
+	# Сначала свободные залежи у мини-складов. Если туда нет пути, полный
+	# обход уже знает расстояния до обычных целей у замка.
+	var nearby: Array = []
+	if st.structs.size() > map.structs.size():
+		for offer: Array in offers:
+			var node: GameState.ResNode = offer[0]
+			if not reserved.has(node.id) and st.near_work_depot(node.pos):
+				nearby.append(offer)
+		if not nearby.is_empty():
+			marks.fill(0)
+			for offer: Array in nearby:
+				marks[offer[2]] = 1
+	if res == "iron" and offers.is_empty() and st.built_pit("mine") == null:
+		u.job = "wait"
+		u.node_id = -1
+		u.task_at = st.time
 		return
+	var reach := _worker_reach(origin, marks)
+	var local := false
+	for offer: Array in nearby:
+		if reach[offer[2]] < INF:
+			local = true
+			offers = nearby
+			break
 	var best_free := -1
 	var best_free_d := INF
 	var best_free_at := Vector3.ZERO
@@ -8141,9 +8214,12 @@ func _worker_claim(u: GameState.Soldier) -> void:
 		node_at = best_taken_at
 		node_d = best_taken_d
 	# Тот же reach, что уже посчитан для залежей: второй обход на работягу не нужен.
+	if res == "iron" and node_pick < 0:
+		_worker_take_mine(u, reach)
+		return
 	var pit_d := INF
 	var pit_at := Vector3.ZERO
-	if res == "stone":
+	if res == "stone" and not local:
 		var offer := _pit_reach(u, "quarry", reach)
 		if not offer.is_empty():
 			var at: Vector3 = offer["at"]
@@ -8242,7 +8318,7 @@ func _pit_reach(u: GameState.Soldier, kind: String, reach: PackedInt32Array) -> 
 	return {"d": int(reach[cell]), "at": stand}
 
 
-## Железо — только шахта. Нет пути или у входа твари: ждать у хижины, а не у реки.
+## Нет доступной жилы у мини-склада — как раньше, идём к шахте или ждём у хижины.
 func _worker_take_mine(u: GameState.Soldier, reach: PackedInt32Array) -> void:
 	var why := st.pit_problem(st.structs[u.home], "mine")
 	var offer: Dictionary = {}
@@ -8378,7 +8454,7 @@ func _workers_at(home: int) -> int:
 	var n := 0
 	for o in st.soldiers.values():
 		var other: GameState.Soldier = o
-		if other.alive and other.kind == "worker" and other.home == home:
+		if other.alive and other.kind == "worker" and other.depot_id < 0 and other.home == home:
 			n += 1
 	return n
 
@@ -8393,7 +8469,7 @@ func _hut_door_for(s: GameState.Struct, u: GameState.Soldier) -> Vector3:
 	var rank := 0
 	for o in st.soldiers.values():
 		var other: GameState.Soldier = o
-		if other.alive and other.kind == "worker" and other.home == u.home and other.id < u.id:
+		if other.alive and other.kind == "worker" and other.depot_id < 0 and other.home == u.home and other.id < u.id:
 			rank += 1
 	if rank == 0:
 		return base

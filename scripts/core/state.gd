@@ -26,6 +26,9 @@ class Struct:
 	var train := 0.0               # секунды к следующему; клиенту приходит долей в снимке, не событием
 	var mode := 0                  # хижина: номер режима в hut_mode_names() (состав зависит от шахты)
 	var camp := -1                 # база фракции 0..3, чья это постройка; −1 — строение замка
+	var depot_wood := 0
+	var depot_stone := 0
+	var depot_iron := 0
 	var model := "?"
 	var model_at := Vector3.ZERO
 
@@ -202,6 +205,12 @@ class Soldier:
 	var node_id := -1              # залежь, выбранная на этот выход
 	var bag_id := -1               # россыпь, за которой идёт; хост, в снимок не входит
 	var fix_id := -1               # стена или ворота, которые чинит
+	var depot_id := -1             # возчик закреплён за мини-складом даже после его разрушения
+	var drop_id := -1              # куда нести мешок, только хост. −1 ещё выбирает, −2 в замок
+	var drop_gen := -1
+	var cart_wood := 0
+	var cart_stone := 0
+	var cart_iron := 0
 	var carry_n := 0
 	var carry_res := ""
 	var aim_pos := Vector3.ZERO
@@ -268,6 +277,7 @@ var stock := {}
 var base_stock: Array = []        # склады четырёх баз: дерево, камень, железо. Ночь не тратит
 var structs: Array[Struct] = []
 var farms: Array[Struct] = []
+var depots := Depots.new()
 var nodes: Array[ResNode] = []
 # Ягоды собирают только герои. Они не входят в сетку препятствий и задания работяг.
 var berries := PackedVector3Array()
@@ -1045,7 +1055,7 @@ func _spire_crew_prompt(s: Struct) -> Dictionary:
 func soldiers_alive(home: int, kind: String = "") -> int:
 	var n := 0
 	for u: Soldier in soldiers.values():
-		if u.alive and u.home == home and (kind == "" or u.kind == kind):
+		if u.alive and u.depot_id < 0 and u.home == home and (kind == "" or u.kind == kind):
 			n += 1
 	return n
 
@@ -1634,11 +1644,32 @@ func camp_near(at: Vector3, dist: float) -> bool:
 	return false
 
 
-## Круг режимов хижины. «Железо» входит после «камня», только когда шахта уже стоит.
+func near_work_depot(p: Vector3) -> bool:
+	for i in range(map.structs.size(), structs.size()):
+		var s := structs[i]
+		if s.kind != "depot" or not s.alive():
+			continue
+		if Vector2(p.x - s.pos.x, p.z - s.pos.z).length_squared() <= Defs.DEPOT_WORK_RADIUS * Defs.DEPOT_WORK_RADIUS:
+			return true
+	return false
+
+
+func depot_has_ore() -> bool:
+	if structs.size() == map.structs.size():
+		return false
+	for n in nodes:
+		if n.kind == "iron" and n.left > 0 and near_work_depot(n.pos) and not camp_near(n.pos, Defs.WORKER_CAMP_CLEAR):
+			return true
+	return false
+
+
+## Временная жила добавляет режим в конец, чтобы при истощении не сдвигать «все ресурсы».
 func hut_mode_names() -> Array:
 	var names: Array = Defs.HUT_MODE.duplicate()
 	if built_pit("mine") != null:
 		names.insert(2, Defs.HUT_IRON)
+	elif depot_has_ore():
+		names.append(Defs.HUT_IRON)
 	return names
 
 
@@ -1742,7 +1773,7 @@ func hut_line(s: Struct) -> String:
 	var label: String = names[mode]
 	var nxt: String = names[(mode + 1) % names.size()]
 	var tail := ""
-	if label == Defs.HUT_IRON:
+	if label == Defs.HUT_IRON and not depot_has_ore():
 		var why := pit_problem(s, "mine")
 		if why == "path":
 			tail = " · к шахте нет пути"
@@ -2358,6 +2389,51 @@ func weapon_blocked(kind: String) -> String:
 	return ""
 
 
+## Разведка для стройки общая даже у подключившегося после вылазки.
+func depot_known(pos: Vector3) -> bool:
+	if not Depots.in_bounds(pos):
+		return false
+	var cell := WorldMap.cell_of(pos.x, pos.z)
+	var at := WorldMap.cell_center(cell)
+	return depots.discovered(cell) or sight_at(at.x, at.z, 1.0 if is_night() else 0.0)
+
+
+func storehouse_offer(h: Hero) -> Dictionary:
+	var s: Struct = options_for(h).get("storehouse")
+	var cost: Dictionary = Defs.STRUCT["storehouse"]["upgrade"]
+	var reason := ""
+	if s == null:
+		reason = "Подойдите к складу"
+	elif s.tier >= 2:
+		reason = "Склад уже улучшен"
+	elif not Defs.can_pay(stock, cost):
+		reason = "Не хватает ресурсов"
+	return {"ok": reason == "", "reason": reason, "cost": cost, "cmd": ["storehouse_up"], "s": s}
+
+
+func depot_offer(h: Hero, pos: Vector3) -> Dictionary:
+	var s: Struct = options_for(h).get("storehouse")
+	var cost: Dictionary = Defs.STRUCT["depot"]["cost"]
+	var reason := ""
+	var at := Vector3.ZERO
+	if Depots.in_bounds(pos):
+		at = WorldMap.cell_center(WorldMap.cell_of(pos.x, pos.z))
+		at.y = ground(at.x, at.z)
+	if s == null:
+		reason = "Подойдите к складу"
+	elif s.tier < 2:
+		reason = "Сначала улучшите склад"
+	elif not Depots.in_bounds(pos):
+		reason = "За пределами карты"
+	elif not depot_known(at):
+		reason = "Сначала разведайте место"
+	elif not Defs.can_pay(stock, cost):
+		reason = "Не хватает ресурсов"
+	else:
+		reason = depots.site_reason(self, at)
+	return {"ok": reason == "", "reason": reason, "cost": cost, "cmd": ["depot", at], "pos": at}
+
+
 ## Что герой может сделать прямо сейчас с тем, что рядом. Одна логика для сервера и подсказок.
 ## Возвращает {"use": {...}, "repair": Struct, "upgrade": {...}, "weapons": Struct}
 func options_for(h: Hero) -> Dictionary:
@@ -2382,6 +2458,14 @@ func options_for(h: Hero) -> Dictionary:
 			d = farm_gap(s, h.pos)
 		var reach := _use_reach(s)
 		if d > reach:
+			continue
+		if s.kind == "storehouse" and s.alive():
+			out["storehouse"] = s
+		if s.kind == "depot" and not s.alive():
+			# Как у поля, одна единица прочности уже вернула бы весь запас.
+			if d < best_use and depots.can_restore(self, s):
+				best_use = d
+				out["use"] = {"what": "depot", "s": s, "cost": Defs.DEPOT_RESTORE, "text": "Восстановить мини-склад (%s)" % Defs.cost_text(Defs.DEPOT_RESTORE)}
 			continue
 		if s.alive() and (s.kind == "workshop" or s.kind.begins_with("barracks_")):
 			out["castle_paths"] = _castle_paths(s)
@@ -2538,8 +2622,23 @@ func _read_magic(h: Hero, ev: Array) -> void:
 ## Применить событие к состоянию. Сервер вызывает это сам, клиент — получив событие по сети.
 func apply(ev: Array) -> void:
 	match ev[0]:
+		"depot_known":
+			depots.reveal(ev[1])
 		"struct":
-			var s := structs[ev[1]]
+			var id := int(ev[1])
+			if id == structs.size() and ev[10] == "depot" and ev.size() >= 20:
+				var fresh := Depots.make(id, ev[16])
+				structs.append(fresh)
+				block[fresh.cells[0]] = id + 1
+			if id < 0 or id >= structs.size():
+				return
+			var s := structs[id]
+			if ev[10] == "depot":
+				if s.kind != "depot" or ev.size() < 20 or s.pos != ev[16]:
+					return
+				s.depot_wood = int(ev[17])
+				s.depot_stone = int(ev[18])
+				s.depot_iron = int(ev[19])
 			s.hp = ev[2]
 			s.max_hp = ev[3]
 			s.tier = ev[4]
@@ -2565,9 +2664,12 @@ func apply(ev: Array) -> void:
 				_widen_hut(s)
 			if s.kind == "rwall" or s.kind == "rgate":
 				_fill_moat()
+			depots.refresh(self, s.cells)
 		"berries":
 			berries = ev[1]
 		"node":
+			if (nodes[ev[1]].left > 0) != (int(ev[2]) > 0):
+				depots.paths = null
 			nodes[ev[1]].left = ev[2]
 			_reblock_near(nodes[ev[1]])
 		"sprout":
@@ -2592,7 +2694,10 @@ func apply(ev: Array) -> void:
 			n.kind = String(ev[8])
 			n.due = int(ev[9])
 			_index_nodes()
+			depots.new_resource(n)
+			depots.paths = null
 		"crater":
+			depots.paths = null
 			craters.append([ev[1], ev[2], ev[3], ev[4]])
 			# Отрицательная глубина — засыпка: земля поднимается не выше исходной.
 			if float(ev[4]) >= 0.0:
@@ -2714,7 +2819,10 @@ func forge_arms_event() -> Array:
 
 
 func struct_event(s: Struct) -> Array:
-	return ["struct", s.id, s.hp, s.max_hp, s.tier, s.built, s.weapon, s.user, s.blocks, s.burn, s.kind, s.model, s.mode, s.post, s.crew, s.post_kind]
+	var ev := ["struct", s.id, s.hp, s.max_hp, s.tier, s.built, s.weapon, s.user, s.blocks, s.burn, s.kind, s.model, s.mode, s.post, s.crew, s.post_kind]
+	if s.kind == "depot":
+		ev.append_array([s.pos, s.depot_wood, s.depot_stone, s.depot_iron])
+	return ev
 
 
 ## Улучшенная хижина шире обычной: модель около 5.55 м, участок в 4 м её не закрывает.
@@ -2892,7 +3000,7 @@ func _pack_soldiers() -> PackedByteArray:
 	var kinds: Array = Defs.SOLDIERS.keys()
 	var buf := StreamPeerBuffer.new()
 	for u: Soldier in soldiers.values():
-		if u.hidden:
+		if u.hidden and u.depot_id < 0:
 			continue
 		buf.put_u16(u.id & 0xffff)
 		buf.put_u8(maxi(kinds.find(u.kind), 0))
@@ -2910,7 +3018,12 @@ func _pack_soldiers() -> PackedByteArray:
 		# У новичка и работяги хвоста нет. Ранг и потолок здоровья выводятся из опыта.
 		if u.xp > 0 or u.kills > 0 or u.nights > 0:
 			flags |= 64
-		if u.spell == "ball":
+		# У работяги заклинаний нет. Бит 16 добавляет телегу, 32 — укрытие с грузом.
+		if u.depot_id >= 0:
+			flags |= 16
+			if u.hidden:
+				flags |= 32
+		elif u.spell == "ball":
 			flags |= 16
 		elif u.spell == "frost":
 			flags |= 32
@@ -2926,6 +3039,11 @@ func _pack_soldiers() -> PackedByteArray:
 			buf.put_u32(u.xp)
 			buf.put_u16(u.kills)
 			buf.put_u8(u.nights)
+		if u.depot_id >= 0:
+			buf.put_u16(u.depot_id)
+			buf.put_u8(u.cart_wood)
+			buf.put_u8(u.cart_stone)
+			buf.put_u8(u.cart_iron)
 	return buf.data_array
 
 
@@ -2970,9 +3088,16 @@ func _unpack_soldiers(raw: PackedByteArray) -> void:
 		u.hp = hp / 100.0
 		u.moving = (flags & 2) != 0
 		u.working = (flags & 4) != 0
-		u.hidden = false
+		var cart := kind == "worker" and (flags & 16) != 0
+		u.depot_id = buf.get_u16() if cart else -1
+		u.cart_wood = buf.get_u8() if cart else 0
+		u.cart_stone = buf.get_u8() if cart else 0
+		u.cart_iron = buf.get_u8() if cart else 0
+		u.hidden = cart and (flags & 32) != 0
 		u.act_seq = act
 		u.attack_t = 0.0 if (flags & 8) != 0 else -1.0
+		if cart:
+			continue
 		if (flags & 16) != 0:
 			u.spell = "ball"
 		elif (flags & 32) != 0:
@@ -3146,10 +3271,17 @@ func pack_full() -> Dictionary:
 		if String(bags[id].kind) != "":
 			row.append(bags[id].kind)
 		bs.append(row)
-	return {"seed": map.seed_value, "structs": ss, "berries": berries, "nodes": ns, "plants": plants, "craters": craters, "orders": crater_orders.duplicate(), "stock": stock, "bases": base_stock.duplicate(true), "phase": ["phase", phase, day, phase_left], "wave": ["wave", wave_faction, wave_dirs, wave_total], "wave_left": wave_left, "flank": flank_event(flank_dir, flank_left), "over": over, "bags": bs, "heroes": hero_rows, "soldiers": _pack_soldiers(), "army_orders": _army_orders.duplicate(), "specialties": specialties.duplicate(), "meal": meal, "forge_arms": forge_arms_event(), "castle_paths": castle_paths_event(), "workshop": workshop_upgrades.duplicate(), "torches": ["torches", torch_lit.duplicate()]}
+	return {"seed": map.seed_value, "structs": ss, "workshop": workshop_upgrades.duplicate(), "berries": berries, "depot_known": depots.known.duplicate(), "nodes": ns, "plants": plants, "craters": craters, "orders": crater_orders.duplicate(), "stock": stock, "bases": base_stock.duplicate(true), "phase": ["phase", phase, day, phase_left], "wave": ["wave", wave_faction, wave_dirs, wave_total], "wave_left": wave_left, "flank": flank_event(flank_dir, flank_left), "over": over, "bags": bs, "heroes": hero_rows, "soldiers": _pack_soldiers(), "army_orders": _army_orders.duplicate(), "specialties": specialties.duplicate(), "meal": meal, "forge_arms": forge_arms_event(), "castle_paths": castle_paths_event(), "torches": ["torches", torch_lit.duplicate()]}
 
 
 func unpack_full(data: Dictionary) -> void:
+	# Снимок заменяет и хвост построек, и разведку предыдущей партии.
+	while structs.size() > map.structs.size() and structs.back().kind == "depot":
+		var old: Struct = structs.pop_back()
+		block[old.cells[0]] = 0
+	depots = Depots.new()
+	if data.has("depot_known"):
+		depots.known = data["depot_known"].duplicate()
 	for ev in data["structs"]:
 		apply(ev)
 	var plants: Array = data.get("plants", [])
