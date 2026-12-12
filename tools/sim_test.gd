@@ -370,6 +370,11 @@ func _suite() -> bool:
 	ok = _run("army_busy", _army_busy) and ok
 	ok = _run("army_march_switch", _army_march_switch) and ok
 	ok = _run("army_post_switch", _army_post_switch) and ok
+	ok = _run("guardian_cover", _guardian_cover) and ok
+	ok = _run("greatsword_arc", _greatsword_arc) and ok
+	ok = _run("longbow_aim", _longbow_aim) and ok
+	ok = _run("guard_sortie", _guard_sortie) and ok
+	ok = _run("longbow_split", _longbow_split) and ok
 	ok = _run("response_front", _response_front) and ok
 	ok = _run("response_flank", _response_flank) and ok
 	ok = _run("response_bow", _response_bow) and ok
@@ -5912,6 +5917,218 @@ func _army_post_switch() -> bool:
 			return false
 	print("  командир на посту: дальний жив %s, урон ближнему %.0f" % [far.alive, near.max_hp - near.hp])
 	return far.alive and near.hp < near.max_hp
+
+
+## Прямая стрела с заданной стороны, без выбора цели и поворота отряда.
+func _guard_arrow(sim: Sim, u: GameState.Soldier, side: Vector3) -> float:
+	var before := u.hp
+	var arrow := sim._shot("arrow", u.pos + Vector3.UP + side * 4.0)
+	arrow.foe = true
+	arrow.dir = -side
+	arrow.speed = 30.0
+	arrow.dmg = 10.0
+	_fly_shots(sim, 0.2)
+	return before - u.hp
+
+
+func _guardian_cover() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var yard := _army_arm(st)
+	var guard := sim._spawn_soldier(yard, "guardian")
+	var mate := sim._spawn_soldier(yard, "greatsword")
+	var second := sim._spawn_soldier(yard, "guardian")
+	for front: Vector3 in [Vector3.BACK, Vector3.RIGHT, Vector3.FORWARD, Vector3.LEFT]:
+		var side := front.cross(Vector3.UP)
+		guard.pos = Vector3(0, 0, 34)
+		guard.yaw = atan2(-front.x, -front.z)
+		second.yaw = guard.yaw
+		second.pos = guard.pos + side * 2.4
+		mate.pos = guard.pos - front * 2.0 + side * 1.2
+		var own := _guard_arrow(sim, guard, front)
+		var behind := _guard_arrow(sim, mate, front)
+		var back := _guard_arrow(sim, guard, -front)
+		var flank := _guard_arrow(sim, mate, side)
+		print("  щит ", front, " сам/за двумя/тыл/фланг ", [own, behind, back, flank])
+		if own != 5.0 or behind != own or back != 10.0 or flank != 10.0:
+			return false
+		mate.pos += front * 4.0
+		if _guard_arrow(sim, mate, front) != 10.0:
+			return false
+		mate.hp = mate.max_hp
+	var h := sim.add_hero(1)
+	h.pos = guard.pos + Vector3.RIGHT * 2.0
+	var blob := sim._shot("blob", guard.pos + Vector3.LEFT * 12.0)
+	blob.foe = true
+	blob.from = blob.pos
+	blob.to = h.pos
+	blob.dmg = 10.0
+	var hp := h.hp
+	sim._land_blob(blob)
+	if hp - h.hp != 5.0:
+		return false
+	sim._damage_soldier(guard, guard.hp)
+	sim._land_blob(blob)
+	return hp - h.hp == 15.0
+
+
+func _greatsword_arc() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	st.forge_sword = 1
+	var u := sim._spawn_soldier(_army_arm(st), "greatsword")
+	u.pos = Vector3(0, 0, 34)
+	u.yaw = -PI / 2.0
+	var a := _plant(sim, "orc", u.pos + Vector3.RIGHT * 2.0)
+	var b := _plant(sim, "goblin", u.pos + Vector3(1.2, 0, 2))
+	var c := _plant(sim, "shieldbearer", u.pos + Vector3(1.2, 0, -2))
+	var rear := _plant(sim, "orc", u.pos + Vector3.LEFT)
+	var high := _plant(sim, "bat", a.pos)
+	high.lift = Defs.SWORD_LIFT + 1.0
+	b.hp = 5.0
+	u.target = a.id
+	sim._begin_soldier(u)
+	sim._move_soldier(u, 0.6)
+	if a.hp < a.max_hp or not b.alive:
+		return false
+	sim._move_soldier(u, 0.1)
+	sim._move_soldier(u, 0.4)
+	print("  взмах, опыт/убийства ", [u.xp, u.kills])
+	if u.xp != 65 or u.kills != 1 or a.max_hp - a.hp != 30.0 or b.alive or not c.shield_down:
+		return false
+	if rear.hp != rear.max_hp or not high.alive or u.cd <= 0.0:
+		return false
+	# Обе цели в одном секторе и на дистанции удара, дальнюю закрывает живая стена.
+	u.pos = Vector3(13, 0, 23.45)
+	u.yaw = PI
+	a.pos = Vector3(14, 0, 23.95)
+	rear.pos = Vector3(13, 0, 26.35)
+	sim._soldier_hit(u, Defs.SOLDIERS[u.kind])
+	if a.max_hp - a.hp != 60.0 or rear.hp != rear.max_hp:
+		return false
+	# На марше не задерживается ради удара по недоступной цели.
+	u.target = rear.id
+	if sim._touch_foe(u, Defs.SOLDIERS[u.kind]) == rear:
+		print("  двуручник остановился у стены ради недоступной цели")
+		return false
+	st.struct_at(WorldMap.cell_of(13, 25)).hp = 0.0
+	sim._soldier_hit(u, Defs.SOLDIERS[u.kind])
+	return rear.max_hp - rear.hp == 30.0
+
+
+func _longbow_aim() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var bow := _bow_arm(st)
+	var u := sim._spawn_soldier(bow, "longbow")
+	var tower := _crew_gate(st, "ballista")
+	sim._assign_post(tower)
+	if tower.crew >= 0 or u.crew >= 0:
+		return false
+	sim._recall_post(tower)
+	var archer := sim._spawn_soldier(bow, "archer")
+	u.pos = Vector3(0, 0, 23)
+	archer.pos = u.pos
+	var near := _plant(sim, "orc", Vector3(0, 0, 30))
+	for kind: String in ["skel_archer", "crossbowman", "fire_archer", "shaman", "dark_mage", "necromancer", "lich", "banner_orc"]:
+		var foe := _plant(sim, kind, Vector3(0, 0, 38))
+		if sim._archer_aim(u, near.pos, false) != foe or sim._archer_aim(archer, near.pos, false) != near:
+			print("  приоритет цели ", kind, " нарушен")
+			return false
+		foe.alive = false
+	var far := _plant(sim, "banner_orc", Vector3(0, 0, 57))
+	if sim._archer_aim(u, near.pos, false) != near:
+		return false
+	var scout := sim.add_hero(1)
+	scout.pos = far.pos
+	if sim._archer_aim(u, near.pos, false) != far:
+		return false
+	sim._fire_marks[near.id] = true
+	if sim._archer_aim(u, near.pos, false) != near:
+		return false
+	st.forge_bow = 1
+	u.target = far.id
+	sim._loose_archer(u, Defs.SOLDIERS[u.kind])
+	_fly_shots(sim, 3.0)
+	print("  длинный лук с 34 м, урон/опыт ", [far.max_hp - far.hp, u.xp])
+	return far.max_hp - far.hp == 30.0 and u.xp == 30
+
+
+func _guard_sortie() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var yard := _army_arm(st)
+	var bow := _bow_arm(st)
+	var lead := sim._spawn_soldier(yard, "commander")
+	var blade := sim._spawn_soldier(yard, "greatsword")
+	var guard := sim._spawn_soldier(yard, "guardian")
+	var archer := sim._spawn_soldier(bow, "archer")
+	var longbow := sim._spawn_soldier(bow, "longbow")
+	_army_stock(st, 0, 0)
+	st.phase = "night"
+	st.wave_dirs = [0]
+	_queue_lane(sim, "orc", 0, 1)
+	for x in [-8, 8]:
+		_struct_near(st, "wall", Vector3(x, 0, Defs.WALL)).tier = 2
+	_army_ticks(sim, 20.0)
+	print("  строй с юга, щит/командир/двуручник ", [guard.pos, lead.pos, blade.pos])
+	if guard.pos.z <= lead.pos.z or guard.pos.z <= blade.pos.z or -cos(guard.yaw) < 0.9:
+		return false
+	if not _wall2_on(st, archer) or not _wall2_on(st, longbow) or _xy(archer.pos, longbow.pos) < 1:
+		return false
+	for u in [guard, blade, longbow]:
+		if not HeroTechniques.aura_ally(u, u.pos):
+			return false
+	sim._damage_soldier(archer, archer.hp)
+	var foe := _plant(sim, "skel_archer", guard.pos + Vector3.BACK * 14.0)
+	var band: Sim.Band = sim._bands[0]
+	for u in [guard, blade]:
+		sim._request_fire(u, foe.id)
+		if band.shooter != foe.id or band.reply_by <= st.time:
+			return false
+		band.shooter = -1
+	_army_ticks(sim, 5.0)
+	if longbow.xp <= 0 or guard.hp >= guard.max_hp or not band.arrived:
+		return false
+	var at := lead.pos + Vector3.BACK * 4.0
+	var orc := _plant(sim, "orc", at)
+	for i in int(5.0 / Defs.TICK):
+		_pin_foe(st, orc, at)
+		_step_sim(sim)
+	print("  опыт щитника, двуручника и стрелка ", [guard.xp, blade.xp, longbow.xp])
+	var copy := GameState.new(WorldMap.new(7))
+	copy._unpack_soldiers(st._pack_soldiers())
+	for u in [guard, blade, longbow]:
+		var other: GameState.Soldier = copy.soldiers.get(u.id)
+		if u.xp <= 0 or other == null or other.kind != u.kind or other.xp != u.xp:
+			return false
+	return true
+
+
+func _longbow_split() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var yard := _army_arm(st)
+	yard.tier = 2
+	sim._spawn_soldier(yard, "commander")
+	sim._spawn_soldier(yard, "commander").squad = 1
+	var bow := _bow_arm(st)
+	var a := sim._spawn_soldier(bow, "longbow")
+	var b := sim._spawn_soldier(bow, "longbow")
+	sim._prepare_bands()
+	if a.squad == b.squad:
+		return false
+	# После потери остаётся стрелок с местом 0 во втором отряде.
+	a.squad = 1
+	sim._damage_soldier(b, b.hp)
+	var fresh := sim._spawn_soldier(bow, "longbow")
+	if fresh.slot_i == a.slot_i or fresh.slot == a.slot:
+		return false
+	sim._damage_soldier(a, a.hp)
+	var archer := sim._spawn_soldier(bow, "archer")
+	sim._prepare_bands()
+	print("  отряды лучника и длинного лука ", [archer.squad, fresh.squad])
+	return fresh.squad != archer.squad
 
 
 func _response_front() -> bool:

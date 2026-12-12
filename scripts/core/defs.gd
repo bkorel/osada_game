@@ -578,6 +578,15 @@ const ELITE_VETERAN_HP_BONUS := 0.15
 # ball_cd и frost_cd — свои сроки двух заклинаний. slow — доля скорости замороженного, slow_time — секунд.
 # line — прямая пуля: идёт с отрядом мечников, пробивает pierce целей подряд, своих не задевает.
 const ARMY_ROLES := ["commander", "swordsman", "archer", "musketeer", "mage", "doctor", "griffin"]
+const SWORD_ROLES := ["swordsman", "commander", "guardian", "greatsword"]
+const LONGBOW_PRIORITY := ["shooter", "incendiary", "mage", "healer", "raiser", "lich"]
+const GUARDIAN_LEAD := 1.5       # щит на посту перед командиром
+const GUARDIAN_REDUCTION := 0.5
+const GUARDIAN_FRONT := 0.5      # косинус половины сектора в 120°
+const GUARDIAN_COVER := 4.5      # за щитом помещается и первая шеренга
+const GUARDIAN_SIDE := 1.65      # полуширина прикрытия
+const GREATSWORD_FRONT := 0.26   # сектор взмаха около 150°
+
 const SPECIALTY_DAYS := [8, 11, 14]
 const SPECIALTY_ROLES := ["guardian", "greatsword", "longbow"]
 const SPECIALTY_PLACES := 2

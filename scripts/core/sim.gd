@@ -828,9 +828,9 @@ func _forge() -> float:
 ## Множитель урона солдата от ветки кузницы. Герой, маги и расчёт — 1.
 func _arms_mul(kind: String) -> float:
 	var branch := ""
-	if kind == "swordsman" or kind == "commander":
+	if kind in Defs.SWORD_ROLES:
 		branch = "sword"
-	elif kind == "archer":
+	elif kind in ["archer", "longbow"]:
 		branch = "bow"
 	elif kind == "musketeer":
 		branch = "musket"
@@ -2659,6 +2659,30 @@ func _sword_hit(h: GameState.Hero) -> void:
 			_fx("chop", face.pos, -1 if String(got["what"]) == "quarry" else MINE_NODE, gain)
 
 
+## Смотрим на направление прилёта, даже если стрелок уже погиб.
+## За спиной щитника защита одна, сколько бы щитов ни перекрывали выстрел.
+func _guarded_damage(pos: Vector3, shot: GameState.Shot) -> float:
+	var source := -shot.dir if shot.kind == "arrow" else shot.from - shot.to
+	source.y = 0.0
+	source = source.normalized()
+	for guard: GameState.Soldier in st.soldiers.values():
+		if guard.kind != "guardian" or not guard.alive or guard.hidden:
+			continue
+		var offset := guard.pos - pos
+		if offset.length_squared() > Defs.GUARDIAN_COVER * Defs.GUARDIAN_COVER:
+			continue
+		var front := Vector3(-sin(guard.yaw), 0.0, -cos(guard.yaw))
+		if front.dot(source) < Defs.GUARDIAN_FRONT:
+			continue
+		if not offset.is_zero_approx():
+			if offset.dot(front) <= 0.0 or offset.dot(source) <= 0.0:
+				continue
+			if absf(offset.cross(front).y) > Defs.GUARDIAN_SIDE or not _clear_line(guard.pos, pos):
+				continue
+		return shot.dmg * (1.0 - Defs.GUARDIAN_REDUCTION)
+	return shot.dmg
+
+
 func _damage_hero(h: GameState.Hero, amount: float, by: String = "", tone: String = "ours") -> void:
 	if not h.alive or h.dodge_left > 0.0:
 		return
@@ -3711,7 +3735,7 @@ func _strike(e: GameState.Enemy, d: Dictionary) -> void:
 
 
 ## Взрыв вражеского снаряда или бочки: бьёт строения и героев.
-func _blast(at: Vector3, radius: float, hero_dmg: float, struct_dmg: float, main_id: int, aloft: bool = false) -> void:
+func _blast(at: Vector3, radius: float, hero_dmg: float, struct_dmg: float, main_id: int, aloft: bool = false, shot: GameState.Shot = null) -> void:
 	for s in st.structs:
 		if not s.breakable() or not s.alive() or s.camp >= 0 or s.kind == "sanctuary" and s.id != main_id:
 			continue
@@ -3722,13 +3746,13 @@ func _blast(at: Vector3, radius: float, hero_dmg: float, struct_dmg: float, main
 	for h: GameState.Hero in st.heroes.values():
 		if h.alive and (aloft or h.mount < 0) and _xz(h.pos, at) <= radius:
 			_note_torch_hit(h.pos)
-			_damage_hero(h, hero_dmg)
+			_damage_hero(h, _guarded_damage(h.pos, shot) if shot != null else hero_dmg)
 	if st.soldiers.is_empty():
 		return
 	for u: GameState.Soldier in st.soldiers.values():
 		if u.alive and not u.hidden and not _griffin_high(u) and _xz(u.pos, at) <= radius:
 			_note_torch_hit(u.pos)
-			_damage_soldier(u, hero_dmg)
+			_damage_soldier(u, _guarded_damage(u.pos, shot) if shot != null else hero_dmg)
 
 
 func _guard(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
@@ -6488,7 +6512,7 @@ func _tick_shots(dt: float) -> void:
 					continue
 				if _seg_dist(prev, s.pos, c) < 0.85:
 					_note_torch_hit(h.pos)
-					_damage_hero(h, s.dmg)
+					_damage_hero(h, _guarded_damage(h.pos, s))
 					done = true
 					break
 			if not done and not st.soldiers.is_empty():
@@ -6503,7 +6527,7 @@ func _tick_shots(dt: float) -> void:
 						continue
 					if _seg_dist(prev, s.pos, chest) < 0.85:
 						_note_torch_hit(u.pos)
-						_damage_soldier(u, s.dmg)
+						_damage_soldier(u, _guarded_damage(u.pos, s))
 						if u.alive and s.owner >= 0 and s.dmg > 0.0:
 							_request_fire(u, s.owner)
 						done = true
@@ -6738,13 +6762,13 @@ func _land_fire(s: GameState.Shot) -> void:
 	for h: GameState.Hero in st.heroes.values():
 		if h.alive and _xz(h.pos, s.to) <= 1.15:
 			_note_torch_hit(h.pos)
-			_damage_hero(h, s.dmg)
+			_damage_hero(h, _guarded_damage(h.pos, s))
 	if st.soldiers.is_empty():
 		return
 	for u: GameState.Soldier in st.soldiers.values():
 		if u.alive and not u.hidden and not _griffin_high(u) and _xz(u.pos, s.to) <= 1.15:
 			_note_torch_hit(u.pos)
-			_damage_soldier(u, s.dmg)
+			_damage_soldier(u, _guarded_damage(u.pos, s))
 
 
 ## Падение сгустка. Герой у орудия и человек на башне тоже: высоту не спрашиваем.
@@ -6753,13 +6777,13 @@ func _land_blob(s: GameState.Shot) -> void:
 	for h: GameState.Hero in st.heroes.values():
 		if h.alive and _xz(h.pos, s.to) <= 1.15:
 			_note_torch_hit(h.pos)
-			_damage_hero(h, s.dmg, "", "magic")
+			_damage_hero(h, _guarded_damage(h.pos, s), "", "magic")
 	if st.soldiers.is_empty():
 		return
 	for u: GameState.Soldier in st.soldiers.values():
 		if u.alive and not u.hidden and _xz(u.pos, s.to) <= 1.15:
 			_note_torch_hit(u.pos)
-			_damage_soldier(u, s.dmg, "", "magic")
+			_damage_soldier(u, _guarded_damage(u.pos, s), "", "magic")
 
 
 ## Множитель урона взрыва: в центре единица, к краю радиуса спадает на SPLASH_FALLOFF.
@@ -6832,7 +6856,7 @@ func _land(s: GameState.Shot) -> void:
 	var at := s.to
 	var on_struct := st.struct_at(WorldMap.cell_of(at.x, at.z)) != null
 	if s.foe:
-		_blast(at, s.radius, s.dmg, s.struct_dmg, s.target_struct, bool(s.hit.get("up", false)))
+		_blast(at, s.radius, s.dmg, s.struct_dmg, s.target_struct, bool(s.hit.get("up", false)), s)
 		_fx("boom", at, 0.8)
 		if not on_struct and not st.inside_walls(at):
 			_emit(["crater", at.x, at.z, 1.7, 0.45])
@@ -8725,6 +8749,8 @@ func _open_ring_foe(u: GameState.Soldier, foe: GameState.Enemy, spec: Dictionary
 			continue
 		if _xz(o.pos, anchor) > leash_r:
 			continue
+		if u.kind == "greatsword" and not _blade_clear(u, o):
+			continue
 		if _scan_ring(u, o, spec, 0, true).x >= 1.0e7:
 			continue
 		var dist := _xz(o.pos, u.pos)
@@ -8857,6 +8883,11 @@ func _ring_clear(p: Vector3, foe: GameState.Enemy, who: GameState.Soldier) -> bo
 func _begin_soldier(u: GameState.Soldier) -> void:
 	if u.cd > 0.0 or u.attack_t >= 0.0:
 		return
+	# Последний шаг на место в схватке мог повернуть бойца боком к противнику.
+	if u.kind in ["greatsword", "guardian"]:
+		var foe: GameState.Enemy = st.enemies.get(u.target)
+		if foe != null:
+			_face_soldier(u, foe.pos, 1.0)
 	u.attack_t = 0.0
 	u.hit_done = false
 	u.act_seq += 1
@@ -8867,7 +8898,24 @@ func _sword_high(e: GameState.Enemy) -> bool:
 	return _flies(e) and e.lift > Defs.SWORD_LIFT
 
 
+## Направление зафиксировано в начале замаха. Гибель первой цели взмах не отменяет.
+func _greatsword_hit(u: GameState.Soldier, spec: Dictionary) -> void:
+	var front := Vector3(-sin(u.yaw), 0.0, -cos(u.yaw))
+	var damage := float(spec["dmg"]) * _arms_mul(u.kind)
+	for foe: GameState.Enemy in st.enemies.values():
+		if not foe.alive or foe.camp >= 0 or _sword_high(foe) or not _sword_reaches(u, foe):
+			continue
+		var to := foe.pos - u.pos
+		to.y = 0.0
+		if to.dot(front) < Defs.GREATSWORD_FRONT * to.length():
+			continue
+		_garrison_hit(foe, damage, "sword", u.id)
+
+
 func _soldier_hit(u: GameState.Soldier, spec: Dictionary) -> void:
+	if u.kind == "greatsword":
+		_greatsword_hit(u, spec)
+		return
 	var foe: GameState.Enemy = st.enemies.get(u.target)
 	if foe == null or not foe.alive or _sword_high(foe):
 		return
@@ -8876,10 +8924,15 @@ func _soldier_hit(u: GameState.Soldier, spec: Dictionary) -> void:
 		_garrison_hit(foe, float(spec["dmg"]) * _arms_mul(u.kind), "sword", u.id)
 
 
+## Радиус взмаха больше клетки стены. Не останавливаемся ради недоступной цели.
+func _blade_clear(u: GameState.Soldier, foe: GameState.Enemy) -> bool:
+	return HeroTechniques._reachable(self, u.pos, foe) and _clear(u.pos, foe.pos, false)
+
+
 ## Меч достаёт. Тот же радиус, с которым солдат начинает замах, без допуска кадра удара.
 func _sword_reaches(u: GameState.Soldier, foe: GameState.Enemy) -> bool:
 	var reach := float(Defs.SOLDIERS[u.kind]["reach"]) + float(Defs.ENEMIES[foe.kind]["r"])
-	return _xz(u.pos, foe.pos) <= reach
+	return _xz(u.pos, foe.pos) <= reach and (u.kind != "greatsword" or _blade_clear(u, foe))
 
 
 ## Командир не отходит от поста дальше SORTIE_POST. До новой цели должно
@@ -8907,7 +8960,8 @@ func _soldier_foe(u: GameState.Soldier, anchor: Vector3, aggro: float = -1.0, le
 	if current != null and current.alive and current.camp < 0 and not _sword_high(current) and _xz(current.pos, anchor) <= leash_r:
 		if _sword_reaches(u, current):
 			return current
-		held = current
+		if u.kind != "greatsword" or _blade_clear(u, current):
+			held = current
 	# Если других целей нет, продолжаем держать направление. Враг уже
 	# под мечом по-прежнему важнее того, до кого ещё нужно идти.
 	var seek := guard != null and held != null and not _post_strike(u, held, guard.post)
@@ -8938,6 +8992,8 @@ func _soldier_foe(u: GameState.Soldier, anchor: Vector3, aggro: float = -1.0, le
 				if _xz(e.pos, anchor) >= aggro:
 					continue
 				var dist := _xz(e.pos, u.pos)
+				if u.kind == "greatsword" and dist < best_d and not _blade_clear(u, e):
+					continue
 				if dist < best_d:
 					best_d = dist
 					best = e
@@ -9179,7 +9235,7 @@ func _musket_cover(u: GameState.Soldier, foe: GameState.Enemy) -> Vector3:
 		var mate: GameState.Soldier = other
 		if mate == u or not mate.alive or mate.squad != u.squad:
 			continue
-		if mate.kind != "swordsman" and mate.kind != "commander":
+		if mate.kind not in Defs.SWORD_ROLES:
 			continue
 		var dist := _xz(mate.pos, u.pos)
 		if dist >= best:
@@ -9210,7 +9266,7 @@ func _musket_covered(u: GameState.Soldier, foe: GameState.Enemy) -> bool:
 		var mate: GameState.Soldier = other
 		if mate == u or not mate.alive or mate.squad != u.squad:
 			continue
-		if mate.kind != "swordsman" and mate.kind != "commander":
+		if mate.kind not in Defs.SWORD_ROLES:
 			continue
 		if _xz(mate.pos, foe.pos) + 0.8 > mine:
 			continue
@@ -9382,12 +9438,13 @@ func _musket_travel(u: GameState.Soldier, band: Band, spec: Dictionary, dt: floa
 
 ## При большом заказе крайние не должны сами останавливать командира
 ## за пределом SORTIE_WAIT. Короткая шеренга остаётся по центру.
-func _rank_point(leader: GameState.Soldier, index: int, n: int, back: float) -> Vector3:
+func _rank_point(leader: GameState.Soldier, index: int, n: int, back: float, fwd: Vector3 = Vector3.ZERO) -> Vector3:
 	var col := index % Defs.SORTIE_COLUMNS
 	var row := int(index / Defs.SORTIE_COLUMNS)
 	var width := mini(Defs.SORTIE_COLUMNS, n - row * Defs.SORTIE_COLUMNS)
 	var lateral := (float(col) - float(width - 1) * 0.5) * Defs.SORTIE_FORM_SIDE
-	var fwd := Vector3(-sin(leader.yaw), 0.0, -cos(leader.yaw))
+	if fwd == Vector3.ZERO:
+		fwd = Vector3(-sin(leader.yaw), 0.0, -cos(leader.yaw))
 	var right := Vector3(fwd.z, 0.0, -fwd.x)
 	var p := leader.pos - fwd * (back + row * Defs.SORTIE_ROW_GAP) + right * lateral
 	p.y = st.ground(p.x, p.z)
@@ -10267,9 +10324,9 @@ func _loose_frost(u: GameState.Soldier, spec: Dictionary) -> void:
 ## Снаружи — ближайшие к месту встречи. Враг уже во дворе важнее. С площадки мерим от неё.
 func _archer_aim(u: GameState.Soldier, anchor: Vector3, from_pad: bool) -> GameState.Enemy:
 	var reach := float(Defs.SOLDIERS[u.kind]["range"])
-	var origin := anchor if from_pad else u.pos
+	var origin := anchor if from_pad and u.kind != "longbow" else u.pos
 	var best: GameState.Enemy = null
-	var best_inside := false
+	var best_priority := -1
 	var best_d := 1.0e9
 	var night := 1.0 if st.is_night() else 0.0
 	for e in st.enemies.values():
@@ -10284,14 +10341,15 @@ func _archer_aim(u: GameState.Soldier, anchor: Vector3, from_pad: bool) -> GameS
 			continue
 		if _fire_marks.has(foe.id) and _xz(foe.pos, u.pos) <= reach:
 			return foe
-		var inside := st.inside_walls(foe.pos)
+		# Запрос отряда выше специализации. Среди равных важнее прорвавшиеся во двор.
+		var priority := int(st.inside_walls(foe.pos))
+		if u.kind == "longbow" and (foe.kind == "banner_orc" or Defs.ENEMIES[foe.kind]["role"] in Defs.LONGBOW_PRIORITY):
+			priority += 2
 		var dist := _xz(foe.pos, anchor)
-		if best != null and inside == best_inside and dist >= best_d:
-			continue
-		if best != null and not inside and best_inside:
+		if priority < best_priority or (priority == best_priority and dist >= best_d):
 			continue
 		best = foe
-		best_inside = inside
+		best_priority = priority
 		best_d = dist
 	return best
 
@@ -10751,7 +10809,7 @@ func _meet_aside(meet: Vector3, dir_i: int) -> Vector3:
 ## Кто из стрелков двора делится между отрядами. Расчёт орудия сюда не входит:
 ## он закреплён за башней и к стене с отрядом не идёт. Маг за ворота тоже не ходит.
 func _archer_splits(u: GameState.Soldier) -> bool:
-	return u.alive and (u.kind == "archer" or u.kind == "mage") and not st.on_post(u)
+	return u.alive and u.kind in ["archer", "longbow", "mage"] and not st.on_post(u)
 
 
 func _commanded_squads() -> Array[int]:
@@ -10775,18 +10833,24 @@ func _commanded_squads() -> Array[int]:
 ## Разница больше одного — переводим лишних, и только их. Уже поровну — никого не трогаем,
 ## иначе лучник каждый тик бегал бы от стены к стене.
 func _assign_archers() -> void:
-	_assign_split("archer")
-	_assign_split("musketeer")
+	var led := _commanded_squads()
+	if led.is_empty():
+		return
+	_assign_split("archer", led)
+	_assign_split("longbow", led)
+	_assign_split("musketeer", led)
 
 
 ## Лучники и мушкетёры делятся между отрядами порознь: у каждого свой счёт.
-func _assign_split(kind: String) -> void:
-	var led := _commanded_squads()
+func _assign_split(kind: String, led: Array[int]) -> void:
 	var archers: Array[GameState.Soldier] = []
+	var bow_bias := 0
 	for u: GameState.Soldier in st.soldiers.values():
 		if u.alive and u.kind == kind and not st.on_post(u):
 			archers.append(u)
-	if archers.is_empty() or led.is_empty():
+		elif kind == "longbow" and u.alive and u.kind == "archer" and not st.on_post(u):
+			bow_bias += 1 if u.squad == 0 else -1
+	if archers.is_empty():
 		return
 	if led.size() == 1:
 		var only := led[0]
@@ -10805,8 +10869,11 @@ func _assign_split(kind: String) -> void:
 			c1 += 1
 		else:
 			loose.append(u)
-	if loose.is_empty() and absi(c0 - c1) <= 1:
+	# При двух нечётных группах лишний длинный лук идёт туда, где меньше обычных.
+	if loose.is_empty() and absi(c0 - c1) <= 1 and absi(c0 - c1 + bow_bias) <= 1:
 		return
+	if bow_bias > 0:
+		want0 = archers.size() >> 1
 	var need0 := want0 - c0
 	if need0 > 0:
 		_shift_archers(archers, 1, 0, need0)
@@ -10966,7 +11033,7 @@ func _drive_band(band: Band, units: Array[GameState.Soldier], pending: bool, squ
 
 ## Урон уже прошёл. Стрела могла попасть в соседа цели или прийти после гибели стрелка.
 func _request_fire(u: GameState.Soldier, source: int) -> void:
-	if u.kind != "commander" and u.kind != "swordsman":
+	if u.kind not in Defs.SWORD_ROLES:
 		return
 	var band: Band = _bands.get(u.squad)
 	if band == null or not _band_out(band) or not band.arrived or band.intruder >= 0:
@@ -10982,7 +11049,7 @@ func _request_fire(u: GameState.Soldier, source: int) -> void:
 	band.reply_by = st.time + Defs.SORTIE_REPLY
 	band.shelter = false
 	for ally: GameState.Soldier in st.soldiers.values():
-		if ally.alive and ally.kind in ["archer", "musketeer"]:
+		if ally.alive and ally.kind in ["archer", "longbow", "musketeer"]:
 			return
 	band.reply_by = st.time
 
@@ -11086,11 +11153,13 @@ func _move_march(u: GameState.Soldier, band: Band, spec: Dictionary, dt: float) 
 		dest = u.slot
 	elif u != leader and leader != null:
 		# Близко — место в шеренге. Отстал или забежал — к командиру, не к своей цели.
-		if _xz(u.pos, leader.pos) <= 5.5:
-			dest = _form_point(leader, u, band.followers)
+		if _xz(u.pos, leader.pos) <= 5.5 or (band.arrived and u.kind == "guardian"):
+			dest = _form_point(leader, u, band)
 		else:
 			dest = leader.pos
 	if _xz(u.pos, dest) <= 0.4:
+		if u.kind == "guardian" and band.arrived:
+			_face_soldier(u, u.pos + _outward(band.post), dt)
 		u.moving = false
 		return
 	var via := dest
@@ -11145,6 +11214,8 @@ func _touch_foe(u: GameState.Soldier, spec: Dictionary) -> GameState.Enemy:
 				var arm := float(spec["reach"]) + float(Defs.ENEMIES[e.kind]["r"]) + 0.15
 				if dist > arm or dist >= best_d:
 					continue
+				if u.kind == "greatsword" and not _blade_clear(u, e):
+					continue
 				best_d = dist
 				best = e
 	if best != null:
@@ -11170,13 +11241,23 @@ func _waiting(band: Band) -> bool:
 	return false
 
 
-func _form_point(leader: GameState.Soldier, u: GameState.Soldier, followers: Array[GameState.Soldier]) -> Vector3:
+## Через ворота идут общим строем. На посту щиты занимают отдельный ряд
+## лицом от стены, даже если командир подошёл вдоль неё или повернулся в бою.
+func _form_point(leader: GameState.Soldier, u: GameState.Soldier, band: Band) -> Vector3:
+	var shield := u.kind == "guardian"
 	var index := 0
-	for i in followers.size():
-		if followers[i] == u:
-			index = i
-			break
-	return _rank_point(leader, index, followers.size(), Defs.SORTIE_FORM_BACK)
+	var count := 0
+	for mate in band.followers:
+		if band.arrived and (mate.kind == "guardian") != shield:
+			continue
+		if mate == u:
+			index = count
+		count += 1
+	if band.arrived and shield:
+		var ahead := _rank_point(leader, index, count, -Defs.GUARDIAN_LEAD, _outward(band.post))
+		if _clear_line(leader.pos, ahead):
+			return ahead
+	return _rank_point(leader, index, count, Defs.SORTIE_FORM_BACK)
 
 
 func _clear_line(a: Vector3, b: Vector3) -> bool:

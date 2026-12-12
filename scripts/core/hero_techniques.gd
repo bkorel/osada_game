@@ -281,7 +281,7 @@ static func _push(sim: Sim, e: GameState.Enemy, dir: Vector3, distance: float) -
 
 
 static func aura_ally(u: GameState.Soldier, pos: Vector3) -> bool:
-	return u.alive and not u.hidden and u.crew < 0 and u.kind in ["commander", "swordsman", "archer", "musketeer"] \
+	return u.alive and not u.hidden and u.crew < 0 and (u.kind in Defs.SWORD_ROLES or u.kind in ["archer", "longbow", "musketeer"]) \
 		and u.pos.distance_to(pos) <= Defs.AURA_RADIUS
 
 
