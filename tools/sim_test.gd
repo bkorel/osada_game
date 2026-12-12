@@ -310,6 +310,7 @@ func _suite() -> bool:
 	ok = _run("tower_docks", _tower_docks) and ok
 	ok = _run("wave_fill", _wave_fill) and ok
 	ok = _run("wave_groups", _wave_groups) and ok
+	ok = _run("wave_pressure", _wave_pressure) and ok
 	ok = _run("tower_pose", _tower_pose) and ok
 	ok = _run("tower_deploys", _tower_deploys) and ok
 	ok = _run("tower_wrecked", _tower_wrecked) and ok
@@ -2265,6 +2266,37 @@ func _wave_groups() -> bool:
 			print("  ночь %d, игроков %d: групп %d, прибавка %d, всего %d, бюджет %.1f/%.1f" % [day, party, groups, extra, st.wave_total, spent, budget])
 			if groups < 2 or not is_equal_approx(spent, budget) or (party == 2 and extra >= int(solo[day])):
 				ok = false
+	return ok
+
+
+## Для замера подкреплений даём все направления, убираем разброс базового набора.
+## На меньшем составе защита обходилась без героя все три ночи подряд.
+func _wave_pressure() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var dirs := range(Defs.BASES.size())
+	var minimum := [50, 50, 30]
+	var ok := true
+	for day in range(5, 8):
+		st.day = day
+		var solo := 0
+		for party in [1, 2]:
+			sim.players = party
+			sim._queue.clear()
+			sim._queue_light_groups(dirs)
+			var count := sim._queue.size()
+			if party == 1:
+				solo = count
+				ok = ok and solo >= minimum[day - 5]
+			else:
+				ok = ok and count > 0 and count * 2 <= solo
+			# Если первой группе тесно, одиночный противник из неё не выскакивает.
+			sim._queue.clear()
+			for i in Defs.WAVE_CAP - 1:
+				sim._queue.append({"t": 0.0})
+			sim._queue_light_groups(dirs)
+			ok = ok and sim._queue.size() == Defs.WAVE_CAP - 1
+			print("  подкрепления: ночь %d, героев %d, добавлено %d" % [day, party, count])
 	return ok
 
 
