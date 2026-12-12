@@ -262,6 +262,11 @@ func _suite() -> bool:
 		var night := day + 1
 		ok = _run("night_flow(%d)" % night, _night_flow.bind(night)) and ok
 	ok = _run("late_nights", _late_nights) and ok
+	ok = _run("hero_xp", _hero_xp) and ok
+	ok = _run("hero_training", _hero_training) and ok
+	ok = _run("hero_gear_buy", _hero_gear_buy) and ok
+	ok = _run("hero_gear_effects", _hero_gear_effects) and ok
+	ok = _run("hero_growth_net", _hero_growth_net) and ok
 	ok = _run("hero_techniques", _hero_techniques) and ok
 	ok = _run("hero_kill_fx", _hero_kill_fx) and ok
 	ok = _run("bark_pool", _bark_pool) and ok
@@ -2622,6 +2627,250 @@ func _plant(sim: Sim, kind: String, at: Vector3) -> GameState.Enemy:
 	var e := sim.spawn_enemy(kind, at)
 	e.pos = Vector3(at.x, sim.st.ground(at.x, at.z), at.z)
 	return e
+
+
+## Добивание и помощь считаются по разным героям, даже если номера бойца и героя совпали.
+func _hero_xp() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var man := sim._spawn_soldier(_army_arm(st), "swordsman")
+	var r := sim.add_hero(man.id, "hero_red")
+	var k := sim.add_hero(42)
+	var e := _plant(sim, "orc", k.pos)
+	for id in [k.id, r.id, k.id, r.id]:
+		sim._damage_enemy(e, 1.0, "arrow", id)
+	sim._damage_enemy(e, e.hp, "sword", k.id)
+	sim._damage_enemy(e, 99.0, "sword", k.id)
+	print("  добивание и помощь: ", k.get("xp"), " / ", r.get("xp"))
+	if k.get("xp") != 10 or r.get("xp") != 5:
+		return false
+	e = _plant(sim, "orc", k.pos)
+	sim._damage_enemy(e, 0.0, "sword", k.id)
+	sim._damage_enemy(e, 1.0, "arrow", r.id)
+	sim._garrison_hit(e, e.hp, "sword", man.id)
+	e = _plant(sim, "siege_tower", k.pos)
+	sim._damage_enemy(e, 1.0, "sword", k.id)
+	sim._damage_enemy(e, e.hp, "siege")
+	if k.get("xp") != 10 or r.get("xp") != 10 or man.kills != 1:
+		return false
+	# Веер ранит, круговой удар добивает. Номера владельцев должны дойти до цели.
+	k.pos = Vector3(0, st.ground(0, 40), 40)
+	r.pos = k.pos
+	e = _plant(sim, "orc", k.pos + Vector3.BACK)
+	e.hp = Defs.FAN_DAMAGE + Defs.SPIN_DAMAGE
+	sim.command(r.id, ["ability", 1, e.pos])
+	_fly_shots(sim, 0.3)
+	sim.command(k.id, ["ability", 1, e.pos])
+	sim._tick_heroes(Defs.SWING_DELAY + Defs.TICK)
+	return not e.alive and k.get("xp") == 20 and r.get("xp") == 15
+
+
+func _hero_training() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(42)
+	var other := sim.add_hero(9)
+	var stock := st.stock.duplicate()
+	sim.command(h.id, ["ability_up", 2, 0])
+	if h.ability_levels != [1, 0, 0] or not st.has_method("ability_offer"):
+		return false
+	var locked: Dictionary = st.call("ability_offer", h, 2)
+	var first: Dictionary = st.call("hero_progress", h)
+	if first.floor != 0 or first.next != 40 or first.max or first.xp != 0 or first.points != 0:
+		return false
+	if locked.ok or locked.reason == "" or locked.cost != 1:
+		return false
+	for i in 89:
+		var e := _plant(sim, "goblin", h.pos)
+		sim._damage_enemy(e, e.hp, "sword", h.id)
+		if i == 2 and h.get("level") != 1:
+			return false
+		if i == 3 and (h.get("level") != 2 or h.get("ability_points") != 1):
+			return false
+	var info: Dictionary = st.call("hero_progress", h)
+	if not info.max or info.level != 9 or info.points != 8 or info.floor != info.next:
+		return false
+	for bad: Array in [["ability_up"], ["ability_up", 2], ["ability_up", "2", 0], ["ability_up", 2, false],
+			["ability_up", 0, 0], ["ability_up", 4, 0], ["ability_up", 2, 1], ["ability_up", 2, 0, 0]]:
+		sim.command(h.id, bad)
+	if h.get("ability_points") != 8 or h.ability_levels != [1, 0, 0]:
+		return false
+	for slot in [2, 2, 2, 3, 3, 3, 1, 1]:
+		var offer: Dictionary = st.call("ability_offer", h, slot)
+		var points: int = h.get("ability_points")
+		if not offer.ok or offer.cmd != ["ability_up", slot, h.ability_levels[slot - 1]]:
+			return false
+		sim.command(h.id, offer.cmd)
+		sim.command(h.id, offer.cmd)
+		if h.get("ability_points") != points - 1 or not HeroTechniques.ready(h, slot):
+			return false
+		if h.ability_levels[slot - 1] == 3:
+			sim.command(h.id, ["ability_up", slot, 3])
+			var capped: Dictionary = st.call("ability_offer", h, slot)
+			if not capped.max or capped.ok or capped.reason == "" or h.get("ability_points") != points - 1:
+				return false
+	print("  предел героя и ранги: ", info.level, " / ", h.ability_levels)
+	return h.ability_levels == [3, 3, 3] and h.get("ability_points") == 0 and st.stock == stock \
+		and other.ability_levels == [1, 0, 0] and other.get("xp") == 0
+
+
+func _hero_gear_buy() -> bool:
+	var pack := _forge_arms_world()
+	var sim: Sim = pack.sim
+	var st: GameState = pack.st
+	var h: GameState.Hero = pack.hero
+	var forge: GameState.Struct = pack.forge
+	var r := sim.add_hero(9)
+	r.pos = h.pos
+	var opts := st.options_for(h)
+	if not opts.has("hero_gear") or not opts.has("forge_arms") or not opts.has("upgrade"):
+		return false
+	var offer: Dictionary = opts.hero_gear.blade
+	if offer.cost != {"wood": 20, "iron": 12} or offer.cmd != ["hero_gear", "blade"]:
+		return false
+	if not offer.ok or opts.hero_gear.size() != 2 or not opts.hero_gear.has("shield") or not st.call("hero_gear_offer", h, "speed").is_empty():
+		return false
+	var before := st.stock.duplicate()
+	for bad: Array in [["hero_gear"], ["hero_gear", 1], ["hero_gear", "speed"], ["hero_gear", "blade", r.id]]:
+		sim.command(h.id, bad)
+	h.pos += Vector3.RIGHT * 20.0
+	sim.command(h.id, offer.cmd)
+	h.pos = r.pos
+	forge.hp = 0.0
+	sim.command(h.id, offer.cmd)
+	forge.hp = forge.max_hp
+	forge.built = false
+	sim.command(h.id, offer.cmd)
+	forge.built = true
+	h.mount = 0
+	sim.command(h.id, offer.cmd)
+	h.mount = -1
+	st.over = "lost"
+	sim.command(h.id, offer.cmd)
+	st.over = ""
+	if h.get("gear") != "" or st.stock != before:
+		return false
+	st.stock = {"wood": 20, "iron": 12, "stone": 0, "crystal": 0}
+	var speed: Dictionary = st.options_for(r).hero_gear.speed
+	sim.events.clear()
+	sim.command(h.id, offer.cmd)
+	sim.command(r.id, speed.cmd)
+	var short: Dictionary = st.call("hero_gear_offer", r, "speed")
+	if not speed.ok or short.ok or short.reason == "" or r.get("gear") != "" or st.stock.wood != 0 or st.stock.iron != 0:
+		return false
+	if not sim.events.has(["stock", st.stock]) or h.get("gear") != "blade":
+		return false
+	st.stock = before.duplicate()
+	sim.command(h.id, offer.cmd)
+	var selected: Dictionary = st.call("hero_gear_offer", h, "blade")
+	if st.stock != before or h.get("gear") != "blade" or selected.ok or not selected.selected:
+		return false
+	# Смена и возврат каждый раз оплачиваются целиком. Повторный клик бесплатен.
+	for pick: String in ["shield", "blade"]:
+		var change: Dictionary = st.hero_gear_offer(h, pick)
+		if not change.ok or change.selected:
+			return false
+		sim.command(h.id, change.cmd)
+		sim.command(h.id, change.cmd)
+		before.wood -= 20
+		before.iron -= 12
+		if h.gear != pick or st.stock != before or r.gear != "":
+			return false
+	sim.command(r.id, speed.cmd)
+	sim.command(h.id, ["upgrade"])
+	sim.command(r.id, ["forge_arms", "bow"])
+	return r.get("gear") == "speed" and st.knives() and st.forge_bow == 1 and h.get("ability_points") == 0
+
+
+func _hero_gear_effects() -> bool:
+	for shield: bool in [true, false]:
+		var pack := _forge_arms_world()
+		var sim: Sim = pack.sim
+		var h: GameState.Hero = pack.hero
+		var r := sim.add_hero(7)
+		r.pos = h.pos
+		sim.command(h.id, ["hero_gear", "shield" if shield else "blade"])
+		sim.command(r.id, ["hero_gear", "speed" if shield else "power"])
+		sim._damage_hero(h, 50.0)
+		sim._damage_hero(r, 50.0)
+		if not _near(h.hp, Defs.HERO_HP - (40.0 if shield else 50.0)) or not _near(r.hp, Defs.HERO_HP - 50.0):
+			return false
+		h.pos = Vector3(0, 0, 40)
+		h.pos.y = sim.st.ground(h.pos.x, h.pos.z)
+		var e := _plant(sim, "orc", h.pos + Vector3.BACK)
+		e.hp = 200.0
+		sim.command(h.id, ["atk", Vector3.BACK])
+		sim._tick_heroes(Defs.SWING_DELAY + Defs.TICK)
+		if not _near(200.0 - e.hp, Defs.SWORD_DMG * Defs.FORGE_DMG_MUL * (1.0 if shield else 1.25)):
+			return false
+		sim.command(r.id, ["shoot", Vector3.BACK])
+		var shot: GameState.Shot = sim.st.shots.values()[0]
+		if not _near(shot.dmg, Defs.BOLT_DMG * Defs.FORGE_DMG_MUL * (1.0 if shield else 1.25)):
+			return false
+		# Так же поступает местное управление сразу после отправки команды.
+		r.shoot_cd = Defs.BOLT_CD
+		if not is_equal_approx(r.shoot_cd, Defs.BOLT_CD * (0.8 if shield else 1.0)):
+			return false
+	return true
+
+
+func _hero_growth_net() -> bool:
+	var pack := _forge_arms_world()
+	var sim: Sim = pack.sim
+	var st: GameState = pack.st
+	var h: GameState.Hero = pack.hero
+	var r := sim.add_hero(7)
+	r.pos = h.pos
+	for i in 10:
+		var e := _plant(sim, "orc", h.pos)
+		sim._damage_enemy(e, 1.0, "sword", h.id)
+		sim._damage_enemy(e, e.hp, "arrow", r.id)
+	sim.command(r.id, ["ability_up", 3, 0])
+	sim.command(h.id, ["hero_gear", "shield"])
+	sim._damage_hero(r, 999.0)
+	sim.command(r.id, ["ability_up", 2, 0])
+	sim.command(r.id, ["hero_gear", "speed"])
+	if r.get("gear") != "" or r.ability_levels != [1, 0, 1]:
+		return false
+	var client := GameState.new(WorldMap.new(7))
+	client.unpack_full(bytes_to_var(var_to_bytes(st.pack_full())))
+	var mine: GameState.Hero = client.heroes[r.id]
+	if mine.alive or mine.get("xp") != 100 or mine.get("level") != 3 or mine.get("ability_points") != 1 or mine.ability_levels != [1, 0, 1]:
+		return false
+	sim._tick_heroes(r.respawn + Defs.TICK)
+	r.pos = h.pos
+	sim.command(r.id, ["hero_gear", "power"])
+	sim.command(h.id, ["ability_up", 1, 1])
+	if mine.get("gear") != "" or client.heroes[h.id].ability_levels != [1, 0, 0]:
+		return false
+	for packet in st.pack_dynamic():
+		client.unpack_dynamic(bytes_to_var(var_to_bytes(packet)), r.id)
+	var remote: GameState.Hero = client.heroes[h.id]
+	if not mine.alive or mine.get("gear") != "power" or mine.get("ability_points") != 1 or remote.get("gear") != "shield" \
+			or remote.get("xp") != 50 or remote.ability_levels != [2, 0, 0] or remote.get("ability_points") != 0:
+		return false
+	# Снаряжение и остаток очков сохраняются после гибели и даже при потере кузницы.
+	pack.forge.hp = 0.0
+	sim._damage_hero(r, 999.0)
+	sim._tick_heroes(r.respawn + Defs.TICK)
+	if not r.alive or r.get("gear") != "power" or r.get("ability_points") != 1:
+		return false
+	sim.remove_hero(r.id)
+	var back := sim.add_hero(18)
+	client = GameState.new(WorldMap.new(7))
+	client.unpack_full(bytes_to_var(var_to_bytes(st.pack_full())))
+	mine = client.heroes[back.id]
+	if mine.get("gear") != "power" or mine.get("xp") != 100 or mine.get("ability_points") != 1 or mine.ability_levels != [1, 0, 1]:
+		return false
+	var before := st.stock.duplicate()
+	pack.forge.hp = pack.forge.max_hp
+	back.pos = h.pos
+	sim.command(back.id, ["hero_gear", "power"])
+	sim.command(back.id, ["ability_up", 3, 0])
+	if back.get("gear") != "power" or st.stock != before or back.get("ability_points") != 1:
+		return false
+	var fresh := Sim.new(GameState.new(WorldMap.new(7)), 7).add_hero(18, "hero_red")
+	return fresh.get("xp") == 0 and fresh.get("level") == 1 and fresh.get("ability_points") == 0 and fresh.get("gear") == "" and fresh.ability_levels == [1, 0, 0]
 
 
 func _hero_techniques() -> bool:

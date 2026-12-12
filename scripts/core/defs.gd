@@ -163,6 +163,22 @@ const DODGE_CD := 1.6
 const DODGE_TIME := 0.28
 const DODGE_SPEED := 22.0
 
+# Восемь повышений дают два открытия и по два усиления трёх приёмов.
+const HERO_XP_KILL := 10
+const HERO_XP_ASSIST := 5
+const HERO_LEVEL_XP := [0, 40, 100, 180, 280, 400, 540, 700, 880]
+const HERO_POINTS_PER_LEVEL := 1
+const ABILITY_COST := 1
+const HERO_GEAR_COST := {"wood": 20, "iron": 12}
+const HERO_GEAR := {
+	"hero_meshy": ["shield", "blade"],
+	"hero_red": ["speed", "power"],
+}
+const SHIELD_REDUCTION := 0.20
+const BLADE_BONUS := 0.25
+const SHOT_HASTE := 0.25
+const SHOT_BONUS := 0.25
+
 # Серия и приёмы героев. Место в тройке — номер клавиши минус один.
 const COMBO_WINDOW := 0.85
 const COMBO_DAMAGE := [1.0, 1.0, 1.5]

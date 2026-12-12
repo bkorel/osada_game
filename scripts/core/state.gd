@@ -69,13 +69,22 @@ class Hero:
 	var act := ""                  # последняя разовая анимация: attack, shoot, work
 	var act_seq := 0
 	var attack_cd := 0.0
-	var shoot_cd := 0.0
+	var shoot_cd := 0.0:
+		set(value):
+			# Местное управление сразу после выстрела заново пишет базовый срок.
+			shoot_cd = minf(value, shoot_interval()) if gear == "speed" else value
 	var dodge_cd := 0.0
 	var dodge_left := 0.0
 	var swing := -1.0              # время до удара после замаха
 	var swing_dir := Vector3.ZERO
 	var combo := 0
 	var combo_left := 0.0
+	var xp := 0
+	var level: int:
+		get:
+			return Defs.HERO_LEVEL_XP.bsearch(xp, false)
+	var ability_points := 0
+	var gear := ""
 	var ability_levels: Array[int] = [1, 0, 0]  # 0 — закрыт, 1 — открыт, 2 и 3 — улучшения
 	var ability_cd := PackedFloat64Array([0.0, 0.0, 0.0])
 	var ability_lock := 0.0
@@ -94,6 +103,9 @@ class Hero:
 	var slow := 0.0                # секунд холода; в снимок едет, клиент режет свой шаг сам
 	var slow_mul := 1.0
 	var mark := Vector3.ZERO       # где стоял на прошлом тике, чтобы отличить шаг от переноса
+
+	func shoot_interval() -> float:
+		return Defs.BOLT_CD / (1.0 + Defs.SHOT_HASTE) if gear == "speed" else Defs.BOLT_CD
 
 	func carried() -> int:
 		var total := 0
@@ -135,6 +147,7 @@ class Enemy:
 	var bulk := false              # поднятый из крупного трупа; хост, для потолка крупных
 	var spent := false             # труп уже отдан подъёму; хост
 	var died := -1.0               # секунда смерти, −1 пока жив; хост
+	var hero_helpers := {}         # облики ранивших героев, отдельно от номеров солдат; только хост
 	var helpers := {}              # id бойцов, ранивших или заморозивших этого врага; только хост
 	var haul_n := 0                # сколько несёт на склад базы; хост, в снимок не входит
 	var haul_res := ""             # wood | stone | iron, пока руки заняты
@@ -1645,6 +1658,75 @@ func forge_arms_level(branch: String) -> int:
 	return 0
 
 
+## Оба порога — от начала партии. На последнем уровне шкала заполнена.
+func hero_progress(h: Hero) -> Dictionary:
+	var level := h.level
+	var limit := Defs.HERO_LEVEL_XP.size()
+	return {"level": level, "xp": h.xp, "points": h.ability_points, "max": level == limit,
+		"floor": Defs.HERO_LEVEL_XP[level - 1], "next": Defs.HERO_LEVEL_XP[mini(level, limit - 1)]}
+
+
+func _growth_reason(h: Hero) -> String:
+	if over != "":
+		return "Партия завершена"
+	if not h.alive:
+		return "Дождись возрождения"
+	if h.mount >= 0:
+		return "Отойди от орудия"
+	return ""
+
+
+## Команда содержит показанный ранг. Повторный клик по старой кнопке не купит следующую ступень.
+func ability_offer(h: Hero, slot: int) -> Dictionary:
+	var title := HeroTechniques.title(h.look, slot)
+	if title == "":
+		return {}
+	var level := h.ability_levels[slot - 1]
+	var capped := level >= Defs.ABILITY_POWER.size() - 1
+	var reason := _growth_reason(h)
+	var text := "Открыть" if level == 0 else "Усилить до ур. %d" % (level + 1)
+	if capped:
+		text = "Максимальный ранг"
+		reason = text
+	else:
+		text += " (%d очк.)" % Defs.ABILITY_COST
+		if reason == "" and h.ability_points < Defs.ABILITY_COST:
+			reason = "Не хватает очков способностей"
+	return {"title": title, "text": text, "level": level, "max": capped, "cost": 0 if capped else Defs.ABILITY_COST,
+		"ok": reason == "", "reason": reason, "cmd": ["ability_up", slot, level]}
+
+
+func hero_gear_offer(h: Hero, key: String) -> Dictionary:
+	if key not in Defs.HERO_GEAR.get(h.look, []):
+		return {}
+	var title := ""
+	var text := ""
+	match key:
+		"shield":
+			title = "Усиленный щит"
+			text = "Входящий урон −%d%%" % roundi(Defs.SHIELD_REDUCTION * 100)
+		"blade":
+			title = "Острый клинок"
+			text = "Урон обычных ударов мечом +%d%%" % roundi(Defs.BLADE_BONUS * 100)
+		"speed":
+			title = "Быстрая перезарядка"
+			text = "Скорострельность арбалета +%d%%" % roundi(Defs.SHOT_HASTE * 100)
+		"power":
+			title = "Мощный выстрел"
+			text = "Урон обычных выстрелов +%d%%" % roundi(Defs.SHOT_BONUS * 100)
+	var reason := _growth_reason(h)
+	var selected := h.gear == key
+	if selected:
+		reason = "Уже надето"
+	elif reason == "":
+		if forge_in_reach(h) == null:
+			reason = "Подойди к действующей кузнице"
+		elif not Defs.can_pay(stock, Defs.HERO_GEAR_COST):
+			reason = "Не хватает " + shortage_text(Defs.HERO_GEAR_COST)
+	return {"title": title, "text": text, "selected": selected, "cost": Defs.HERO_GEAR_COST,
+		"ok": reason == "", "reason": reason, "cmd": ["hero_gear", key]}
+
+
 ## Ближайшая целая кузница в зоне reach героя. Без неё ветки не покупают.
 func forge_in_reach(h: Hero) -> Struct:
 	if not h.alive or h.mount >= 0:
@@ -1794,6 +1876,10 @@ func options_for(h: Hero) -> Dictionary:
 		for branch: String in ["sword", "bow", "musket"]:
 			arms[branch] = forge_arms_offer(h, branch)
 		out["forge_arms"] = arms
+		var gear := {}
+		for key: String in Defs.HERO_GEAR.get(h.look, []):
+			gear[key] = hero_gear_offer(h, key)
+		out["hero_gear"] = gear
 	var revive := revive_offer(h)
 	if not revive.is_empty():
 		out["revive"] = revive

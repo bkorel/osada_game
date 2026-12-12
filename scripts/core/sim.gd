@@ -59,6 +59,7 @@ var map: WorldMap
 var rng := RandomNumberGenerator.new()
 var events: Array = []
 var players := 1
+var _away_heroes := {}             # развитие в этой партии по облику, сетевой id при возврате меняется
 
 var _field := PackedInt32Array()
 var _field_climb := PackedInt32Array()
@@ -330,6 +331,13 @@ func add_hero(id: int, look: String = "") -> GameState.Hero:
 	h.slot = 0 if not used.has(0) else 1
 	# Слот — только точка спавна. Облик выбирают на экране, в ключах — рыцарь, потом следопытка.
 	h.look = _hero_look(look)
+	var previous: GameState.Hero = _away_heroes.get(h.look)
+	if previous != null:
+		h.xp = previous.xp
+		h.ability_points = previous.ability_points
+		h.ability_levels.assign(previous.ability_levels)
+		h.gear = previous.gear
+		_away_heroes.erase(h.look)
 	h.pos = _spawn_point(h.slot)
 	h.mark = h.pos
 	st.heroes[id] = h
@@ -356,6 +364,8 @@ func remove_hero(id: int) -> void:
 	if h.mount >= 0:
 		st.structs[h.mount].user = -1
 		_struct_changed(st.structs[h.mount])
+	if h.xp > 0 or h.gear != "":
+		_away_heroes[h.look] = h
 	st.heroes.erase(id)
 	players = maxi(st.heroes.size(), 1)
 
@@ -666,6 +676,10 @@ func command(id: int, cmd: Array) -> void:
 	if h == null or st.over != "":
 		return
 	match cmd[0]:
+		"ability_up":
+			_ability_up(h, cmd)
+		"hero_gear":
+			_hero_gear(h, cmd)
 		"ability":
 			HeroTechniques.cast(self, h, cmd)
 		"move":
@@ -694,7 +708,7 @@ func command(id: int, cmd: Array) -> void:
 					_fx("combat_sound", h.pos, "sword_swing")
 		"shoot":
 			if h.alive and h.mount < 0 and h.shoot_cd <= 0.0:
-				h.shoot_cd = Defs.BOLT_CD
+				h.shoot_cd = h.shoot_interval()
 				var dir := _flat(cmd[1])
 				h.yaw = atan2(-dir.x, -dir.z)
 				h.act = "shoot"
@@ -706,6 +720,8 @@ func command(id: int, cmd: Array) -> void:
 				var span := Vector2(s.dir.x, s.dir.z).length()
 				s.dur = Defs.BOLT_RANGE / (Defs.BOLT_SPEED * maxf(span, 0.05))
 				s.dmg = Defs.BOLT_DMG * _forge()
+				if h.gear == "power":
+					s.dmg *= 1.0 + Defs.SHOT_BONUS
 				s.owner = id
 				_fx("shoot", s.pos)
 		"dodge":
@@ -739,6 +755,25 @@ func command(id: int, cmd: Array) -> void:
 func _flat(v: Vector3) -> Vector3:
 	var d := Vector3(v.x, 0, v.z)
 	return d.normalized() if d.length() > 0.001 else Vector3(0, 0, -1)
+
+
+func _ability_up(h: GameState.Hero, cmd: Array) -> void:
+	if cmd.size() != 3 or not cmd[1] is int or not cmd[2] is int:
+		return
+	var slot: int = cmd[1]
+	var offer := st.ability_offer(h, slot)
+	if offer.is_empty() or not offer.ok or offer.level != cmd[2]:
+		return
+	h.ability_points -= int(offer.cost)
+	h.ability_levels[slot - 1] += 1
+
+
+func _hero_gear(h: GameState.Hero, cmd: Array) -> void:
+	if cmd.size() != 2 or not cmd[1] is String:
+		return
+	var offer := st.hero_gear_offer(h, cmd[1])
+	if not offer.is_empty() and offer.ok and _pay(h.id, offer.cost):
+		h.gear = cmd[1]
 
 
 func _forge() -> float:
@@ -2424,6 +2459,8 @@ func _tick_heroes(dt: float) -> void:
 func _sword_hit(h: GameState.Hero) -> void:
 	var dir := h.swing_dir
 	var dmg := Defs.SWORD_DMG * _forge()
+	if h.gear == "blade":
+		dmg *= 1.0 + Defs.BLADE_BONUS
 	for e: GameState.Enemy in st.enemies.values():
 		if not e.alive or e.lift > Defs.SWORD_LIFT:
 			continue
@@ -2475,6 +2512,8 @@ func _damage_hero(h: GameState.Hero, amount: float, by: String = "", tone: Strin
 	if not h.alive or h.dodge_left > 0.0:
 		return
 	var before := h.hp
+	if h.gear == "shield":
+		amount *= 1.0 - Defs.SHIELD_REDUCTION
 	h.hp -= amount
 	if h.hp < 0.0:
 		h.hp = 0.0
@@ -2533,6 +2572,12 @@ func _damage_soldier(u: GameState.Soldier, amount: float, by: String = "", tone:
 	_fx("soldier_down", u.pos, u.id)
 
 
+func _hero_xp(h: GameState.Hero, amount: int) -> void:
+	var level := h.level
+	h.xp += amount
+	h.ability_points += (h.level - level) * Defs.HERO_POINTS_PER_LEVEL
+
+
 func _earn_xp(u: GameState.Soldier, points: float) -> void:
 	if points <= 0.0:
 		return
@@ -2580,6 +2625,9 @@ func _damage_enemy(e: GameState.Enemy, amount: float, how: String, hero_id: int 
 				band.reply_by = 0.0
 	if e.hp < 0.0:
 		e.hp = 0.0
+	var hero: GameState.Hero = st.heroes.get(hero_id)
+	if hero != null and e.hp < before and e.hp > 0.0:
+		e.hero_helpers[hero.look] = true
 	# Броня стрелы уже в amount. Цифра — сколько жизни реально ушло, не замах.
 	_float_hurt(_num_key("e", e.id), before - e.hp, e.pos + Vector3(0, 1.0 + e.lift, 0), tone, e.hp <= 0.0)
 	_fx("hit", e.pos + Vector3(0, 1.0 + e.lift, 0), e.id, how)
@@ -2593,11 +2641,17 @@ func _damage_enemy(e: GameState.Enemy, amount: float, how: String, hero_id: int 
 		e.died = st.time
 		# Уход пустой осадной машины после высадки не считается добиванием.
 		if how != "siege":
+			if hero != null:
+				_hero_xp(hero, Defs.HERO_XP_KILL)
+			for other: GameState.Hero in st.heroes.values():
+				if other != hero and e.hero_helpers.has(other.look):
+					_hero_xp(other, Defs.HERO_XP_ASSIST)
 			for id in e.helpers:
 				var helper: GameState.Soldier = st.soldiers.get(id)
 				if helper != null:
 					_earn_xp(helper, Defs.XP_ASSIST)
 		e.helpers.clear()
+		e.hero_helpers.clear()
 		e.pos.y = st.ground(e.pos.x, e.pos.z)
 		if how == "arrow":
 			fell_arrow += 1
@@ -2608,7 +2662,6 @@ func _damage_enemy(e: GameState.Enemy, amount: float, how: String, hero_id: int 
 		elif how == "sword":
 			fell_sword += 1
 		_fx("die", e.pos, e.id, e.kind)
-		var hero: GameState.Hero = st.heroes.get(hero_id)
 		if hero != null and hero.alive:
 			_fx("hero_kill", hero.pos, hero.look, e.kind)
 		if not e.risen:

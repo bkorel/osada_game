@@ -37,7 +37,8 @@ static func ready(h: GameState.Hero, slot: int) -> bool:
 
 static func pack(h: GameState.Hero) -> Array:
 	return [h.combo, h.combo_left, h.ability_cd.duplicate(), h.ability_lock, h.ability_slot,
-		h.aura_left, h.rain_pos, h.rain_left, h.swing, h.spin_left, h.ability_levels.duplicate()]
+		h.aura_left, h.rain_pos, h.rain_left, h.swing, h.spin_left, h.ability_levels.duplicate(),
+		h.xp, h.ability_points, h.gear]
 
 
 static func unpack(h: GameState.Hero, row: Array) -> void:
@@ -53,6 +54,10 @@ static func unpack(h: GameState.Hero, row: Array) -> void:
 	h.spin_left = row[9]
 	if row.size() > 10:
 		h.ability_levels.assign(row[10])
+	if row.size() > 13:
+		h.xp = row[11]
+		h.ability_points = row[12]
+		h.gear = row[13]
 
 
 static func begin_swing(h: GameState.Hero) -> void:
