@@ -2183,7 +2183,9 @@ func _camp_parallel(base_i: int) -> int:
 func _camp_work(s: GameState.Struct, dt: float) -> void:
 	var gain := (s.max_hp - Defs.CAMP_SITE_HP) / Defs.CAMP_RAISE_SEC * dt
 	s.hp = minf(s.hp + gain, s.max_hp)
-	if s.hp >= s.max_hp - 0.05:
+	# Как только площадка вышла из недостроя, она должна стать домом в тот же тик.
+	# Иначе на следующем шаге склад снова оплатит её как пустую.
+	if not _camp_raising(s):
 		_camp_finish(s)
 		return
 	var step := maxf(s.max_hp * 0.08, 1.0)

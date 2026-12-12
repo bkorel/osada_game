@@ -574,6 +574,7 @@ func _suite() -> bool:
 	ok = _run("camp_raid", _camp_raid) and ok
 	ok = _run("camp_rebuild", _camp_rebuild) and ok
 	ok = _run("camp_growth", _camp_growth) and ok
+	ok = _run("camp_tempo", _camp_tempo) and ok
 	ok = _run("map_belt", _map_belt) and ok
 	ok = _run("map_mills", _map_mills) and ok
 	ok = _run("node_block_local", _node_block_local) and ok
@@ -17966,6 +17967,7 @@ func _haul_camps() -> bool:
 	var grew := _haul_grew(grew_rows)
 	var night := st.phase == "night"
 	var in_wave := _haul_wave(sim)
+	var expected_at_dusk := _haul_expected(st)
 	var parked := false
 	var home_n := 0
 	var far := 0.0
@@ -17979,7 +17981,7 @@ func _haul_camps() -> bool:
 		var park: Array = _haul_park(st)
 		home_n = int(park[0])
 		far = float(park[1])
-		if not bool(park[2]) and home_n == Defs.HAULERS * Defs.BASES.size():
+		if not bool(park[2]) and home_n == expected_at_dusk:
 			parked = true
 			break
 	if _haul_wave(sim):
@@ -17993,6 +17995,7 @@ func _haul_camps() -> bool:
 			break
 	if victim != null:
 		sim._damage_enemy(victim, victim.hp + 1.0, "sword")
+	var lost_one := _haul_alive(st) == expected_at_dusk - 1
 	sim._queue.clear()
 	for o in st.enemies.values():
 		var foe: GameState.Enemy = o
@@ -18012,11 +18015,11 @@ func _haul_camps() -> bool:
 	mirror.unpack_full(st.pack_full())
 	var mirrored := _haul_same(morn, _haul_rows(mirror))
 	var alive := _haul_alive(st)
-	var want := Defs.HAULERS * Defs.BASES.size()
+	var want := _haul_expected(st)
 	var castle := int(st.stock.get("wood", -1)) == int(Defs.START_STOCK["wood"]) and int(st.stock.get("stone", -1)) == int(Defs.START_STOCK["stone"]) and int(st.stock.get("iron", -1)) == int(Defs.START_STOCK["iron"])
 	var day2 := st.phase == "day" and st.day == 2
-	print("  носильщики: %s | дома %d/%d даль %.1f | волна %d | ночь %s → %s | зеркало %d | снова %d | событие %d | замок %d | край %s" % [_haul_text(grew_rows), home_n, want, far, 1 if in_wave else 0, _haul_text(dusk), _haul_text(morn), 1 if mirrored else 0, alive, 1 if saw and not bad_ev else 0, 1 if castle else 0, edge])
-	return grew and night and parked and not in_wave and same and mirrored and saw and not bad_ev and alive == want and castle and day2
+	print("  носильщики: %s | дома %d/%d даль %.1f | волна %d | ночь %s → %s | зеркало %d | снова %d | событие %d | замок %d | край %s" % [_haul_text(grew_rows), home_n, expected_at_dusk, far, 1 if in_wave else 0, _haul_text(dusk), _haul_text(morn), 1 if mirrored else 0, alive, 1 if saw and not bad_ev else 0, 1 if castle else 0, edge])
+	return grew and night and parked and not in_wave and same and mirrored and saw and not bad_ev and lost_one and alive == want and castle and day2
 
 
 ## Построенный лагерь не должен держать носильщиков у укрытия: прямая к залежи
@@ -18175,6 +18178,15 @@ func _haul_park(st: GameState) -> Array:
 		if gap > 9.0:
 			bad = true
 	return [n, far, bad]
+
+
+## Барак может успеть к первому закату. На рассвете возможна ещё одна постройка.
+func _haul_expected(st: GameState) -> int:
+	var n := Defs.HAULERS * Defs.BASES.size()
+	for s: GameState.Struct in st.structs:
+		if s.kind == "camp_hauler" and s.alive():
+			n += Defs.CAMP_HAUL_EXTRA
+	return n
 
 
 func _haul_alive(st: GameState) -> int:
@@ -18626,6 +18638,47 @@ func _camp_growth() -> bool:
 	var haul_ok := porters == Defs.HAULERS + 2
 	print("  рост базы: дома %s частокол %s размах %.1f | день %d %s склад %s | слом %d %s снова %s | четверо %d/%d | дозор %d→%d→%d | носильщики %d" % [str(houses), str(fence), span, raising.size(), str(both_hauler), str(bag), swings, str(smashed), str(again), n_raise, n_watch, g0, g1, g2, porters])
 	return layout and both_hauler and paid and ev_ok and smashed and again and repaid and four and goblin_ok and rest_ok and dead_ok and haul_ok
+
+
+## Пустые склады, обычные дни и ночи без штурмов. Считаем только фазы и носильщиков
+## с расталкиванием. Крупный шаг пропускал ошибку на последнем тике стройки.
+func _camp_tempo() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var dt := Defs.TICK
+	var ok := true
+	var minimum := {4: 1, 8: 4, 12: 6}
+	var max_steps := 11 * (ceili(maxf(Defs.FIRST_DAY, Defs.DAY_LEN) / dt) + ceili(Defs.NIGHT_MIN / dt) + 2)
+	for _step in max_steps:
+		var day := st.day
+		st.time += dt
+		sim._tick_phase(dt)
+		sim._queue.clear()
+		sim._hash.clear()
+		var carriers: Array[GameState.Enemy] = []
+		for e: GameState.Enemy in st.enemies.values():
+			if e.kind != "hauler" or not e.alive:
+				continue
+			carriers.append(e)
+			var cell := WorldMap.cell_of(e.pos.x, e.pos.z)
+			if not sim._hash.has(cell):
+				sim._hash[cell] = []
+			sim._hash[cell].append(e)
+		for e in carriers:
+			sim._tick_enemy(e, dt)
+		sim.events.clear()
+		if day == st.day or not minimum.has(st.day):
+			continue
+		var houses := [0, 0, 0, 0]
+		for s: GameState.Struct in st.structs:
+			if s.camp >= 0 and s.kind != "camp_palisade" and s.alive():
+				houses[s.camp] += 1
+		print("  рассвет %d: дома %s | %s" % [st.day, houses, _haul_text(_haul_rows(st))])
+		if int(houses.min()) < int(minimum[st.day]):
+			ok = false
+		if st.day == 12:
+			return ok
+	return false
 
 
 ## Дальний пояс поля не пустой: деревья, валуны, кусты и залежи всех трёх видов.
