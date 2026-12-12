@@ -519,11 +519,11 @@ func _build_defenders() -> void:
 	_ally("swordsman", Vector3(7.4, 0.0, 6.6))
 	_ally("archer", Vector3(8.35, 0.0, 3.8))
 	_ally("archer", Vector3(8.8, 0.0, 6.2))
-	_ally_model("mage", "restyle_necro/mage_meshy", Vector3(5.05, 0.0, -0.25))
+	_ally("mage", Vector3(5.05, 0.0, -0.25))
 
 	# Грифон сопровождает отряд при смене фронта.
 	_stage = _escort_air
-	_flyer("griffin", "restyle_necro/griffin_meshy", Vector3(7.3, 5.52, 7.0), 2.65, 0.95)
+	_flyer("griffin", Models.soldier_model("griffin"), Vector3(7.3, 5.52, 7.0), 2.65, 0.95)
 
 
 ## Орда — первая фракция круга. Летуна у неё нет: небо над строем пустое.
@@ -801,7 +801,7 @@ func _keep(at: Vector2) -> void:
 # ---------- фигуры и огонь ----------
 
 func _ally(kind: String, at: Vector3, yaw: float = _FACE_DEF, jitter: bool = true) -> UnitView:
-	return _ally_model(kind, kind, at, yaw, jitter)
+	return _ally_model(kind, Models.soldier_model(kind), at, yaw, jitter)
 
 
 ## Имя файла не всегда совпадает с видом: рестайл Meshy лежит в restyle_necro/.

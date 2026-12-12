@@ -1088,7 +1088,7 @@ func _set_hero_gear(view: UnitView, state: String) -> void:
 
 
 ## Модель с поля облика. Слот остаётся местом спавна и сюда не входит.
-## Экран выбора и заставки по-прежнему зовут hero_meshy. В партии рыцарь крупнее.
+## Сетевой ключ рыцаря остаётся hero_meshy. В партии, на заставке и при выборе героя модель — hero_knight.
 func _hero_model(h: GameState.Hero) -> String:
 	if h.look == "hero_meshy":
 		return "hero_knight"
@@ -1327,22 +1327,7 @@ func _sync_soldiers(dt: float) -> void:
 				view.queue_free()
 				_soldiers.erase(id)
 			continue
-		var model_name := u.kind
-		if u.kind == "worker" and st.knives():
-			model_name = "worker_knife"
-		# Рестайл Meshy: одиночный T-pose (без листа ракурсов). Нож — старая модель.
-		elif u.kind == "worker":
-			model_name = "restyle_necro/worker_meshy"
-		if u.kind == "mage":
-			model_name = "restyle_necro/mage_meshy"
-		# Проба гроковской модели лучника: если не зайдёт, вернуть "archer".
-		if u.kind == "archer":
-			model_name = "archer_grok"
-		if u.kind == "dark_mage":
-			model_name = "restyle_necro/dark_mage_meshy"
-		# Рестайлинг грифона от Meshy: если не зайдёт, убрать эти две строки.
-		if u.kind == "griffin":
-			model_name = "restyle_necro/griffin_meshy"
+		var model_name := Models.soldier_model(u.kind, u.kind == "worker" and st.knives())
 		var replaced := false
 		var held_seq := 0
 		if view != null and String(view.get_meta("model", "")) != model_name and not view.is_dead():

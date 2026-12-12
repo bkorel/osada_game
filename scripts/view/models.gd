@@ -8,6 +8,21 @@ static var _meshes := {}
 static var _chunks := {}
 
 
+static func soldier_model(kind: String, knives: bool = false) -> String:
+	match kind:
+		"worker":
+			return "worker_knife" if knives else "restyle_necro/worker_meshy"
+		"mage":
+			return "restyle_necro/mage_meshy"
+		"archer":
+			return "archer_grok"
+		"dark_mage":
+			return "restyle_necro/dark_mage_meshy"
+		"griffin":
+			return "restyle_necro/griffin_meshy"
+	return kind
+
+
 static func scene(model: String) -> PackedScene:
 	if _scenes.has(model):
 		return _scenes[model]
