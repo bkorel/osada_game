@@ -1,4 +1,4 @@
-"""Свои люди замка: мечник, командир, лучник, работяга, лекарь, работяга с ножом, мушкетёр, маг.
+"""Свои люди замка: мечник, ветеран, командир, лучник, работяга, лекарь, работяга с ножом, мушкетёр, маг.
 
 Та же сборка, что у героя (Biped): синий и золото, светлая сталь.
 Чего в Biped нет — лук, колчан, знамя, высокий плюмаж, шапка, топор в плоскости удара,
@@ -7,6 +7,7 @@
 Без имён собираются все; с именами — только названные, как у build_foes.py:
 
 tools/blender.sh build_allies.py preview
+tools/blender.sh build_allies.py swordsman swordsman_veteran
 tools/blender.sh build_allies.py preview doctor worker_knife
 tools/blender.sh build_allies.py preview musketeer
 """
@@ -1140,16 +1141,15 @@ def soldier_body(b):
 	return b
 
 
-def swordsman():
+def swordsman(veteran=False):
+	from sword_guard import dress
+
 	reset()
-	b = Biped("swordsman", torso=MAIL, legs="#3b3f4a", boots=P.leather, hands=P.leather, **proportions(1.85, 0.96, 0.98))
-	soldier_body(b)
-	k = scale_of(b)
-	b.boots().gloves().skirt(TEAM, length=0.36 * k, flare=1.28).belt(buckle=P.steel)
-	b.helmet(P.steel)
-	device(b, 0.85 * k / 0.95)
-	b.shield("arm", col=TEAM, rim=P.steel, boss=P.gold, r=0.30 * k)
-	b.sword("r", length=0.76 * k, guard=P.gold)
+	name = "swordsman_veteran" if veteran else "swordsman"
+	b = Biped(name, **proportions(1.85, 0.96, 0.98))
+	add_hands(b)
+	dress(b, veteran)
+	b.sword("r", length=0.76 * scale_of(b), guard=P.gold)
 	b.build().anims("slash")
 	publish(b, "attack f%d" % SLASH_HIT, common_shots([
 		("attack", dict(action="attack", frame=SLASH_HIT, yaw=62, pitch=14, zoom=0.9)),
@@ -3112,6 +3112,7 @@ def mage():
 
 for _name, _fn in (
 	("swordsman", swordsman),
+	("swordsman_veteran", lambda: swordsman(True)),
 	("commander", commander),
 	("archer", archer),
 	("worker", worker),
