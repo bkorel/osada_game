@@ -844,6 +844,13 @@ const CAMP_BONUS := {
 	"camp_watch": {"horde": ["goblin", 2], "beasts": ["bat", 2], "humans": ["crossbowman", 2], "necropolis": ["skel_archer", 2]},
 }
 const CAMP_BONUS_SHARE := 0.10
+
+# Охрана выходит только по тревоге. Радиус от ворот покрывает дальние дома и выстрел с края лагеря.
+const CAMP_GUARDS := 2
+const CAMP_GUARD_PAUSE := 25.0
+const CAMP_GUARD_RADIUS := 54.0
+const CAMP_GUARD_KIND := {"horde": "orc", "beasts": "wolf", "humans": "knight", "necropolis": "skeleton"}
+
 # Дневная стройка базы. Рассвет по-прежнему заканчивает одну с начала списка.
 # Параллельно идут CAMP_BUILD_PARALLEL площадок, и ещё CAMP_BUILD_EXTRA за каждый живой дом строителя.
 # CAMP_RAISE_SEC — от колышков до готового дома. CAMP_SITE_HP — прочность свежего недостроя:

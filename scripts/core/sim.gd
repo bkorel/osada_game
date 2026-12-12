@@ -63,6 +63,7 @@ const STEP_X := [1, -1, 0, 0, 1, 1, -1, -1]
 const STEP_Z := [0, 0, 1, -1, 1, -1, 1, -1]
 
 var st: GameState
+var _camp_guards := CampGuards.new()
 var map: WorldMap
 var rng := RandomNumberGenerator.new()
 var events: Array = []
@@ -711,7 +712,10 @@ func command(id: int, cmd: Array) -> void:
 		"spell":
 			HeroMagic.cast(self, h, cmd)
 		"ability":
+			var origin := h.pos
 			HeroTechniques.cast(self, h, cmd)
+			if h.look == "hero_meshy" and h.ability_slot == 2 and h.pos != origin:
+				CampGuards.charge(self, h, origin)
 		"move":
 			if HeroTechniques.stale_move(h, cmd[1]):
 				return
@@ -2818,7 +2822,14 @@ func _haul_ground(cell: int, camp: int) -> bool:
 
 func _tick_heroes(dt: float) -> void:
 	for h: GameState.Hero in st.heroes.values():
+		var spin := h.spin_left > 0.0
+		var waves := h.rain_waves
 		HeroTechniques.tick(self, h, dt)
+		if h.alive and h.mount < 0:
+			if spin and h.spin_left == 0.0:
+				CampGuards.area(self, h, false)
+			for i in range(waves, h.rain_waves):
+				CampGuards.area(self, h, true)
 		h.attack_cd = maxf(h.attack_cd - dt, 0.0)
 		h.shoot_cd = maxf(h.shoot_cd - dt, 0.0)
 		h.dodge_cd = maxf(h.dodge_cd - dt, 0.0)
@@ -2930,7 +2941,7 @@ func _sword_hit(h: GameState.Hero) -> void:
 		var d_s := to_s.length()
 		if d_s > 0.7 and to_s.dot(dir) / d_s < Defs.SWORD_ARC:
 			continue
-		_damage_struct(s, dmg, (h.pos + s.pos) * 0.5 + Vector3(0, 1.2, 0), "sword")
+		_damage_struct(s, dmg, (h.pos + s.pos) * 0.5 + Vector3(0, 1.2, 0), "sword", h.id)
 	var got: Dictionary = st.gather_target(h, dir)
 	if not got.is_empty():
 		var room := st.carry_cap() - h.carried()
@@ -3187,7 +3198,7 @@ func _crystal_ground(at: Vector3) -> Vector3:
 	return Vector3(at.x, st.ground(at.x, at.z), at.z)
 
 
-func _damage_struct(s: GameState.Struct, amount: float, at: Vector3, by: String = "") -> void:
+func _damage_struct(s: GameState.Struct, amount: float, at: Vector3, by: String = "", hero_id: int = -1) -> void:
 	# Пустой вид оставляет в событии число урона. Имя нужно звуку поверх треска.
 	var blow: Variant = by if by != "" else amount
 	var raising := _camp_raising(s)
@@ -3198,10 +3209,14 @@ func _damage_struct(s: GameState.Struct, amount: float, at: Vector3, by: String 
 		var guard := _watch_guard(s)
 		if guard != null:
 			_damage_enemy(guard, guard.hp, "collapse")
+	# Проверяем казармы после снятия прочности: уже разрушенная охрану не выпускает.
+	var hp := s.hp
+	s.hp = maxf(hp - amount, 0.0)
+	if s.camp >= 0 and s.hp < hp and st.heroes.has(hero_id):
+		_camp_guards.alarm(self, s.camp, hero_id)
 	# Недострой ещё не преграда. Слом возвращает пустую площадку: склад уже потрачен,
 	# база заложит дом заново. Руины готового дома идут прежним путём, ниже.
 	if raising:
-		s.hp = maxf(s.hp - amount, 0.0)
 		if s.hp <= 0.0:
 			s.hp = 0.0
 			s.burn = 0.0
@@ -3211,8 +3226,7 @@ func _damage_struct(s: GameState.Struct, amount: float, at: Vector3, by: String 
 			_struct_changed(s)
 			_fx("struct_hit", at, s.id, blow)
 		return
-	var before := s.hp / s.max_hp
-	s.hp = maxf(s.hp - amount, 0.0)
+	var before := hp / s.max_hp
 	var after := s.hp / s.max_hp
 	if s.hp <= 0.0:
 		s.burn = 0.0
@@ -3314,6 +3328,9 @@ func _move_enemy(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
 			if d["move"] == "fly":
 				_flyer_above_wall(e)
 			return
+	if e.guard_post >= 0:
+		_camp_guards.step(self, e, d, dt)
+		return
 	# Раньше выбора героя: иначе лучник бросит ворота и пойдёт стрелять в людей.
 	if d["role"] == "incendiary":
 		_incendiary(e, d, dt)
@@ -5773,7 +5790,7 @@ func _steer(e: GameState.Enemy, d: Dictionary, target: Vector3, dt: float, mul: 
 	var wave := _wave_foot(d)
 	# У стены и во дворе — только тело и боковой шаг: иначе WAVE_SEP держит
 	# второго вне удара, а темп с хвостом оставляет обоих без движения на 25 с.
-	var form := wave and _wave_form_ok(e)
+	var form := wave and e.guard_post < 0 and _wave_form_ok(e)
 	# Крупные держат широкий зазор там же, где пеший строй, — на подходе.
 	var big_form := bool(d.get("big", false)) and _wave_form_ok(e)
 	var push := Vector3.ZERO
@@ -5809,7 +5826,7 @@ func _steer(e: GameState.Enemy, d: Dictionary, target: Vector3, dt: float, mul: 
 				# Расширенный зазор — только сбоку/сзади: впереди тело, иначе второй
 				# так и стоит за спиной вне удара по стене.
 				if dd > 0.001 and away.dot(dir) / dd > -0.55:
-					if form and _wave_peer(od):
+					if form and o.guard_post < 0 and _wave_peer(od):
 						gap = maxf(gap, Defs.WAVE_SEP)
 				if dd < gap and dd > 0.001:
 					push += away / dd * ((gap - dd) / gap)
@@ -6687,7 +6704,7 @@ func _raise_near(e: GameState.Enemy, spec: Dictionary) -> void:
 	var offer := ""
 	var gap := 0.0
 	for o: GameState.Enemy in st.enemies.values():
-		if o == e or o.alive or o.spent or o.risen or o.died < 0.0:
+		if o == e or o.alive or o.spent or o.risen or o.guard_post >= 0 or o.died < 0.0:
 			continue
 		if st.time - o.died > Defs.CORPSE_TIME:
 			continue
@@ -6839,7 +6856,8 @@ func _tick_shots(dt: float) -> void:
 			flight -= s.t - s.dur
 		s.pos += s.dir * s.speed * flight
 		# Болт за тик пролетает около 2 м — смотрим весь отрезок, не одну конечную точку.
-		var block_t := _shot_line(prev, s.pos, s.launch)
+		var hero_shot := not s.foe and s.owner >= 0 and st.heroes.has(s.owner)
+		var block_t := _shot_line(prev, s.pos, s.launch, s if hero_shot else null)
 		var done := false
 		if s.foe:
 			for h: GameState.Hero in st.heroes.values():
@@ -6896,6 +6914,12 @@ func _tick_shots(dt: float) -> void:
 						break
 		if not done and block_t <= 1.0:
 			s.pos = prev.lerp(s.pos, block_t)
+			if hero_shot and s.target_struct >= 0:
+				# У веера один список попаданий, ключи строений не пересекаются с id врагов.
+				var key := -1 - s.target_struct
+				if not s.hit.has(key):
+					s.hit[key] = true
+					_damage_struct(st.structs[s.target_struct], s.dmg, s.pos, s.kind, s.owner)
 			_fx("stick", s.pos, s.kind)
 			done = true
 		if not done and (s.t >= s.dur or s.pos.y < st.ground(s.pos.x, s.pos.z) - 0.1):
@@ -7012,7 +7036,7 @@ func _seg_t(a: Vector3, b: Vector3, p: Vector3) -> float:
 ## Доля отрезка, на которой прямая выстрела впервые проходит клетку стоящего строения
 ## ниже его верха. Больше единицы — линия свободна. launch — башня орудия: с её
 ## площадки болт уходит и о неё саму не гаснет. Навесные снаряды сюда не попадают.
-func _shot_line(a: Vector3, b: Vector3, launch: int) -> float:
+func _shot_line(a: Vector3, b: Vector3, launch: int, shot: GameState.Shot = null) -> float:
 	var dx := b.x - a.x
 	var dz := b.z - a.z
 	var cx := int(floor((a.x + Defs.HALF) / Defs.CELL))
@@ -7044,8 +7068,12 @@ func _shot_line(a: Vector3, b: Vector3, launch: int) -> float:
 		if cx < 0 or cz < 0 or cx >= Defs.GRID or cz >= Defs.GRID:
 			return 2.0
 		var t1 := minf(1.0, minf(t_max_x, t_max_z))
-		var hit := _cell_shot_hit(cz * Defs.GRID + cx, a, b, t0, maxf(t1, t0), launch)
+		var cell := cz * Defs.GRID + cx
+		var hit := _cell_shot_hit(cell, a, b, t0, maxf(t1, t0), launch, shot != null)
 		if hit >= 0.0:
+			if shot != null:
+				var target := st.struct_at(cell)
+				shot.target_struct = target.id if target.camp >= 0 else -1
 			return hit
 		if t1 >= 1.0:
 			return 2.0
@@ -7064,9 +7092,9 @@ func _shot_line(a: Vector3, b: Vector3, launch: int) -> float:
 	return 2.0
 
 
-func _cell_shot_hit(cell: int, a: Vector3, b: Vector3, t0: float, t1: float, launch: int) -> float:
+func _cell_shot_hit(cell: int, a: Vector3, b: Vector3, t0: float, t1: float, launch: int, hero_shot: bool = false) -> float:
 	var s := st.struct_at(cell)
-	if s == null or s.id == launch or not s.blocks or not s.alive():
+	if s == null or s.id == launch or not (s.blocks and s.alive() or hero_shot and _camp_raising(s)):
 		return -1.0
 	# Сетка занимает 4×4 м, а сам помост открыт. Восходящий болт,
 	# направленный в дозорного, не должен застрять на внешней кромке клетки.
@@ -7235,7 +7263,7 @@ func _land(s: GameState.Shot) -> void:
 		if gap > s.radius:
 			continue
 		hp_before = piece.hp
-		_damage_struct(piece, s.dmg * _splash_mul(gap, s.radius), piece.pos + Vector3(0, 1.2, 0))
+		_damage_struct(piece, s.dmg * _splash_mul(gap, s.radius), piece.pos + Vector3(0, 1.2, 0), "", s.owner)
 		if piece.hp < hp_before:
 			own = true
 	for b: GameState.Struct in st.structs:

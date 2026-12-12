@@ -602,6 +602,10 @@ func _suite() -> bool:
 	ok = _run("camp_builds", _camp_builds) and ok
 	ok = _run("camp_wave", _camp_wave) and ok
 	ok = _run("camp_raid", _camp_raid) and ok
+	ok = _run("camp_alarm", _camp_alarm) and ok
+	ok = _run("camp_attacks", _camp_attacks) and ok
+	ok = _run("camp_defense", _camp_defense) and ok
+	ok = _run("camp_reinforce", _camp_reinforce) and ok
 	ok = _run("camp_rebuild", _camp_rebuild) and ok
 	ok = _run("camp_growth", _camp_growth) and ok
 	ok = _run("camp_tempo", _camp_tempo) and ok
@@ -22675,3 +22679,240 @@ func _depot_map() -> bool:
 			print("  мини-склад, разведка до покупки, жила %s, место %s" % [ore, offer.pos])
 			return s != null and s.pos == offer.pos and joined.block == st.block and joined.stock.wood == 0 and joined.stock.stone == 0 and joined.stock.iron == 0
 	return false
+
+
+## Тревога начинается с попадания. Две казармы одной базы не делят лимит.
+func _camp_alarm() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	var ok := true
+	for base in Defs.BASES.size():
+		var bar := _camp_of(st, base, "camp_barracks")
+		for s in st.structs:
+			if s.camp == base and s.kind == "camp_barracks":
+				_camp_up(s)
+		var before := st.enemies.size()
+		h.pos = bar.pos + Vector3.RIGHT * 3.0
+		h.pos.y = st.ground(h.pos.x, h.pos.z)
+		h.swing_dir = Vector3.RIGHT
+		sim._sword_hit(h)
+		ok = ok and st.enemies.size() == before and bar.hp == bar.max_hp
+		h.swing_dir = Vector3.LEFT
+		var seed_before := sim.rng.state
+		sim._sword_hit(h)
+		var count := st.enemies.size() - before
+		var posts := {}
+		var cells := {}
+		for e: GameState.Enemy in st.enemies.values():
+			if e.guard_post < 0 or e.camp != base:
+				continue
+			var cell := WorldMap.cell_of(e.pos.x, e.pos.z)
+			if not sim._enemy_can_enter(cell, false) or cells.has(cell) or st.camp_near(e.pos, 1.0):
+				return false
+			if Defs.ENEMIES[e.kind]["faction"] != Defs.BASES[base]["faction"] or not Defs.ENEMIES[e.kind].has("reach"):
+				return false
+			if st.structs[e.guard_post].camp != base or _xy(e.pos, st.structs[e.guard_post].pos) > 10.0:
+				return false
+			cells[cell] = true
+			posts[e.guard_post] = int(posts.get(e.guard_post, 0)) + 1
+		ok = ok and posts.size() == 2 and posts.values().count(2) == 2
+		sim._sword_hit(h)
+		print("  тревога %s: вышло %d, после второго удара %d" % [Defs.BASES[base]["faction"], count, st.enemies.size() - before])
+		ok = ok and count == 4 and st.enemies.size() == before + 4 and bar.hp < bar.max_hp and sim.rng.state == seed_before
+	return ok
+
+
+## Каждый приём начинает рейд с нуля. Клич сам по себе дом не задевает.
+func _camp_attacks() -> bool:
+	var map := WorldMap.new(7)
+	var ok := true
+	for attack: String in ["меч", "арбалет", "круг", "щит", "клич", "веер", "отскок", "дождь"]:
+		var st := GameState.new(map)
+		var sim := Sim.new(st, 7)
+		st.enemies.clear()
+		var bar := _camp_of(st, 0, "camp_barracks")
+		_camp_up(bar)
+		var ranger := attack in ["арбалет", "веер", "отскок", "дождь"]
+		var h := sim.add_hero(42, "hero_red" if ranger else "hero_meshy")
+		h.ability_levels.fill(1)
+		h.pos = bar.pos + Vector3.FORWARD * (6.0 if ranger or attack == "щит" else 3.0)
+		h.pos.y = st.ground(h.pos.x, h.pos.z)
+		match attack:
+			"меч":
+				sim.command(h.id, ["atk", Vector3.BACK])
+			"арбалет":
+				sim.command(h.id, ["shoot", Vector3.BACK])
+			_:
+				var slot := 1 if attack in ["круг", "веер"] else (2 if attack in ["щит", "отскок"] else 3)
+				sim.command(h.id, ["ability", slot, bar.pos])
+		if attack != "щит" and (bar.hp != bar.max_hp or not st.enemies.is_empty()):
+			ok = false
+		for i in ceili(Defs.RAIN_TIME / Defs.TICK) + 1:
+			sim._tick_heroes(Defs.TICK)
+			sim._tick_shots(Defs.TICK)
+		var hit := attack != "клич"
+		print("  %s: урон %.1f, вышло %d" % [attack, bar.max_hp - bar.hp, st.enemies.size()])
+		ok = ok and (bar.hp < bar.max_hp) == hit and st.enemies.size() == (2 if hit else 0)
+		if attack == "веер":
+			ok = ok and is_equal_approx(bar.max_hp - bar.hp, Defs.FAN_DAMAGE)
+		if attack == "дождь":
+			ok = ok and is_equal_approx(bar.max_hp - bar.hp, Defs.RAIN_WAVES * Defs.RAIN_DAMAGE)
+	return ok
+
+
+func _camp_defense() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	st.enemies.clear()
+	var h := sim.add_hero(1)
+	var other := sim.add_hero(42)
+	var shop := _camp_of(st, 0, "camp_workshop")
+	var bar := _camp_of(st, 0, "camp_barracks")
+	_camp_up(shop)
+	_camp_up(bar)
+	sim._damage_struct(shop, 1.0, shop.pos)
+	if not st.enemies.is_empty():
+		return false
+	h.pos = shop.pos + Vector3.FORWARD * 3.0
+	h.swing_dir = Vector3.BACK
+	other.pos = bar.pos + Vector3.RIGHT * 3.0
+	sim._sword_hit(h)
+	if st.enemies.size() != 2:
+		return false
+	var guard: GameState.Enemy = st.enemies.values()[0]
+	var mirror := GameState.new(st.map)
+	for part in st.pack_dynamic():
+		mirror.unpack_dynamic(part, other.id)
+	var copy: GameState.Enemy = mirror.enemies.get(guard.id)
+	var synced := copy != null and copy.kind == guard.kind and copy.camp >= 0 and _xy(copy.pos, guard.pos) < 0.02
+	var separate := synced and not st.camp_near(guard.pos, 2.0) and not mirror.camp_near(copy.pos, 2.0)
+	var seen := mirror.sight_at(copy.pos.x, copy.pos.z, 0.0) if synced else false
+	for i in ceili(12.0 / Defs.TICK):
+		sim.tick(Defs.TICK)
+		if h.hp < h.max_hp:
+			break
+	var fought := h.hp < h.max_hp and other.hp == other.max_hp
+	h.pos = Vector3.ZERO
+	other.pos = h.pos
+	# Своего героя клиент ведёт сам, очередной снимок не перепишет ему положение.
+	mirror.heroes[other.id].pos = other.pos
+	for i in ceili(12.0 / Defs.TICK):
+		sim.tick(Defs.TICK)
+	var home := true
+	for e: GameState.Enemy in st.enemies.values():
+		home = home and _xy(e.pos, e.home) < 2.0 and e.target_struct == -1 and not st.sight_at(e.pos.x, e.pos.z, 0.0)
+	st.phase = "night"
+	st.night_time = Defs.NIGHT_MIN
+	sim._tick_phase(Defs.TICK)
+	var dawn := st.wave_left == 0 and st.phase == "day" and guard.alive
+	for part in st.pack_dynamic():
+		mirror.unpack_dynamic(part, other.id)
+	synced = synced and seen and not mirror.sight_at(copy.pos.x, copy.pos.z, 0.0)
+	print("  охрана: снимок %s, отдельно %s, нападающий %s, возврат %s, рассвет %s" % [synced, separate, fought, home, dawn])
+	return synced and separate and fought and home and dawn and _camp_pursuit()
+
+
+func _camp_reinforce() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	st.enemies.clear()
+	var h := sim.add_hero(1)
+	var other := sim.add_hero(42)
+	var bars: Array[GameState.Struct] = []
+	for s in st.structs:
+		if s.camp == 0 and s.kind == "camp_barracks":
+			_camp_up(s)
+			bars.append(s)
+	var site := _camp_of(st, 0, "camp_workshop")
+	site.hp = Defs.CAMP_SITE_HP
+	h.pos = site.pos + Vector3.FORWARD * 3.0
+	other.pos = h.pos
+	sim._damage_struct(site, 0.0, site.pos, "sword", h.id)
+	if not st.enemies.is_empty() or bars.size() != 2:
+		return false
+	sim._damage_struct(site, 1.0, site.pos, "sword", h.id)
+	if st.enemies.size() != 4:
+		return false
+	var left: GameState.Enemy
+	for e: GameState.Enemy in st.enemies.values():
+		if e.guard_post == bars[0].id and left == null:
+			left = e
+		else:
+			sim._damage_enemy(e, e.hp, "sword", h.id)
+	st.time = 24.9
+	sim._damage_struct(bars[1], bars[1].hp, bars[1].pos, "arrow", other.id)
+	if st.enemies.size() != 4 or left == null:
+		return false
+	st.time = 25.0
+	sim._damage_struct(site, 1.0, site.pos, "arrow", other.id)
+	sim._damage_struct(site, 1.0, site.pos, "arrow", other.id)
+	var count := 0
+	for e: GameState.Enemy in st.enemies.values():
+		if e.alive:
+			if e.guard_post != bars[0].id:
+				return false
+			count += 1
+			sim._damage_enemy(e, e.hp, "sword", other.id)
+	st.time = 51.0
+	sim.tick(Defs.TICK)
+	var quiet := true
+	for e: GameState.Enemy in st.enemies.values():
+		quiet = quiet and not e.alive
+	var before := st.enemies.size()
+	_camp_up(bars[1])
+	sim._damage_struct(site, 1.0, site.pos, "arrow", other.id)
+	var back := st.enemies.size() == before + 4
+	print("  охрана: после потерь %d, без атаки тихо %s, после отстройки %s" % [count, quiet, back])
+	return count == 2 and quiet and back
+
+
+## С дальних казарм к воротам через застроенный лагерь. Второй герой
+## тоже ударил базу, после его гибели остаётся первый.
+func _camp_pursuit() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	var other := sim.add_hero(42)
+	for s in st.structs:
+		if s.camp >= 0:
+			_camp_up(s)
+	for base in Defs.BASES.size():
+		st.phase_left = Defs.DAY_LEN
+		st.enemies.clear()
+		var wall := _camp_of(st, base, "camp_palisade")
+		h.pos = sim._base_gate(base)
+		other.pos = h.pos + Vector3.RIGHT
+		other.alive = true
+		other.hp = other.max_hp
+		h.hp = h.max_hp
+		sim._damage_struct(wall, 1.0, wall.pos, "arrow", h.id)
+		sim._damage_struct(wall, 1.0, wall.pos, "arrow", other.id)
+		if st.enemies.size() != 4:
+			return false
+		for i in ceili(16.0 / Defs.TICK):
+			sim.tick(Defs.TICK)
+			if other.hp < other.max_hp:
+				break
+		if h.hp < h.max_hp or other.hp == other.max_hp:
+			print("  охрана %d не выбрала второго героя" % base)
+			return false
+		sim._damage_hero(other, other.max_hp)
+		other.respawn = 60.0
+		h.dodge_left = 20.0
+		for i in ceili(12.0 / Defs.TICK):
+			sim.tick(Defs.TICK)
+		for e: GameState.Enemy in st.enemies.values():
+			if e.guard_post >= 0 and (e.target_hero != h.id or e.act_seq == 0 or _xy(e.pos, h.pos) > 3.0):
+				print("  охрана %d не дошла: %s от %s к %s" % [base, e.pos, e.home, h.pos])
+				return false
+		h.pos = Vector3.ZERO
+		h.dodge_left = 0.0
+		for i in ceili(14.0 / Defs.TICK):
+			sim.tick(Defs.TICK)
+		for e: GameState.Enemy in st.enemies.values():
+			if e.guard_post >= 0 and _xy(e.pos, e.home) > 2.0:
+				print("  охрана %d не вернулась: %s к %s" % [base, e.pos, e.home])
+				return false
+	print("  все четыре базы: к нападавшим и обратно через застроенный лагерь")
+	return true

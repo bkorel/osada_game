@@ -29,6 +29,7 @@ class Struct:
 	var depot_wood := 0
 	var depot_stone := 0
 	var depot_iron := 0
+	var guard_ready := 0.0         # когда казарма лагеря снова может выпустить бойцов, только хост
 	var model := "?"
 	var model_at := Vector3.ZERO
 
@@ -151,8 +152,10 @@ class Enemy:
 	var hit_done := false
 	var cd := 0.0
 	var lift := 0.0                # высота над землёй (лезет по стене, летит)
-	var camp := -1                 # индекс стоянки для диких тварей, -1 — участник штурма
 	var watch_id := -1             # дозор на вышке базы, отдельно от стоянок и носильщиков
+	var camp := -1                 # стоянка или база фракции, -1 — участник штурма
+	var guard_post := -1           # id казармы охраны, на клиенте только признак (0)
+	var guard_route := {}          # путь в обход домов, только хост
 	var lane := -1                 # индекс точки входа волны; на ход врага не влияет, отряд считает вес
 	var home := Vector3.ZERO
 	var target_struct := -1
@@ -1700,7 +1703,7 @@ func camp_near(at: Vector3, dist: float) -> bool:
 	var lim2 := dist * dist
 	for o in enemies.values():
 		var e: Enemy = o
-		if not e.alive or e.camp < 0 or e.kind == "hauler" or e.watch_id >= 0:
+		if not e.alive or e.camp < 0 or e.kind == "hauler" or e.watch_id >= 0 or e.guard_post >= 0:
 			continue
 		var dx := e.pos.x - at.x
 		var dz := e.pos.z - at.z
@@ -3011,8 +3014,8 @@ func pack_dynamic() -> Array:
 			buf.put_16(clampi(int(round(e.pos.z * 100.0)), -32767, 32767))
 			buf.put_u8(int(fposmod(e.yaw, TAU) / TAU * 255.0))
 			buf.put_u8(int(clampf(e.hp / e.max_hp, 0.0, 1.0) * 255.0))
-			# биты флагов: 1 — жив, 2 — идёт, 4 — держит позу удара, 8 — летит мышью, 16 — волчья форма, 32 — щит опущен, 128 — дозор на вышке
-			buf.put_u8((1 if e.alive else 0) | (2 if e.moving else 0) | (4 if e.pose else 0) | (8 if e.air else 0) | (16 if e.form else 0) | (32 if e.shield_down else 0) | (128 if e.watch_id >= 0 else 0))
+			# биты флагов: 1 — жив, 2 — идёт, 4 — держит позу удара, 8 — летит мышью, 16 — волчья форма, 32 — щит опущен, 64 — охрана базы, 128 — дозор на вышке
+			buf.put_u8((1 if e.alive else 0) | (2 if e.moving else 0) | (4 if e.pose else 0) | (8 if e.air else 0) | (16 if e.form else 0) | (32 if e.shield_down else 0) | (64 if e.guard_post >= 0 else 0) | (128 if e.watch_id >= 0 else 0))
 			buf.put_u8(e.act_seq & 0xff)
 			buf.put_u8(int(clampf(e.lift, 0.0, 25.0) * 10.0))
 		var troops := _pack_soldiers() if part == 0 else PackedByteArray()
@@ -3233,6 +3236,10 @@ func unpack_dynamic(data: Array, own_id: int) -> void:
 		e.air = (flags & 8) != 0
 		e.form = (flags & 16) != 0
 		e.shield_down = (flags & 32) != 0
+		# Стрелки остатка волны в тумане проверяют camp. Номер базы и путь клиенту не нужны.
+		e.guard_post = 0 if (flags & 64) != 0 else -1
+		e.camp = e.guard_post
+		e.watch_id = -1
 		# Вышка неподвижна, по клетке восстанавливаем оба номера без расширения снимка.
 		if (flags & 128) != 0:
 			var tower := struct_at(WorldMap.cell_of(x, z))
