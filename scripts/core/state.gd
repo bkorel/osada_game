@@ -151,6 +151,7 @@ class Enemy:
 	var slow := 0.0                # секунд заморозки осталось; ход считает хост, клиенту едет уже место
 	var air := false               # вампир мышью; в снимок битом 8
 	var form := false              # вурдалак волком; в снимок битом 16
+	var shield_down := false       # щитоносец уже вступил в ближний бой
 	var risen := false             # поднят некромантом; хост
 	var retreat := false           # отступает на базу по пределу ночи, не дерётся; хост
 	var bulk := false              # поднятый из крупного трупа; хост, для потолка крупных
@@ -266,6 +267,7 @@ var farms: Array[Struct] = []
 var nodes: Array[ResNode] = []
 var heroes := {}
 var enemies := {}
+var _banners: Array[Enemy] = []
 var soldiers := {}                 # свои бойцы, отдельно от enemies
 var shots := {}
 var bags := {}
@@ -285,6 +287,7 @@ var forge_musket := 0
 # Выбор принадлежит замку, даже когда от постройки остались руины.
 var workshop_path := ""
 var barracks_path := ""
+var meal := ""                       # общий заказ на ближайшую ночь, в силу вступает на закате
 var _army_orders := {}               # роль → ручная квота
 var _army_home := {}                 # роль → постройка, в том числе ещё не построенная
 var _army_yards: Array[Struct] = []
@@ -970,10 +973,25 @@ func _count_squad(home: int, squad: int, kind: String) -> int:
 	return n
 
 
+func _hearty_active() -> bool:
+	return phase == "night" and meal == "hearty"
+
+
 func soldier_max_hp(u: Soldier) -> float:
 	if u.kind == "worker":
 		return worker_max_hp()
-	return u.combat_max_hp(Defs.ELITE_VETERAN_HP_BONUS if barracks_path == "veterans" else Defs.VETERAN_HP_BONUS)
+	var base := u.combat_max_hp(Defs.ELITE_VETERAN_HP_BONUS if barracks_path == "veterans" else Defs.VETERAN_HP_BONUS)
+	return base * (1.0 + Defs.HEARTY_HP_BONUS) if u.alive and _hearty_active() else base
+
+
+## На закате сохраняем величину раны. Утром снимаем только избыток над обычным пределом.
+func _refresh_meal_hp() -> void:
+	for u: Soldier in soldiers.values():
+		if not u.alive or u.kind == "worker":
+			continue
+		var before := u.max_hp
+		u.max_hp = soldier_max_hp(u)
+		u.hp = minf(u.hp + maxf(u.max_hp - before, 0.0), u.max_hp)
 
 
 func _recruit_places(s: Struct) -> int:
@@ -1193,6 +1211,34 @@ func army_quota_event(h: Hero, yard_id: int, kind: String, delta: int) -> Array:
 	return ["army_quota", kind, _army_quota(kind) + delta]
 
 
+func meal_offer(h: Hero, yard_id: int, kind: String) -> Dictionary:
+	var title := ""
+	var text := ""
+	var reason := _growth_reason(h)
+	match kind:
+		"hearty":
+			title = "Сытный обед"
+			text = "На ближайшую ночь запас здоровья бойцов +%d%%" % roundi(Defs.HEARTY_HP_BONUS * 100)
+		"soup":
+			title = "Горячая похлёбка"
+			text = "Ближайшей ночью бойцы восстанавливают %d%% здоровья каждые %d с" % [roundi(Defs.SOUP_HEAL * 100), Defs.SOUP_EVERY]
+		_:
+			reason = "Неизвестный обед"
+	if reason == "":
+		if phase != "day":
+			reason = "Заказать можно днём"
+		elif meal != "":
+			reason = "Обед уже заказан"
+		else:
+			var yard: Struct = options_for(h).get("army")
+			if yard == null or yard.id != yard_id:
+				reason = "Подойди к действующей казарме"
+			elif not Defs.can_pay(stock, Defs.MEAL_COST):
+				reason = "Не хватает " + shortage_text(Defs.MEAL_COST)
+	return {"ok": reason == "", "reason": reason, "title": title, "text": text,
+		"cost": Defs.MEAL_COST, "cmd": ["meal", yard_id, kind, day]}
+
+
 func army_roster() -> Array[Dictionary]:
 	var rows: Array[Dictionary] = []
 	var counts := {}
@@ -1388,6 +1434,45 @@ func built_pit(kind: String) -> Struct:
 		if s.kind == kind and s.built and s.alive():
 			return s
 	return null
+
+
+## На хосте и клиенте ведём один и тот же короткий список. Смерть и расстояние
+## проверяем в момент попадания, чтобы следующее попадание уже учло гибель знаменосца.
+func add_enemy(e: Enemy) -> void:
+	enemies[e.id] = e
+	if e.kind == "banner_orc":
+		_banners.append(e)
+
+
+func remove_enemy(e: Enemy) -> void:
+	if e.kind == "banner_orc":
+		_banners.erase(e)
+	enemies.erase(e.id)
+
+
+func artillery_protection(e: Enemy) -> float:
+	return protection_from(e, _banners)
+
+
+## Для карточек и значков передаём только видимые знамёна. Урон учитывает все.
+static func protection_from(e: Enemy, banners: Array[Enemy]) -> float:
+	if not e.alive or e.camp >= 0 or e.air:
+		return 0.0
+	if e.kind == "shieldbearer":
+		return 0.0 if e.shield_down else Defs.SHIELD_BEARER_REDUCTION
+	if banners.is_empty():
+		return 0.0
+	var info: Dictionary = Defs.ENEMIES[e.kind]
+	if info["faction"] != "horde" or info["move"] != "ground":
+		return 0.0
+	for banner in banners:
+		if not banner.alive or banner.camp >= 0 or banner.air:
+			continue
+		var dx := banner.pos.x - e.pos.x
+		var dz := banner.pos.z - e.pos.z
+		if dx * dx + dz * dz <= Defs.BANNER_RADIUS * Defs.BANNER_RADIUS:
+			return Defs.BANNER_REDUCTION
+	return 0.0
 
 
 ## Живая тварь стоянки ближе dist. Одно правило для работяги и для подсказки хижины.
@@ -2260,10 +2345,18 @@ func apply(ev: Array) -> void:
 			if bi >= 0 and bi < base_stock.size():
 				var got: Dictionary = ev[2]
 				base_stock[bi] = got.duplicate()
+		"meal":
+			var was_hearty := _hearty_active()
+			meal = ev[1]
+			if was_hearty and meal == "":
+				_refresh_meal_hp()
 		"phase":
+			var dusk: bool = phase == "day" and ev[1] == "night"
 			phase = ev[1]
 			day = ev[2]
 			phase_left = ev[3]
+			if dusk and meal == "hearty":
+				_refresh_meal_hp()
 		"wave":
 			wave_faction = ev[1]
 			wave_dirs = ev[2]
@@ -2432,14 +2525,17 @@ func pack_dynamic() -> Array:
 			buf.put_16(clampi(int(round(e.pos.z * 100.0)), -32767, 32767))
 			buf.put_u8(int(fposmod(e.yaw, TAU) / TAU * 255.0))
 			buf.put_u8(int(clampf(e.hp / e.max_hp, 0.0, 1.0) * 255.0))
-			# биты флагов: 1 — жив, 2 — идёт, 4 — держит позу удара, 8 — летит мышью, 16 — волчья форма
-			buf.put_u8((1 if e.alive else 0) | (2 if e.moving else 0) | (4 if e.pose else 0) | (8 if e.air else 0) | (16 if e.form else 0))
+			# биты флагов: 1 — жив, 2 — идёт, 4 — держит позу удара, 8 — летит мышью, 16 — волчья форма, 32 — щит опущен
+			buf.put_u8((1 if e.alive else 0) | (2 if e.moving else 0) | (4 if e.pose else 0) | (8 if e.air else 0) | (16 if e.form else 0) | (32 if e.shield_down else 0))
 			buf.put_u8(e.act_seq & 0xff)
 			buf.put_u8(int(clampf(e.lift, 0.0, 25.0) * 10.0))
 		var troops := _pack_soldiers() if part == 0 else PackedByteArray()
 		# Доля подготовки едет здесь, а не событием struct: таймер меняется каждый тик.
 		var trains := _pack_trains() if part == 0 else PackedByteArray()
-		out.append([_snap_seq, part, parts, time, phase_left, wave_left, _encode_heroes(hs) if part == 0 else [], buf.data_array, ss if part == 0 else [], troops, trains])
+		var packet := [_snap_seq, part, parts, time, phase_left, wave_left, _encode_heroes(hs) if part == 0 else [], buf.data_array, ss if part == 0 else [], troops, trains]
+		if part == 0 and _hearty_active():
+			packet.append(true)
+		out.append(packet)
 	return out
 
 
@@ -2486,10 +2582,14 @@ func _pack_soldiers() -> PackedByteArray:
 		buf.put_16(clampi(int(round(u.pos.x * 100.0)), -32767, 32767))
 		buf.put_16(clampi(int(round(u.pos.z * 100.0)), -32767, 32767))
 		buf.put_u8(int(fposmod(u.yaw, TAU) / TAU * 255.0))
-		buf.put_u16(clampi(int(round(u.hp * 100.0)), 0, 65535))
+		# Грифон-ветеран с обедом имеет 662,4 здоровья. Семнадцатый бит храним во флагах.
+		var hp := clampi(roundi(u.hp * 100.0), 0, 0x1ffff)
+		buf.put_u16(hp & 0xffff)
 		# 8 — замах ножа: клиенту нужен только факт, таймер удара остаётся на хосте.
 		# 16/32 — вид заклинания мага на замахе: клиент рисует сгусток в руках.
 		var flags := (1 if u.alive else 0) | (2 if u.moving else 0) | (4 if u.working else 0) | (8 if u.attack_t >= 0.0 else 0)
+		if hp > 0xffff:
+			flags |= 128
 		# У новичка и работяги хвоста нет. Ранг и потолок здоровья выводятся из опыта.
 		if u.xp > 0 or u.kills > 0 or u.nights > 0:
 			flags |= 64
@@ -2523,8 +2623,10 @@ func _unpack_soldiers(raw: PackedByteArray) -> void:
 		var x := buf.get_16() / 100.0
 		var z := buf.get_16() / 100.0
 		var yaw := buf.get_u8() / 255.0 * TAU
-		var hp := buf.get_u16() / 100.0
+		var hp := buf.get_u16()
 		var flags := buf.get_u8()
+		if flags & 128:
+			hp |= 0x10000
 		var act := buf.get_u8()
 		var home := buf.get_u16()
 		var squad := buf.get_u8()
@@ -2541,14 +2643,14 @@ func _unpack_soldiers(raw: PackedByteArray) -> void:
 		u.xp = buf.get_u32() if flags & 64 else 0
 		u.kills = buf.get_u16() if flags & 64 else 0
 		u.nights = buf.get_u8() if flags & 64 else 0
+		u.alive = (flags & 1) != 0
 		u.max_hp = soldier_max_hp(u)
 		u.home = home
 		u.squad = squad
 		u.crew = -1 if crew == 0xffff else crew
 		u.pos = Vector3(x, ground(x, z) + lift, z)
 		u.yaw = yaw
-		u.hp = hp
-		u.alive = (flags & 1) != 0
+		u.hp = hp / 100.0
 		u.moving = (flags & 2) != 0
 		u.working = (flags & 4) != 0
 		u.hidden = false
@@ -2580,7 +2682,10 @@ func unpack_dynamic(data: Array, own_id: int) -> void:
 		if rows is Array:
 			_unpack_heroes(rows, own_id)
 		_unpack_shots(data[8])
-		if data.size() > 9:
+		# Снимок может обогнать закат или опоздать к рассвету. В другой фазе
+		# здоровье уже с прибавкой получит её дважды или вернёт снятый утром излишек.
+		var boosted := data.size() > 11 and bool(data[11])
+		if data.size() > 9 and boosted == _hearty_active():
 			_unpack_soldiers(data[9])
 		if data.size() > 10:
 			_unpack_trains(data[10])
@@ -2603,7 +2708,7 @@ func unpack_dynamic(data: Array, own_id: int) -> void:
 			e.id = id
 			e.kind = kind
 			e.act_seq = act
-			enemies[id] = e
+			add_enemy(e)
 		_snap_seen[id] = true
 		e.pos = Vector3(x, ground(x, z), z)
 		e.yaw = yaw
@@ -2614,6 +2719,7 @@ func unpack_dynamic(data: Array, own_id: int) -> void:
 		e.pose = (flags & 4) != 0
 		e.air = (flags & 8) != 0
 		e.form = (flags & 16) != 0
+		e.shield_down = (flags & 32) != 0
 		e.act_seq = act
 		e.lift = lift
 	# Стирать только когда пришли все части этого номера: канал без гарантии,
@@ -2621,7 +2727,7 @@ func unpack_dynamic(data: Array, own_id: int) -> void:
 	if _snap_got.size() == int(data[2]):
 		for id in enemies.keys():
 			if not _snap_seen.has(id):
-				enemies.erase(id)
+				remove_enemy(enemies[id])
 
 
 func _unpack_heroes(list: Array, own_id: int) -> void:
@@ -2711,7 +2817,7 @@ func pack_full() -> Dictionary:
 		if String(bags[id].kind) != "":
 			row.append(bags[id].kind)
 		bs.append(row)
-	return {"seed": map.seed_value, "structs": ss, "nodes": ns, "plants": plants, "craters": craters, "orders": crater_orders.duplicate(), "stock": stock, "bases": base_stock.duplicate(true), "phase": ["phase", phase, day, phase_left], "wave": ["wave", wave_faction, wave_dirs, wave_total], "over": over, "bags": bs, "heroes": hero_rows, "soldiers": _pack_soldiers(), "army_orders": _army_orders.duplicate(), "forge_arms": forge_arms_event(), "castle_paths": castle_paths_event(), "torches": ["torches", torch_lit.duplicate()]}
+	return {"seed": map.seed_value, "structs": ss, "nodes": ns, "plants": plants, "craters": craters, "orders": crater_orders.duplicate(), "stock": stock, "bases": base_stock.duplicate(true), "phase": ["phase", phase, day, phase_left], "wave": ["wave", wave_faction, wave_dirs, wave_total], "over": over, "bags": bs, "heroes": hero_rows, "soldiers": _pack_soldiers(), "army_orders": _army_orders.duplicate(), "meal": meal, "forge_arms": forge_arms_event(), "castle_paths": castle_paths_event(), "torches": ["torches", torch_lit.duplicate()]}
 
 
 func unpack_full(data: Dictionary) -> void:
@@ -2750,6 +2856,7 @@ func unpack_full(data: Dictionary) -> void:
 		apply(data["forge_arms"])
 	apply(data.get("castle_paths", ["castle_paths", "", ""]))
 	_army_orders = data.get("army_orders", {}).duplicate()
+	meal = data.get("meal", "")
 	if data.has("soldiers"):
 		_unpack_soldiers(data["soldiers"])
 	for item in data.get("heroes", []):

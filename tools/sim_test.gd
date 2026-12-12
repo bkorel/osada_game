@@ -310,6 +310,8 @@ func _suite() -> bool:
 	ok = _run("tower_docks", _tower_docks) and ok
 	ok = _run("wave_fill", _wave_fill) and ok
 	ok = _run("wave_groups", _wave_groups) and ok
+	ok = _run("wave_roles", _wave_roles) and ok
+	ok = _run("artillery_roles", _artillery_roles) and ok
 	ok = _run("wave_pressure", _wave_pressure) and ok
 	ok = _run("tower_pose", _tower_pose) and ok
 	ok = _run("tower_deploys", _tower_deploys) and ok
@@ -2266,6 +2268,118 @@ func _wave_groups() -> bool:
 			print("  ночь %d, игроков %d: групп %d, прибавка %d, всего %d, бюджет %.1f/%.1f" % [day, party, groups, extra, st.wave_total, spent, budget])
 			if groups < 2 or not is_equal_approx(spent, budget) or (party == 2 and extra >= int(solo[day])):
 				ok = false
+	return ok
+
+
+## Проверяем готовую очередь вместе с подкреплениями, а не только запись в плане.
+func _wave_roles() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var shields := {5: 4, 8: 5, 13: 6, 18: 7}
+	var banners := {6: 1, 11: 2, 16: 2}
+	for party in [1, 2]:
+		sim.players = party
+		for day in range(1, Defs.NIGHTS + 1):
+			st.day = day
+			sim.rng.seed = 7 * 31 + 5
+			sim._start_night()
+			var shield_count := 0
+			var banner_count := 0
+			for item: Dictionary in sim._queue:
+				if item["kind"] == "shieldbearer":
+					shield_count += 1
+				elif item["kind"] == "banner_orc":
+					banner_count += 1
+			if shield_count != shields.get(day, 0) or banner_count != banners.get(day, 0) or sim._queue.size() > 110:
+				print("  ночь %d, игроков %d, щитов %d, знамён %d, всего %d" % [day, party, shield_count, banner_count, sim._queue.size()])
+				return false
+			sim.events.clear()
+	# Отступившие на пределе ночи не смешивают роли и не переполняют следующую волну.
+	st.day = 6
+	sim._retreated.append("shieldbearer")
+	for i in Defs.WAVE_CAP:
+		sim._retreated.append("orc")
+	sim._start_night()
+	if sim._queue.size() != 110:
+		return false
+	for item: Dictionary in sim._queue:
+		if item["kind"] == "shieldbearer":
+			return false
+	print("  щитоносцы и знаменосцы по ночам, в одиночку и в паре")
+	return true
+
+
+## Одинаковое попадание расчёта и героя. Проверяем потерю здоровья после всех поправок.
+func _role_hit(sim: Sim, e: GameState.Enemy, how: String, loss: float, owner: int = -1) -> bool:
+	var before := e.hp
+	sim._damage_enemy(e, 10.0, how, owner)
+	if is_equal_approx(before - e.hp, loss):
+		return true
+	print("  %s, %s, герой %d, урон %.2f вместо %.2f" % [e.kind, how, owner, before - e.hp, loss])
+	return false
+
+
+func _artillery_roles() -> bool:
+	if not Defs.ENEMIES.has("shieldbearer") or not Defs.ENEMIES.has("banner_orc"):
+		print("  нет щитоносца или знаменосца")
+		return false
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	var wall := _south_wall(st)
+	if wall == null:
+		return false
+	var at := _south_of(wall.cells, 0.5)
+	var shield := _plant(sim, "shieldbearer", at)
+	var ok := true
+	for how: String in ["bolt", "boulder"]:
+		ok = _role_hit(sim, shield, how, 3.5) and ok
+		ok = _role_hit(sim, shield, how, 10.0, h.id) and ok
+	for how: String in ["arrow", "musket", "fireball", "pitch"]:
+		ok = _role_hit(sim, shield, how, 10.0) and ok
+	shield.cd = 0.0
+	sim._begin(shield, -1, wall.id)
+	sim._tick_enemy(shield, 1.0)
+	shield.pos += Vector3.RIGHT * 20.0
+	ok = _role_hit(sim, shield, "bolt", 10.0) and ok
+	var duel := _plant(sim, "shieldbearer", h.pos)
+	duel.cd = 0.0
+	sim._begin(duel, h.id, -1)
+	ok = _role_hit(sim, duel, "boulder", 10.0) and ok
+	var fresh := _plant(sim, "shieldbearer", at)
+	var banner := _plant(sim, "banner_orc", at)
+	var other := _plant(sim, "banner_orc", at)
+	var orc := _plant(sim, "orc", at + Vector3.RIGHT * 8.0)
+	ok = _role_hit(sim, banner, "bolt", 5.5) and ok
+	ok = _role_hit(sim, orc, "boulder", 5.5) and ok
+	ok = _role_hit(sim, orc, "bolt", 10.0, h.id) and ok
+	ok = _role_hit(sim, orc, "arrow", 10.0) and ok
+	ok = _role_hit(sim, _plant(sim, "knight", at), "bolt", 10.0) and ok
+	var client := GameState.new(WorldMap.new(7))
+	var size := 0
+	for packet: Array in st.pack_dynamic():
+		size += packet[7].size()
+		client.unpack_dynamic(packet, -1)
+	ok = ok and size == st.enemies.size() * 12
+	ok = ok and client.enemies[shield.id].shield_down and not client.enemies[fresh.id].shield_down
+	ok = ok and is_equal_approx(client.call("artillery_protection", client.enemies[orc.id]), 0.45)
+	ok = _role_hit(sim, fresh, "sword", 10.0, h.id) and ok
+	ok = _role_hit(sim, fresh, "bolt", 10.0) and ok
+	orc.pos.x += 0.1
+	ok = _role_hit(sim, orc, "bolt", 10.0) and ok
+	orc.pos = at
+	orc.camp = 0
+	ok = _role_hit(sim, orc, "bolt", 10.0) and ok
+	orc.camp = -1
+	orc.air = true
+	ok = _role_hit(sim, orc, "bolt", 10.0) and ok
+	orc.air = false
+	sim._damage_enemy(banner, banner.hp, "sword", h.id)
+	ok = ok and is_zero_approx(st.call("artillery_protection", banner))
+	ok = _role_hit(sim, orc, "bolt", 5.5) and ok
+	sim._damage_enemy(other, other.hp, "sword", h.id)
+	ok = _role_hit(sim, orc, "bolt", 10.0) and ok
+	print("  щит после боя, знамёна, урон расчёта и героя, снимок %d байт" % size)
 	return ok
 
 

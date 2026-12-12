@@ -396,6 +396,12 @@ const PLANT_GATE := 8.0
 const PLANT_GAP := 3.6
 const PLANT_MODELS := ["tree_oak_a", "tree_oak_b", "tree_birch", "tree_pine_a", "tree_pine_b", "tree_willow", "tree_apple"]
 
+# Расчёты бьют слабее по щиту до первой схватки и по наземной Орде у знамени.
+# Ручной выстрел героя из того же орудия проходит целиком.
+const SHIELD_BEARER_REDUCTION := 0.65
+const BANNER_RADIUS := 8.0
+const BANNER_REDUCTION := 0.45
+
 # Враги.
 #  move: ground — идёт по земле и ломает преграды; climb — перелезает стены; fly — летит.
 #  role: melee — бьёт вблизи; hunter — охотится на героев; siege — стреляет по строениям издали;
@@ -526,6 +532,9 @@ const ENEMIES := {
 	"ice_dragon": {"h": 3.6, "name": "Ледяной дракон", "faction": "necropolis", "hp": 1300.0, "speed": 6.8, "r": 1.85, "dmg": 28.0, "struct": 36.0, "cd": 2.4, "reach": 4.0, "hit": 20.0 / 42.0, "alen": 42.0 / 30.0, "pace": 6.8, "move": "fly", "role": "drake", "cost": 78.0, "alt": 12.0, "range": 16.0, "scorch": 8.0, "perch": 9, "sit": 6.0, "lap": 16.0, "dive": 7.0, "frost": {"slow": 0.45, "time": 4.0}, "bar": true, "crystals": 4, "raise": "never"},
 	# Одна модель на все базы: hauler.glb. Клип работы — work. В волну не входит и не дерётся.
 	"hauler": {"h": 1.7, "name": "Носильщик", "faction": "all", "hp": 40.0, "speed": 4.6, "r": 0.42, "dmg": 0.0, "struct": 0.0, "cd": HAUL_STRIKE, "reach": 1.4, "hit": 14.0 / 24.0, "alen": 24.0 / 30.0, "pace": 4.6, "move": "ground", "role": "hauler", "cost": 1.0, "anim_attack": "work", "raise": "never"},
+	# Номера видов в снимке зависят от порядка ключей. Новые виды только в конце.
+	"shieldbearer": {"h": 2.0, "name": "Щитоносец", "hint": "Щит защищает от орудий расчёта до первого ближнего боя.", "faction": "humans", "hp": 130.0, "speed": 3.1, "r": 0.5, "dmg": 16.0, "struct": 13.0, "cd": 1.15, "reach": 1.9, "hit": 0.45, "alen": 0.67, "pace": 1.16, "move": "ground", "role": "melee", "cost": 4.0},
+	"banner_orc": {"h": 2.1, "name": "Орк-знаменосец", "hint": "Защищает себя и наземных бойцов Орды рядом от орудий расчёта.", "faction": "horde", "hp": 100.0, "speed": 3.5, "r": 0.55, "dmg": 14.0, "struct": 16.0, "cd": 1.2, "reach": 1.9, "hit": 0.5, "alen": 0.67, "pace": 1.7, "move": "ground", "role": "melee", "cost": 5.0},
 }
 
 const FACTION_NAME := {"horde": "Орда", "beasts": "Чудовища", "humans": "Осаждающие", "necropolis": "Некрополис", "all": "Все силы врага"}
@@ -701,25 +710,26 @@ const PITCH_REACH := 3.2         # м от середины внешней кр�
 # Ночь 4 — только скелеты, скелеты-лучники и зомби. Вампир и вурдалак с ночи 9. Лич с ночи 14.
 # Некромант гарантирован ключом sure (штуки на ночь из бюджета, вне случайного набора):
 # 2 на ночях 4 и 9, 3 на 14 и 19, 1 в ночи всех сил; весом в mix его больше нет.
+# Щитоносцы и знаменосцы тоже идут из бюджета sure, каждый в свои ночи.
 const NIGHT_PLAN := [
 	{"faction": "horde", "budget": 22.0, "mix": {"goblin": 5, "orc": 1}, "dirs": 1},
 	{"faction": "beasts", "budget": 30.0, "mix": {"wolf": 4, "spider": 1, "bat": 3}, "dirs": 2},
 	{"faction": "humans", "budget": 42.0, "mix": {"knight": 3, "crossbowman": 2, "torchbearer": 2}, "dirs": 2},
 	{"faction": "necropolis", "budget": 72.0, "mix": {"skeleton": 8, "skel_archer": 3, "zombie": 2}, "sure": {"necromancer": 2}, "dirs": 2},
-	{"faction": "all", "budget": 120.0, "mix": {"orc": 2, "wolf": 3, "spider": 1, "knight": 2, "crossbowman": 2, "torchbearer": 1, "skeleton": 5, "skel_archer": 2, "zombie": 2}, "sure": {"necromancer": 1}, "dirs": 3},
-	{"faction": "horde", "budget": 88.0, "mix": {"goblin": 4, "orc": 3, "troll": 1, "shaman": 1}, "dirs": 2},
+	{"faction": "all", "budget": 120.0, "mix": {"orc": 2, "wolf": 3, "spider": 1, "knight": 2, "crossbowman": 2, "torchbearer": 1, "skeleton": 5, "skel_archer": 2, "zombie": 2}, "sure": {"necromancer": 1, "shieldbearer": 4}, "dirs": 3},
+	{"faction": "horde", "budget": 88.0, "mix": {"goblin": 4, "orc": 3, "troll": 1, "shaman": 1}, "sure": {"banner_orc": 1}, "dirs": 2},
 	{"faction": "beasts", "budget": 104.0, "mix": {"wolf": 4, "spider": 3, "wyvern": 1}, "dirs": 3},
-	{"faction": "humans", "budget": 124.0, "mix": {"knight": 3, "crossbowman": 3, "sapper": 2, "ram": 1, "torchbearer": 2, "fire_archer": 2}, "dirs": 2},
+	{"faction": "humans", "budget": 124.0, "mix": {"knight": 3, "crossbowman": 3, "sapper": 2, "ram": 1, "torchbearer": 2, "fire_archer": 2}, "sure": {"shieldbearer": 5}, "dirs": 2},
 	{"faction": "necropolis", "budget": 148.0, "mix": {"skel_archer": 3, "zombie": 3, "vampire": 2, "ghoul": 3}, "sure": {"necromancer": 2}, "dirs": 3},
 	{"faction": "all", "budget": 200.0, "mix": {"orc": 2, "troll": 2, "ogre": 8, "shaman": 1, "spider": 2, "wyvern": 2, "knight": 2, "sapper": 1, "torchbearer": 1, "fire_archer": 1, "skel_archer": 2, "zombie": 2, "vampire": 1, "ghoul": 2}, "sure": {"necromancer": 1}, "dirs": 4},
-	{"faction": "horde", "budget": 180.0, "mix": {"orc": 1, "troll": 3, "ogre": 4, "shaman": 1, "cyclops": 1}, "dirs": 3},
+	{"faction": "horde", "budget": 180.0, "mix": {"orc": 1, "troll": 3, "ogre": 4, "shaman": 1, "cyclops": 1}, "sure": {"banner_orc": 2}, "dirs": 3},
 	{"faction": "beasts", "budget": 210.0, "mix": {"spider": 2, "wyvern": 5, "dragon": 1}, "dirs": 4},
-	{"faction": "humans", "budget": 250.0, "mix": {"knight": 2, "crossbowman": 1, "sapper": 1, "ram": 4, "trebuchet": 1, "siege_tower": 1, "torchbearer": 1, "fire_archer": 1, "zeppelin": 1, "dark_mage": 1}, "dirs": 3},
+	{"faction": "humans", "budget": 250.0, "mix": {"knight": 2, "crossbowman": 1, "sapper": 1, "ram": 4, "trebuchet": 1, "siege_tower": 1, "torchbearer": 1, "fire_archer": 1, "zeppelin": 1, "dark_mage": 1}, "sure": {"shieldbearer": 6}, "dirs": 3},
 	{"faction": "necropolis", "budget": 300.0, "mix": {"zombie": 4, "vampire": 2, "ghoul": 3, "lich": 2, "ice_dragon": 1}, "sure": {"necromancer": 3}, "dirs": 4},
 	{"faction": "all", "budget": 430.0, "mix": {"troll": 2, "ogre": 8, "shaman": 1, "wyvern": 3, "knight": 1, "ram": 3, "torchbearer": 1, "fire_archer": 1, "zombie": 2, "vampire": 2, "ghoul": 2, "lich": 1, "ice_dragon": 0.35}, "sure": {"necromancer": 1}, "dirs": 4},
-	{"faction": "horde", "budget": 360.0, "mix": {"troll": 2, "ogre": 6, "shaman": 1, "cyclops": 1}, "dirs": 4},
+	{"faction": "horde", "budget": 360.0, "mix": {"troll": 2, "ogre": 6, "shaman": 1, "cyclops": 1}, "sure": {"banner_orc": 2}, "dirs": 4},
 	{"faction": "beasts", "budget": 430.0, "mix": {"spider": 1, "wyvern": 5, "dragon": 1}, "dirs": 4},
-	{"faction": "humans", "budget": 500.0, "mix": {"knight": 2, "ram": 10, "sapper": 1, "torchbearer": 1, "fire_archer": 1, "zeppelin": 1, "dark_mage": 1}, "dirs": 4},
+	{"faction": "humans", "budget": 500.0, "mix": {"knight": 2, "ram": 10, "sapper": 1, "torchbearer": 1, "fire_archer": 1, "zeppelin": 1, "dark_mage": 1}, "sure": {"shieldbearer": 7}, "dirs": 4},
 	{"faction": "necropolis", "budget": 540.0, "mix": {"zombie": 3, "vampire": 3, "ghoul": 4, "lich": 2, "ice_dragon": 1}, "sure": {"necromancer": 3}, "dirs": 4},
 	{"faction": "all", "budget": 760.0, "mix": {"ogre": 16, "troll": 2, "shaman": 1, "wyvern": 3, "ram": 4, "torchbearer": 1, "fire_archer": 1, "zombie": 2, "vampire": 2, "ghoul": 2, "lich": 1, "ice_dragon": 0.35}, "sure": {"necromancer": 1}, "dirs": 4},
 ]

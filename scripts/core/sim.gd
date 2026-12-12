@@ -751,6 +751,11 @@ func command(id: int, cmd: Array) -> void:
 		"castle_path":
 			if cmd.size() == 2 and cmd[1] is String:
 				_castle_path(h, cmd[1])
+		"meal":
+			if cmd.size() == 4 and cmd[1] is int and cmd[2] is String and cmd[3] is int and cmd[3] == st.day:
+				var offer := st.meal_offer(h, cmd[1], cmd[2])
+				if offer.ok and _pay(h.id, offer.cost):
+					_emit(["meal", cmd[2]])
 		"army_quota":
 			if cmd.size() == 4 and cmd[1] is int and cmd[2] is String and cmd[3] is int:
 				var ev := st.army_quota_event(h, cmd[1], cmd[2], cmd[3])
@@ -1420,6 +1425,20 @@ func _tick_food(dt: float) -> void:
 	_emit(["stock", stock])
 
 
+## Отсчитываем порции от заката, чтобы пополнение попадало в общий ритм гарнизона.
+func _tick_soup(dt: float) -> void:
+	var start := st.night_time + 0.000001
+	var portions := floori((start + dt) / Defs.SOUP_EVERY) - floori(start / Defs.SOUP_EVERY)
+	if portions == 0:
+		return
+	for u: GameState.Soldier in st.soldiers.values():
+		if not u.alive or u.kind == "worker" or u.hp >= u.max_hp:
+			continue
+		var before := u.hp
+		u.hp = minf(u.hp + u.max_hp * Defs.SOUP_HEAL * portions, u.max_hp)
+		_float_heal(_num_key("u", u.id), u.hp - before, u.pos + Vector3(0, 1.1, 0))
+
+
 func _tick_phase(dt: float) -> void:
 	if st.phase == "day":
 		st.phase_left -= dt
@@ -1429,6 +1448,8 @@ func _tick_phase(dt: float) -> void:
 		if st.phase_left <= 0.0:
 			_start_night()
 		return
+	if st.meal == "soup":
+		_tick_soup(dt)
 	st.night_time += dt
 	var alive := 0
 	for e: GameState.Enemy in st.enemies.values():
@@ -1447,6 +1468,8 @@ func _tick_phase(dt: float) -> void:
 			if u.at_dusk and u.alive:
 				u.nights += 1
 			u.at_dusk = false
+		if st.meal != "":
+			_emit(["meal", ""])
 		if st.day >= Defs.NIGHTS:
 			_emit(["over", "victory"])
 			return
@@ -1826,8 +1849,13 @@ func _start_night() -> void:
 		var from: Vector3 = _base_gate(int(dirs[slot_of[i]]))
 		_queue.append({"t": 3.0 + span * i / maxf(units.size(), 1.0), "kind": units[i], "pos": from + Vector3(rng.randf_range(-5, 5), 0, rng.randf_range(-5, 5)), "lane": dirs[slot_of[i]]})
 	_queue_light_groups(dirs)
-	# Отступившие в предел прошлой ночи выходят первыми, из ворот этой ночи.
+	# Отступившие выходят первыми, если в волне ещё есть место.
+	# Щиты и знамёна набираются только по плану, иначе обе роли встретятся на шестую ночь.
 	for kind in _retreated:
+		if _queue.size() >= Defs.WAVE_CAP:
+			break
+		if kind == "shieldbearer" or kind == "banner_orc":
+			continue
 		var lane_i: int = int(dirs[rng.randi() % dirs.size()])
 		_queue.push_front({"t": 3.0, "kind": String(kind), "pos": _base_gate(lane_i) + Vector3(rng.randf_range(-5, 5), 0, rng.randf_range(-5, 5)), "lane": lane_i})
 	_retreated.clear()
@@ -1868,7 +1896,7 @@ func spawn_enemy(kind: String, pos: Vector3, camp: int = -1) -> GameState.Enemy:
 	e.lift = float(d.get("alt", 0.0))
 	e.yaw = atan2(e.pos.x, e.pos.z)
 	e.cd = rng.randf_range(0.0, 0.6)
-	st.enemies[e.id] = e
+	st.add_enemy(e)
 	return e
 
 
@@ -2672,6 +2700,8 @@ func _damage_soldier(u: GameState.Soldier, amount: float, by: String = "", tone:
 	if u.hp > 0.0:
 		return
 	u.alive = false
+	if st.meal == "hearty":
+		u.max_hp = st.soldier_max_hp(u)
 	u.hp = 0.0
 	u.moving = false
 	u.target = -1
@@ -2741,6 +2771,10 @@ func _damage_enemy(e: GameState.Enemy, amount: float, how: String, hero_id: int 
 		amount *= 1.0 + hero.mastery_bonus("damage") / 100.0
 	if how == "arrow":
 		amount *= 1.0 - float(Defs.ENEMIES[e.kind].get("armor", 0.0))
+	elif hero_id < 0 and (how == "bolt" or how == "boulder"):
+		amount *= 1.0 - st.artillery_protection(e)
+	elif e.kind == "shieldbearer" and amount > 0.0 and how in ["sword", "knife", "claw"]:
+		e.shield_down = true
 	var before := e.hp
 	e.hp -= amount
 	if hero_id < 0 and amount > 0.0 and _fire_marks.has(e.id) and how in ["arrow", "musket", "bolt"]:
@@ -3561,6 +3595,9 @@ func _begin(e: GameState.Enemy, hero_id: int, struct_id: int, soldier_id: int = 
 	e.moving = false
 	if e.cd > 0.0:
 		return
+	# С первого замаха щит занят в ближнем бою, даже если цель — стена.
+	if e.kind == "shieldbearer":
+		e.shield_down = true
 	e.attack_t = 0.0
 	e.hit_done = false
 	e.act_seq += 1
@@ -5806,7 +5843,7 @@ func _forget_enemy(e: GameState.Enemy) -> void:
 	_haul_stuck.erase(e.id)
 	_siege_wait.erase(e.id)
 	_rite.erase(e.id)
-	st.enemies.erase(e.id)
+	st.remove_enemy(e)
 
 
 func _chill_hero(h: GameState.Hero, frost: Dictionary) -> void:
