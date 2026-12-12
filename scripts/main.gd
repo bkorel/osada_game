@@ -29,6 +29,7 @@ extends Node
 ## models (просмотр моделей из assets/models без партии: ряд копий, обзор, свет, анимации; model=имя ставит её сразу; вместе с shot= и at= снимает кадр и выходит).
 
 const _TitleScene := preload("res://scripts/view/title_scene.gd")
+const _TitleAudio := preload("res://scripts/view/title_audio.gd")
 const _HeroPick := preload("res://scripts/view/hero_pick.gd")
 const _VictoryScene := preload("res://scripts/view/victory_scene.gd")
 const _ModelAdmin := preload("res://scripts/view/model_admin.gd")
@@ -566,6 +567,7 @@ func _build_menu() -> void:
 	var scene: Node3D = _TitleScene.new()
 	scene.name = "TitleScene"
 	_menu.add_child(scene)
+	scene.add_child(_TitleAudio.new())
 	_menu.add_child(_menu_veil())
 	var panel := _menu_panel()
 	_home = panel
