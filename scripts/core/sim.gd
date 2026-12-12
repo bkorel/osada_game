@@ -11827,29 +11827,26 @@ func _open_grid() -> PackedByteArray:
 	var nodes := st.node_block
 	var bridges := st.bridge_at
 	var craters := map.deep_cells > 0
+	# Сетка большая. Для обычных клеток достаточно четырёх локальных массивов.
+	# Учитываем и круг героя у края залежи, иначе работяга упрётся в камень.
+	var fit := st.node_fit
+	grid.fill(2)
 	for c in n:
-		var blocked := false
 		var t := cells[c]
-		if t == WorldMap.ROCK:
-			blocked = true
-		elif t == WorldMap.WATER:
+		if t == WorldMap.ROCK or nodes[c] != 0 or fit[c] != 0:
+			continue
+		if t == WorldMap.WATER:
 			var b := bridges[c]
-			blocked = b <= 0 or not st.structs[b - 1].alive()
-		if not blocked and nodes[c] != 0:
-			blocked = true
-		if not blocked and craters and map.crater_blocks(c):
-			blocked = true
-		if not blocked:
-			var sb := block[c]
-			if sb > 0:
-				var s := st.structs[sb - 1]
-				if s.blocks and s.alive() and s.kind != "gate" and s.kind != "cdoor" and s.kind != "rgate":
-					blocked = true
-		# Залежь может не достать до центра клетки, но достать до вставшего в ней:
-		# по такой клетке путь строить нельзя, иначе работяга вечно упирался в камень.
-		if not blocked and st.node_fit[c] != 0:
-			blocked = true
-		grid[c] = 2 if blocked else 1
+			if b <= 0 or not st.structs[b - 1].alive():
+				continue
+		if craters and map.crater_blocks(c):
+			continue
+		var sb := block[c]
+		if sb > 0:
+			var s := st.structs[sb - 1]
+			if s.blocks and s.alive() and s.kind != "gate" and s.kind != "cdoor" and s.kind != "rgate":
+				continue
+		grid[c] = 1
 	_open = grid
 	_open_gen = _pass_gen
 	return _open
