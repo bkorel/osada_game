@@ -8599,11 +8599,22 @@ func _sword_reaches(u: GameState.Soldier, foe: GameState.Enemy) -> bool:
 	return _xz(u.pos, foe.pos) <= reach
 
 
+## Командир не отходит от поста дальше SORTIE_POST. До новой цели должно
+## быть свободное место под удар, куда можно дойти, не бросая пост.
+func _post_strike(u: GameState.Soldier, foe: GameState.Enemy, post: Vector3) -> bool:
+	var spec: Dictionary = Defs.SOLDIERS[u.kind]
+	var reach := float(spec["reach"]) + float(Defs.ENEMIES[foe.kind]["r"])
+	if _xz(post, foe.pos) > Defs.SORTIE_POST + reach or not _clear_line(u.pos, foe.pos):
+		return false
+	var spot := _scan_ring(u, foe, spec, 0, true)
+	return _xz(post, spot) <= Defs.SORTIE_POST and _clear_line(u.pos, spot)
+
+
 ## Враг ближе aggro к якорю — цель. Уже взятого держат, пока он внутри leash.
 ## Дальнего не держат, если в агро уже есть враг под мечом: иначе командир на поводке
 ## места встречи стоит, а мечник уходит к дальней цели мимо того, кто уже в ударе.
 ## Стоянки сами не ищем. Без радиусов — охрана двора: якорь это площадка.
-func _soldier_foe(u: GameState.Soldier, anchor: Vector3, aggro: float = -1.0, leash_r: float = -1.0) -> GameState.Enemy:
+func _soldier_foe(u: GameState.Soldier, anchor: Vector3, aggro: float = -1.0, leash_r: float = -1.0, guard: Band = null) -> GameState.Enemy:
 	if aggro < 0.0:
 		aggro = Defs.YARD_AGGRO
 	if leash_r < 0.0:
@@ -8614,6 +8625,11 @@ func _soldier_foe(u: GameState.Soldier, anchor: Vector3, aggro: float = -1.0, le
 		if _sword_reaches(u, current):
 			return current
 		held = current
+	# Если других целей нет, продолжаем держать направление. Враг уже
+	# под мечом по-прежнему важнее того, до кого ещё нужно идти.
+	var seek := guard != null and held != null and not _post_strike(u, held, guard.post)
+	var reachable: GameState.Enemy = null
+	var reachable_d := 1.0e9
 	u.target = -1
 	var best: GameState.Enemy = null
 	var best_d := 1.0e9
@@ -8645,12 +8661,15 @@ func _soldier_foe(u: GameState.Soldier, anchor: Vector3, aggro: float = -1.0, le
 				if held != null and dist < close_d and _sword_reaches(u, e):
 					close_d = dist
 					close = e
-	if held != null and close == null:
+				elif seek and close == null and e != held and dist < reachable_d and _post_strike(u, e, guard.post):
+					reachable_d = dist
+					reachable = e
+	if held != null and close == null and reachable == null:
 		u.target = held.id
 		return held
 	var pick: GameState.Enemy = best
 	if held != null:
-		pick = close
+		pick = close if close != null else reachable
 	if pick != null:
 		u.target = pick.id
 	return pick
@@ -10717,7 +10736,8 @@ func _move_march(u: GameState.Soldier, band: Band, spec: Dictionary, dt: float) 
 	var foe: GameState.Enemy = null
 	var chase := band.mode == "out" and leader != null and (band.arrived or band.intruder >= 0)
 	if chase:
-		foe = _soldier_foe(u, leader.pos, Defs.SORTIE_AGGRO, Defs.SORTIE_LEASH)
+		var guard := band if u == leader and band.arrived and band.intruder < 0 else null
+		foe = _soldier_foe(u, leader.pos, Defs.SORTIE_AGGRO, Defs.SORTIE_LEASH, guard)
 	else:
 		foe = _touch_foe(u, spec)
 	if foe != null:
@@ -10802,6 +10822,11 @@ func _move_march(u: GameState.Soldier, band: Band, spec: Dictionary, dt: float) 
 
 ## В упор — бьём в ответ. Дальше не идём: по дороге домой и на марше не гоняемся.
 func _touch_foe(u: GameState.Soldier, spec: Dictionary) -> GameState.Enemy:
+	# Пока прежний враг под мечом, доводим шаг до удара. Иначе между двумя
+	# врагами каждый шаг меняет ближайшего и вместе с ним место в первом ряду.
+	var current: GameState.Enemy = st.enemies.get(u.target) if u.target >= 0 else null
+	if current != null and current.alive and current.camp < 0 and not _sword_high(current) and _sword_reaches(u, current):
+		return current
 	var best: GameState.Enemy = null
 	var best_d := 1.0e9
 	var g := Defs.GRID

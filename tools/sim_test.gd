@@ -350,6 +350,8 @@ func _suite() -> bool:
 	ok = _run("army_ring_still", _army_ring_still) and ok
 	ok = _run("army_ring_yard", _army_ring_yard) and ok
 	ok = _run("army_busy", _army_busy) and ok
+	ok = _run("army_march_switch", _army_march_switch) and ok
+	ok = _run("army_post_switch", _army_post_switch) and ok
 	ok = _run("response_front", _response_front) and ok
 	ok = _run("response_flank", _response_flank) and ok
 	ok = _run("response_bow", _response_bow) and ok
@@ -4848,6 +4850,66 @@ func _army_ring_yard() -> bool:
 	var gap := float(got["gap"])
 	print("  толпа, площадка: в ударе %d, между %.2f м" % [near, gap])
 	return gap >= 0.9 and near >= 3
+
+
+## Встречный бой на марше. Между двумя орками мечник меняет цель почти каждый
+## тик и не успевает замахнуться, хотя оба в ударе и первый ряд свободен.
+func _army_march_switch() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	if not _two_swords(sim, st):
+		return false
+	sim._dirty = true
+	_army_stock(st, 0, 0)
+	st.phase = "night"
+	st.wave_dirs = [0, 2]
+	for i in 16:
+		var at := Vector3((i % 5 - 2) * 1.5, 0, 63 + i / 5 * 2)
+		var e := sim.spawn_enemy("orc", at if i < 10 else Vector3(at.z, 0, at.x))
+		e.lane = 0 if i < 10 else 2
+	var still := {}
+	var fought := false
+	for tick in int(round(24.0 / Defs.TICK)):
+		_step_sim(sim)
+		for u: GameState.Soldier in st.soldiers.values():
+			if u.kind == "swordsman" and u.squad == 1 and u.act_seq > 0:
+				fought = true
+			var foe: GameState.Enemy = st.enemies.get(u.target)
+			if not u.alive or u.cd > 0 or u.attack_t >= 0 or u.ring_row != 0 or foe == null or not foe.alive or not sim._sword_reaches(u, foe):
+				still.erase(u.id)
+				continue
+			still[u.id] = float(still.get(u.id, 0.0)) + Defs.TICK
+			if still[u.id] >= 3.0:
+				print("  на марше: №%d не бьёт в упор 3 с, время %.2f" % [u.id, st.time])
+				return false
+	return fought
+
+
+## Дальнего стрелка с поста не достать. Ближний пока вне удара, но до него можно дойти.
+func _army_post_switch() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var leader := sim._spawn_soldier(_army_arm(st), "commander")
+	_army_stock(st, 0, 0)
+	st.phase = "night"
+	st.wave_dirs = [0]
+	_queue_lane(sim, "orc", 0, 1)
+	if not _wait_south(sim, st, 40.0):
+		return false
+	_army_ticks(sim, 6.0)
+	var band: Sim.Band = sim._bands[0]
+	var post := band.post
+	var far := sim.spawn_enemy("crossbowman", band.post + Vector3(0, 0, 9))
+	_army_ticks(sim, 2.0)
+	var near := sim.spawn_enemy("crossbowman", band.post + Vector3(2.5, 0, 0))
+	if not band.arrived or not sim._clear_line(leader.pos, near.pos):
+		return false
+	for i in int(round(5.0 / Defs.TICK)):
+		_step_sim(sim)
+		if _xy(leader.pos, post) > Defs.SORTIE_POST or not leader.alive:
+			return false
+	print("  командир на посту: дальний жив %s, урон ближнему %.0f" % [far.alive, near.max_hp - near.hp])
+	return far.alive and near.hp < near.max_hp
 
 
 func _response_front() -> bool:
