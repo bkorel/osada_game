@@ -109,6 +109,7 @@ var _taken: Array[Vector3] = []     # занятые круги: x, z, ради�
 # Те же круги по квадратам 8 м. Перебор всего _taken на тысячу узлов пояса растянул бы постройку карты.
 var _belt_grid := {}
 var _belt_on := false
+var _berry_pools: Array[PackedInt32Array] = []
 
 
 func _init(p_seed: int = 1) -> void:
@@ -535,6 +536,121 @@ func _reserve_fields() -> void:
 				var i := int(p.y + Defs.HALF + dz) * N + int(p.x + Defs.HALF + dx)
 				var edge := maxf(absf(dx) - Defs.FARM_HALF.x, absf(dz) - Defs.FARM_HALF.y)
 				heights[i] = lerpf(level, heights[i], smoothstep(0.0, Defs.CELL, edge))
+
+
+## Две опушки на сторону. У каждой своя очередь мест, поэтому порядок запросов
+## (в том числе при подключении посреди партии) не влияет на результат.
+func berry_sites(day: int) -> PackedVector3Array:
+	if _berry_pools.is_empty():
+		_build_berry_pools()
+	var out := PackedVector3Array()
+	for pool in _berry_pools:
+		if pool.is_empty() or (pool.size() == 1 and day % 2 == 0):
+			continue
+		var c := pool[(day - 1) % pool.size()]
+		# Воронки появляются после выбора опушек. Сдвигать из-за них очередь нельзя.
+		if deep_cells > 0 and crater_blocks(c):
+			continue
+		var p := cell_center(c)
+		p.y = height(p.x, p.z)
+		out.append(p)
+	return out
+
+
+func _build_berry_pools() -> void:
+	var busy := cells.duplicate()
+	for s: Dictionary in structs:
+		for c: int in s["cells"]:
+			busy[c] = 1
+	# Даже у одиночного дерева оставляем просвет в клетку. Густая чаща
+	# отсекается сама, а проверять все узлы для каждого куста не придётся.
+	var trees := PackedVector2Array()
+	var g := Defs.GRID
+	for n: Dictionary in nodes:
+		var at: Vector3 = n["pos"]
+		if maxf(absf(at.x), absf(at.z)) > 88.0:
+			continue
+		var c := cell_of(at.x, at.z)
+		for row: int in [c - g, c, c + g]:
+			busy[row - 1] = 1
+			busy[row] = 1
+			busy[row + 1] = 1
+		if n["kind"] == "tree":
+			trees.append(Vector2(at.x, at.z))
+	for obj: Dictionary in decor:
+		var at: Vector3 = obj["pos"]
+		if maxf(absf(at.x), absf(at.z)) <= 82.0:
+			busy[cell_of(at.x, at.z)] = 1
+
+	# Ищем только в радиусе четырёх клеток от ствола. Одно место
+	# у нескольких деревьев проверяем по маске дорог лишь один раз.
+	var sides: Array[Array] = [[], [], [], []]
+	var far_bank := []
+	for tree in trees:
+		var home := cell_of(tree.x, tree.y)
+		for dz in range(-4, 5):
+			for dx in range(-4, 5):
+				var c := home + dz * g + dx
+				if busy[c] != OPEN:
+					continue
+				var p := cell_center(c)
+				if tree.distance_squared_to(Vector2(p.x, p.z)) > 8.0 * 8.0:
+					continue
+				busy[c] = 1
+				if not _berry_spot(p):
+					continue
+				if p.z < river_z(p.x):
+					far_bank.append(c)
+				elif absf(p.z) > absf(p.x):
+					sides[0 if p.z > 0 else 1].append(c)
+				else:
+					sides[2 if p.x > 0 else 3].append(c)
+
+	# За реку отправляем только если на ближнем берегу нет мест на всю партию.
+	var missing := Defs.NIGHTS * Defs.BERRY_PER_SIDE - sides[1].size()
+	if missing > 0:
+		sides[1].append_array(far_bank.slice(0, missing))
+
+	_order_berry_pools(sides)
+
+
+func _order_berry_pools(sides: Array[Array]) -> void:
+	# Места в разных половинах стороны перемешиваем одинаково. Тогда
+	# соседи у середины стены выпадут в разные дни. Хэш не расходует _rng.
+	for side in sides.size():
+		var line := sides[side]
+		if side < 2:
+			line.sort_custom(func(a: int, b: int) -> bool: return a % Defs.GRID < b % Defs.GRID)
+		else:
+			line.sort()
+		var days := maxi(1, line.size() / Defs.BERRY_PER_SIDE)
+		for i in Defs.BERRY_PER_SIDE:
+			var pool := PackedInt32Array(line.slice(i * days, (i + 1) * days))
+			for j in range(pool.size() - 1, 0, -1):
+				var k := hash([seed_value, side, j]) % (j + 1)
+				var tmp := pool[k]
+				pool[k] = pool[j]
+				pool[j] = tmp
+			_berry_pools.append(pool)
+
+
+func _berry_spot(p: Vector3) -> bool:
+	if p.length_squared() < 42.0 * 42.0 or p.length_squared() > 80.0 * 80.0:
+		return false
+	if maxf(absf(p.x), absf(p.z)) <= Defs.RING + Defs.RING_MOAT_DEPTH * Defs.CELL:
+		return false
+	if absf(absf(p.x) - absf(p.z)) < 4.0 or absf(p.z - river_z(p.x)) < 10.0:
+		return false
+	for farm: Vector2 in Defs.FARM_CENTERS:
+		if absf(p.x - farm.x) <= Defs.FARM_HALF.x + Defs.CELL and absf(p.z - farm.y) <= Defs.FARM_HALF.y + Defs.CELL:
+			return false
+	for camp: Dictionary in Defs.CAMPS:
+		if p.distance_to(camp["at"]) < Defs.WORKER_CAMP_CLEAR:
+			return false
+	for at: Vector3 in Defs.SPAWNS:
+		if p.distance_to(at) < 10.0:
+			return false
+	return road_mask(p.x, p.z) == 0.0
 
 
 func _build_sites() -> void:

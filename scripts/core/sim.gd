@@ -188,6 +188,7 @@ func _init(p_state: GameState, p_seed: int) -> void:
 	st = p_state
 	map = st.map
 	rng.seed = p_seed * 31 + 5
+	st.berries = map.berry_sites(st.day)
 	_plan_flanks()
 	_rebuild_fields()
 	_spawn_camps()
@@ -1516,6 +1517,12 @@ func _tick_phase(dt: float) -> void:
 		_camp_build_all()
 		_planted_today = 0
 		_grow_saplings()
+		# Новые деревья и воронки могли занять подготовленные опушки.
+		var bushes := PackedVector3Array()
+		for p in map.berry_sites(st.day):
+			if st.hero_fits(p.x, p.z):
+				bushes.append(p)
+		_emit(["berries", bushes])
 		for h: GameState.Hero in st.heroes.values():
 			if h.alive:
 				h.hp = h.max_hp
@@ -2794,7 +2801,13 @@ func _sword_hit(h: GameState.Hero) -> void:
 			if room2 > 0:
 				var res2 := String(got["res2"])
 				h.carry[res2] = int(h.carry[res2]) + mini(int(got["gain2"]), room2)
-		if String(got["what"]) == "node":
+		if got["what"] == "berry":
+			# Не меняем массив на месте: его может ещё ждать отправка второму игроку.
+			var bushes := st.berries.duplicate()
+			bushes.remove_at(int(got["index"]))
+			_emit(["berries", bushes])
+			_fx("berry", got["pos"], gain)
+		elif String(got["what"]) == "node":
 			var best: GameState.ResNode = got["node"]
 			_emit(["node", best.id, best.left - 1])
 			_fx("chop", best.pos, best.id, gain)

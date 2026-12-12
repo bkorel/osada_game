@@ -265,6 +265,8 @@ var base_stock: Array = []        # склады четырёх баз: дере
 var structs: Array[Struct] = []
 var farms: Array[Struct] = []
 var nodes: Array[ResNode] = []
+# Ягоды собирают только герои. Они не входят в сетку препятствий и задания работяг.
+var berries := PackedVector3Array()
 var heroes := {}
 var enemies := {}
 var _banners: Array[Enemy] = []
@@ -782,6 +784,15 @@ func gather_target(h: Hero, dir: Vector3) -> Dictionary:
 			continue
 		pit_d = d
 		pit = s
+	var bush := -1
+	for i in berries.size():
+		var to := Vector3(berries[i].x - h.pos.x, 0.0, berries[i].z - h.pos.z)
+		var d := to.length()
+		if d < pit_d and (d < 1.0 or to.dot(dir) / d > 0.1):
+			pit_d = d
+			bush = i
+	if bush >= 0:
+		return {"what": "berry", "index": bush, "res": "food", "gain": Defs.BERRY_FOOD, "pos": berries[bush]}
 	if pit != null:
 		var pit_info: Dictionary = Defs.PITS[pit.kind]
 		return {"what": pit.kind, "s": pit, "res": String(pit_info["res"]), "gain": int(pit_info["gain"]), "pos": pit.pos}
@@ -2390,6 +2401,8 @@ func apply(ev: Array) -> void:
 				_widen_hut(s)
 			if s.kind == "rwall" or s.kind == "rgate":
 				_fill_moat()
+		"berries":
+			berries = ev[1]
 		"node":
 			nodes[ev[1]].left = ev[2]
 			_reblock_near(nodes[ev[1]])
@@ -2954,7 +2967,7 @@ func pack_full() -> Dictionary:
 		if String(bags[id].kind) != "":
 			row.append(bags[id].kind)
 		bs.append(row)
-	return {"seed": map.seed_value, "structs": ss, "nodes": ns, "plants": plants, "craters": craters, "orders": crater_orders.duplicate(), "stock": stock, "bases": base_stock.duplicate(true), "phase": ["phase", phase, day, phase_left], "wave": ["wave", wave_faction, wave_dirs, wave_total], "wave_left": wave_left, "flank": flank_event(flank_dir, flank_left), "over": over, "bags": bs, "heroes": hero_rows, "soldiers": _pack_soldiers(), "army_orders": _army_orders.duplicate(), "specialties": specialties.duplicate(), "meal": meal, "forge_arms": forge_arms_event(), "castle_paths": castle_paths_event(), "torches": ["torches", torch_lit.duplicate()]}
+	return {"seed": map.seed_value, "structs": ss, "nodes": ns, "berries": berries, "plants": plants, "craters": craters, "orders": crater_orders.duplicate(), "stock": stock, "bases": base_stock.duplicate(true), "phase": ["phase", phase, day, phase_left], "wave": ["wave", wave_faction, wave_dirs, wave_total], "wave_left": wave_left, "flank": flank_event(flank_dir, flank_left), "over": over, "bags": bs, "heroes": hero_rows, "soldiers": _pack_soldiers(), "army_orders": _army_orders.duplicate(), "specialties": specialties.duplicate(), "meal": meal, "forge_arms": forge_arms_event(), "castle_paths": castle_paths_event(), "torches": ["torches", torch_lit.duplicate()]}
 
 
 func unpack_full(data: Dictionary) -> void:
@@ -2964,6 +2977,7 @@ func unpack_full(data: Dictionary) -> void:
 	for item in plants:
 		var sprout: Array = item
 		apply(sprout)
+	berries = data.get("berries", PackedVector3Array())
 	var ns: PackedInt32Array = data["nodes"]
 	for i in ns.size():
 		if i >= nodes.size():

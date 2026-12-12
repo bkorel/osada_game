@@ -561,6 +561,8 @@ func _suite() -> bool:
 	ok = _run("farm_land", _farm_land) and ok
 	ok = _run("farm_pass", _farm_pass) and ok
 	ok = _run("farm_food", _farm_food) and ok
+	ok = _run("berry_pick", _berry_pick) and ok
+	ok = _run("berry_sites", _berry_sites) and ok
 	ok = _run("farm_day_night", _farm_day_night) and ok
 	ok = _run("food_recruits", _food_recruits) and ok
 	ok = _run("field_meal", _field_meal) and ok
@@ -17258,6 +17260,96 @@ func _farm_pass() -> bool:
 		s.hp = 0.0
 	print("  поля с кольцом: %d, пути от входов %s" % [count, before])
 	return before == _path_at_spawns(sim) and grid == sim._open_grid()
+
+
+func _berry_sites() -> bool:
+	for seed_value in [1, 7, 42, 1729]:
+		var st := GameState.new(WorldMap.new(seed_value))
+		var other := GameState.new(WorldMap.new(seed_value))
+		var sim := Sim.new(st, seed_value)
+		var other_sim := Sim.new(other, seed_value)
+		var previous := PackedVector3Array()
+		for day in Defs.NIGHTS:
+			var raw: Variant = st.get("berries")
+			if not raw is PackedVector3Array or raw.size() != 8 or raw != other.get("berries"):
+				print("  опушки, зерно ", seed_value, ", день ", day + 1, ", места ", raw)
+				return false
+			var spots: PackedVector3Array = raw
+			for i in spots.size():
+				var p := spots[i]
+				if not st.hero_fits(p.x, p.z) or previous.has(p) or spots.find(p) != i:
+					print("  куст недоступен или повторился ", seed_value, " день ", day + 1, " ", p)
+					return false
+			previous = spots
+			if day + 1 < Defs.NIGHTS:
+				for run: Sim in [sim, other_sim]:
+					run.st.phase = "night"
+					run.st.night_time = Defs.NIGHT_MAX
+					run._tick_phase(Defs.TICK)
+		print("  ягоды на опушках, зерно ", seed_value, ", дней ", st.day)
+	return true
+
+
+func _berry_pick() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	var partner := sim.add_hero(42)
+	var bushes: Variant = st.get("berries")
+	if not bushes is PackedVector3Array or bushes.is_empty():
+		print("  нет ягод в первый день")
+		return false
+	var copy := GameState.new(WorldMap.new(7))
+	copy.unpack_full(bytes_to_var(var_to_bytes(st.pack_full())))
+	var start := int(st.stock.food)
+	var spot: Vector3 = bushes[0]
+	var dir := Vector3.FORWARD
+	h.pos = spot - dir * 1.1
+	h.mark = h.pos
+	var target := st.gather_target(h, dir)
+	if target.get("what") != "berry" or target.get("res") != "food" or target.get("gain") != 6:
+		return false
+	if st.gather_target(h, -dir).get("what") == "berry":
+		return false
+	h.carry.wood = st.carry_cap()
+	sim.command(h.id, ["atk", dir])
+	sim._tick_heroes(Defs.SWING_DELAY + 0.02)
+	if st.get("berries") != bushes or h.carry.food != 0:
+		return false
+	h.carry.wood = 0
+	h.attack_cd = 0.0
+	partner.pos = h.pos
+	partner.mark = h.pos
+	sim.events.clear()
+	for who: GameState.Hero in [h, partner]:
+		sim.command(who.id, ["atk", dir])
+	sim._tick_heroes(Defs.SWING_DELAY + 0.02)
+	var after: PackedVector3Array = st.get("berries")
+	if after.has(spot) or after.size() != bushes.size() - 1 or h.carry.food + partner.carry.food != 6 or st.stock.food != start:
+		return false
+	for ev: Array in sim.events:
+		copy.apply(bytes_to_var(var_to_bytes(ev)))
+	for packet in st.pack_dynamic():
+		copy.unpack_dynamic(bytes_to_var(var_to_bytes(packet)), partner.id)
+	if copy.get("berries") != after or copy.heroes[1].carry.food + copy.heroes[42].carry.food != 6:
+		return false
+	copy.unpack_full(bytes_to_var(var_to_bytes(st.pack_full())))
+	if copy.get("berries") != after:
+		return false
+	for who: GameState.Hero in [h, partner]:
+		who.pos = Defs.HERO_SPAWN
+		who.mark = who.pos
+	sim._tick_heroes(Defs.TICK)
+	if h.carry.food + partner.carry.food != 0 or st.stock.food != start + 6:
+		return false
+	sim.events.clear()
+	st.phase = "night"
+	st.night_time = Defs.NIGHT_MAX
+	sim._tick_phase(Defs.TICK)
+	for ev: Array in sim.events:
+		copy.apply(bytes_to_var(var_to_bytes(ev)))
+	print("  ягоды, один сбор на двоих, склад +", int(st.stock.food) - start, ", рассвет ", st.day)
+	return st.day == 2 and copy.get("berries") == st.get("berries") and st.get("berries") != after
 
 
 ## С пустого склада огород должен дать нового командира и без помощи героя.

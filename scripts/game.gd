@@ -8,6 +8,7 @@ signal finished
 ## Лобби выбора собрало вид партии: меню убирает экран фигур.
 signal entered
 
+const BerryView := preload("res://scripts/view/berry_view.gd")
 const _AutoTechniques := preload("res://scripts/core/auto_techniques.gd")
 
 var mode := "solo"
@@ -25,6 +26,7 @@ var net: NetSession
 
 var terrain: TerrainView
 var nature: NatureView
+var _berry_view: BerryView
 var critters: CrittersView
 var castle_torches: CastleTorchesView
 var fx: Fx
@@ -163,6 +165,7 @@ func start(p_mode: String, seed_value: int, lobby: bool = false) -> void:
 				s.tier = 2
 	if args.has("day"):
 		st.day = clampi(int(args["day"]), 1, Defs.NIGHTS)
+		st.berries = map.berry_sites(st.day)
 	if args.has("night"):
 		st.phase_left = 0.5
 	if mode == "server":
@@ -265,6 +268,8 @@ func _build_view() -> void:
 	nature = NatureView.new()
 	add_child(nature)
 	nature.build(st, fx)
+	_berry_view = BerryView.new()
+	add_child(_berry_view)
 	critters = CrittersView.new()
 	add_child(critters)
 	critters.build(st)
@@ -480,6 +485,7 @@ func _process(dt: float) -> void:
 	_sync_bags()
 	_update_camera(dt)
 	_update_fog(dt)
+	_berry_view.sync(st.berries, fog)
 	_hero_effects.sync(st, fog, dt, _enemies, cam.global_basis)
 	_numbers.advance(dt, cam, _heroes, fog)
 	_sync_burn()
@@ -1096,6 +1102,10 @@ func _on_fx(kind: String, pos: Vector3, a: Variant, b: Variant, following: Array
 		"boom":
 			if known:
 				fx.boom(pos, float(a))
+		"berry":
+			if seen:
+				fx.text(pos + Vector3.UP * 1.9, "+%d еды" % int(a), Defs.RES_COLOR["food"])
+				fx.burst(pos + Vector3.UP, Color("ef3659"), 8, 2.4, 0.07, 0.48, -7.0, 100.0)
 		"chop":
 			var idx := int(a)
 			var col := Defs.RES_COLOR["iron"] if idx == -3 else Defs.RES_COLOR["stone"]

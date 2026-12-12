@@ -1006,7 +1006,7 @@ func show_end(result: String) -> void:
 
 
 func _food_tip() -> String:
-	var tip := "Еда идёт на пополнение гарнизона. Сгоревшее поле можно восстановить за дерево."
+	var tip := "Еда идёт на пополнение гарнизона. Сгоревшее поле можно восстановить за дерево.\nСобирай малину на опушках и приноси в замок. Каждое утро кусты на новых местах."
 	if st.meal == "":
 		return tip + "\nВ казарме можно заказать полевой обед для всего войска."
 	var bonus := "увеличенный запас здоровья" if st.meal == "hearty" else "восстановление здоровья"
@@ -1126,11 +1126,18 @@ func _update_prompts(h: GameState.Hero) -> void:
 			var res := String(got["res"])
 			var what := "Рубить дерево" if res == "wood" else "Добывать: %s" % String(Defs.RES_NAME[res]).to_lower()
 			# Залежь с именем в Defs.NODES (домик хутора) — не добыча, а разбор на ресурсы.
-			if String(got["what"]) == "node":
+			if got["what"] == "berry":
+				what = "Собрать малину"
+			elif got["what"] == "node":
 				var node_info: Dictionary = Defs.NODES[(got["node"] as GameState.ResNode).kind]
 				if node_info.has("name"):
 					what = "Разобрать: %s" % String(node_info["name"]).to_lower()
-			lines.append(["ЛКМ / P", "%s (+%d за удар)" % [what, int(got["gain"])], h.carried() < st.carry_cap()])
+			var room := st.carry_cap() - h.carried()
+			if got["what"] == "berry":
+				var hint := "Мешок полон" if room <= 0 else "%s (+%d еды)" % [what, mini(room, int(got["gain"]))]
+				lines.append(["ЛКМ / P", hint, room > 0])
+			else:
+				lines.append(["ЛКМ / P", "%s (+%d за удар)" % [what, int(got["gain"])], room > 0])
 	if opts.has("repair"):
 		var s: GameState.Struct = opts["repair"]
 		var res: String = Defs.STRUCT[s.kind]["repair"]
