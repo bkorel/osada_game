@@ -33,6 +33,10 @@ class Band:
 	var arrived := false
 	var review := 0.0
 	var intruder := -1
+	var shooter := -1              # кто попал по строю на посту
+	var exposed := Vector3.ZERO    # место попадания, откуда пришлось уйти
+	var reply_by := 0.0
+	var shelter := false
 	var field := PackedInt32Array()
 	var field_goal := -1
 	var field_at := -999.0
@@ -120,6 +124,7 @@ var _aim_ok := false
 var _torch_hit := false  # враг ударил героя/солдата внутри стен — факелы бросают
 var _yards: Array[GameState.Struct] = []
 var _yards_ready := false
+var _fire_marks := {}            # цели поддержки обоих отрядов, только на хосте
 var _bands := {}                 # номер отряда -> Band
 var _yard_paths := {}            # id лучника -> путь по двору, за стены не выходит
 var _wpath := {}                 # id работяги -> WPath
@@ -2519,6 +2524,10 @@ func _damage_enemy(e: GameState.Enemy, amount: float, how: String, hero_id: int 
 		amount *= 1.0 - float(Defs.ENEMIES[e.kind].get("armor", 0.0))
 	var before := e.hp
 	e.hp -= amount
+	if hero_id < 0 and amount > 0.0 and _fire_marks.has(e.id) and how in ["arrow", "musket", "bolt"]:
+		for band: Band in _bands.values():
+			if band.shooter == e.id:
+				band.reply_by = 0.0
 	if e.hp < 0.0:
 		e.hp = 0.0
 	# Броня стрелы уже в amount. Цифра — сколько жизни реально ушло, не замах.
@@ -3338,6 +3347,7 @@ func _strike(e: GameState.Enemy, d: Dictionary) -> void:
 		var aim_r := _aim.radius
 		if role == "shooter":
 			var s := _shot("arrow", e.pos + Vector3(0, 1.4, 0))
+			s.owner = e.id
 			var aim := aim_pos + Vector3(0, 1.0, 0)
 			s.dir = (aim - s.pos).normalized()
 			s.speed = 30.0
@@ -6185,6 +6195,8 @@ func _tick_shots(dt: float) -> void:
 					if _seg_dist(prev, s.pos, chest) < 0.85:
 						_note_torch_hit(u.pos)
 						_damage_soldier(u, s.dmg)
+						if u.alive and s.owner >= 0 and s.dmg > 0.0:
+							_request_fire(u, s.owner)
 						done = true
 						break
 		else:
@@ -8884,7 +8896,9 @@ func _musket_aim(u: GameState.Soldier) -> GameState.Enemy:
 		if not foe.alive or foe.camp >= 0 or not _shot_hits(foe, "musket"):
 			continue
 		var dist := _xz(u.pos, foe.pos)
-		if dist > best_d or dist < 0.4:
+		if dist > reach or dist < 0.4:
+			continue
+		if dist > best_d and not _fire_marks.has(foe.id):
 			continue
 		if not st.sight_at(foe.pos.x, foe.pos.z, night):
 			continue
@@ -8895,6 +8909,8 @@ func _musket_aim(u: GameState.Soldier) -> GameState.Enemy:
 			continue
 		best_d = dist
 		best = foe
+		if _fire_marks.has(foe.id):
+			break
 	return best
 
 
@@ -9194,6 +9210,8 @@ func _watch_bow_target(tower: GameState.Struct) -> GameState.Enemy:
 	for e: GameState.Enemy in st.enemies.values():
 		if not _watch_bow_fits(tower, e, night):
 			continue
+		if _fire_marks.has(e.id):
+			return e
 		var dist := _xz(tower.pos, e.pos)
 		var take := best == null or e.hp > best_hp + 0.01
 		if not take and absf(e.hp - best_hp) <= 0.01 and dist < best_d:
@@ -9262,10 +9280,14 @@ func _crew_bow(u: GameState.Soldier, spec: Dictionary) -> void:
 		if not st.sight_at(e.pos.x, e.pos.z, night):
 			continue
 		var dist := _xz(u.pos, e.pos)
-		if dist > best_d or e.pos.y - st.ground(e.pos.x, e.pos.z) > Defs.SHOT_LIFT:
+		if dist > reach or e.pos.y - st.ground(e.pos.x, e.pos.z) > Defs.SHOT_LIFT:
+			continue
+		if dist > best_d and not _fire_marks.has(e.id):
 			continue
 		best_d = dist
 		best = e
+		if _fire_marks.has(e.id):
+			break
 	if best == null:
 		return
 	u.target = best.id
@@ -9324,13 +9346,16 @@ func _crew_mark_bolt(tower: GameState.Struct) -> Array:
 	var origin := Vector3(tower.pos.x, tower.top + 1.5, tower.pos.z)
 	var best: GameState.Enemy = null
 	var best_aim := Vector3.ZERO
-	var best_d := float(w["range"])
+	var reach := float(w["range"])
+	var best_d := reach
 	var night := 1.0 if st.is_night() else 0.0
 	for e: GameState.Enemy in st.enemies.values():
 		if not e.alive or e.camp >= 0:
 			continue
 		var dist := _xz(origin, e.pos)
-		if dist > best_d or dist < 0.5:
+		if dist > reach or dist < 0.5:
+			continue
+		if dist > best_d and not _fire_marks.has(e.id):
 			continue
 		if not st.sight_at(e.pos.x, e.pos.z, night):
 			continue
@@ -9343,6 +9368,8 @@ func _crew_mark_bolt(tower: GameState.Struct) -> Array:
 		best_d = dist
 		best = e
 		best_aim = aim
+		if _fire_marks.has(e.id):
+			break
 	if best == null:
 		return []
 	var flat := Vector3(best_aim.x - origin.x, 0.0, best_aim.z - origin.z)
@@ -9878,6 +9905,8 @@ func _archer_aim(u: GameState.Soldier, anchor: Vector3, from_pad: bool) -> GameS
 			continue
 		if not st.sight_at(foe.pos.x, foe.pos.z, night):
 			continue
+		if _fire_marks.has(foe.id) and _xz(foe.pos, u.pos) <= reach:
+			return foe
 		var inside := st.inside_walls(foe.pos)
 		var dist := _xz(foe.pos, anchor)
 		if best != null and inside == best_inside and dist >= best_d:
@@ -10426,6 +10455,7 @@ func _shift_archers(archers: Array[GameState.Soldier], from: int, to: int, n: in
 
 
 func _prepare_bands() -> void:
+	_fire_marks.clear()
 	_assign_archers()
 	var groups := {}
 	for u: GameState.Soldier in st.soldiers.values():
@@ -10486,6 +10516,8 @@ func _drive_band(band: Band, units: Array[GameState.Soldier], pending: bool, squ
 			followers.append(u)
 	followers.sort_custom(func(a: GameState.Soldier, b: GameState.Soldier) -> bool: return a.slot_i < b.slot_i)
 	band.guns.sort_custom(func(a: GameState.Soldier, b: GameState.Soldier) -> bool: return a.slot_i < b.slot_i)
+	if band.leader != leader:
+		band.shooter = -1
 	band.leader = leader
 	band.followers = followers
 	var muster := st.muster_point(st.structs[home], squad) if home >= 0 else Vector3.ZERO
@@ -10515,6 +10547,7 @@ func _drive_band(band: Band, units: Array[GameState.Soldier], pending: bool, squ
 				if squad > 0 and primary_alive:
 					nxt = _keep_dir_rest(band.dir, weights, primary_dir)
 				if nxt != band.dir:
+					band.shooter = -1
 					band.arrived = false
 				band.dir = nxt
 				band.review = st.time + Defs.SORTIE_REVIEW
@@ -10544,8 +10577,70 @@ func _drive_band(band: Band, units: Array[GameState.Soldier], pending: bool, squ
 		band.arrived = false
 		band.goal = muster
 		band.mode = "back" if away else "yard"
+	if band.shooter >= 0:
+		_cover_band(band, muster)
 	if band.mode != "yard":
 		_ensure_field(band, units)
+
+
+## Урон уже прошёл. Стрела могла попасть в соседа цели или прийти после гибели стрелка.
+func _request_fire(u: GameState.Soldier, source: int) -> void:
+	if u.kind != "commander" and u.kind != "swordsman":
+		return
+	var band: Band = _bands.get(u.squad)
+	if band == null or not _band_out(band) or not band.arrived or band.intruder >= 0:
+		return
+	var e: GameState.Enemy = st.enemies.get(source)
+	if e == null or not e.alive or e.camp >= 0 or _xz(e.pos, band.leader.pos) < Defs.SORTIE_AGGRO:
+		return
+	# Повторные попадания не продлевают ожидание, даже если стрелков несколько.
+	if band.shooter >= 0 and band.reply_by > 0.0:
+		return
+	band.shooter = source
+	band.exposed = u.pos
+	band.reply_by = st.time + Defs.SORTIE_REPLY
+	band.shelter = false
+	for ally: GameState.Soldier in st.soldiers.values():
+		if ally.alive and ally.kind in ["archer", "musketeer"]:
+			return
+	band.reply_by = st.time
+
+
+func _cover_band(band: Band, muster: Vector3) -> void:
+	var e: GameState.Enemy = st.enemies.get(band.shooter)
+	if band.mode != "out" or band.intruder >= 0 or e == null or not e.alive:
+		band.shooter = -1
+		return
+	# Дальность считаем до прежнего места, иначе первый шаг назад сразу отменит отход.
+	if _xz(e.pos, band.exposed) > float(Defs.ENEMIES[e.kind]["range"]):
+		band.shooter = -1
+		return
+	if band.shelter:
+		# Подошедшего к посту стрелка встретят в ближнем бою, но сначала пропустят весь строй за ворота.
+		if _xz(e.pos, band.post) < Defs.SORTIE_AGGRO and st.inside_walls(band.leader.pos):
+			var inside := true
+			for u in band.followers:
+				if not st.inside_walls(u.pos):
+					inside = false
+					break
+			if inside:
+				band.shooter = -1
+				return
+	else:
+		if not band.arrived or _xz(e.pos, band.leader.pos) < Defs.SORTIE_AGGRO:
+			band.shooter = -1
+			return
+		if band.reply_by <= 0.0 or st.time < band.reply_by:
+			_fire_marks[e.id] = true
+			return
+		# В схватке продолжаем защищать пост. После неё снова проверим ответ стрелков.
+		for foe: GameState.Enemy in st.enemies.values():
+			if foe.alive and foe.camp < 0 and not _sword_high(foe) and _xz(foe.pos, band.leader.pos) < Defs.SORTIE_AGGRO:
+				return
+		band.shelter = true
+	band.mode = "back"
+	band.arrived = false
+	band.goal = muster
 
 
 func _move_march(u: GameState.Soldier, band: Band, spec: Dictionary, dt: float) -> void:

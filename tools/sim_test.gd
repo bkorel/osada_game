@@ -343,6 +343,14 @@ func _suite() -> bool:
 	ok = _run("army_ring_still", _army_ring_still) and ok
 	ok = _run("army_ring_yard", _army_ring_yard) and ok
 	ok = _run("army_busy", _army_busy) and ok
+	ok = _run("response_front", _response_front) and ok
+	ok = _run("response_flank", _response_flank) and ok
+	ok = _run("response_bow", _response_bow) and ok
+	ok = _run("response_musket", _response_musket) and ok
+	ok = _run("response_busy", _response_busy) and ok
+	ok = _run("response_loss", _response_loss) and ok
+	ok = _run("response_melee", _response_melee) and ok
+	ok = _run("response_leader", _response_leader) and ok
 	ok = _run("army_sword_near", _army_sword_near) and ok
 	ok = _run("field_same", _field_same) and ok
 	ok = _run("field_fresh", _field_fresh) and ok
@@ -4627,6 +4635,181 @@ func _army_ring_yard() -> bool:
 	var gap := float(got["gap"])
 	print("  толпа, площадка: в ударе %d, между %.2f м" % [near, gap])
 	return gap >= 0.9 and near >= 3
+
+
+func _response_front() -> bool:
+	return _response_cover("skel_archer", Vector3(0, 0, 16), 0)
+
+
+func _response_flank() -> bool:
+	return _response_cover("crossbowman", Vector3(-17, 0, 5.5), 1)
+
+
+func _response_busy() -> bool:
+	return _response_cover("crossbowman", Vector3(-13.5, 0, 5.5), 1, true)
+
+
+func _response_bow() -> bool:
+	return _response_fire("archer")
+
+
+func _response_musket() -> bool:
+	return _response_fire("musketeer")
+
+
+func _response_loss() -> bool:
+	return _response_fire("archer", true)
+
+
+func _response_leader() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var team := _response_team(sim, st, "")
+	if team.is_empty():
+		return false
+	team[0].hp = 1.0
+	sim.spawn_enemy("skel_archer", team[0].pos + Vector3(0, 0, 16))
+	_army_ticks(sim, 6.0)
+	var home := st.inside_walls(team[1].pos) and st.inside_walls(team[2].pos)
+	print("  смертельная стрела: командир пал %s, мечники дома %s" % [not team[0].alive, home])
+	return not team[0].alive and home
+
+
+func _response_melee() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var team := _response_team(sim, st, "archer")
+	if team.is_empty():
+		return false
+	var post := team[0].pos
+	var e := sim.spawn_enemy("skel_archer", post + Vector3(0, 0, 16))
+	_army_ticks(sim, 4.0)
+	# Пока истекает ожидание, мечники должны продолжать бой за пределами досягаемости с поста.
+	var at := post + Vector3(7, 0, 6)
+	var orc := sim.spawn_enemy("orc", at)
+	var fought := false
+	for i in int(round(5.0 / Defs.TICK)):
+		_pin_foe(st, orc, at)
+		_step_sim(sim)
+		if i > int(3.0 / Defs.TICK) and orc.hp < orc.max_hp and team[1].target == orc.id and sim._bands[0].mode == "out":
+			fought = true
+	sim._damage_enemy(orc, orc.hp, "arrow")
+	# Стрелок идёт следом. Не разворачиваем строй на полпути к воротам.
+	for i in int(round(6.0 / Defs.TICK)):
+		_step_sim(sim)
+		if _response_inside(st, team):
+			print("  бой после истечения запроса %s, все за стеной через %.2f с" % [fought, (i + 1) * Defs.TICK])
+			return fought and e.hp == e.max_hp and team[0].hp < team[0].max_hp
+	print("  бой %s, отряд не завершил отход" % fought)
+	return false
+
+
+func _response_inside(st: GameState, team: Array[GameState.Soldier]) -> bool:
+	for i in 3:
+		if not team[i].alive or not st.inside_walls(team[i].pos):
+			return false
+	return true
+
+
+## Отложенная волна держит южное направление и после гибели единственного стрелка.
+func _response_team(sim: Sim, st: GameState, support: String) -> Array[GameState.Soldier]:
+	var yard := _army_arm(st)
+	_army_stock(st, 0, 0)
+	st.phase = "night"
+	st.night_time = 1.0
+	st.wave_dirs = [0]
+	var team: Array[GameState.Soldier] = [sim._spawn_soldier(yard, "commander")]
+	for i in 2:
+		team.append(sim._spawn_soldier(yard, "swordsman"))
+	if support != "":
+		var home := _bow_arm(st) if support == "archer" else _musket_arm(st)
+		team.append(sim._spawn_soldier(home, support))
+	_queue_lane(sim, "orc", 0, 1)
+	if not _wait_south(sim, st, 40.0):
+		return []
+	_army_ticks(sim, 6.0)
+	return team
+
+
+func _response_cover(kind: String, offset: Vector3, victim: int, busy: bool = false) -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var team := _response_team(sim, st, "archer" if busy else "")
+	if team.is_empty():
+		return false
+	if busy:
+		team[3].cd = 60.0
+	var post := team[0].pos
+	var e := sim.spawn_enemy(kind, post + offset)
+	var at := e.pos
+	var hit := -1.0
+	var home := -1.0
+	var safe := true
+	var held := true
+	var start := st.time
+	for i in int(round(15.0 / Defs.TICK)):
+		_step_sim(sim)
+		if team[victim].hp < team[victim].max_hp and hit < 0:
+			hit = st.time - start
+		if hit < 0 and _xy(team[0].pos, post) > 0.1:
+			held = false
+		# После попадания удерживаем угрозу именно на исходной дистанции.
+		if hit >= 0:
+			_pin_foe(st, e, at)
+		var inside := _response_inside(st, team)
+		for j in 3:
+			if team[j].target == e.id:
+				safe = false
+		if inside and home < 0:
+			home = st.time - start
+		if home >= 0 and not inside:
+			safe = false
+	sim._damage_enemy(e, e.hp, "arrow")
+	_army_ticks(sim, 18.0)
+	var back: bool = _xy(team[0].pos, post) < 1.0 and sim._bands[0].arrived
+	print("  %s занят=%s: попадание %.2f с, все внутри %.2f с, без погони %s, вернулись %s" % [kind, busy, hit, home, safe, back])
+	return held and hit > 0 and home > hit and home < 12.0 and safe and back
+
+
+func _response_fire(kind: String, loss: bool = false) -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var team := _response_team(sim, st, kind)
+	if team.is_empty():
+		return false
+	var post := team[0].pos
+	var gun := team[3]
+	var e := sim.spawn_enemy("crossbowman", post + Vector3(-15.0, 0, 5.5))
+	var at := post + Vector3(11.8, 0, 4.8)
+	var bait := sim.spawn_enemy("orc", at)
+	var hit := -1.0
+	var answer := -1.0
+	var aimed := false
+	var held := true
+	var start := st.time
+	var hp := 0.0
+	for i in int(round((15.0 if loss else 7.0) / Defs.TICK)):
+		_pin_foe(st, bait, at)
+		_step_sim(sim)
+		if not gun.alive:
+			if _response_inside(st, team):
+				print("  потеря лучника: ответ %.2f с, мечник %.0f → %.0f, за стеной %.2f с" % [answer, hp, team[1].hp, st.time - start])
+				return loss and aimed and held and hit > 0 and answer > hit and e.alive and team[1].hp < hp
+			continue
+		if team[1].hp < team[1].max_hp and hit < 0:
+			hit = st.time - start
+		if gun.target == e.id and gun.attack_t >= 0.0 and hit >= 0:
+			aimed = true
+		for j in 3:
+			if team[j].target == e.id or _xy(team[j].pos, post) > 4.0:
+				held = false
+		if e.hp < e.max_hp and answer < 0:
+			answer = st.time - start
+			if loss:
+				hp = team[1].hp
+				sim._damage_soldier(gun, gun.hp)
+	print("  %s: попадание %.2f с, прицел %s, ответ %.2f с, пост %s, до стрелка %.1f, до орка %.1f" % [kind, hit, aimed, answer, held, _xy(gun.pos, e.pos), _xy(gun.pos, at)])
+	return not loss and hit > 0 and aimed and answer > hit and held and _xy(gun.pos, at) < _xy(gun.pos, e.pos)
 
 
 ## Вылазка на месте. Орк в агро командира, но дальше удара и дальше поводка поста.
