@@ -806,10 +806,10 @@ func preview_wall(weight: float) -> void:
 		_preview_mat.shading_mode = BaseMaterial3D.SHADING_MODE_PER_PIXEL
 		_preview_mat.emission_enabled = true
 		_preview_mat.emission = Color("6dc7d6")
-		_preview_mat.emission_energy_multiplier = 0.4
+		_preview_mat.emission_energy_multiplier = 0.17
 		_build_outer_wall(true)
 	_outline.show()
-	_preview_mat.albedo_color = Color(0.55, 0.89, 1.0, 0.31 * weight)
+	_preview_mat.albedo_color = Color(0.41, 0.80, 0.94, 0.105 * weight)
 
 
 func wall_preview_visible() -> bool:
