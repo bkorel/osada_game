@@ -3,6 +3,12 @@ extends CanvasLayer
 ## Интерфейс: ресурсы, сутки, здоровье героя и камня души, подсказки, мини-карта, состав своих, итог партии.
 
 signal restart_pressed
+signal weapon_chosen(kind: String, tower_id: int)
+signal choice_closed
+
+var _choice: PanelContainer
+var _tower: GameState.Struct
+var _weapons: Dictionary[String, Button] = {}
 
 const INK := Color(0.96, 0.92, 0.82)
 const DIM := Color(0.74, 0.7, 0.62)
@@ -565,6 +571,8 @@ func setup(p_state: GameState, p_fog: FogView, p_id: int) -> void:
 	_tip_box.add_theme_constant_override("separation", 2)
 	_tip.add_child(_tip_box)
 
+	_setup_choice(root)
+
 	# итог
 	_end = _panel()
 	_end.set_anchors_preset(Control.PRESET_CENTER)
@@ -587,6 +595,93 @@ func setup(p_state: GameState, p_fog: FogView, p_id: int) -> void:
 	again.add_theme_font_size_override("font_size", 20)
 	again.pressed.connect(func() -> void: restart_pressed.emit())
 	end_box.add_child(again)
+
+
+func _setup_choice(root: Control) -> void:
+	_choice = _panel()
+	_choice.set_anchors_preset(Control.PRESET_CENTER)
+	_choice.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	_choice.grow_vertical = Control.GROW_DIRECTION_BOTH
+	var style := _choice.get_theme_stylebox("panel") as StyleBoxFlat
+	style.bg_color = Color("201b17fa")
+	style.set_content_margin_all(18)
+	_choice.hide()
+	root.add_child(_choice)
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 12)
+	_choice.add_child(box)
+	var title := _label(23, INK)
+	title.text = "Орудие для башни"
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	box.add_child(title)
+	for kind: String in Defs.WEAPONS:
+		var button := Button.new()
+		button.custom_minimum_size = Vector2(410, 74)
+		button.add_theme_font_size_override("font_size", 17)
+		button.add_theme_color_override("font_color", INK)
+		button.add_theme_color_override("font_disabled_color", DIM)
+		var focus := StyleBoxFlat.new()
+		focus.bg_color = Color(0.9, 0.65, 0.2, 0.12)
+		focus.border_color = Color("edbd68")
+		focus.set_border_width_all(2)
+		focus.set_corner_radius_all(5)
+		button.add_theme_stylebox_override("focus", focus)
+		button.pressed.connect(_choose_weapon.bind(kind))
+		button.mouse_entered.connect(func() -> void:
+			if not button.disabled:
+				button.grab_focus())
+		box.add_child(button)
+		_weapons[kind] = button
+	var help := _label(15, DIM)
+	help.text = "↑ ↓  Выбор      Enter  Установить      Esc  Отмена"
+	help.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	box.add_child(help)
+
+
+func choosing_weapon() -> bool:
+	return _tower != null
+
+
+func open_choice(tower: GameState.Struct) -> void:
+	_tower = tower
+	_choice.show()
+	_prompts.hide()
+	_help.hide()
+	_refresh_choice()
+
+
+func close_choice() -> void:
+	_tower = null
+	_choice.hide()
+	_prompts.show()
+	_help.show()
+	choice_closed.emit()
+
+
+func _refresh_choice() -> void:
+	var first: Button
+	for kind: String in _weapons:
+		var button := _weapons[kind]
+		var w: Dictionary = Defs.WEAPONS[kind]
+		var reason := st.weapon_blocked(kind)
+		button.disabled = reason != ""
+		button.text = "%s%s\n%s" % [w["name"], "  ·  " + reason if button.disabled else "", Defs.cost_text(w["cost"])]
+		if not button.disabled and (first == null or button.has_focus()):
+			first = button
+	if first != null and not first.has_focus():
+		first.grab_focus()
+
+
+func _choose_weapon(kind: String) -> void:
+	var h: GameState.Hero = st.heroes.get(my_id)
+	if h == null or st.over != "" or _tower == null or st.options_for(h).get("weapons") != _tower:
+		close_choice()
+		return
+	if st.weapon_blocked(kind) != "":
+		return
+	var id := _tower.id
+	close_choice()
+	weapon_chosen.emit(kind, id)
 
 
 func _panel() -> PanelContainer:
@@ -726,6 +821,8 @@ func _process(dt: float) -> void:
 	_toast.modulate.a = clampf(_toast_t * 2.0, 0.0, 1.0)
 	_banner_t -= dt
 	var a := clampf(_banner_t * 1.5, 0.0, 1.0)
+	_banner.visible = not choosing_weapon()
+	_banner_sub.visible = not choosing_weapon()
 	_banner.modulate.a = a
 	_banner_sub.modulate.a = a
 	_hurt.color.a = maxf(_hurt.color.a - dt * 0.9, 0.0)
@@ -734,11 +831,16 @@ func _process(dt: float) -> void:
 func _update_prompts(h: GameState.Hero) -> void:
 	var lines: Array = []
 	var opts := st.options_for(h)
-	if opts.has("use"):
-		lines.append(["E", opts["use"]["text"], true if not opts["use"].has("cost") else Defs.can_pay(st.stock, opts["use"]["cost"])])
+	if choosing_weapon():
+		if st.over == "" and opts.get("weapons") == _tower:
+			_refresh_choice()
+			return
+		close_choice()
 	if opts.has("revive"):
 		var revive: Dictionary = opts["revive"]
 		lines.append(["E", String(revive["text"]), true])
+	elif opts.has("use"):
+		lines.append(["E", opts["use"]["text"], true if not opts["use"].has("cost") else Defs.can_pay(st.stock, opts["use"]["cost"])])
 	if opts.has("crew"):
 		var crew: Dictionary = opts["crew"]
 		lines.append([String(crew["key"]), String(crew["text"]), true])
@@ -750,13 +852,7 @@ func _update_prompts(h: GameState.Hero) -> void:
 	if h.mount >= 0:
 		lines.append(["ЛКМ / P", "Стрелять в метку прицела. Метку ведёт мышь, без мыши — WASD", true])
 	if opts.has("weapons"):
-		if st.has_building("workshop"):
-			for i in 2:
-				var kind: String = ["ballista", "catapult"][i]
-				var w: Dictionary = Defs.WEAPONS[kind]
-				lines.append([str(i + 1), "Поставить на башню: %s (%s)" % [String(w["name"]).to_lower(), Defs.cost_text(w["cost"])], Defs.can_pay(st.stock, w["cost"])])
-		else:
-			lines.append(["", "Свободная башня: чтобы ставить орудия, нужна мастерская", false])
+		lines.append(["E", "Выбрать орудие для башни", true])
 	if h.mount < 0 and h.alive:
 		var face := Vector3(-sin(h.yaw), 0, -cos(h.yaw))
 		var got: Dictionary = st.gather_target(h, face)

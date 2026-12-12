@@ -1670,6 +1670,15 @@ func nest_offer(s: Struct) -> Dictionary:
 	return {"what": "build", "s": s, "cost": cost, "text": "Построить: %s (%s) — %s" % [info["name"], Defs.cost_text(cost), info["hint"]]}
 
 
+## Одна причина отказа для меню и для команды, пока второй игрок тоже тратит запас.
+func weapon_blocked(kind: String) -> String:
+	if not has_building("workshop"):
+		return "Нужна мастерская"
+	if not Defs.can_pay(stock, Defs.WEAPONS[kind]["cost"]):
+		return "Не хватает ресурсов"
+	return ""
+
+
 ## Что герой может сделать прямо сейчас с тем, что рядом. Одна логика для сервера и подсказок.
 ## Возвращает {"use": {...}, "repair": Struct, "upgrade": {...}, "weapons": Struct}
 func options_for(h: Hero) -> Dictionary:
@@ -1759,6 +1768,9 @@ func options_for(h: Hero) -> Dictionary:
 	var revive := revive_offer(h)
 	if not revive.is_empty():
 		out["revive"] = revive
+	# Выбор на E не перехватывает прежние действия у соседнего строения.
+	if out.has("revive") or out.has("use"):
+		out.erase("weapons")
 	return out
 
 

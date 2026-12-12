@@ -54,6 +54,7 @@ var _face_lock := 0.0
 var _dodge := 0.0
 var _dodge_dir := Vector3.ZERO
 var _repair_wait := 0.0
+var _wait_mouse_release := false
 var _revive_wait := 0.0
 var _hero_light: OmniLight3D
 var _clock := 0.0
@@ -269,6 +270,10 @@ func _build_view() -> void:
 	hud = Hud.new()
 	add_child(hud)
 	hud.setup(st, fog, my_id)
+	hud.weapon_chosen.connect(func(kind: String, tower_id: int) -> void:
+		_cmd(["weapon", kind, tower_id]))
+	hud.choice_closed.connect(func() -> void:
+		_wait_mouse_release = Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) or Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT))
 	hud.restart_pressed.connect(func() -> void: finished.emit())
 	_hero_light = OmniLight3D.new()
 	_hero_light.light_color = Color(1.0, 0.75, 0.45)
@@ -619,14 +624,15 @@ func _input_frame(dt: float) -> void:
 			_aim = hit
 	if st.over != "":
 		return
+	var arrows := not hud.choosing_weapon()
 	var dir := Vector3.ZERO
-	if _key(KEY_W) or _key(KEY_UP):
+	if _key(KEY_W) or (arrows and _key(KEY_UP)):
 		dir.z -= 1.0
-	if _key(KEY_S) or _key(KEY_DOWN):
+	if _key(KEY_S) or (arrows and _key(KEY_DOWN)):
 		dir.z += 1.0
-	if _key(KEY_A) or _key(KEY_LEFT):
+	if _key(KEY_A) or (arrows and _key(KEY_LEFT)):
 		dir.x -= 1.0
-	if _key(KEY_D) or _key(KEY_RIGHT):
+	if _key(KEY_D) or (arrows and _key(KEY_RIGHT)):
 		dir.x += 1.0
 	dir = dir.normalized()
 	if _kb_aim:
@@ -680,9 +686,14 @@ func _input_frame(dt: float) -> void:
 		h.attack_cd = maxf(h.attack_cd - dt, 0.0)
 		h.shoot_cd = maxf(h.shoot_cd - dt, 0.0)
 		h.dodge_cd = maxf(h.dodge_cd - dt, 0.0)
-	if not h.alive:
+	# GUI поглощает события, но опрос Input продолжает видеть зажатую кнопку.
+	var left := Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT)
+	var right := Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT)
+	if not left and not right:
+		_wait_mouse_release = false
+	if not h.alive or hud.choosing_weapon():
 		return
-	if Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) or _key(KEY_P):
+	if (left and not _wait_mouse_release) or _key(KEY_P):
 		if h.mount >= 0:
 			if st.structs[h.mount].cd <= 0.0:
 				_cmd(["fire", _aim])
@@ -690,7 +701,7 @@ func _input_frame(dt: float) -> void:
 			_cmd(["atk", aim_dir])
 			h.attack_cd = Defs.SWORD_CD
 			_face_lock = 0.34
-	if (Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT) or _key(KEY_O)) and h.mount < 0 and h.shoot_cd <= 0.0:
+	if ((right and not _wait_mouse_release) or _key(KEY_O)) and h.mount < 0 and h.shoot_cd <= 0.0:
 		_cmd(["shoot", aim_dir])
 		h.shoot_cd = Defs.BOLT_CD
 		_face_lock = 0.34
@@ -714,6 +725,11 @@ func _input_frame(dt: float) -> void:
 func _input(event: InputEvent) -> void:
 	if not _shown:
 		return
+	if hud.choosing_weapon():
+		if event is InputEventKey and event.pressed and event.physical_keycode == KEY_ESCAPE:
+			get_viewport().set_input_as_handled()
+			hud.close_choice()
+		return
 	if event is InputEventMouseMotion or event is InputEventMouseButton:
 		_kb_aim = false
 	# Обзор: зажатая Z — движение мыши таскает камеру по земле, курсор захвачен в центре.
@@ -735,7 +751,7 @@ func drop_look() -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	if st == null or mode == "server" or not _shown:
+	if st == null or mode == "server" or not _shown or hud.choosing_weapon():
 		return
 	if event is InputEventMouseButton and event.pressed:
 		if event.button_index == MOUSE_BUTTON_WHEEL_UP:
@@ -772,7 +788,15 @@ func _unhandled_input(event: InputEvent) -> void:
 				else:
 					_cmd(["crew"])
 			KEY_E:
-				_cmd(["use"])
+				var h: GameState.Hero = st.heroes.get(my_id)
+				if h == null or st.over != "":
+					return
+				var opts := st.options_for(h)
+				if opts.has("weapons"):
+					drop_look()
+					hud.open_choice(opts["weapons"])
+				elif not opts.has("revive"):
+					_cmd(["use"])
 			KEY_F:
 				_cmd(["upgrade"])
 			KEY_G:
@@ -781,10 +805,6 @@ func _unhandled_input(event: InputEvent) -> void:
 				_cmd(["forge_arms", "bow"])
 			KEY_J:
 				_cmd(["forge_arms", "musket"])
-			KEY_1:
-				_cmd(["weapon", "ballista"])
-			KEY_2:
-				_cmd(["weapon", "catapult"])
 			KEY_Q:
 				_cmd(["horn"])
 			KEY_MINUS:
@@ -1669,7 +1689,7 @@ func _draw_aim_mark(at: Vector3, radius: float) -> void:
 func _update_hover() -> void:
 	if hud == null or cam == null or _hover_ring == null:
 		return
-	var pick := _hover_pick()
+	var pick := {} if hud.choosing_weapon() else _hover_pick()
 	if pick.is_empty():
 		_hover_ring.visible = false
 		hud.hover_tip(PackedStringArray(), Vector2.ZERO)

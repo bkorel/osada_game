@@ -443,6 +443,7 @@ func _suite() -> bool:
 	ok = _run("archer_split", _archer_split) and ok
 	ok = _run("bow_upgrade", _bow_upgrade) and ok
 	ok = _run("squad_snap", _squad_snap) and ok
+	ok = _run("tower_choice", _tower_choice) and ok
 	ok = _run("crew_assign", _crew_assign) and ok
 	ok = _run("crew_recall", _crew_recall) and ok
 	ok = _run("crew_bolt", _crew_bolt) and ok
@@ -5498,6 +5499,44 @@ func _crew_man(sim: Sim, st: GameState, weapon: String, night: bool) -> Dictiona
 			if _aloft(a, tower):
 				return {"h": h, "tower": tower, "man": a}
 	return {"h": h, "tower": tower, "man": null}
+
+
+func _tower_choice() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	var other := sim.add_hero(2)
+	var towers: Array[GameState.Struct] = []
+	for s in st.structs:
+		if s.kind == "tower" and s.slot and s.weapon == "":
+			towers.append(s)
+	var tower := towers[0]
+	var next := towers[1]
+	st.stock = {"wood": 100, "stone": 100, "iron": 100, "crystal": 0}
+	var before := st.stock.duplicate()
+	h.pos = tower.pos
+	sim.command(1, ["weapon", "ballista", tower.id])
+	var ok := _pass("без мастерской", tower.weapon == "" and st.stock == before)
+	h.pos = _of_kind(st, "workshop").pos
+	sim.command(1, ["use"])
+	before = st.stock.duplicate()
+	h.pos = next.pos
+	sim.command(1, ["weapon", "ballista", tower.id])
+	ok = _pass("отошёл к другой башне", next.weapon == "" and st.stock == before) and ok
+	h.pos = tower.pos
+	other.pos = h.pos
+	other.alive = false
+	ok = _pass("подъём важнее выбора", not st.options_for(h).has("weapons")) and ok
+	other.alive = true
+	st.stock["iron"] = 0
+	sim.command(1, ["weapon", "ballista", tower.id])
+	ok = _pass("нет железа", tower.weapon == "") and ok
+	st.stock["iron"] = before["iron"]
+	sim.command(1, ["weapon", "ballista", tower.id])
+	sim.command(2, ["weapon", "catapult", tower.id])
+	for res: String in Defs.WEAPONS["ballista"]["cost"]:
+		before[res] -= Defs.WEAPONS["ballista"]["cost"][res]
+	return _pass("одна установка и одна оплата", tower.weapon == "ballista" and st.stock == before) and ok
 
 
 func _crew_assign() -> bool:

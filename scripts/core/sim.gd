@@ -710,7 +710,8 @@ func command(id: int, cmd: Array) -> void:
 		"use":
 			_use(h)
 		"weapon":
-			_build_weapon(h, cmd[1])
+			if cmd.size() >= 2:
+				_build_weapon(h, cmd[1], int(cmd[2]) if cmd.size() > 2 else -1)
 		"upgrade":
 			_upgrade(h)
 		"forge_arms":
@@ -892,12 +893,13 @@ func _eject_spot(at: Vector3) -> Vector3:
 	return Vector3(0.0, -999.0, 0.0)
 
 
-func _build_weapon(h: GameState.Hero, kind: String) -> void:
+func _build_weapon(h: GameState.Hero, kind: String, tower_id: int) -> void:
 	var s: GameState.Struct = st.options_for(h).get("weapons")
-	if s == null or not Defs.WEAPONS.has(kind):
+	if s == null or (tower_id != -1 and tower_id != s.id) or not Defs.WEAPONS.has(kind):
 		return
-	if not st.has_building("workshop"):
-		_say(h.id, "Сначала нужна мастерская")
+	var reason := st.weapon_blocked(kind)
+	if reason != "":
+		_say(h.id, reason)
 		return
 	if _pay(h.id, Defs.WEAPONS[kind]["cost"]):
 		s.weapon = kind
