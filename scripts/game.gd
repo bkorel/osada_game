@@ -31,6 +31,7 @@ var critters: CrittersView
 var castle_torches: CastleTorchesView
 var fx: Fx
 var _hero_effects: HeroEffects
+var _magic: MagicEffects
 var _numbers: CombatNumbers
 var _impacts: Array[Array] = []
 var sfx: Sfx
@@ -263,6 +264,8 @@ func _build_view() -> void:
 	add_child(fx)
 	_hero_effects = HeroEffects.new()
 	add_child(_hero_effects)
+	_magic = MagicEffects.new()
+	add_child(_magic)
 	_numbers = CombatNumbers.new()
 	add_child(_numbers)
 	nature = NatureView.new()
@@ -284,6 +287,8 @@ func _build_view() -> void:
 		if s.kind == "rwall" and not s.built:
 			_outer_sites.append(view)
 	fog = FogView.new()
+	_magic.ground = st.ground
+	_magic.seen = fog.seen
 	add_child(fog)
 	fog.setup(terrain.noise_tex, cam)
 	fog.reveal_all = args.has("reveal")
@@ -294,6 +299,7 @@ func _build_view() -> void:
 	hud.weapon_chosen.connect(func(kind: String, tower_id: int) -> void:
 		_cmd(["weapon", kind, tower_id]))
 	hud.growth_requested.connect(_cmd)
+	hud.spell_requested.connect(_select_spell)
 	hud.abilities.dash_requested.connect(_shield_dash)
 	hud.army_requested.connect(_cmd)
 	hud.choice_closed.connect(func() -> void:
@@ -674,6 +680,36 @@ func _shield_dash() -> void:
 	_cast_ability(2, Vector2.INF, false)
 
 
+func _select_spell() -> void:
+	var h: GameState.Hero = st.heroes.get(my_id)
+	if h == null or hud.choice_open() or st.over != "":
+		return
+	if hud.abilities.selected == 4:
+		hud.abilities.selected = 0
+	elif st.can_cast_spell(h):
+		hud.abilities.selected = 4
+		_kb_aim = false
+		_ability_mouse = get_viewport().get_mouse_position()
+	elif h.spell != "" and st.phase != "night":
+		hud.toast("Заклинание можно применить ночью")
+
+
+func _cast_spell(mouse: Vector2) -> void:
+	var h: GameState.Hero = st.heroes.get(my_id)
+	if h == null or not st.can_cast_spell(h):
+		hud.abilities.selected = 0
+		return
+	if _look or hud.over_panel(mouse) or not get_viewport().get_visible_rect().has_point(mouse):
+		return
+	var point: Variant = terrain.pick(cam.project_ray_origin(mouse), cam.project_ray_normal(mouse))
+	if point == null or not st.spell_target_visible(point):
+		hud.toast("Выбери видимый участок земли")
+		return
+	hud.abilities.selected = 0
+	_auto_wait = Defs.ABILITY_LOCK
+	_cmd(["spell", point, st.day])
+
+
 func _cast_ability(slot: int, mouse: Vector2, click: bool) -> void:
 	var h: GameState.Hero = st.heroes.get(my_id)
 	if h == null or st.over != "" or not HeroTechniques.ready(h, slot):
@@ -893,7 +929,10 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 	if event is InputEventMouseButton and event.pressed:
 		if event.button_index == MOUSE_BUTTON_LEFT and hud.abilities.selected != 0:
-			_cast_ability(hud.abilities.selected, event.position, true)
+			if hud.abilities.selected == 4:
+				_cast_spell(event.position)
+			else:
+				_cast_ability(hud.abilities.selected, event.position, true)
 			get_viewport().set_input_as_handled()
 		elif event.button_index == MOUSE_BUTTON_WHEEL_UP:
 			_zoom = maxf(_zoom - 2.5, 16.0)
@@ -918,6 +957,9 @@ func _unhandled_input(event: InputEvent) -> void:
 		match event.physical_keycode:
 			KEY_V:
 				hud.toggle_primary()
+				get_viewport().set_input_as_handled()
+			KEY_4:
+				_select_spell()
 				get_viewport().set_input_as_handled()
 			KEY_1, KEY_2, KEY_3:
 				var slot: int = event.physical_keycode - KEY_1 + 1
@@ -948,9 +990,12 @@ func _unhandled_input(event: InputEvent) -> void:
 				elif hud.offers_army(opts):
 					drop_look()
 					hud.open_army(opts)
+				elif hud.offers_spells(opts):
+					drop_look()
+					hud.open_spells(opts)
 				elif hud.offers_gear(opts):
 					drop_look()
-					hud.open_gear(opts.hero_gear)
+					hud.open_forge(opts)
 				elif not opts.has("revive"):
 					_cmd(["use"])
 			KEY_F:
@@ -1071,6 +1116,11 @@ func _on_fx(kind: String, pos: Vector3, a: Variant, b: Variant, following: Array
 	var known := fog.known(pos.x, pos.z)
 	var seen := fog.seen(pos.x, pos.z)
 	match kind:
+		"magic":
+			if seen:
+				_magic.play(String(a), pos, float(b))
+				if sfx != null and a in ["meteor", "heal"]:
+					sfx.play_cue("keg_boom" if a == "meteor" else "mage_cast_frost", 0.65)
 		"ability":
 			var hero: GameState.Hero = st.heroes.get(a)
 			if seen and hero != null:
@@ -1884,7 +1934,13 @@ func _update_camera(dt: float) -> void:
 	elif h != null and h.alive and hud.abilities.selected != 0 and st.over == "" and not _look:
 		_aim_mark.visible = get_viewport().get_visible_rect().has_point(_ability_mouse) and not hud.over_panel(_ability_mouse)
 		if _aim_mark.visible:
-			_draw_aim_mark(_aim, 0.65)
+			if hud.abilities.selected == 4:
+				var radius := float(Defs.SPELL_RADIUS.get(h.spell, 0.0))
+				var valid := st.spell_target_visible(_aim)
+				var tint := Color("78f5b2") if h.spell == "heal" else Color("ffac51")
+				_draw_aim_mark(_aim, radius, Color(tint if valid else Color("d45e65"), 0.8), 0.105)
+			else:
+				_draw_aim_mark(_aim, 0.65)
 	if h != null and not _free_cam and not _look and _look_back <= 0.0:
 		var focus := h.pos
 		if mounted:
@@ -1916,11 +1972,14 @@ func _update_camera(dt: float) -> void:
 
 
 ## Кольцо на земле вокруг точки прицела; ложится по рельефу.
-func _draw_aim_mark(at: Vector3, radius: float) -> void:
+func _draw_aim_mark(at: Vector3, radius: float, tint: Color = Color(1.0, 0.85, 0.35, 0.9), line_width: float = 0.0) -> void:
+	var mat := _aim_mark.material_override as StandardMaterial3D
+	if mat != null:
+		mat.albedo_color = tint
 	var mesh: ImmediateMesh = _aim_mark.mesh
 	mesh.clear_surfaces()
 	mesh.surface_begin(Mesh.PRIMITIVE_TRIANGLE_STRIP)
-	var width := clampf(radius * 0.09, 0.16, 0.4)
+	var width := line_width if line_width > 0.0 else clampf(radius * 0.09, 0.16, 0.4)
 	for i in 49:
 		var a := TAU * i / 48.0
 		for r in [radius - width, radius + width]:

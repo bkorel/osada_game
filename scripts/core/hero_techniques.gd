@@ -227,6 +227,8 @@ static func sword_hit(sim: Sim, h: GameState.Hero, e: GameState.Enemy, damage: f
 		sim._fx("combo_hit", e.pos, h.id, e.id)
 	var mul := float(Defs.COMBO_DAMAGE[h.combo - 1]) if h.combo > 0 else 1.0
 	sim._damage_enemy(e, damage * mul, "sword", h.id)
+	if h.enchant != "":
+		HeroMagic.hit(sim, h.id, h.enchant, e)
 	if h.combo == Defs.COMBO_DAMAGE.size():
 		_push(sim, e, h.swing_dir, Defs.COMBO_PUSH)
 	return true

@@ -90,6 +90,9 @@ class Hero:
 	var mastery_points := 0
 	var mastery: Array[int] = [0, 0, 0]
 	var gear := ""
+	var enchant := ""
+	var spell := ""
+	var spell_spent := false
 	var ability_levels: Array[int] = [1, 0, 0]  # 0 — закрыт, 1 — открыт, 2 и 3 — улучшения
 	var ability_cd := PackedFloat64Array([0.0, 0.0, 0.0])
 	var ability_lock := 0.0
@@ -241,6 +244,7 @@ class Shot:
 	var radius := 0.0
 	var pierce := 1
 	var owner := -1
+	var enchant := ""              # только у обычного болта героя, хранит чары при выстреле
 	var soldier_id := -1           # кто выпустил снаряд, даже если на посту уже сменщик; только хост
 	var launch := -1               # строение, с площадки которого вылетел; свои клетки его не гасят
 	var target_struct := -1
@@ -2117,6 +2121,60 @@ func hero_gear_offer(h: Hero, key: String) -> Dictionary:
 		"ok": reason == "", "reason": reason, "cmd": ["hero_gear", key]}
 
 
+func magic_offer(h: Hero, key: String) -> Dictionary:
+	var title := ""
+	var text := ""
+	match key:
+		"fire":
+			title = "Огонь"
+			text = "До рассвета обычные попадания мечом и арбалетом вызывают огненный всплеск."
+		"ice":
+			title = "Лёд"
+			text = "До рассвета обычные попадания мечом и арбалетом замедляют врага."
+		"meteor":
+			title = "Метеоритный удар"
+			text = "Один раз этой ночью ударь по врагам в радиусе %d м." % Defs.SPELL_RADIUS[key]
+		"heal":
+			title = "Круг исцеления"
+			text = "Один раз этой ночью исцели героев и бойцов в радиусе %d м." % Defs.SPELL_RADIUS[key]
+		_:
+			return {}
+	var spell := Defs.SPELL_RADIUS.has(key)
+	var cost := Defs.SPELL_COST if spell else Defs.ENCHANT_COST
+	var chosen := h.spell if spell else h.enchant
+	var reason := _growth_reason(h)
+	if reason == "":
+		if chosen != "":
+			reason = "Заряд израсходован" if spell and h.spell_spent else "Выбор сделан до рассвета"
+		elif spell and phase != "day":
+			reason = "Заряд можно купить только днём"
+		elif not h.pos.is_finite():
+			reason = "Подойди ближе"
+		elif spell and not _sanctuary_in_reach(h):
+			reason = "Подойди к Камню души"
+		elif not spell and forge_in_reach(h) == null:
+			reason = "Подойди к действующей кузнице"
+		elif not Defs.can_pay(stock, cost):
+			reason = "Не хватает " + shortage_text(cost)
+	return {"ok": reason == "", "reason": reason, "title": title, "text": text, "cost": cost,
+		"selected": chosen == key, "cmd": ["magic_buy", key, day]}
+
+
+func _sanctuary_in_reach(h: Hero) -> bool:
+	return sanctuary.alive() and Vector2(sanctuary.pos.x - h.pos.x, sanctuary.pos.z - h.pos.z).length() <= _use_reach(sanctuary)
+
+
+func can_cast_spell(h: Hero) -> bool:
+	return is_night() and _growth_reason(h) == "" and Defs.SPELL_RADIUS.has(h.spell) and not h.spell_spent \
+		and h.swing < 0.0 and h.dodge_left <= 0.0 and h.ability_lock <= 0.0
+
+
+## За полем рельеф продолжается, и круг обзора у самого края выходит за границу карты.
+func spell_target_visible(pos: Vector3) -> bool:
+	return is_night() and over == "" and pos.is_finite() and absf(pos.x) < Defs.HALF and absf(pos.z) < Defs.HALF \
+		and sight_at(pos.x, pos.z, 1.0)
+
+
 ## Ближайшая целая кузница в зоне reach героя. Без неё ветки не покупают.
 func forge_in_reach(h: Hero) -> Struct:
 	if not h.alive or h.mount >= 0:
@@ -2313,6 +2371,9 @@ func options_for(h: Hero) -> Dictionary:
 		for key: String in Defs.HERO_GEAR.get(h.look, []):
 			gear[key] = hero_gear_offer(h, key)
 		out["hero_gear"] = gear
+		out["enchants"] = {"fire": magic_offer(h, "fire"), "ice": magic_offer(h, "ice")}
+	if _sanctuary_in_reach(h):
+		out["spells"] = {"meteor": magic_offer(h, "meteor"), "heal": magic_offer(h, "heal")}
 	var revive := revive_offer(h)
 	if not revive.is_empty():
 		out["revive"] = revive
@@ -2370,6 +2431,22 @@ func crater_order_near(x: float, z: float, within := -1.0) -> bool:
 
 
 # ---------- зеркалирование: разовые изменения ----------
+
+func magic_event(h: Hero) -> Array:
+	return ["hero_magic", h.id, day, h.enchant, h.spell, h.spell_spent]
+
+
+## События покупок и снимки могут обгонять друг друга. За сутки выбор только добавляется,
+## а потраченный заряд уже не возвращается. Вчерашние пакеты пропускаем целиком.
+func _read_magic(h: Hero, ev: Array) -> void:
+	if ev[2] != day:
+		return
+	if ev[3] != "":
+		h.enchant = ev[3]
+	if ev[4] != "":
+		h.spell = ev[4]
+	h.spell_spent = h.spell_spent or ev[5]
+
 
 ## Применить событие к состоянию. Сервер вызывает это сам, клиент — получив событие по сети.
 func apply(ev: Array) -> void:
@@ -2456,7 +2533,17 @@ func apply(ev: Array) -> void:
 			meal = ev[1]
 			if was_hearty and meal == "":
 				_refresh_meal_hp()
+		"hero_magic":
+			if heroes.has(ev[1]):
+				_read_magic(heroes[ev[1]], ev)
 		"phase":
+			if day != ev[2]:
+				for h: Hero in heroes.values():
+					h.enchant = ""
+					h.spell = ""
+					h.spell_spent = false
+				for shot: Shot in shots.values():
+					shot.enchant = ""
 			var dusk: bool = phase == "day" and ev[1] == "night"
 			phase = ev[1]
 			day = ev[2]
@@ -2636,7 +2723,7 @@ func pack_dynamic() -> Array:
 	for id in heroes:
 		var h: Hero = heroes[id]
 		# Дополнения к записи героя идут в хвост, чтобы не сдвигать прежние поля.
-		hs.append([h.id, h.slot, h.pos, h.yaw, h.moving, h.hp, h.alive, h.respawn, h.carry, h.mount, h.aim, h.act, h.act_seq, h.attack_cd, h.shoot_cd, h.dodge_cd, h.dodge_left, h.working, h.slow, h.slow_mul, h.look, HeroTechniques.pack(h)])
+		hs.append([h.id, h.slot, h.pos, h.yaw, h.moving, h.hp, h.alive, h.respawn, h.carry, h.mount, h.aim, h.act, h.act_seq, h.attack_cd, h.shoot_cd, h.dodge_cd, h.dodge_left, h.working, h.slow, h.slow_mul, h.look, HeroTechniques.pack(h), magic_event(h)])
 	var ss := []
 	for id in shots:
 		var s: Shot = shots[id]
@@ -2917,6 +3004,8 @@ func _unpack_heroes(list: Array, own_id: int) -> void:
 			h.look = String(a[20])
 		if a.size() > 21:
 			HeroTechniques.unpack(h, a[21])
+		if a.size() > 22:
+			_read_magic(h, a[22])
 	for id in heroes.keys():
 		if not seen.has(id):
 			heroes.erase(id)
@@ -2960,7 +3049,7 @@ func pack_full() -> Dictionary:
 	var hero_rows := []
 	for id in heroes:
 		var h: Hero = heroes[id]
-		hero_rows.append([h.id, h.slot, h.pos, h.yaw, h.hp, h.alive, h.look, HeroTechniques.pack(h)])
+		hero_rows.append([h.id, h.slot, h.pos, h.yaw, h.hp, h.alive, h.look, HeroTechniques.pack(h), magic_event(h), h.mount, h.dodge_left])
 	var bs := []
 	for id in bags:
 		var row := ["bag", id, bags[id].pos, bags[id].carry]
@@ -3028,5 +3117,10 @@ func unpack_full(data: Dictionary) -> void:
 		hero.look = String(row[6])
 		if row.size() > 7:
 			HeroTechniques.unpack(hero, row[7])
+		if row.size() > 8:
+			_read_magic(hero, row[8])
+		if row.size() > 10:
+			hero.mount = row[9]
+			hero.dodge_left = row[10]
 		hero.mark = hero.pos
 		heroes[hero.id] = hero

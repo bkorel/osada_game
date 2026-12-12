@@ -270,6 +270,12 @@ func _suite() -> bool:
 	ok = _run("mastery_damage", _mastery_damage) and ok
 	ok = _run("mastery_recovery", _mastery_recovery) and ok
 	ok = _run("mastery_net", _mastery_net) and ok
+	ok = _run("magic_buy", _magic_buy) and ok
+	ok = _run("magic_buy_blocked", _magic_buy_blocked) and ok
+	ok = _run("magic_hits", _magic_hits) and ok
+	ok = _run("magic_meteor", _magic_meteor) and ok
+	ok = _run("magic_heal", _magic_heal) and ok
+	ok = _run("magic_net", _magic_net) and ok
 	ok = _run("hero_gear_buy", _hero_gear_buy) and ok
 	ok = _run("hero_gear_effects", _hero_gear_effects) and ok
 	ok = _run("hero_growth_net", _hero_growth_net) and ok
@@ -3510,6 +3516,294 @@ func _mastery_net() -> bool:
 		return false
 	sim.command(back.id, buy.cmd)
 	return back.get("mastery") == [2, 1, 1] and back.get("mastery_points") == 0 and h.get("mastery") == [1, 1, 1]
+
+
+func _magic_buy() -> bool:
+	var pack := _forge_arms_world()
+	var sim: Sim = pack.sim
+	var st: GameState = pack.st
+	var h: GameState.Hero = pack.hero
+	var other := sim.add_hero(9)
+	other.pos = h.pos
+	st.stock.crystal = 26
+	var opts := st.options_for(h)
+	if not opts.has("enchants") or not opts.has("hero_gear") or opts.has("spells"):
+		return false
+	var fire: Dictionary = opts.enchants.fire
+	if not fire.ok or fire.selected or fire.cmd != ["magic_buy", "fire", st.day] or fire.cost != {"crystal": 5}:
+		return false
+	sim.command(h.id, fire.cmd)
+	sim.command(h.id, fire.cmd)
+	sim.command(h.id, opts.enchants.ice.cmd)
+	opts = st.options_for(h)
+	if not opts.enchants.fire.selected or opts.enchants.fire.ok or opts.enchants.ice.ok or opts.enchants.ice.reason == "":
+		return false
+	if h.get("enchant") != "fire" or other.get("enchant") != "" or st.stock.crystal != 21:
+		return false
+	h.pos = st.sanctuary.pos
+	opts = st.options_for(h)
+	if not opts.has("spells") or opts.has("enchants") or opts.has("use"):
+		return false
+	var meteor: Dictionary = opts.spells.meteor
+	if not meteor.ok or meteor.cost != {"crystal": 8} or meteor.cmd != ["magic_buy", "meteor", st.day]:
+		return false
+	for offer: Dictionary in [fire, opts.spells.heal, meteor]:
+		if offer.reason != "" or offer.title == "" or offer.text == "":
+			return false
+	st.sanctuary.hp -= 10.0
+	opts = st.options_for(h)
+	if opts.use.what != "heal" or not opts.spells.heal.ok:
+		return false
+	sim.command(h.id, ["use"])
+	if st.sanctuary.hp != st.sanctuary.max_hp or st.stock.crystal != 20 or h.get("spell") != "":
+		return false
+	sim.command(h.id, meteor.cmd)
+	sim.command(h.id, meteor.cmd)
+	sim.command(h.id, opts.spells.heal.cmd)
+	st.apply(["phase", "night", st.day, 0.0])
+	sim.command(other.id, ["magic_buy", "ice", st.day])
+	other.pos = h.pos
+	sim.command(other.id, opts.spells.heal.cmd)
+	return h.get("spell") == "meteor" and other.get("spell") == "" and other.get("enchant") == "ice" \
+		and st.stock.crystal == 7 and st.options_for(h).spells.meteor.selected and not st.options_for(other).spells.heal.ok
+
+
+func _magic_buy_blocked() -> bool:
+	var pack := _forge_arms_world()
+	var sim: Sim = pack.sim
+	var st: GameState = pack.st
+	var h: GameState.Hero = pack.hero
+	st.stock.crystal = 30
+	for bad: Array in [["magic_buy"], ["magic_buy", "ice"], ["magic_buy", 1, st.day], ["magic_buy", "foo", st.day],
+			["magic_buy", "fire", true], ["magic_buy", "fire", st.day + 1], ["magic_buy", "ice", st.day, 9]]:
+		sim.command(h.id, bad)
+	for key: String in ["ice", "heal"]:
+		var shop: GameState.Struct = pack.forge if key == "ice" else st.sanctuary
+		var cmd := ["magic_buy", key, st.day]
+		h.pos = Vector3(80, 0, 0)
+		sim.command(h.id, cmd)
+		h.pos = shop.pos
+		shop.hp = 0.0
+		sim.command(h.id, cmd)
+		shop.hp = shop.max_hp
+		shop.built = false
+		sim.command(h.id, cmd)
+		shop.built = true
+		h.mount = 0
+		sim.command(h.id, cmd)
+		h.mount = -1
+		h.alive = false
+		sim.command(h.id, cmd)
+		h.alive = true
+		st.over = "lost"
+		sim.command(h.id, cmd)
+		st.over = ""
+		if st.stock.crystal != 30:
+			return false
+		st.stock.crystal = 4 if key == "ice" else 7
+		sim.command(h.id, cmd)
+		if st.stock.crystal != (4 if key == "ice" else 7):
+			return false
+		st.stock.crystal = 30
+	st.phase = "night"
+	sim.command(h.id, ["magic_buy", "heal", st.day])
+	return h.get("spell") == "" and h.get("enchant") == "" and st.stock.crystal == 30
+
+
+func _magic_hits() -> bool:
+	var pack := _forge_arms_world()
+	var sim: Sim = pack.sim
+	var st: GameState = pack.st
+	var h: GameState.Hero = pack.hero
+	var other := sim.add_hero(9)
+	other.pos = h.pos
+	st.stock.crystal = 10
+	sim.command(h.id, ["magic_buy", "fire", st.day])
+	sim.command(other.id, ["magic_buy", "ice", st.day])
+	h.pos = Vector3(0, st.ground(0, 40), 40)
+	other.pos = h.pos
+	var e := _plant(sim, "ogre", h.pos + Vector3.BACK * 2.0)
+	var near := _plant(sim, "orc", e.pos + Vector3.BACK * 2.0)
+	var far := _plant(sim, "orc", e.pos + Vector3.RIGHT * 10.0)
+	for hero: GameState.Hero in [h, other]:
+		for attack: String in ["atk", "shoot"]:
+			var before := near.hp
+			e.slow = 0.0
+			sim.events.clear()
+			sim.command(hero.id, [attack, Vector3.BACK])
+			sim._tick_heroes(Defs.SWING_DELAY + Defs.TICK)
+			_fly_shots(sim, 0.3)
+			if hero == h:
+				if near.hp >= before or e.slow > 0.0 or far.hp < far.max_hp:
+					return false
+			elif near.hp != before or e.slow <= 0.0 or sim._slow_mul(e) >= 1.0 or near.slow > 0.0:
+				return false
+			if not sim.events.any(func(ev: Array) -> bool: return ev[0] == "fx" and ev[1] == "magic" and ev[3] == hero.get("enchant")):
+				return false
+	# Удар по кругу и веер задевают цель, но не переносят на неё чары.
+	e.slow = 0.0
+	sim.events.clear()
+	for hero: GameState.Hero in [other, h]:
+		var hp := e.hp
+		sim.command(hero.id, ["ability", 1, e.pos])
+		sim._tick_heroes(Defs.SWING_DELAY + Defs.TICK)
+		_fly_shots(sim, 0.3)
+		if e.hp >= hp or e.slow > 0.0:
+			return false
+	return not sim.events.any(func(ev: Array) -> bool: return ev[0] == "fx" and ev[1] == "magic")
+
+
+func _magic_meteor() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	h.pos = st.sanctuary.pos
+	st.stock.crystal = 16
+	sim.command(h.id, ["magic_buy", "meteor", st.day])
+	if h.get("spell") != "meteor" or st.call("can_cast_spell", h):
+		return false
+	var at := Vector3(0, st.ground(0, 20), 20)
+	var cast := ["spell", at + Vector3.UP * 1000.0, st.day]
+	if not st.has_method("spell_target_visible") or st.call("spell_target_visible", at):
+		return false
+	sim.command(h.id, cast)
+	st.phase = "night"
+	var ally := sim.add_hero(9)
+	ally.pos = Vector3(100, 0, 0)
+	if not st.call("spell_target_visible", ally.pos) or st.call("spell_target_visible", Vector3(100, 0, 100)):
+		return false
+	for bad: Array in [["spell"], ["spell", at], ["spell", 0, st.day], ["spell", at, true], ["spell", at, st.day - 1],
+			["spell", at, st.day, 0], ["spell", Vector3(NAN, 0, 0), st.day], ["spell", Vector3(0, INF, 0), st.day],
+			["spell", Vector3(100, 0, 100), st.day]]:
+		sim.command(h.id, bad)
+	# За краем у героя ещё есть обзор. Одной проверки тумана недостаточно.
+	h.pos = Vector3(Defs.HALF - 1.0, 0, 0)
+	sim.command(h.id, ["spell", Vector3(Defs.HALF + 1.0, 0, 0), st.day])
+	h.pos = st.sanctuary.pos
+	h.mount = 0
+	sim.command(h.id, cast)
+	h.mount = -1
+	h.alive = false
+	sim.command(h.id, cast)
+	h.alive = true
+	h.ability_lock = 0.2
+	sim.command(h.id, cast)
+	h.ability_lock = 0.0
+	h.dodge_left = 0.2
+	sim.command(h.id, cast)
+	h.dodge_left = 0.0
+	h.swing = 0.1
+	sim.command(h.id, cast)
+	h.swing = -1.0
+	if not st.call("can_cast_spell", h) or h.get("spell_spent"):
+		return false
+	var e := _plant(sim, "ogre", at)
+	var nearby := _plant(sim, "goblin", at + Vector3.RIGHT * 2.0)
+	var far := _plant(sim, "orc", at + Vector3.LEFT * 20.0)
+	sim.events.clear()
+	sim.command(h.id, cast)
+	var hp := e.hp
+	sim.command(h.id, cast)
+	sim.command(h.id, ["magic_buy", "heal", st.day])
+	return hp < e.max_hp and e.hp == hp and not nearby.alive and far.hp == far.max_hp and h.xp > 0 \
+		and h.get("spell_spent") and not st.call("can_cast_spell", h) and st.stock.crystal == 8 \
+		and sim.events.count(["fx", "magic", at, "meteor", 8.0]) == 1
+
+
+func _magic_heal() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	var other := sim.add_hero(9)
+	st.stock.crystal = 8
+	h.pos = st.sanctuary.pos
+	sim.command(h.id, ["magic_buy", "heal", st.day])
+	st.phase = "night"
+	var yard := _army_arm(st)
+	var man := sim._spawn_soldier(yard, "swordsman")
+	var worker := sim._spawn_soldier(_of_kind(st, "hut"), "worker")
+	var dead := sim._spawn_soldier(yard, "swordsman")
+	var far := sim._spawn_soldier(yard, "swordsman")
+	other.pos = h.pos
+	man.pos = h.pos
+	worker.pos = h.pos
+	dead.pos = h.pos
+	far.pos = h.pos + Vector3.RIGHT * 20.0
+	sim._damage_soldier(dead, dead.hp)
+	h.hp -= 5.0
+	other.hp = 1.0
+	man.hp = 1.0
+	worker.hp = 1.0
+	far.hp = 1.0
+	st.sanctuary.hp -= 10.0
+	sim.command(h.id, ["spell", h.pos, st.day])
+	return h.hp == h.max_hp and other.hp > 1.0 and man.hp > 1.0 and man.hp <= man.max_hp \
+		and worker.hp == 1.0 and dead.hp == 0.0 and not dead.alive and far.hp == 1.0 \
+		and st.sanctuary.hp == st.sanctuary.max_hp - 10.0 and h.get("spell_spent") and not other.get("spell_spent")
+
+
+func _magic_net() -> bool:
+	var pack := _forge_arms_world()
+	var sim: Sim = pack.sim
+	var st: GameState = pack.st
+	var h: GameState.Hero = pack.hero
+	var other := sim.add_hero(9)
+	st.stock.crystal = 40
+	var live := GameState.new(st.map)
+	live.unpack_full(bytes_to_var(var_to_bytes(st.pack_full())))
+	sim.events.clear()
+	var old := ["magic_buy", "fire", st.day]
+	sim.command(h.id, old)
+	h.pos = st.sanctuary.pos
+	other.pos = h.pos
+	sim.command(h.id, ["magic_buy", "heal", st.day])
+	sim.command(other.id, ["magic_buy", "meteor", st.day])
+	sim._emit(["phase", "night", st.day, 0.0])
+	for ev in sim.events:
+		live.apply(bytes_to_var(var_to_bytes(ev)))
+	if live.stock.crystal != 19 or live.heroes[h.id].get("enchant") != "fire" or not live.call("can_cast_spell", live.heroes[h.id]):
+		return false
+	var charged := st.pack_dynamic()
+	sim.events.clear()
+	var client := GameState.new(st.map)
+	client.unpack_full(bytes_to_var(var_to_bytes(st.pack_full())))
+	var mine: GameState.Hero = client.heroes[h.id]
+	if mine.get("enchant") != "fire" or mine.get("spell") != "heal" or mine.get("spell_spent"):
+		return false
+	sim.command(h.id, ["spell", h.pos, st.day])
+	for ev in sim.events:
+		live.apply(ev)
+	for packet in charged:
+		live.unpack_dynamic(packet, h.id)
+	if not live.heroes[h.id].get("spell_spent"):
+		return false
+	for packet in st.pack_dynamic():
+		client.unpack_dynamic(bytes_to_var(var_to_bytes(packet)), h.id)
+	if not mine.get("spell_spent") or client.heroes[other.id].get("spell") != "meteor":
+		return false
+	sim.remove_hero(h.id)
+	h = sim.add_hero(3, h.look)
+	if not h.get("spell_spent") or h.get("enchant") != "fire":
+		return false
+	sim.remove_hero(other.id)
+	var delayed := st.pack_dynamic()
+	sim.events.clear()
+	st.night_time = Defs.NIGHT_MIN
+	sim._tick_phase(Defs.TICK)
+	for ev in sim.events:
+		client.apply(ev)
+	for packet in delayed:
+		client.unpack_dynamic(packet, h.id)
+	other = sim.add_hero(7, other.look)
+	h.pos = pack.forge.pos
+	sim.command(h.id, old)
+	if st.day != 2 or st.stock.crystal != 19 or other.get("spell") != "":
+		return false
+	for hero: GameState.Hero in [h, client.heroes[h.id]]:
+		if hero.get("enchant") != "" or hero.get("spell") != "" or hero.get("spell_spent"):
+			return false
+	sim.command(h.id, ["magic_buy", "ice", st.day])
+	return h.get("enchant") == "ice" and st.stock.crystal == 14
 
 
 func _hero_gear_buy() -> bool:

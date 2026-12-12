@@ -362,6 +362,10 @@ func add_hero(id: int, look: String = "") -> GameState.Hero:
 		h.hp = h.max_hp
 		h.ability_levels.assign(previous.ability_levels)
 		h.gear = previous.gear
+		if saved.day == st.day:
+			h.enchant = previous.enchant
+			h.spell = previous.spell
+			h.spell_spent = previous.spell_spent
 		_away_heroes.erase(h.look)
 	h.pos = _spawn_point(h.slot)
 	h.mark = h.pos
@@ -390,7 +394,7 @@ func remove_hero(id: int) -> void:
 		st.structs[h.mount].user = -1
 		_struct_changed(st.structs[h.mount])
 	# Первый приём доступен ещё до первого очка опыта.
-	_away_heroes[h.look] = {"hero": h, "left_at": st.time}
+	_away_heroes[h.look] = {"hero": h, "left_at": st.time, "day": st.day}
 	st.heroes.erase(id)
 	players = maxi(st.heroes.size(), 1)
 
@@ -707,6 +711,10 @@ func command(id: int, cmd: Array) -> void:
 			_mastery(h, cmd)
 		"hero_gear":
 			_hero_gear(h, cmd)
+		"magic_buy":
+			HeroMagic.buy(self, h, cmd)
+		"spell":
+			HeroMagic.cast(self, h, cmd)
 		"ability":
 			HeroTechniques.cast(self, h, cmd)
 		"move":
@@ -750,6 +758,7 @@ func command(id: int, cmd: Array) -> void:
 				if h.gear == "power":
 					s.dmg *= 1.0 + Defs.SHOT_BONUS
 				s.owner = id
+				s.enchant = h.enchant
 				_fx("shoot", s.pos)
 		"dodge":
 			if h.alive and h.mount < 0 and h.dodge_cd <= 0.0:
@@ -6707,6 +6716,8 @@ func _tick_shots(dt: float) -> void:
 				if gap < r + Defs.SHOT_MARGIN:
 					s.hit[e.id] = true
 					_garrison_hit(e, s.dmg, s.kind, s.soldier_id, s.owner)
+					if s.enchant != "":
+						HeroMagic.hit(self, s.owner, s.enchant, e)
 					s.pierce -= 1
 					if s.pierce <= 0:
 						done = true

@@ -6,6 +6,7 @@ signal restart_pressed
 signal weapon_chosen(kind: String, tower_id: int)
 signal choice_closed
 signal growth_requested(cmd: Array)
+signal spell_requested
 signal army_requested(cmd: Array)
 
 var _choice: PanelContainer
@@ -461,6 +462,7 @@ var _soul_fill: ColorRect
 var _soul_text: Label
 var _hp_fill: ColorRect
 var _hp_text: Label
+var _enchant: Label
 var _cds := {}
 var _prompts: VBoxContainer
 var _toast: Label
@@ -609,6 +611,11 @@ func setup(p_state: GameState, p_fog: FogView, p_id: int) -> void:
 		_cds[item[0]] = cd[1]
 		cds.add_child(box)
 
+	_enchant = _label(15, INK)
+	_enchant.mouse_filter = Control.MOUSE_FILTER_PASS
+	_enchant.hide()
+	hero_box.add_child(_enchant)
+
 	# подсказки — снизу по центру
 	var bottom := VBoxContainer.new()
 	bottom.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
@@ -630,6 +637,7 @@ func setup(p_state: GameState, p_fog: FogView, p_id: int) -> void:
 	abilities = AbilityBar.new()
 	bottom.add_child(abilities)
 	abilities.upgrade_requested.connect(growth_requested.emit)
+	abilities.spell_requested.connect(spell_requested.emit)
 	primary_button = PrimaryWeaponButton.new()
 	primary_button.pressed.connect(toggle_primary)
 	root.add_child(primary_button)
@@ -637,12 +645,13 @@ func setup(p_state: GameState, p_fog: FogView, p_id: int) -> void:
 	root.resized.connect(_place_primary)
 	_place_primary()
 	_refresh_primary()
-	_panels = [res_panel, top, minimap, _roster, hero_panel, abilities, primary_button]
+	_panels = [res_panel, top, minimap, _roster, hero_panel, abilities, primary_button, _prompts]
 	_help = _label(14, DIM)
 	_help.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_help.text = _weapon_help
 	_shadow(_help)
 	bottom.add_child(_help)
+	_panels.append(_help)
 
 	# объявления — по центру
 	var mid := VBoxContainer.new()
@@ -680,7 +689,8 @@ func setup(p_state: GameState, p_fog: FogView, p_id: int) -> void:
 	_gear = HeroPanel.new()
 	_gear.hide()
 	root.add_child(_gear)
-	_gear.chosen.connect(_choose_gear)
+	_gear.requested.connect(growth_requested.emit)
+	_gear.closed.connect(close_choice)
 	_army = ArmyPanel.new()
 	_army.hide()
 	root.add_child(_army)
@@ -801,9 +811,11 @@ func primary_gather_target(h: GameState.Hero, dir: Vector3) -> Dictionary:
 
 
 func over_panel(at: Vector2) -> bool:
+	if choice_open():
+		return true
 	# Миникарта и состав пропускают события мыши, но не служат целью приёма.
 	for panel in _panels:
-		if panel.visible and panel.get_global_rect().has_point(at):
+		if panel.is_visible_in_tree() and panel.get_global_rect().has_point(at):
 			return true
 	return false
 
@@ -836,6 +848,13 @@ func offers_gear(opts: Dictionary) -> bool:
 	return opts.has("hero_gear") and not opts.has("revive") and not opts.has("use") and not opts.has("weapons")
 
 
+func offers_spells(opts: Dictionary) -> bool:
+	if not opts.has("spells") or opts.has("revive") or opts.has("weapons"):
+		return false
+	# У донжона в радиус Камня попадает и гнездо грифона. Оставляем ему прежнее E.
+	return not opts.has("use") or opts.use.what == "heal"
+
+
 func _begin_choice(panel: Control) -> void:
 	abilities.selected = 0
 	abilities.hide()
@@ -846,18 +865,14 @@ func _begin_choice(panel: Control) -> void:
 	panel.show()
 
 
-func open_gear(offers: Dictionary) -> void:
+func open_forge(opts: Dictionary) -> void:
 	_begin_choice(_gear)
-	_gear.refresh(offers)
+	_gear.open(st, my_id, opts, false)
 
 
-func _choose_gear(key: String) -> void:
-	var h: GameState.Hero = st.heroes.get(my_id)
-	if h == null or not _gear.visible:
-		return
-	var offer := st.hero_gear_offer(h, key)
-	if offer.get("ok", false):
-		growth_requested.emit(offer.cmd)
+func open_spells(opts: Dictionary) -> void:
+	_begin_choice(_gear)
+	_gear.open(st, my_id, opts, true)
 
 
 func open_choice(tower: GameState.Struct) -> void:
@@ -1014,6 +1029,17 @@ func _food_tip() -> String:
 	return "%s\nПолевой обед  ·  %s у бойцов. %s." % [tip, bonus, status]
 
 
+func _refresh_enchant(h: GameState.Hero) -> void:
+	_enchant.visible = h != null and h.enchant != ""
+	if not _enchant.visible:
+		return
+	var fire := h.enchant == "fire"
+	_enchant.text = ("Огонь" if fire else "Лёд") + "   ·   До рассвета"
+	_enchant.modulate = Color("ffab6c") if fire else Color("93deff")
+	var effect := "Огненный всплеск" if fire else "Замедление врагов"
+	_enchant.tooltip_text = effect + " при обычных попаданиях мечом и арбалетом."
+
+
 func _process(dt: float) -> void:
 	if st == null:
 		return
@@ -1039,11 +1065,14 @@ func _process(dt: float) -> void:
 		_update_prompts(h)
 	elif choice_open():
 		close_choice()
+	_refresh_enchant(h)
 	primary_button.visible = _can_switch_primary(h)
 	abilities.refresh(st, h, choice_open() or st.over != "")
 	if not choice_open():
 		_prompts.visible = abilities.selected == 0
-		if abilities.selected != 0:
+		if abilities.selected == 4:
+			_help.text = "ЛКМ по видимой земле — применить заклинание · Esc / ПКМ — отменить"
+		elif abilities.selected != 0:
 			_help.text = "ЛКМ по земле — применить приём · Esc / ПКМ — отменить"
 		elif h != null and h.mount >= 0:
 			_help.text = "ЛКМ / P — выстрел из орудия · E — отойти от орудия"
@@ -1084,8 +1113,7 @@ func _update_prompts(h: GameState.Hero) -> void:
 	if choice_open():
 		if _army.visible and st.over == "" and _army.refresh(opts):
 			return
-		if _gear.visible and st.over == "" and opts.has("hero_gear"):
-			_gear.refresh(opts.hero_gear)
+		if _gear.visible and st.over == "" and _gear.refresh(opts):
 			return
 		if choosing_weapon() and st.over == "" and opts.get("weapons") == _tower:
 			_refresh_choice()
@@ -1102,10 +1130,12 @@ func _update_prompts(h: GameState.Hero) -> void:
 			if st.phase == "day" and points > 0:
 				action = "Специализации гарнизона   ·   Доступно выборов — %d" % points
 		lines.append(["E", action, true])
+	elif offers_spells(opts):
+		lines.append(["E", "Камень души   ·   Исцеление и заклинания", true])
 	elif opts.has("use"):
 		lines.append(["E", opts["use"]["text"], true if not opts["use"].has("cost") else Defs.can_pay(st.stock, opts["use"]["cost"])])
 	elif offers_gear(opts):
-		lines.append(["E", "Личное снаряжение в кузнице", true])
+		lines.append(["E", "Кузница   ·   Снаряжение и зачарования", true])
 	if opts.has("crew"):
 		var crew: Dictionary = opts["crew"]
 		lines.append([String(crew["key"]), String(crew["text"]), true])

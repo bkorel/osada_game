@@ -3,6 +3,7 @@ extends VBoxContainer
 
 signal upgrade_requested(cmd: Array)
 signal dash_requested
+signal spell_requested
 
 const MASTERY_KEYS := ["health", "damage", "recovery"]
 const MASTERY_EFFECTS := [
@@ -22,6 +23,10 @@ var _auto_buttons: Array[Button] = []
 var _offers: Array[Dictionary] = []
 var _rank_until: Array[int] = []
 var _rank_frame := _style("684019", "ffda83")
+var _spell := Button.new()
+var _spell_name: Label
+var _spell_state: Label
+var _spell_key := ""
 var _level := Label.new()
 var _xp := ProgressBar.new()
 var _points := Label.new()
@@ -163,8 +168,12 @@ func _refresh_rank(i: int, level: int, now: int) -> void:
 
 
 func _setup_progress(dim: StyleBoxFlat) -> void:
+	var row := HBoxContainer.new()
+	row.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	row.add_theme_constant_override("separation", 10)
+	add_child(row)
 	var strip := PanelContainer.new()
-	strip.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	strip.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	var frame := _style("1c1916ef", "806644")
 	frame.set_border_width_all(1)
 	frame.content_margin_left = 16
@@ -172,7 +181,7 @@ func _setup_progress(dim: StyleBoxFlat) -> void:
 	frame.content_margin_top = 4
 	frame.content_margin_bottom = 4
 	strip.add_theme_stylebox_override("panel", frame)
-	add_child(strip)
+	row.add_child(strip)
 	var progress := HBoxContainer.new()
 	progress.add_theme_constant_override("separation", 14)
 	strip.add_child(progress)
@@ -188,6 +197,67 @@ func _setup_progress(dim: StyleBoxFlat) -> void:
 	_mastery_points.hide()
 	for label: Label in [_level, _points, _mastery_points]:
 		label.add_theme_font_size_override("font_size", 18)
+	_setup_spell(row)
+
+
+func _setup_spell(row: HBoxContainer) -> void:
+	_spell.name = "SpellButton"
+	_spell.custom_minimum_size = Vector2(226, 58)
+	_spell.focus_mode = Control.FOCUS_NONE
+	_spell.toggle_mode = true
+	_spell.action_mode = BaseButton.ACTION_MODE_BUTTON_PRESS
+	_spell.add_theme_stylebox_override("hover", _style("433764", "f1dfff"))
+	var active := _style("543980", "ffe29a")
+	_spell.add_theme_stylebox_override("pressed", active)
+	_spell.add_theme_stylebox_override("hover_pressed", active)
+	_spell.add_theme_stylebox_override("disabled", _style("201e2aef", "675d77"))
+	_spell.pressed.connect(spell_requested.emit)
+	_spell.draw.connect(_draw_spell)
+	row.add_child(_spell)
+	_label(_spell, Vector2(12, 10), 26, Color("ffda83")).text = "4"
+	_spell_name = _label(_spell, Vector2(71, 5), 17, Color("faedff"))
+	_spell_state = _label(_spell, Vector2(71, 30), 15, Color("e1d3f0"))
+	_spell.hide()
+
+
+func _draw_spell() -> void:
+	var center := Vector2(49, 29)
+	var heal := _spell_key == "heal"
+	var tint := Color("80f4cb") if heal else Color("ffb26d")
+	if _spell.disabled:
+		tint = tint.darkened(0.28)
+	_spell.draw_circle(center, 16, Color(tint, 0.13))
+	_spell.draw_arc(center, 16, 0, TAU, 40, tint, 1.4, true)
+	if heal:
+		_spell.draw_rect(Rect2(center - Vector2(3, 10), Vector2(6, 20)), tint)
+		_spell.draw_rect(Rect2(center - Vector2(10, 3), Vector2(20, 6)), tint)
+	else:
+		var head := center + Vector2(-4, 4)
+		_spell.draw_circle(head, 6, tint, true, -1, true)
+		_spell.draw_circle(head, 3, Color("fff0b3"))
+		for i in range(-1, 2):
+			var start := head + Vector2(3 + 3 * i, -3 + 3 * i)
+			_spell.draw_line(start, start + Vector2(1, -1) * (10 - 4 * absi(i)), tint, 2.4, true)
+
+
+func _refresh_spell(st: GameState, h: GameState.Hero) -> void:
+	_spell.visible = h.spell != ""
+	if not _spell.visible:
+		return
+	if h.spell != _spell_key:
+		_spell_key = h.spell
+		var heal := h.spell == "heal"
+		_spell_name.text = "Исцеление" if heal else "Метеорит"
+		_spell.add_theme_stylebox_override("normal", _style("183b37", "80e8bf") if heal else _style("492a26", "ffb26d"))
+		_spell.queue_redraw()
+	_spell.disabled = not st.can_cast_spell(h)
+	_spell.set_pressed_no_signal(selected == 4)
+	if h.spell_spent:
+		_spell_state.text = "Израсходовано"
+	elif selected == 4:
+		_spell_state.text = "Укажите цель"
+	else:
+		_spell_state.text = "1 заряд" if st.is_night() else "1 заряд на ночь"
 
 
 func _setup_mastery(hover: StyleBoxFlat, active: StyleBoxFlat, dim: StyleBoxFlat) -> void:
@@ -272,13 +342,19 @@ func refresh(st: GameState, h: GameState.Hero, blocked: bool) -> void:
 		return
 	_knight = h.look != "hero_red"
 	var p := st.hero_progress(h)
+	_refresh_mastery(st, h, p.mastery_points)
 	var goal := "макс." if p.max else "/ %d" % p.next
-	_level.text = "Уровень %d    ·    XP %d %s" % [p.level, p.xp, goal]
+	# При мастерстве и заряде сохраняем ширину ряда приёмов между здоровьем и оружием.
+	var compact: bool = h.spell != "" and _mastery_row.visible
+	_xp.custom_minimum_size.x = 72 if compact else 150
+	var level_format := "Ур. %d  ·  XP %d %s" if compact else "Уровень %d    ·    XP %d %s"
+	_level.text = level_format % [p.level, p.xp, goal]
 	_xp.value = 100.0 if p.max else 100.0 * (p.xp - p.floor) / (p.next - p.floor)
 	_points.text = "Очки приёмов  %d" % p.points
 	_points.modulate = Color("ffda83") if p.points > 0 else Color("c9beab")
-	_refresh_mastery(st, h, p.mastery_points)
-	if selected != 0 and not HeroTechniques.ready(h, selected):
+	# Четвёртая кнопка — отдельный заряд. Наведение снимает Game.
+	_refresh_spell(st, h)
+	if selected in [1, 2, 3] and not HeroTechniques.ready(h, selected):
 		selected = 0
 	var now := Time.get_ticks_msec()
 	for i in _buttons.size():
@@ -309,6 +385,14 @@ func refresh(st: GameState, h: GameState.Hero, blocked: bool) -> void:
 func tip_at(h: GameState.Hero, at: Vector2) -> PackedStringArray:
 	if not visible or h == null or not get_global_rect().has_point(at):
 		return []
+	if _spell.visible and _spell.get_global_rect().has_point(at):
+		var heal := h.spell == "heal"
+		var title := "Круг исцеления" if heal else "Метеоритный удар"
+		var effect := "Восстанавливает здоровье героев и бойцов в круге." if heal else "Наносит урон врагам в области удара."
+		var use := "Ночью нажмите 4 или кнопку и щёлкните по видимой земле."
+		if h.spell_spent:
+			use = "Заряд израсходован. Новый можно купить днём у Камня души."
+		return PackedStringArray([title, effect, use, "Заряд исчезает на рассвете."])
 	if _mastery_row.visible:
 		for i in _mastery_buttons.size():
 			if _mastery_buttons[i].get_global_rect().has_point(at):

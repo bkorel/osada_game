@@ -203,6 +203,16 @@ const BLADE_BONUS := 0.25
 const SHOT_HASTE := 0.25
 const SHOT_BONUS := 0.25
 
+# Личные чары и заряд на ближайшую ночь. Лёд продлевает тот же холод, что у мага.
+const ENCHANT_COST := {"crystal": 5}
+const SPELL_COST := {"crystal": 8}
+const ENCHANT_FIRE_RADIUS := 2.5
+const ENCHANT_FIRE_DAMAGE := 10.0
+const ENCHANT_ICE_TIME := 2.0
+const SPELL_RADIUS := {"meteor": 8.0, "heal": 8.0}
+const METEOR_DAMAGE := 160.0
+const SPELL_HEAL := 60.0
+
 # Серия и приёмы героев. Место в тройке — номер клавиши минус один.
 const COMBO_WINDOW := 0.85
 const COMBO_DAMAGE := [1.0, 1.0, 1.5]
