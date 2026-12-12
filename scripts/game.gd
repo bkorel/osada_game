@@ -60,6 +60,7 @@ var _hero_light: OmniLight3D
 var _clock := 0.0
 var _shot_done := false
 var _free_cam := false
+var _ability_mouse := Vector2.INF # до движения мыши в окне приём идёт по взгляду
 var _kb_aim := false            # прицел с клавиатуры: включается клавишами P и O, выключается движением мыши
 var _look := false              # обзор: Z зажата, мышь двигает камеру, курсор захвачен
 var _look_back := 0.0           # секунд до возврата камеры к герою после отпускания Z; 0 — следим
@@ -270,6 +271,7 @@ func _build_view() -> void:
 	hud = Hud.new()
 	add_child(hud)
 	hud.setup(st, fog, my_id)
+	get_window().mouse_exited.connect(_clear_ability_mouse)
 	hud.weapon_chosen.connect(func(kind: String, tower_id: int) -> void:
 		_cmd(["weapon", kind, tower_id]))
 	hud.choice_closed.connect(func() -> void:
@@ -611,17 +613,39 @@ func _key(code: Key) -> bool:
 	return Input.is_physical_key_pressed(code)
 
 
+func _clear_ability_mouse() -> void:
+	_ability_mouse = Vector2.INF
+
+
+func _cast_ability(slot: int, mouse: Vector2, click: bool) -> void:
+	var h: GameState.Hero = st.heroes.get(my_id)
+	if h == null or st.over != "" or not HeroTechniques.ready(h, slot):
+		return
+	var point: Variant = null
+	if not _look and not _kb_aim and get_viewport().get_visible_rect().has_point(mouse) and not hud.over_panel(mouse):
+		point = terrain.pick(cam.project_ray_origin(mouse), cam.project_ray_normal(mouse))
+	if point == null:
+		if click:
+			return
+		var forward := Vector3(-sin(h.yaw), 0, -cos(h.yaw))
+		point = h.pos + forward * Defs.BOLT_RANGE
+		point.y = st.ground(point.x, point.z)
+	hud.abilities.selected = 0
+	_cmd(["ability", slot, point])
+
+
 func _input_frame(dt: float) -> void:
 	var h: GameState.Hero = st.heroes.get(my_id)
 	if h == null:
 		return
-	if _key(KEY_P) or _key(KEY_O):
+	if hud.abilities.selected == 0 and (_key(KEY_P) or _key(KEY_O)):
 		_kb_aim = true
 	if not _kb_aim and not _look:
-		var mouse := get_viewport().get_mouse_position()
-		var hit: Variant = terrain.pick(cam.project_ray_origin(mouse), cam.project_ray_normal(mouse))
-		if hit != null:
-			_aim = hit
+		var mouse := _ability_mouse if hud.abilities.selected != 0 else get_viewport().get_mouse_position()
+		if mouse.is_finite():
+			var hit: Variant = terrain.pick(cam.project_ray_origin(mouse), cam.project_ray_normal(mouse))
+			if hit != null:
+				_aim = hit
 	if st.over != "":
 		return
 	var arrows := not hud.choosing_weapon()
@@ -693,7 +717,8 @@ func _input_frame(dt: float) -> void:
 		_wait_mouse_release = false
 	if not h.alive or hud.choosing_weapon():
 		return
-	if (left and not _wait_mouse_release) or _key(KEY_P):
+	var can_attack := hud.abilities.selected == 0
+	if can_attack and ((left and not _wait_mouse_release) or _key(KEY_P)):
 		if h.mount >= 0:
 			if st.structs[h.mount].cd <= 0.0:
 				_cmd(["fire", _aim])
@@ -701,7 +726,7 @@ func _input_frame(dt: float) -> void:
 			_cmd(["atk", aim_dir])
 			h.attack_cd = Defs.SWORD_CD
 			_face_lock = 0.34
-	if ((right and not _wait_mouse_release) or _key(KEY_O)) and h.mount < 0 and h.shoot_cd <= 0.0:
+	if can_attack and ((right and not _wait_mouse_release) or _key(KEY_O)) and h.mount < 0 and h.shoot_cd <= 0.0:
 		_cmd(["shoot", aim_dir])
 		h.shoot_cd = Defs.BOLT_CD
 		_face_lock = 0.34
@@ -731,7 +756,22 @@ func _input(event: InputEvent) -> void:
 			hud.close_choice()
 		return
 	if event is InputEventMouseMotion or event is InputEventMouseButton:
+		_ability_mouse = event.position
 		_kb_aim = false
+	var targeting := hud.abilities.selected != 0
+	if targeting and event is InputEventKey and event.pressed and event.physical_keycode == KEY_ESCAPE:
+		hud.abilities.selected = 0
+		get_viewport().set_input_as_handled()
+		return
+	if event is InputEventMouseButton and event.pressed:
+		# Включая закрытые кнопки: их pressed не придёт, но Input видит нажатие.
+		if event.button_index in [MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT]:
+			if targeting or (hud.abilities.visible and hud.abilities.get_global_rect().has_point(event.position)):
+				_wait_mouse_release = true
+			if targeting and event.button_index == MOUSE_BUTTON_RIGHT:
+				hud.abilities.selected = 0
+				get_viewport().set_input_as_handled()
+				return
 	# Обзор: зажатая Z — движение мыши таскает камеру по земле, курсор захвачен в центре.
 	if _look and event is InputEventMouseMotion:
 		var sens := 0.0035 * _zoom
@@ -754,7 +794,10 @@ func _unhandled_input(event: InputEvent) -> void:
 	if st == null or mode == "server" or not _shown or hud.choosing_weapon():
 		return
 	if event is InputEventMouseButton and event.pressed:
-		if event.button_index == MOUSE_BUTTON_WHEEL_UP:
+		if event.button_index == MOUSE_BUTTON_LEFT and hud.abilities.selected != 0:
+			_cast_ability(hud.abilities.selected, event.position, true)
+			get_viewport().set_input_as_handled()
+		elif event.button_index == MOUSE_BUTTON_WHEEL_UP:
 			_zoom = maxf(_zoom - 2.5, 16.0)
 		elif event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
 			_zoom = minf(_zoom + 2.5, 52.0)
@@ -775,6 +818,8 @@ func _unhandled_input(event: InputEvent) -> void:
 					get_viewport().warp_mouse(_look_mouse)
 	if event is InputEventKey and event.pressed and not event.echo:
 		match event.physical_keycode:
+			KEY_1, KEY_2, KEY_3:
+				_cast_ability(event.physical_keycode - KEY_1 + 1, _ability_mouse, false)
 			KEY_X:
 				# Поворот обзора на 45° влево; живёт только при зажатой Z.
 				# Крутится не сразу: текущий угол догоняет цель в _update_camera.
@@ -1640,6 +1685,10 @@ func _update_camera(dt: float) -> void:
 		var weapon: String = st.structs[h.mount].weapon
 		var spread := float(Defs.WEAPONS[weapon].get("radius", 1.2)) if weapon != "" else 1.2
 		_draw_aim_mark(_aim, spread)        # размер метки = радиус поражения
+	elif h != null and h.alive and hud.abilities.selected != 0 and st.over == "" and not _look:
+		_aim_mark.visible = get_viewport().get_visible_rect().has_point(_ability_mouse) and not hud.over_panel(_ability_mouse)
+		if _aim_mark.visible:
+			_draw_aim_mark(_aim, 0.65)
 	if h != null and not _free_cam and not _look and _look_back <= 0.0:
 		var focus := h.pos
 		if mounted:
@@ -1689,7 +1738,8 @@ func _draw_aim_mark(at: Vector3, radius: float) -> void:
 func _update_hover() -> void:
 	if hud == null or cam == null or _hover_ring == null:
 		return
-	var pick := {} if hud.choosing_weapon() else _hover_pick()
+	var blocked := hud.choosing_weapon() or hud.abilities.selected != 0 or hud.over_panel(get_viewport().get_mouse_position())
+	var pick := {} if blocked else _hover_pick()
 	if pick.is_empty():
 		_hover_ring.visible = false
 		hud.hover_tip(PackedStringArray(), Vector2.ZERO)

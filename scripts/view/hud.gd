@@ -13,6 +13,11 @@ var _weapons: Dictionary[String, Button] = {}
 const INK := Color(0.96, 0.92, 0.82)
 const DIM := Color(0.74, 0.7, 0.62)
 
+const AbilityBar := preload("res://scripts/view/ability_bar.gd")
+const HELP := "WASD — идти · ЛКМ / P — меч и добыча · ПКМ / O — арбалет · Пробел — рывок · Q — рог · Колесо / − / = — масштаб"
+
+var abilities: AbilityBar
+var _panels: Array[Control] = []
 var st: GameState
 var my_id := 1
 var minimap: Minimap
@@ -533,9 +538,12 @@ func setup(p_state: GameState, p_fog: FogView, p_id: int) -> void:
 	_prompts.alignment = BoxContainer.ALIGNMENT_CENTER
 	_prompts.add_theme_constant_override("separation", 3)
 	bottom.add_child(_prompts)
+	abilities = AbilityBar.new()
+	bottom.add_child(abilities)
+	_panels = [res_panel, top, minimap, _roster, hero_panel, abilities]
 	_help = _label(14, DIM)
 	_help.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_help.text = "WASD — идти · ЛКМ или P — меч, рубить и добывать · ПКМ или O — арбалет · Пробел — рывок · Q — рог (начать ночь) · колесо или − / = — масштаб"
+	_help.text = HELP
 	_shadow(_help)
 	bottom.add_child(_help)
 
@@ -638,11 +646,21 @@ func _setup_choice(root: Control) -> void:
 	box.add_child(help)
 
 
+func over_panel(at: Vector2) -> bool:
+	# Миникарта и состав пропускают события мыши, но не служат целью приёма.
+	for panel in _panels:
+		if panel.visible and panel.get_global_rect().has_point(at):
+			return true
+	return false
+
+
 func choosing_weapon() -> bool:
 	return _tower != null
 
 
 func open_choice(tower: GameState.Struct) -> void:
+	abilities.selected = 0
+	abilities.hide()
 	_tower = tower
 	_choice.show()
 	_prompts.hide()
@@ -758,6 +776,8 @@ func hover_tip(lines: PackedStringArray, at: Vector2) -> void:
 	var pos := at + Vector2(18, 20)
 	pos.x = clampf(pos.x, 12.0, maxf(view.x - sz.x - 12.0, 12.0))
 	pos.y = clampf(pos.y, 12.0, maxf(view.y - sz.y - 12.0, 12.0))
+	if abilities.visible and Rect2(pos, sz).intersects(abilities.get_global_rect()):
+		pos.y = abilities.get_global_rect().position.y - sz.y - 8.0
 	_tip.position = pos
 
 
@@ -804,6 +824,10 @@ func _process(dt: float) -> void:
 		_set_bar(_cds["dodge"], 1.0 - h.dodge_cd / Defs.DODGE_CD)
 		_dead.text = ("Герой пал. Возрождение через %d с" % int(ceil(h.respawn))) if not h.alive and st.over == "" else ""
 		_update_prompts(h)
+	abilities.refresh(h, choosing_weapon() or st.over != "")
+	if not choosing_weapon():
+		_prompts.visible = abilities.selected == 0
+		_help.text = HELP if abilities.selected == 0 else "ЛКМ по земле — применить приём · Esc / ПКМ — отменить"
 	if st.is_night():
 		_clock.text = "Ночь %d из %d" % [st.day, Defs.NIGHTS]
 		_sub.text = "%s · осталось врагов: %d" % [Defs.FACTION_NAME.get(st.wave_faction, ""), st.wave_left]
