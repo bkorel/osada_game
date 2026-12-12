@@ -605,6 +605,10 @@ func _suite() -> bool:
 	ok = _run("camp_rebuild", _camp_rebuild) and ok
 	ok = _run("camp_growth", _camp_growth) and ok
 	ok = _run("camp_tempo", _camp_tempo) and ok
+	ok = _run("camp_watch_supply", _camp_watch_supply) and ok
+	ok = _run("camp_watch_duel", _camp_watch_duel) and ok
+	ok = _run("camp_watch_rebuild", _camp_watch_rebuild) and ok
+	ok = _run("camp_watch_view", _camp_watch_view) and ok
 	ok = _run("map_belt", _map_belt) and ok
 	ok = _run("thin_map", _thin_map) and ok
 	ok = _run("thin_chop", _thin_chop) and ok
@@ -20080,6 +20084,200 @@ func _camp_tempo() -> bool:
 		if st.day == 12:
 			return ok
 	return false
+
+
+## Обычные дни с пустых складов. Ночью оставляем только возвращение носильщиков:
+## штурм замка здесь не нужен. Смотрим и на вывоз после завершения обеих вышек.
+func _camp_watch_supply() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var delivered := [0, 0, 0, 0]
+	var towers := [0, 0, 0, 0]
+	var first := [0, 0, 0, 0]
+	var second := [0, 0, 0, 0]
+	var ok := true
+	var limit := 8 * ceili((maxf(Defs.FIRST_DAY, Defs.DAY_LEN) + Defs.NIGHT_MIN + 1.0) / Defs.TICK)
+	for step in limit:
+		if st.day > 8:
+			break
+		var day := st.phase == "day"
+		sim.tick(Defs.TICK)
+		if day and st.phase == "night":
+			sim._queue.clear()
+			for e: GameState.Enemy in st.enemies.values():
+				if e.camp < 0:
+					sim._forget_enemy(e)
+		for ev: Array in sim.events:
+			if ev[0] == "struct":
+				var s: GameState.Struct = st.structs[ev[1]]
+				if s.kind == "camp_watch" and s.alive():
+					towers[s.camp] += 1
+					if towers[s.camp] == 1:
+						first[s.camp] = st.day
+					else:
+						second[s.camp] = st.day
+					if _watch_defender(st, s) == null:
+						ok = false
+			elif ev[0] == "fx" and ev[1] == "deposit":
+				for i in Defs.BASES.size():
+					if towers[i] == 2 and _xy(ev[2], Defs.BASES[i]["stock"]) <= 2.4:
+						delivered[i] += 1
+		sim.events.clear()
+	print("  день первой вышки ", first, " второй ", second, " доставок после стройки ", delivered)
+	return ok and towers == [2, 2, 2, 2] and int(first.max()) <= 5 and int(second.max()) <= 7 and int(delivered.min()) > 0
+
+
+## На каждом помосте один враг своей фракции, видимый также после подключения.
+func _watch_defender(st: GameState, tower: GameState.Struct) -> GameState.Enemy:
+	var found: GameState.Enemy = null
+	for e: GameState.Enemy in st.enemies.values():
+		if not e.alive or e.lift <= Defs.SWORD_LIFT or _xy(e.pos, tower.pos) > 0.1:
+			continue
+		if found != null or e.watch_id != tower.id or e.camp != tower.camp or Defs.ENEMIES[e.kind]["faction"] != Defs.BASES[tower.camp]["faction"]:
+			return null
+		found = e
+	return found
+
+
+func _camp_watch_duel() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	for i in Defs.BASES.size():
+		st.base_stock[i] = {"wood": 400, "stone": 400, "iron": 400}
+	var saved := sim.rng.state
+	for step in ceili(Defs.CAMP_RAISE_SEC * 6.0 / Defs.TICK):
+		sim._camp_raise(Defs.TICK)
+	var mirror := GameState.new(WorldMap.new(7))
+	mirror.unpack_full(st.pack_full())
+	for packet in st.pack_dynamic():
+		mirror.unpack_dynamic(packet, -1)
+	var ok := saved == sim.rng.state
+	st.phase = "night"
+	sim._tick_phase(Defs.TICK)
+	ok = ok and st.wave_left == 0
+	st.phase = "day"
+	var duels := [0, 0, 0, 0]
+	for s: GameState.Struct in st.structs:
+		if s.kind != "camp_watch" or not s.alive():
+			continue
+		var e := _watch_defender(st, s)
+		if e == null or _watch_defender(mirror, mirror.structs[s.id]) == null:
+			continue
+		# Входим в створ со стороны проверяемой вышки, в стороне от казармы и мастерской.
+		var gate: Vector3 = Defs.BASES[s.camp]["gate"]
+		var side := gate.normalized().cross(Vector3.UP)
+		h.pos = gate - gate.normalized() * 2.0 + side * signf(side.dot(s.pos - gate)) * 6.0
+		h.pos.y = st.ground(h.pos.x, h.pos.z)
+		var hp := h.hp
+		var high := false
+		for step in ceili(3.0 / Defs.TICK):
+			sim._tick_enemy(e, Defs.TICK)
+			for arrow: GameState.Shot in st.shots.values():
+				if arrow.foe and arrow.owner == e.id and arrow.pos.y > s.pos.y + e.lift:
+					high = true
+			sim._tick_shots(Defs.TICK)
+			if h.hp < hp:
+				break
+		for shot in 6:
+			if not e.alive:
+				break
+			h.shoot_cd = 0.0
+			sim.command(h.id, ["shoot", s.pos - h.pos])
+			_fly_shots(sim, 1.0)
+		if high and h.hp < hp and not e.alive and s.hp == s.max_hp and st.hero_fits(h.pos.x, h.pos.z):
+			duels[s.camp] += 1
+		else:
+			print("    бой у ", s.pos, " герой ", h.pos, " ", hp, "→", h.hp, " дозор ", e.hp, " с высоты ", high)
+	sim._camp_raise(Defs.TICK)
+	st.phase = "night"
+	sim._tick_phase(Defs.TICK)
+	ok = ok and st.wave_left == 0
+	for s: GameState.Struct in st.structs:
+		if s.kind == "camp_watch" and _watch_defender(st, s) != null:
+			ok = false
+	st.night_time = Defs.NIGHT_MIN
+	sim._tick_phase(Defs.TICK)
+	var fresh := 0
+	for s: GameState.Struct in st.structs:
+		if s.kind == "camp_watch" and _watch_defender(st, s) != null:
+			fresh += 1
+	h.pos = Vector3.ZERO
+	var march: Array[GameState.Enemy] = []
+	for base: Dictionary in Defs.BASES:
+		march.append(sim.spawn_enemy("orc", base["gate"]))
+	for step in ceili(4.0 / Defs.TICK):
+		sim.tick(Defs.TICK)
+	var out := 0
+	for i in march.size():
+		var gate: Vector3 = Defs.BASES[i]["gate"]
+		if _xy(march[i].pos, Vector3.ZERO) < gate.length() - 5.0:
+			out += 1
+	print("  перестрелки с дозором ", duels, " смена на рассвете ", fresh, " выходы ", out, " генератор, ночь и пауза ", ok)
+	return ok and duels == [2, 2, 2, 2] and fresh == 8 and out == 4
+
+
+## Разрушенный дозор (в том числе недострой) не возникает по щелчку на том же месте.
+func _camp_watch_rebuild() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var tower := _camp_of(st, 0, "camp_watch")
+	sim._camp_finish(tower)
+	sim._damage_struct(tower, tower.max_hp, tower.pos)
+	var ok := _watch_defender(st, tower) == null
+	st.base_stock[0] = {"wood": 500, "stone": 500, "iron": 0}
+	sim._camp_raise(Defs.TICK)
+	ok = ok and tower.hp == 0.0
+	for s: GameState.Struct in st.structs:
+		if s.camp == 0 and s != tower:
+			_camp_up(s)
+	st.phase = "night"
+	st.night_time = Defs.NIGHT_MIN
+	st.base_stock[0] = Defs.STRUCT["camp_watch"]["cost"].duplicate()
+	sim._tick_phase(Defs.TICK)
+	ok = ok and not tower.alive()
+	sim._camp_raise(Defs.TICK)
+	ok = ok and sim._camp_raising(tower) and not tower.blocks and int(st.base_stock[0]["wood"]) == 0 and int(st.base_stock[0]["stone"]) == 0
+	sim._damage_struct(tower, tower.max_hp, tower.pos)
+	st.base_stock[0] = Defs.STRUCT["camp_watch"]["cost"].duplicate()
+	sim._camp_raise(Defs.TICK)
+	ok = ok and tower.hp == 0.0 and int(st.base_stock[0]["wood"]) > 0
+	st.day += 1
+	sim._camp_raise(Defs.TICK)
+	sim._camp_raise(Defs.CAMP_RAISE_SEC)
+	print("  повторная стройка дозора за склад ", ok, " готова ", tower.alive())
+	return ok and tower.alive() and tower.blocks and _watch_defender(st, tower) != null
+
+
+## Без окна проверяем сборку фигур и совпадение помоста с ногами дозорного.
+func _camp_watch_view() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var game := Game.new()
+	var count := 0
+	for s: GameState.Struct in st.structs:
+		if s.kind != "camp_watch":
+			continue
+		sim._camp_finish(s)
+		var e := _watch_defender(st, s)
+		if e == null:
+			continue
+		var tower := StructView.new()
+		tower.setup(s, st, null)
+		var model := game._enemy_model(e)
+		var unit := game._make_enemy(e, model)
+		var deck := false
+		for part in tower._static.get_children():
+			if part is MeshInstance3D and part.mesh is BoxMesh:
+				var top: float = tower.position.y + part.position.y + part.mesh.size.y * 0.5
+				if absf(top - unit.position.y) < 0.01:
+					deck = true
+		if deck and Models.has(model) and unit.player != null and _xy(unit.position, tower.position) < 0.01:
+			count += 1
+		tower.free()
+	game.free()
+	print("  фигуры на настилах ", count)
+	return count == 8 and Models.has("camp_watch")
 
 
 ## Дальний пояс поля не пустой: деревья, валуны, кусты и залежи всех трёх видов.

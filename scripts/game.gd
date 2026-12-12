@@ -742,7 +742,7 @@ func _cast_ability(slot: int, mouse: Vector2, click: bool) -> void:
 			return
 		point = h.pos + dir * Defs.SHIELD_RANGE
 	elif not _look and not _kb_aim and get_viewport().get_visible_rect().has_point(mouse) and not hud.over_panel(mouse):
-		point = terrain.pick(cam.project_ray_origin(mouse), cam.project_ray_normal(mouse))
+		point = _combat_point(mouse)
 	if point == null:
 		if click:
 			return
@@ -781,6 +781,21 @@ func _auto_ability(h: GameState.Hero, dt: float, movement: Vector3 = Vector3.ZER
 		_cmd(cmd)
 
 
+## Луч сквозь дозорного попадает в землю на несколько метров дальше вышки.
+## Для выстрела по фигуре нужен её центр в плане. Высоту подбирает сама симуляция.
+func _combat_point(mouse: Vector2) -> Variant:
+	var origin := cam.project_ray_origin(mouse)
+	var dir := cam.project_ray_normal(mouse)
+	var hit: Variant = terrain.pick(origin, dir)
+	for e: GameState.Enemy in st.enemies.values():
+		if e.watch_id < 0 or not e.alive or not fog.seen(e.pos.x, e.pos.z):
+			continue
+		var t := _ray_enemy(origin, dir, e)
+		if t >= 0.0 and (hit == null or t < origin.distance_to(hit)):
+			return e.pos
+	return hit
+
+
 func _input_frame(dt: float) -> void:
 	var h: GameState.Hero = st.heroes.get(my_id)
 	if h == null:
@@ -790,7 +805,7 @@ func _input_frame(dt: float) -> void:
 	if not hud.placing_depot() and not _kb_aim and not _look:
 		var mouse := _ability_mouse if hud.abilities.selected != 0 else get_viewport().get_mouse_position()
 		if mouse.is_finite():
-			var hit: Variant = terrain.pick(cam.project_ray_origin(mouse), cam.project_ray_normal(mouse))
+			var hit: Variant = _combat_point(mouse)
 			if hit != null:
 				_aim = hit
 	if st.over != "":
@@ -2316,8 +2331,12 @@ func _struct_lines(s: GameState.Struct) -> PackedStringArray:
 func _enemy_lines(e: GameState.Enemy) -> PackedStringArray:
 	var info: Dictionary = Defs.ENEMIES[e.kind]
 	var lines := PackedStringArray()
-	lines.append(String(info["name"]))
-	lines.append("Здоровье %d / %d" % [maxi(int(ceil(e.hp)), 0), maxi(int(ceil(e.max_hp)), 1)])
+	lines.append("Дозорный · " + String(info["name"]) if e.watch_id >= 0 else String(info["name"]))
+	if e.watch_id >= 0 and e.max_hp == 1.0:
+		# Клиент получает только долю здоровья.
+		lines.append("Здоровье %d%%" % ceili(e.hp * 100.0))
+	else:
+		lines.append("Здоровье %d / %d" % [maxi(int(ceil(e.hp)), 0), maxi(int(ceil(e.max_hp)), 1)])
 	lines.append("Атака %d" % int(round(float(info["dmg"]))))
 	var reduction := _hero_effects.visible_protection(e)
 	if e.kind == "shieldbearer":

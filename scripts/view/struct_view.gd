@@ -300,6 +300,8 @@ func _refresh_yard() -> void:
 		_static = _add_model(_ruins_model())
 		return
 	_static = _add_model(house)
+	if s.kind == "camp_watch":
+		_watch_deck(_static)
 	if not quiet:
 		_static.scale = Vector3(1, 0.05, 1)
 		create_tween().tween_property(_static, "scale", Vector3.ONE, 0.5).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
@@ -1043,6 +1045,21 @@ func _sync_watch_bow() -> void:
 		return
 	_watch_bow = _make_watch_bow()
 	add_child(_watch_bow)
+
+
+## У лагерной модели низкий навес. Над ним — открытый помост на продолжениях
+## четырёх стоек. Он остаётся и после гибели дозорного.
+func _watch_deck(root: Node3D) -> void:
+	var wood := StandardMaterial3D.new()
+	wood.albedo_color = Color(0.42, 0.26, 0.13)
+	var dark := StandardMaterial3D.new()
+	dark.albedo_color = Color(0.25, 0.14, 0.07)
+	for side in [-0.72, 0.72]:
+		for z in [-0.72, 0.72]:
+			_bow_bar(root, Vector3(0.15, 1.15, 0.15), Vector3(side, s.top - 0.35, z), dark)
+		_bow_bar(root, Vector3(0.16, 0.2, 2.15), Vector3(side, s.top - 0.21, 0), dark)
+	for i in 7:
+		_bow_bar(root, Vector3(2.12, 0.12, 0.29), Vector3(0, s.top - 0.06, (i - 3) * 0.3), wood)
 
 
 func _make_watch_bow() -> Node3D:

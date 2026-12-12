@@ -354,7 +354,7 @@ const STRUCT := {
 	# Дозорная башня лагеря — не вышка замка: она добавляет волне лёгких стрелков, см. CAMP_BONUS.
 	# Дом строителя сам бойцов не даёт: каждый живой прибавляет CAMP_BUILD_EXTRA к дневным стройкам.
 	"camp_hauler": {"name": "Барак носильщиков", "hp": 280.0, "cost": {"wood": 25, "stone": 10}, "top": 2.4},
-	"camp_watch": {"name": "Дозорная башня лагеря", "hp": 320.0, "cost": {"wood": 25, "stone": 20}, "top": 5.2},
+	"camp_watch": {"name": "Дозорная башня лагеря", "hp": 320.0, "cost": {"wood": 25, "stone": 10}, "top": 5.2},
 	"camp_builder": {"name": "Дом строителя", "hp": 300.0, "cost": {"wood": 30, "stone": 15}, "top": 2.8},
 }
 const WALL2_COST := {"stone": 12, "wood": 6, "iron": 4}
@@ -852,6 +852,12 @@ const CAMP_BUILD_PARALLEL := 2
 const CAMP_BUILD_EXTRA := 1
 const CAMP_RAISE_SEC := 36.0
 const CAMP_SITE_HP := 70.0
+
+# На вышке все четыре дозорных стреляют с помоста. Здоровье, урон и замах — от своей фигуры.
+const CAMP_WATCH_GUARD := {"horde": "shaman", "beasts": "spider", "humans": "crossbowman", "necropolis": "skel_archer"}
+const CAMP_WATCH_RANGE := 22.0
+const CAMP_WATCH_CD := 2.0
+const CAMP_WATCH_SPEED := 30.0
 
 const SPAWNS := [Vector3(0, 0, 84), Vector3(-84, 0, 10), Vector3(84, 0, 24), Vector3(-28, 0, -84), Vector3(40, 0, -84)]
 const SPAWN_NAME := ["с юга", "с запада", "с востока", "с северо-запада", "с северо-востока"]

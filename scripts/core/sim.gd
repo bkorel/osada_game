@@ -185,6 +185,8 @@ var fell_bolt := 0
 var fell_boulder := 0
 var fell_sword := 0
 var _path_overlap := 0           # сколько раз путь своих шёл в тик поля врагов
+var _camp_sites: Array[Array] = []           # дневная очередь каждой базы, один раз из карты
+var _watch_lost := {}           # id вышки → день разрушения, только хост
 var _first_bow_post: GameState.Struct
 var _post_seq := 1               # порядок постов: несколько пустых занимаются по нему
 
@@ -198,6 +200,7 @@ func _init(p_state: GameState, p_seed: int) -> void:
 	st.depots.start(st)
 	_rebuild_fields()
 	_spawn_camps()
+	_plan_camp_sites()
 	_haul_fill_all()
 
 
@@ -1457,7 +1460,7 @@ func tick(dt: float) -> void:
 	for _li in lanes:
 		_wave_mates.append({})
 	for e: GameState.Enemy in st.enemies.values():
-		if e.alive:
+		if e.alive and e.watch_id < 0:
 			var cell := WorldMap.cell_of(e.pos.x, e.pos.z)
 			if not _hash.has(cell):
 				_hash[cell] = []
@@ -2173,6 +2176,9 @@ func _haul_fill_all() -> void:
 func _camp_build_all() -> void:
 	for i in Defs.BASES.size():
 		_camp_build(i)
+		for s: GameState.Struct in _camp_sites[i]:
+			if s.kind == "camp_watch" and s.alive() and _watch_guard(s) == null:
+				_post_watch(s)
 
 
 ## Первый по счёту пустой или разрушенный слот базы, на который хватает склада.
@@ -2180,7 +2186,7 @@ func _camp_build_all() -> void:
 ## Уже оплаченный недострой пропускаем: рассвет не платит за него второй раз.
 func _camp_build(base_i: int) -> void:
 	for s: GameState.Struct in st.structs:
-		if s.camp != base_i or (s.built and s.alive()):
+		if s.camp != base_i or s.kind == "camp_watch" or (s.built and s.alive()):
 			continue
 		if _camp_raising(s):
 			continue
@@ -2192,9 +2198,21 @@ func _camp_build(base_i: int) -> void:
 		return
 
 
+## Первыми нужны носильщики. Затем дозор, иначе дома строителя каждый раз
+## забирают камень раньше вышек. Внутри вида сохраняем обратный порядок карты.
+func _plan_camp_sites() -> void:
+	for i in Defs.BASES.size():
+		var sites: Array[GameState.Struct] = []
+		for kind in ["camp_hauler", "camp_watch", "camp_builder", "camp_workshop", "camp_barracks"]:
+			for j in range(st.structs.size() - 1, -1, -1):
+				var s: GameState.Struct = st.structs[j]
+				if s.camp == i and s.kind == kind:
+					sites.append(s)
+		_camp_sites.append(sites)
+
+
 ## День: несколько домов базы растут сразу, оплата со склада в момент закладки.
 ## Частокол сюда не берём — его по-прежнему заканчивает рассвет, по одному сегменту.
-## Слоты с конца списка: барак носильщиков заложен последним и начинается первым.
 func _camp_raise(dt: float) -> void:
 	if st.phase != "day":
 		return
@@ -2205,8 +2223,8 @@ func _camp_raise(dt: float) -> void:
 func _camp_raise_base(base_i: int, dt: float) -> void:
 	var cap := _camp_parallel(base_i)
 	var raising: Array[GameState.Struct] = []
-	for s: GameState.Struct in st.structs:
-		if s.camp == base_i and _camp_raising(s):
+	for s: GameState.Struct in _camp_sites[base_i]:
+		if _camp_raising(s):
 			raising.append(s)
 	for site: GameState.Struct in raising:
 		_camp_work(site, dt)
@@ -2214,18 +2232,22 @@ func _camp_raise_base(base_i: int, dt: float) -> void:
 	if room <= 0:
 		return
 	var started := 0
-	for i in range(st.structs.size() - 1, -1, -1):
+	for s: GameState.Struct in _camp_sites[base_i]:
 		if started >= room:
 			break
-		var s: GameState.Struct = st.structs[i]
-		if s.camp != base_i or s.built or _camp_raising(s):
+		if _camp_raising(s) or s.alive():
 			continue
-		if not _camp_day_kind(s.kind):
+		# Остальные руины восстанавливает рассвет. Дозор всегда проходит полную стройку.
+		if s.built and s.kind != "camp_watch":
+			continue
+		if s.kind == "camp_watch" and _watch_lost.get(s.id, -1) == st.day:
 			continue
 		var info: Dictionary = Defs.STRUCT[s.kind]
 		var cost: Dictionary = info["cost"]
 		if not _camp_pay(base_i, cost):
 			continue
+		s.built = false
+		s.blocks = false
 		s.hp = Defs.CAMP_SITE_HP
 		s.burn = 0.0
 		_struct_changed(s)
@@ -2238,15 +2260,11 @@ func _camp_raising(s: GameState.Struct) -> bool:
 	return s.camp >= 0 and not s.built and s.hp > 0.0 and s.hp < s.max_hp - 0.5
 
 
-func _camp_day_kind(kind: String) -> bool:
-	return kind != "camp_palisade" and kind.begins_with("camp_")
-
-
 ## Сколько домов база может растить одновременно. Дом строителя прибавляет места, пока жив.
 func _camp_parallel(base_i: int) -> int:
 	var n := Defs.CAMP_BUILD_PARALLEL
-	for s: GameState.Struct in st.structs:
-		if s.camp == base_i and s.kind == "camp_builder" and s.alive():
+	for s: GameState.Struct in _camp_sites[base_i]:
+		if s.kind == "camp_builder" and s.alive():
 			n += Defs.CAMP_BUILD_EXTRA
 	return n
 
@@ -2286,11 +2304,72 @@ func _camp_finish(s: GameState.Struct) -> void:
 	_struct_changed(s)
 	_eject()
 	_fx("built", s.pos, s.id)
+	if s.kind == "camp_watch":
+		_post_watch(s)
+		return
 	if s.kind != "camp_hauler":
 		return
 	var saved := rng.state
 	_haul_fill(s.camp)
 	rng.state = saved
+
+
+func _watch_guard(tower: GameState.Struct) -> GameState.Enemy:
+	for e: GameState.Enemy in st.enemies.values():
+		if e.alive and e.watch_id == tower.id:
+			return e
+	return null
+
+
+## Первый дозор приходит вместе с помостом. Сменщика даёт только следующий рассвет.
+func _post_watch(tower: GameState.Struct) -> void:
+	var kind: String = Defs.CAMP_WATCH_GUARD[Defs.BASES[tower.camp]["faction"]]
+	var saved := rng.state
+	var e := spawn_enemy(kind, tower.pos, tower.camp)
+	rng.state = saved
+	e.watch_id = tower.id
+	e.pos = tower.pos
+	e.home = tower.pos
+	e.lift = tower.top
+	e.cd = 0.0
+
+
+func _watch_step(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
+	var origin := e.pos + Vector3.UP * (e.lift + 1.0)
+	e.cd = maxf(e.cd - dt, 0.0)
+	var target: GameState.Hero = null
+	var best := Defs.CAMP_WATCH_RANGE
+	for h: GameState.Hero in st.heroes.values():
+		if not h.alive or (e.attack_t >= 0.0 and e.target_hero != h.id):
+			continue
+		var dist := _xz(e.pos, h.pos)
+		if dist > best or _shot_line(origin, h.pos + Vector3.UP, e.watch_id) <= 1.0:
+			continue
+		best = dist
+		target = h
+	if target != null:
+		_face(e, target.pos, dt)
+	if e.attack_t < 0.0:
+		if target != null:
+			_begin(e, target.id, -1)
+		return
+	e.attack_t += dt
+	var duration := float(d["alen"])
+	if not e.hit_done and e.attack_t >= duration * float(d["hit"]):
+		e.hit_done = true
+		if target != null:
+			var shot := _shot("arrow", origin)
+			shot.owner = e.id
+			shot.launch = e.watch_id
+			shot.foe = true
+			shot.dir = (target.pos + Vector3.UP - origin).normalized()
+			shot.speed = Defs.CAMP_WATCH_SPEED
+			shot.dur = origin.distance_to(target.pos + Vector3.UP) / shot.speed
+			shot.dmg = float(d["dmg"])
+			_fx("combat_sound", origin, "enemy_bow")
+	if e.attack_t >= duration:
+		e.attack_t = -1.0
+		e.cd = Defs.CAMP_WATCH_CD
 
 
 func _haul_fill(base_i: int) -> void:
@@ -3050,6 +3129,9 @@ func _damage_enemy(e: GameState.Enemy, amount: float, how: String, hero_id: int 
 		e.form = false
 		e.lift = 0.0
 		e.died = st.time
+		# Некромант не должен поднимать труп внутри непроходимой вышки.
+		if e.watch_id >= 0:
+			e.spent = true
 		# Уход пустой осадной машины после высадки не считается добиванием.
 		if how != "siege":
 			if hero != null:
@@ -3111,6 +3193,11 @@ func _damage_struct(s: GameState.Struct, amount: float, at: Vector3, by: String 
 	var raising := _camp_raising(s)
 	if not raising and (not s.breakable() or not s.alive()):
 		return
+	if s.kind == "camp_watch" and amount >= s.hp:
+		_watch_lost[s.id] = st.day
+		var guard := _watch_guard(s)
+		if guard != null:
+			_damage_enemy(guard, guard.hp, "collapse")
 	# Недострой ещё не преграда. Слом возвращает пустую площадку: склад уже потрачен,
 	# база заложит дом заново. Руины готового дома идут прежним путём, ниже.
 	if raising:
@@ -3152,6 +3239,9 @@ func _tick_enemy(e: GameState.Enemy, dt: float) -> void:
 			e.pos.y = st.ground(e.pos.x, e.pos.z)
 		if st.time - e.died > Defs.CORPSE_TIME:
 			_forget_enemy(e)
+		return
+	if e.watch_id >= 0:
+		_watch_step(e, d, dt)
 		return
 	if e.slow > 0.0:
 		e.slow = maxf(e.slow - dt, 0.0)
@@ -6684,7 +6774,7 @@ func _flyer_under(at: Vector3) -> GameState.Enemy:
 	return best
 
 
-## Болт арбалета: на линии взгляда есть летун — летит к его груди, иначе прямо.
+## Болт арбалета поднимается к груди летуна или стрелка на помосте.
 func _bolt_at_flyer(origin: Vector3, dir: Vector3, reach: float) -> Vector3:
 	if not Defs.shot_air("arrow"):
 		return dir
@@ -6696,7 +6786,7 @@ func _bolt_at_flyer(origin: Vector3, dir: Vector3, reach: float) -> Vector3:
 	var best_t := reach
 	for e in st.enemies.values():
 		var foe: GameState.Enemy = e
-		if not foe.alive or not _flies(foe):
+		if not foe.alive or (foe.watch_id < 0 and not _flies(foe)):
 			continue
 		var rel := Vector3(foe.pos.x - origin.x, 0.0, foe.pos.z - origin.z)
 		var along := rel.dot(flat)
@@ -6978,6 +7068,15 @@ func _cell_shot_hit(cell: int, a: Vector3, b: Vector3, t0: float, t1: float, lau
 	var s := st.struct_at(cell)
 	if s == null or s.id == launch or not s.blocks or not s.alive():
 		return -1.0
+	# Сетка занимает 4×4 м, а сам помост открыт. Восходящий болт,
+	# направленный в дозорного, не должен застрять на внешней кромке клетки.
+	if s.kind == "camp_watch" and b.y > a.y:
+		var guard := _watch_guard(s)
+		if guard != null:
+			var chest := guard.pos + Vector3.UP * (guard.lift + 1.0)
+			var ray := (b - a).normalized()
+			if (chest - a).cross(ray).length() < float(Defs.ENEMIES[guard.kind]["r"]) + Defs.SHOT_MARGIN:
+				return -1.0
 	var top := _shot_top(s)
 	if lerpf(a.y, b.y, t0) < top:
 		return t0
@@ -6991,6 +7090,8 @@ func _cell_shot_hit(cell: int, a: Vector3, b: Vector3, t0: float, t1: float, lau
 
 ## Верх строения для прямого выстрела. Стена — уже посчитанный ярус, башня — площадка.
 func _shot_top(s: GameState.Struct) -> float:
+	if s.camp >= 0:
+		return s.pos.y + s.top
 	if s.kind == "wall" or s.kind == "cwall" or s.kind == "rwall":
 		return _wall_top(s)
 	if s.kind == "tower" or s.kind == "gatetower":
