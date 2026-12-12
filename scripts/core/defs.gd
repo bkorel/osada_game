@@ -528,6 +528,14 @@ const XP_ASSIST := 5
 const VETERAN_XP := 200
 const VETERAN_HP_BONUS := 0.05
 
+# Одинаковая цена двух путей одной постройки оставляет выбор за игроками.
+const WORKSHOP_PATH_COST := {"wood": 40, "stone": 30, "iron": 10}
+const BARRACKS_PATH_COST := {"wood": 35, "stone": 20, "iron": 8}
+const FORTIFICATION_HP := 1.2
+const ARTILLERY_CD := 0.8
+const RECRUIT_PLACES := 1
+const ELITE_VETERAN_HP_BONUS := 0.15
+
 # Свои солдаты. Числа отдельно от врагов: циклы их не смешивают.
 # cost — со склада, когда казарма готовит. hit и alen — как у врагов: доля замаха и его длина.
 # Порядок ключей — номер вида в снимке. Договорённый: swordsman, commander, archer, worker, doctor, mage, musketeer, griffin.

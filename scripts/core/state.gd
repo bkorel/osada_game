@@ -208,9 +208,9 @@ class Soldier:
 		return xp >= Defs.VETERAN_XP
 
 
-	func combat_max_hp() -> float:
+	func combat_max_hp(bonus: float = Defs.VETERAN_HP_BONUS) -> float:
 		var base := float(Defs.SOLDIERS[kind]["hp"])
-		return base * (1.0 + Defs.VETERAN_HP_BONUS) if veteran() else base
+		return base * (1.0 + bonus) if veteran() else base
 
 
 class Shot:
@@ -273,6 +273,9 @@ var wave_faction := ""
 var forge_sword := 0
 var forge_bow := 0
 var forge_musket := 0
+# Выбор принадлежит замку, даже когда от постройки остались руины.
+var workshop_path := ""
+var barracks_path := ""
 
 var block := PackedInt32Array()    # клетка -> id строения + 1, если оно стоит на клетке
 var bridge_at := PackedInt32Array()
@@ -951,7 +954,24 @@ func _count_squad(home: int, squad: int, kind: String) -> int:
 	return n
 
 
-## Живой предел. До улучшения это cap, после — cap2. Ярус не сбрасывается починкой.
+func soldier_max_hp(u: Soldier) -> float:
+	if u.kind == "worker":
+		return worker_max_hp()
+	return u.combat_max_hp(Defs.ELITE_VETERAN_HP_BONUS if barracks_path == "veterans" else Defs.VETERAN_HP_BONUS)
+
+
+func _recruit_places(s: Struct) -> int:
+	if barracks_path == "recruits" and s.kind.begins_with("barracks_"):
+		return Defs.RECRUIT_PLACES * squad_count(s)
+	return 0
+
+
+## Место командира входит в предел. Второй отряд открывает только улучшение казармы.
+func squad_cap(s: Struct) -> int:
+	return int(train_cap(s) / squad_count(s))
+
+
+## Живой предел. Ярус и путь не сбрасываются починкой.
 ## Лазарет до улучшения не готовит никого. После — двое докторов на отряд мечников.
 func train_cap(s: Struct) -> int:
 	if s.kind == "infirmary":
@@ -959,11 +979,12 @@ func train_cap(s: Struct) -> int:
 			return 0
 		return sword_squads().size() * Defs.DOCTORS_PER_SQUAD
 	var info: Dictionary = Defs.STRUCT.get(s.kind, {})
+	var cap := int(info.get("cap", 0))
 	if s.tier >= 3 and info.has("cap3"):
-		return int(info["cap3"])
-	if s.tier >= 2 and info.has("cap2"):
-		return int(info["cap2"])
-	return int(info.get("cap", 0))
+		cap = int(info["cap3"])
+	elif s.tier >= 2 and info.has("cap2"):
+		cap = int(info["cap2"])
+	return cap + _recruit_places(s)
 
 
 ## Казарма лучников улучшена: ярус 2, предел лучников становится 10. Руины ярус не снимают.
@@ -1013,8 +1034,7 @@ func sword_squads() -> Array[int]:
 ## Маг на площадке в эту строку не входит. Производство казарм эта функция не двигает.
 func roster_caps() -> Dictionary:
 	var squads := sword_squads().size()
-	var info: Dictionary = Defs.STRUCT["barracks_sword"]
-	var men := int(info["cap"]) - 1
+	var men := squad_cap(sword_barracks()) - 1 if squads > 0 else 0
 	var commanders := 0
 	var swords := 0
 	var free := 0
@@ -1110,7 +1130,7 @@ func recruit_plan(s: Struct) -> Dictionary:
 		return {"kind": String(roster[0]), "squad": 0}
 	var leader := String(roster[0])
 	var second := String(roster[1])
-	var per := int(info["cap"])
+	var per := squad_cap(s)
 	for squad in squad_count(s):
 		var leads := _count_squad(s.id, squad, leader)
 		var men := _count_squad(s.id, squad, second)
@@ -1204,10 +1224,10 @@ func barracks_upgrade(s: Struct) -> Dictionary:
 	if s.kind == "barracks_sword":
 		text = "Улучшить казарму: второй отряд (%s)" % Defs.cost_text(cost)
 	elif s.kind == "barracks_bow":
-		var want := int(info["cap2"]) if s.tier < 2 else int(info["cap3"])
+		var want := int(info["cap2"] if s.tier < 2 else info["cap3"]) + _recruit_places(s)
 		text = "Улучшить казарму: до %d лучников (%s)" % [want, Defs.cost_text(cost)]
 	elif s.kind == "barracks_musket":
-		text = "Улучшить казарму: до %d мушкетёров (%s)" % [int(info["cap2"]), Defs.cost_text(cost)]
+		text = "Улучшить казарму: до %d мушкетёров (%s)" % [int(info["cap2"]) + _recruit_places(s), Defs.cost_text(cost)]
 	else:
 		return {}
 	return {"cost": cost, "text": text}
@@ -1799,6 +1819,41 @@ func nest_offer(s: Struct) -> Dictionary:
 	return {"what": "build", "s": s, "cost": cost, "text": "Построить: %s (%s) — %s" % [info["name"], Defs.cost_text(cost), info["hint"]]}
 
 
+## Новые ворота и второй ярус получают тот же множитель, что и готовые стены.
+func fortification_hp(base: float) -> float:
+	return base * Defs.FORTIFICATION_HP if workshop_path == "fortifications" else base
+
+
+## Базовое время для героя и подсказки. У расчёта остаётся свой множитель.
+func weapon_reload(kind: String) -> float:
+	var base := float(Defs.WEAPONS[kind]["cd"])
+	return base * Defs.ARTILLERY_CD if workshop_path == "artillery" else base
+
+
+## Сюда попадают только целые постройки в зоне действия героя из options_for.
+func _castle_paths(s: Struct) -> Dictionary:
+	var chosen := workshop_path
+	var cost: Dictionary = Defs.WORKSHOP_PATH_COST
+	var labels := {}
+	if s.kind == "workshop":
+		labels["fortifications"] = "Укрепления · прочность стен и ворот обоих колец и цитадели +%d%%" % roundi((Defs.FORTIFICATION_HP - 1.0) * 100)
+		labels["artillery"] = "Артиллерия · время перезарядки орудий −%d%%" % roundi((1.0 - Defs.ARTILLERY_CD) * 100)
+	else:
+		chosen = barracks_path
+		cost = Defs.BARRACKS_PATH_COST
+		labels["recruits"] = "Новобранцы · мест в каждом отряде мечников и в каждой стрелковой казарме +%d" % Defs.RECRUIT_PLACES
+		labels["veterans"] = "Ветераны · бонус к запасу здоровья до +%d%%" % roundi(Defs.ELITE_VETERAN_HP_BONUS * 100)
+	var offers := {}
+	for path: String in labels:
+		var blocked := ""
+		if chosen != "":
+			blocked = "Уже выбрано" if path == chosen else "До конца партии выбран другой путь"
+		elif not Defs.can_pay(stock, cost):
+			blocked = "Не хватает " + shortage_text(cost)
+		offers[path] = {"s": s, "what": path, "cost": cost, "text": labels[path], "blocked": blocked, "selected": path == chosen}
+	return offers
+
+
 ## Одна причина отказа для меню и для команды, пока второй игрок тоже тратит запас.
 func weapon_blocked(kind: String) -> String:
 	if not has_building("workshop"):
@@ -1832,6 +1887,8 @@ func options_for(h: Hero) -> Dictionary:
 		var reach := _use_reach(s)
 		if d > reach:
 			continue
+		if s.alive() and (s.kind == "workshop" or s.kind.begins_with("barracks_")):
+			out["castle_paths"] = _castle_paths(s)
 		if s.built and s.kind != "hut" and Defs.STRUCT[s.kind].has("train") and d < best_train:
 			# До улучшения лазарет людей не готовит: круг и строка «0 из 0» не нужны.
 			if s.kind != "infirmary" or s.tier >= 2:
@@ -2055,6 +2112,13 @@ func apply(ev: Array) -> void:
 				if ev.size() > 4 and ev[4] != null:
 					b.kind = String(ev[4])
 				bags[b.id] = b
+		"castle_paths":
+			workshop_path = String(ev[1])
+			barracks_path = String(ev[2])
+			# Как при получении ранга, растёт только предел. Ранения остаются.
+			for u: Soldier in soldiers.values():
+				if u.veteran():
+					u.max_hp = soldier_max_hp(u)
 		"forge_arms":
 			forge_sword = clampi(int(ev[1]), 0, 2)
 			forge_bow = clampi(int(ev[2]), 0, 2)
@@ -2067,6 +2131,10 @@ func apply(ev: Array) -> void:
 			var raw: PackedByteArray = ev[1]
 			for i in mini(raw.size(), torch_lit.size()):
 				torch_lit[i] = raw[i]
+
+
+func castle_paths_event() -> Array:
+	return ["castle_paths", workshop_path, barracks_path]
 
 
 func forge_arms_event() -> Array:
@@ -2274,7 +2342,7 @@ func _unpack_soldiers(raw: PackedByteArray) -> void:
 		u.xp = buf.get_u32() if flags & 64 else 0
 		u.kills = buf.get_u16() if flags & 64 else 0
 		u.nights = buf.get_u8() if flags & 64 else 0
-		u.max_hp = worker_max_hp() if kind == "worker" else u.combat_max_hp()
+		u.max_hp = soldier_max_hp(u)
 		u.home = home
 		u.squad = squad
 		u.crew = -1 if crew == 0xffff else crew
@@ -2442,7 +2510,7 @@ func pack_full() -> Dictionary:
 		if String(bags[id].kind) != "":
 			row.append(bags[id].kind)
 		bs.append(row)
-	return {"seed": map.seed_value, "structs": ss, "nodes": ns, "plants": plants, "craters": craters, "orders": crater_orders.duplicate(), "stock": stock, "bases": base_stock.duplicate(true), "phase": ["phase", phase, day, phase_left], "wave": ["wave", wave_faction, wave_dirs, wave_total], "over": over, "bags": bs, "heroes": hero_rows, "soldiers": _pack_soldiers(), "forge_arms": forge_arms_event(), "torches": ["torches", torch_lit.duplicate()]}
+	return {"seed": map.seed_value, "structs": ss, "nodes": ns, "plants": plants, "craters": craters, "orders": crater_orders.duplicate(), "stock": stock, "bases": base_stock.duplicate(true), "phase": ["phase", phase, day, phase_left], "wave": ["wave", wave_faction, wave_dirs, wave_total], "over": over, "bags": bs, "heroes": hero_rows, "soldiers": _pack_soldiers(), "forge_arms": forge_arms_event(), "castle_paths": castle_paths_event(), "torches": ["torches", torch_lit.duplicate()]}
 
 
 func unpack_full(data: Dictionary) -> void:
@@ -2479,6 +2547,7 @@ func unpack_full(data: Dictionary) -> void:
 		apply(ev)
 	if data.has("forge_arms"):
 		apply(data["forge_arms"])
+	apply(data.get("castle_paths", ["castle_paths", "", ""]))
 	if data.has("soldiers"):
 		_unpack_soldiers(data["soldiers"])
 	for item in data.get("heroes", []):

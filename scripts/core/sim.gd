@@ -386,7 +386,7 @@ func open_gate_cuts() -> void:
 func _apply_gate(s: GameState.Struct, cut: Dictionary) -> void:
 	var info: Dictionary = Defs.STRUCT["gate"]
 	s.kind = "gate"
-	s.max_hp = float(info["hp"])
+	s.max_hp = st.fortification_hp(float(info["hp"]))
 	s.hp = s.max_hp
 	s.tier = 1
 	s.model = String(cut["model"])
@@ -737,6 +737,9 @@ func command(id: int, cmd: Array) -> void:
 				_build_weapon(h, cmd[1], int(cmd[2]) if cmd.size() > 2 else -1)
 		"upgrade":
 			_upgrade(h)
+		"castle_path":
+			if cmd.size() == 2 and cmd[1] is String:
+				_castle_path(h, cmd[1])
 		"forge_arms":
 			if cmd.size() > 1:
 				_forge_arms(h, String(cmd[1]))
@@ -795,6 +798,37 @@ func _arms_mul(kind: String) -> float:
 		return 1.0
 	var level := st.forge_arms_level(branch)
 	return float(Defs.FORGE_ARMS_MUL[clampi(level, 0, Defs.FORGE_ARMS_MUL.size() - 1)])
+
+
+## Перепроверяем открытое меню при каждой команде, в том числе второй за тот же тик.
+func _castle_path(h: GameState.Hero, path: String) -> void:
+	var offers: Dictionary = st.options_for(h).get("castle_paths", {})
+	var offer: Dictionary = offers.get(path, {})
+	if offer.is_empty():
+		return
+	if offer["blocked"] != "":
+		_say(h.id, offer["blocked"])
+		return
+	if not _pay(h.id, offer["cost"]):
+		return
+	var site: GameState.Struct = offer["s"]
+	if site.kind == "workshop":
+		st.workshop_path = path
+	else:
+		st.barracks_path = path
+	_emit(st.castle_paths_event())
+	if path == "fortifications":
+		# У руин остаётся ноль, у недостроенного кольца меняется и будущий предел.
+		for s: GameState.Struct in st.structs:
+			if s.camp < 0 and WALLISH.has(s.kind):
+				s.max_hp = st.fortification_hp(s.max_hp)
+				s.hp = st.fortification_hp(s.hp)
+				_struct_changed(s)
+	elif path == "artillery":
+		for s: GameState.Struct in st.structs:
+			if s.weapon != "" and s.cd > 0.0:
+				s.cd *= Defs.ARTILLERY_CD
+	_fx("built", site.pos + Vector3(0, site.top, 0), site.id)
 
 
 ## Покупка ступени ветки у кузницы. Правило и текст — GameState.forge_arms_offer.
@@ -961,8 +995,9 @@ func _upgrade(h: GameState.Hero) -> void:
 			_say(h.id, "Для второго яруса нужна кузница")
 			return
 		if _pay(h.id, cost):
-			s.hp += Defs.WALL2_HP - s.max_hp
-			s.max_hp = Defs.WALL2_HP
+			var limit := st.fortification_hp(Defs.WALL2_HP)
+			s.hp += limit - s.max_hp
+			s.max_hp = limit
 			s.tier = 2
 			_dirty = true
 			_struct_changed(s)
@@ -1047,7 +1082,7 @@ func _loose_weapon(s: GameState.Struct, target: Vector3, owner: int, cd_mul: flo
 	if dist < 0.5:
 		return
 	var dir := flat / dist
-	s.cd = float(w["cd"]) * cd_mul
+	s.cd = st.weapon_reload(s.weapon) * cd_mul
 	if s.weapon == "ballista":
 		var shot := _shot("bolt", origin + dir * 1.6)
 		var aim := Vector3(target.x, st.ground(target.x, target.z) + 0.9, target.z)
@@ -2615,7 +2650,7 @@ func _earn_xp(u: GameState.Soldier, points: float) -> void:
 	u.xp_frac -= whole
 	u.xp += whole
 	if not before and u.veteran():
-		u.max_hp = u.combat_max_hp()
+		u.max_hp = st.soldier_max_hp(u)
 
 
 ## Измеритель боя перехватывает _damage_enemy. Передаём ему прежний id героя,
@@ -6832,7 +6867,7 @@ func _spawn_soldier(s: GameState.Struct, kind: String) -> GameState.Soldier:
 	if kind == "griffin":
 		u.pos = Vector3(s.pos.x, s.pos.y, s.pos.z)
 		u.slot = u.pos
-	u.max_hp = st.worker_max_hp() if kind == "worker" else u.combat_max_hp()
+	u.max_hp = st.soldier_max_hp(u)
 	u.hp = u.max_hp
 	var forward := GameState.struct_forward(s)
 	u.yaw = atan2(-forward.x, -forward.z)
@@ -6855,9 +6890,7 @@ func _free_slot(s: GameState.Struct, kind: String, squad: int) -> int:
 	# иначе все лучники сели бы в одну точку.
 	if roster.size() >= 2 and kind == String(roster[0]):
 		return 0
-	var limit := int(info["cap"])
-	if roster.size() < 2:
-		limit = st.train_cap(s)
+	var limit := st.squad_cap(s)
 	var start := 1 if roster.size() >= 2 else 0
 	for i in range(start, limit):
 		if not used.has(i):
