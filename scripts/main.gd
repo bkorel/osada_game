@@ -19,6 +19,7 @@ extends Node
 ## nettest (клиент печатает полученное состояние и выходит).
 ## menu (показать меню даже вместе с shot= и at=, снять кадр и выйти).
 ## victory (сразу сцена победы без партии; вместе с shot= и at= снимает кадр и выходит).
+## victory ranger (следопытка), victory duo (оба героя). Без партии уровни и здоровье не показываем.
 ## pick (экран выбора героя без партии; вместе с shot= и at= снимает кадр и выходит).
 ## pause (в одиночной партии сразу меню паузы; вместе с shot= и at= снимает кадр и выходит).
 ## settings (в главном меню сразу панель графики; вместе с menu, shot= и at= снимает кадр и выходит).
@@ -77,7 +78,12 @@ func _ready() -> void:
 	if _args.has("models"):
 		_open_models()
 	elif _args.has("victory"):
-		_open_victory(false)
+		var preview := _VictoryScene.Result.new()
+		if _args.has("duo") or not _args.has("ranger"):
+			preview.levels["hero_meshy"] = 0
+		if _args.has("duo") or _args.has("ranger"):
+			preview.levels["hero_red"] = 0
+		_open_victory(preview)
 	elif _args.has("pick"):
 		_open_pick("solo")
 	elif _args.has("menu"):
@@ -832,14 +838,23 @@ func _gfx_label(lvl: int) -> String:
 	return "✓ " + name if lvl == GfxSettings.level else name
 
 
-## duo — на переднем плане оба героя. veil гаснет, когда сцена уже собрана.
-func _open_victory(duo: bool, veil: Node = null) -> void:
+## При запуске с victory перезагрузка снова открыла бы тот же финал.
+func _close_victory_preview() -> void:
+	remove_child(_victory)
+	_victory.queue_free()
+	_victory = null
+	_args.erase("victory")
+	_build_menu()
+
+
+## Затемнение уходит, когда сцена уже собрана.
+func _open_victory(result: _VictoryScene.Result, veil: Node = null) -> void:
 	if _victory != null:
 		return
 	var scene := _VictoryScene.new()
-	scene.duo = duo
+	scene.result = result
 	scene.name = "VictoryScene"
-	scene.menu_pressed.connect(_restart)
+	scene.menu_pressed.connect(_close_victory_preview if veil == null else _restart)
 	add_child(scene)
 	_victory = scene
 	if veil == null:

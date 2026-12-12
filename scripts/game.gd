@@ -93,6 +93,7 @@ var _perf_sim := 0.0              # суммарные мс симуляции �
 var _perf_sim_max := 0.0          # худший тик симуляции за секунду
 var _perf_path := 0.0             # худший поиск пути своих за секунду, мс
 var _victory_wait := -1.0
+var _victory_result: VictoryScene.Result
 var _victory_cut := false
 var _victory_veil: ColorRect
 
@@ -2629,6 +2630,7 @@ func _watch_victory(dt: float) -> void:
 	if _victory_cut or st.over != "victory":
 		return
 	if _victory_wait < 0.0:
+		_victory_result = VictoryScene.Result.new(st)
 		_victory_wait = 0.0
 	_victory_wait += dt
 	if _victory_veil != null or _victory_wait < 2.0:
@@ -2667,4 +2669,4 @@ func _cut_to_victory() -> void:
 	set_process_input(false)
 	set_process_unhandled_input(false)
 	if root.has_method("_open_victory"):
-		root.call("_open_victory", st.heroes.size() >= 2, layer)
+		root.call("_open_victory", _victory_result, layer)
