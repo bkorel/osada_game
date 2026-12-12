@@ -294,7 +294,6 @@ func _build_view() -> void:
 	critters.build(st)
 	castle_torches = CastleTorchesView.new()
 	add_child(castle_torches)
-	castle_torches.build(st)
 	_append_struct_views()
 	fog = FogView.new()
 	_magic.ground = st.ground
@@ -302,6 +301,7 @@ func _build_view() -> void:
 	add_child(fog)
 	fog.setup(terrain.noise_tex, cam)
 	fog.reveal_all = args.has("reveal")
+	castle_torches.build(st, fog)
 	hud = Hud.new()
 	add_child(hud)
 	hud.setup(st, fog, my_id)
@@ -2514,6 +2514,8 @@ func _update_fog(dt: float) -> void:
 	if not fog.due(dt):
 		return
 	fog.update(st.sight_sources(_night))
+	if st.any_torch_lit():
+		castle_torches.sync()
 
 
 func _update_light(dt: float) -> void:

@@ -56,6 +56,7 @@ class WPath:
 	var field_goal := -1
 	var field_at := -999.0
 	var field_gen := -1
+	var torch_blocked := {}   # недоступные места розжига до смены проходимости
 
 
 const STEP_X := [1, -1, 0, 0, 1, 1, -1, -1]
@@ -131,6 +132,8 @@ var wave_rest := 0.0   # остаток бюджета после набора �
 var _born: Array = []  # отряд башни, появляется после хода — словарь врагов в обходе не меняем
 var _aim := Aim.new()   # одна цель на ход врага, без нового объекта каждый тик
 var _aim_ok := false
+var _torch_jobs: Array[int] = []
+var _torch_jobs_at := -1.0
 var _torch_hit := false  # враг ударил героя/солдата внутри стен — факелы бросают
 var _yards: Array[GameState.Struct] = []
 var _yards_ready := false
@@ -7342,7 +7345,7 @@ func _move_worker(u: GameState.Soldier, dt: float) -> void:
 			_worker_expose(u, home)
 		elif st.is_night():
 			# Без угрозы и с непотушенным слотом — выходим зажечь; иначе сидим до рассвета.
-			if _castle_torch_threat() or not _has_unlit_torch():
+			if _castle_torch_threat() or _worker_torch_slot(u) < 0:
 				u.moving = false
 				return
 			u.hidden = false
@@ -7375,6 +7378,7 @@ func _move_worker(u: GameState.Soldier, dt: float) -> void:
 			return
 		var slot := _worker_torch_slot(u)
 		if slot >= 0:
+			_torch_jobs.erase(slot)
 			u.job = "torch"
 			u.node_id = slot
 			u.fix_acc = 0.0
@@ -7524,32 +7528,24 @@ func _castle_torch_threat() -> bool:
 	return false
 
 
-func _has_unlit_torch() -> bool:
-	for i in st.torch_lit.size():
-		if st.torch_lit[i] == 0 and st.torch_slot_open(i):
-			return true
-	return false
-
-
-func _set_torch_lit(i: int, on: bool) -> void:
-	if i < 0 or i >= st.torch_lit.size():
-		return
-	var v := 1 if on else 0
-	if st.torch_lit[i] == v:
-		return
-	st.torch_lit[i] = v
-	_emit(["torch", i, on])
+## За одну остановку загораются чаша и целые держатели её участка.
+## У восстановленной опоры нет огня до нового подхода работяги.
+func _light_torch_section(slot: int) -> void:
+	var lit := st.torch_lit.duplicate()
+	lit[slot] = 1
+	for i in range(Defs.CASTLE_TORCHES.size(), lit.size()):
+		if st.torch_mounts[i].slot == slot and st.torch_slot_open(i):
+			lit[i] = 1
+	_emit(["torches", lit])
 
 
 func _douse_castle_torches() -> void:
 	if not st.any_torch_lit():
 		return
-	for i in st.torch_lit.size():
-		st.torch_lit[i] = 0
+	st.torch_lit.fill(0)
 	_emit(["torches", st.torch_lit.duplicate()])
 
 
-## Днём гасит остатки; ночью при прорыве гасит все горящие сразу.
 func _sync_castle_torches() -> void:
 	if not st.is_night():
 		_torch_hit = false
@@ -7557,23 +7553,34 @@ func _sync_castle_torches() -> void:
 		return
 	if _castle_torch_threat():
 		_douse_castle_torches()
+		return
+	# Обрушение, воронка и потеря северных ворот гасят только затронутые огни.
+	for i in st.torch_lit.size():
+		if st.torch_lit[i] != 0 and not st.torch_slot_open(i):
+			_emit(["torch", i, false])
 
 
-## Ближайший непотушенный открытый слот, который ещё никто не взял.
+## Один список на всех за тик, включая вернувшихся в хижину. Место занято,
+## пока живой работяга идёт к нему, даже если на участке несколько держателей.
 func _worker_torch_slot(u: GameState.Soldier) -> int:
+	if _torch_jobs_at != st.time:
+		_torch_jobs_at = st.time
+		_torch_jobs.clear()
+		for i in st.torch_lit.size():
+			if st.torch_lit[i] != 0 or not st.torch_slot_open(i):
+				continue
+			var mount := st.torch_mounts[i]
+			var slot := i if mount == null else mount.slot
+			if not _torch_jobs.has(slot) and (mount == null or st.torch_slot_open(slot)):
+				_torch_jobs.append(slot)
+		for o: GameState.Soldier in st.soldiers.values():
+			if o.alive and o.kind == "worker" and o.job == "torch":
+				_torch_jobs.erase(o.node_id)
 	var best := -1
 	var best_d := 1.0e9
-	for i in st.torch_lit.size():
-		if st.torch_lit[i] != 0 or not st.torch_slot_open(i):
-			continue
-		var taken := false
-		for o: GameState.Soldier in st.soldiers.values():
-			if o == u or not o.alive or o.kind != "worker":
-				continue
-			if o.job == "torch" and o.node_id == i:
-				taken = true
-				break
-		if taken:
+	var path := _wpath.get(u.id) as WPath
+	for i in _torch_jobs:
+		if path != null and path.torch_blocked.get(i, -1) == _pass_gen:
 			continue
 		var d := _xz(u.pos, st.torch_pos(i))
 		if d < best_d:
@@ -7584,7 +7591,7 @@ func _worker_torch_slot(u: GameState.Soldier) -> int:
 
 func _worker_do_torch(u: GameState.Soldier, dt: float) -> void:
 	var slot := u.node_id
-	if slot < 0 or slot >= st.torch_lit.size() or st.torch_lit[slot] != 0 or not st.torch_slot_open(slot) or _castle_torch_threat():
+	if slot < 0 or slot >= Defs.CASTLE_TORCHES.size() or not st.torch_slot_open(slot):
 		u.job = ""
 		u.node_id = -1
 		u.fix_acc = 0.0
@@ -7607,7 +7614,7 @@ func _worker_do_torch(u: GameState.Soldier, dt: float) -> void:
 	u.job = ""
 	u.node_id = -1
 	u.act_seq += 1
-	_set_torch_lit(slot, true)
+	_light_torch_section(slot)
 
 
 func _worker_expose(u: GameState.Soldier, home: GameState.Struct) -> void:
@@ -8514,6 +8521,16 @@ func _worker_travel(u: GameState.Soldier, goal: Vector3, dt: float) -> void:
 			# а не шагаем напролом — прямой шаг упирался в валун.
 			u.moving = false
 			return
+		# Воронки могут отрезать даже свободную чашу. Узнаём это из уже
+		# построенного пути до первого шага, без второго обхода карты.
+		if u.job == "torch" and slot.field_at == st.time:
+			var here := WorldMap.cell_of(u.pos.x, u.pos.z)
+			if _friend_open_cell(here) and slot.field[here] >= INF:
+				slot.torch_blocked[u.node_id] = _pass_gen
+				u.job = ""
+				u.node_id = -1
+				u.moving = false
+				return
 		via = _wpath_aim(u, goal)
 	var was := u.pos
 	_step_soldier(u, via, speed, dt, Vector3.ZERO, false)

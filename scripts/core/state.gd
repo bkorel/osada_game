@@ -260,6 +260,15 @@ class Shot:
 	var hit := {}
 
 
+# Сначала наземные места из Defs, затем держатели на кладке в порядке карты.
+# Номера одинаковы у хозяина и клиента даже до покупки кольца и после пролома.
+class TorchMount:
+	var wall: Struct
+	var slot: int
+	var outside: bool
+	var base: Vector3
+
+
 class Bag:
 	var id := 0
 	var pos := Vector3.ZERO
@@ -289,7 +298,8 @@ var shots := {}
 var bags := {}
 var craters: Array = []
 var crater_orders: Array = []     # [x, z] воронок, которые герой велел засыпать
-var torch_lit := PackedByteArray() # ночные факелы замка: 1 — горит; длина = CASTLE_TORCHES
+var torch_mounts: Array[TorchMount] = []
+var torch_lit := PackedByteArray()
 var over := ""
 var wave_left := 0
 var wave_total := 0
@@ -377,9 +387,7 @@ func _init(p_map: WorldMap) -> void:
 		n.left = d["left"]
 		nodes.append(n)
 	_index_nodes()
-	torch_lit.resize(Defs.CASTLE_TORCHES.size())
-	for i in torch_lit.size():
-		torch_lit[i] = 0
+	_init_torches()
 	moat.resize(Defs.GRID * Defs.GRID)
 	_fill_moat()
 
@@ -876,30 +884,77 @@ func inside_walls(p: Vector3) -> bool:
 	return absf(p.x) < Defs.WALL - 1.0 and absf(p.z) < Defs.WALL - 1.0
 
 
-## Мировая точка слота факела: высота с земли, xz из Defs.
-func torch_pos(i: int) -> Vector3:
-	var p: Vector3 = Defs.CASTLE_TORCHES[i]
-	return Vector3(p.x, ground(p.x, p.z), p.z)
-
-
-## Северные ворота прорублены: снаружи северной стены есть живой gate.
-func north_gate_open() -> bool:
+## На соседних сегментах чередуем огонь на парапете и на наружной скобе.
+## На длинной секции кольца ставим огонь ближе к створу, на линии кладки.
+func _init_torches() -> void:
+	torch_mounts.resize(Defs.CASTLE_TORCHES.size())
 	for s in structs:
-		if s.kind != "gate" or not s.alive():
+		if s.kind != "wall" and s.kind != "rwall":
 			continue
-		if absf(s.pos.x) < 0.5 and s.pos.z < -Defs.WALL + 1.0:
-			return true
-	return false
+		var along := minf(absf(s.pos.x), absf(s.pos.z))
+		if along == 0.0:
+			continue
+		var mount := TorchMount.new()
+		mount.wall = s
+		mount.base = s.pos
+		mount.outside = s.kind == "wall" and int(along) % 8 == 0
+		if s.kind == "rwall":
+			if absf(s.pos.x) > absf(s.pos.z):
+				mount.base.z = signf(s.pos.z) * 8.0
+			else:
+				mount.base.x = signf(s.pos.x) * 8.0
+		mount.slot = -1
+		var best := Defs.CASTLE_TORCH_SECTION
+		for i in Defs.CASTLE_TORCHES.size():
+			var p := Defs.CASTLE_TORCHES[i]
+			# Внутреннюю стену обслуживают со двора, не через ворота.
+			if s.kind == "wall" and not inside_walls(p):
+				continue
+			var d := mount.base.distance_to(p)
+			if d < best:
+				best = d
+				mount.slot = i
+		if mount.slot >= 0:
+			torch_mounts.append(mount)
+	torch_lit.resize(torch_mounts.size())
 
 
-## Слот можно зажигать: северная пара снаружи — только при открытых северных воротах.
+## Основание огня для вида и ближнего звука. Работяги идут только к наземным.
+func torch_pos(i: int) -> Vector3:
+	var mount := torch_mounts[i]
+	if mount == null:
+		var p := Defs.CASTLE_TORCHES[i]
+		return Vector3(p.x, ground(p.x, p.z), p.z)
+	var inward := _wall_inward(mount.wall)
+	var deck := _wall_deck(mount.wall)
+	if mount.outside:
+		return mount.base - inward * 1.24 + Vector3.UP * (deck - 2.45)
+	# На внутреннем бортике, в стороне от смолы и подальше от середины прохода.
+	return mount.base + inward * (1.38 if mount.wall.tier >= 2 else 1.06) + Vector3.UP * (deck + 0.30)
+
+
+func north_gate_open() -> bool:
+	var gate := struct_at(WorldMap.cell_of(0.0, -Defs.WALL))
+	return gate != null and gate.kind == "gate" and gate.alive()
+
+
 func torch_slot_open(i: int) -> bool:
-	if i < 0 or i >= Defs.CASTLE_TORCHES.size():
+	if i < 0 or i >= torch_lit.size():
 		return false
-	var p: Vector3 = Defs.CASTLE_TORCHES[i]
-	if p.z < -Defs.WALL:
-		return north_gate_open()
-	return true
+	var mount := torch_mounts[i]
+	if mount != null:
+		var s := mount.wall
+		# При разборе модели на обломки первыми осыпаются верхние камни.
+		if not s.alive() or s.hp < s.max_hp * 0.995 or (s.kind != "wall" and s.kind != "rwall"):
+			return false
+		if s.pos.z <= -Defs.WALL and (mount.outside or s.kind == "rwall"):
+			return north_gate_open()
+		return true
+	var p := Defs.CASTLE_TORCHES[i]
+	var cell := WorldMap.cell_of(p.x, p.z)
+	if p.z < -Defs.WALL and not north_gate_open():
+		return false
+	return not moat_at(cell) and hero_can_enter(cell) and not node_blocks(cell) and node_fit[cell] == 0
 
 
 func any_torch_lit() -> bool:

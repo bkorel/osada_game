@@ -615,6 +615,9 @@ func _suite() -> bool:
 	ok = _run("world_life_house", _world_life_house) and ok
 	ok = _run("world_life_mix", _world_life_mix) and ok
 	ok = _run("belt_heights", _belt_heights) and ok
+	ok = _run("torch_rounds", _torch_rounds) and ok
+	ok = _run("torch_access", _torch_access) and ok
+	ok = _run("torch_support", _torch_support) and ok
 	ok = _run("castle_torches", _castle_torches) and ok
 	ok = _run("snap_parts", _snap_parts) and ok
 	ok = _run("hero_chill_net", _hero_chill_net) and ok
@@ -20340,6 +20343,147 @@ func _belt_heights() -> bool:
 		ok = ok and spread > 2.0 and dip > 1.5 and paths == 9
 	print("  высоты пояса: %s" % " | ".join(bits))
 	return ok
+
+
+## Место розжига всегда на земле. Настенные огни считаем отдельно от жаровен у ног.
+func _torch_zones(st: GameState) -> Vector3i:
+	var n := Vector3i.ZERO
+	for i in st.torch_lit.size():
+		if st.torch_lit[i] == 0:
+			continue
+		var p := st.torch_pos(i)
+		if maxf(absf(p.x), absf(p.z)) > Defs.WALL + 1.0:
+			n.z += 1
+		elif p.y >= Defs.WALL_TOP:
+			n.y += 1
+		else:
+			n.x += 1
+	return n
+
+
+func _torch_rounds() -> bool:
+	var ok := true
+	for crew in [3, 6]:
+		var pack := _worker_world()
+		var st: GameState = pack["st"]
+		var sim: Sim = pack["sim"]
+		if crew == 3:
+			sim.fill_hut()
+		else:
+			sim.fill_hut6()
+		st.phase = "night"
+		sim._queue.append({"t": 99999.0, "kind": "goblin", "pos": Vector3.ZERO, "lane": 0})
+		var mirror := GameState.new(WorldMap.new(7))
+		mirror.unpack_full(st.pack_full())
+		var early := Vector3i.ZERO
+		for k in int(round(30.0 / Defs.TICK)):
+			sim.events.clear()
+			sim.tick(Defs.TICK)
+			for ev: Array in sim.events:
+				if ev[0] == "torch" or ev[0] == "torches":
+					mirror.apply(ev)
+			for u: GameState.Soldier in st.soldiers.values():
+				if u.job == "torch":
+					var p := st.torch_pos(u.node_id)
+					if not st.hero_fits(p.x, p.z) or st.moat_at(WorldMap.cell_of(p.x, p.z)) or p.y != st.ground(p.x, p.z):
+						return _worker_fail("  розжиг в преграде " + str(p))
+			if k + 1 == int(round(15.0 / Defs.TICK)):
+				early = _torch_zones(st)
+		var n := _torch_zones(st)
+		print("  розжиг, %d работяг, двор/стена/снаружи за 15 с %s, за 30 с %s" % [crew, early, n])
+		ok = ok and n.x >= 12 and n.y >= 12 and n.z >= 8 and mirror.torch_lit == st.torch_lit
+		for i in st.torch_lit.size():
+			if st.torch_lit[i] != 0 and st.torch_pos(i).z < -Defs.WALL - 1.0:
+				return _worker_fail("  зажгли снаружи на закрытом севере")
+		mirror.unpack_full(st.pack_full())
+		ok = ok and mirror.torch_lit == st.torch_lit
+		var sight := st.sight_sources(1.0).duplicate()
+		sim._douse_castle_torches()
+		ok = ok and st.sight_sources(1.0) == sight
+	return ok
+
+
+## Одну чашу выбило воронкой, другая цела, но окружена непроходимыми клетками.
+func _torch_access() -> bool:
+	var pack := _worker_world()
+	var st: GameState = pack["st"]
+	var sim: Sim = pack["sim"]
+	sim.fill_hut()
+	var a := st.torch_pos(0)
+	var b := st.torch_pos(1)
+	var gone := WorldMap.cell_center(WorldMap.cell_of(a.x, a.z))
+	var cut := WorldMap.cell_center(WorldMap.cell_of(b.x, b.z))
+	sim._emit(["crater", gone.x, gone.z, 1.0, Defs.CRATER_DEEP + 1.0])
+	for dir in [Vector3.LEFT, Vector3.RIGHT, Vector3.FORWARD, Vector3.BACK]:
+		var p: Vector3 = cut + dir * Defs.CELL
+		sim._emit(["crater", p.x, p.z, 1.0, Defs.CRATER_DEEP + 1.0])
+	sim._rebuild_fields()
+	st.phase = "night"
+	sim._queue.append({"t": 99999.0, "kind": "goblin", "pos": Vector3.ZERO, "lane": 0})
+	_army_ticks(sim, 55.0)
+	var home := 0
+	for u in _worker_list(st):
+		if u.hidden:
+			home += 1
+	print("  розжиг, воронка %d, отрезано %d, дома %d" % [st.torch_lit[0], st.torch_lit[1], home])
+	return not st.torch_slot_open(0) and st.torch_slot_open(1) and st.torch_lit[0] == 0 and st.torch_lit[1] == 0 and st.any_torch_lit() and home == 3
+
+
+func _torch_support() -> bool:
+	var pack := _worker_world()
+	var st: GameState = pack["st"]
+	var sim: Sim = pack["sim"]
+	var h: GameState.Hero = pack["hero"]
+	st.stock = {"wood": 1000, "stone": 1000, "iron": 100, "crystal": 0}
+	sim.open_gate_cuts()
+	for s in st.structs:
+		if s.kind == "rwall":
+			h.pos = s.pos - st._wall_inward(s) * 4.0
+			sim.command(h.id, ["use"])
+			if not s.alive():
+				return false
+		elif s.kind == "wall":
+			s.tier = 2
+	for p in Defs.CASTLE_TORCHES:
+		if not st.hero_fits(p.x, p.z) or st.moat_at(WorldMap.cell_of(p.x, p.z)):
+			return _worker_fail("  кольцо перекрыло место розжига " + str(p))
+	st.phase = "night"
+	sim._queue.append({"t": 99999.0, "kind": "goblin", "pos": Vector3.ZERO, "lane": 0})
+	_army_ticks(sim, 1.0)
+	if st.any_torch_lit():
+		return _worker_fail("  огни без работяг")
+	sim.fill_hut6()
+	_army_ticks(sim, 35.0)
+	var upper := 0
+	var ring := 0
+	var north := 0
+	var high := Vector3.ZERO
+	for i in st.torch_lit.size():
+		if st.torch_lit[i] == 0:
+			continue
+		var p := st.torch_pos(i)
+		if p.z < -Defs.WALL - 1.0:
+			north += 1
+		if p.y >= Defs.WALL2_TOP:
+			high = p
+			upper += 1
+		# Полка выступает со стены внутрь прохода. Наземные чаши у ворот
+		# на середине прохода, на целую клетку ближе к центру замка.
+		if maxf(absf(p.x), absf(p.z)) > Defs.RING - Defs.CELL:
+			ring += 1
+	var ambient := Ambient.new()
+	ambient.start(st, h.id, st.phase)
+	var sound := ambient._near_at(high)
+	for s in st.structs:
+		if s.kind in ["wall", "rwall"] or (s.kind == "gate" and s.pos.z < 0.0):
+			s.hp = 0.0
+			sim._struct_changed(s)
+	sim._sync_castle_torches()
+	var left := _torch_zones(st)
+	var quiet := ambient._near_at(high) != "amb_torch.mp3"
+	ambient.free()
+	print("  розжиг, второй ярус %d, кольцо %d, север %d, после разрушения %s" % [upper, ring, north, left])
+	return sound == "amb_torch.mp3" and quiet and upper >= 12 and ring == 8 and north >= 2 and left.x > 0 and left.y == 0 and left.z == 2
 
 
 ## Ночные факелы замка: ночью жгут (в т.ч. перед южными воротами), орк снаружи не гасит,

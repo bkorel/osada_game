@@ -326,10 +326,11 @@ func _near_at(pos: Vector3) -> String:
 	var stem := ""
 	var near2 := NEAR_M * NEAR_M
 	for i in _st.torch_lit.size():
-		if _st.torch_lit[i] == 0 or i >= Defs.CASTLE_TORCHES.size():
+		if _st.torch_lit[i] == 0:
 			continue
 		var t := _st.torch_pos(i)
-		var d := _d2(pos.x, pos.z, t.x, t.z)
+		# Сквозь этажи ближний звук верхней чаши не перебивает двор.
+		var d := pos.distance_squared_to(t)
 		if d <= near2 and d < best:
 			best = d
 			stem = "amb_torch"
