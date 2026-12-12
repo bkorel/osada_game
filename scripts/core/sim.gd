@@ -771,6 +771,8 @@ func command(id: int, cmd: Array) -> void:
 				_build_weapon(h, cmd[1], int(cmd[2]) if cmd.size() > 2 else -1)
 		"upgrade":
 			_upgrade(h)
+		"forge_knives":
+			_upgrade(h, true)
 		"castle_path":
 			if cmd.size() == 2 and cmd[1] is String:
 				_castle_path(h, cmd[1])
@@ -1047,8 +1049,8 @@ func _build_weapon(h: GameState.Hero, kind: String, tower_id: int) -> void:
 		_fx("built", s.pos + Vector3(0, s.top, 0), s.id)
 
 
-func _upgrade(h: GameState.Hero) -> void:
-	var offer: Dictionary = st.upgrade_offer(h)
+func _upgrade(h: GameState.Hero, knives_only: bool = false) -> void:
+	var offer := st.forge_knives_offer(h) if knives_only else st.upgrade_offer(h)
 	if offer.is_empty():
 		return
 	var s: GameState.Struct = offer["s"]

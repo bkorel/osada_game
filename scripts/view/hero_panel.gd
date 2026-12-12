@@ -10,7 +10,7 @@ const DIM := Color("d7c6a9")
 const MINT := Color("94e6be")
 const SKY := Color("93deff")
 const WARN := Color("ffb28e")
-const TABS := ["hero_gear", "enchants"]
+const TABS := ["hero_gear", "enchants", "forge_arms"]
 const ACCENTS := {"fire": Color("ffab6c"), "ice": SKY, "heal": MINT, "meteor": Color("ffad89"), "soul": SKY}
 
 class Card:
@@ -71,8 +71,8 @@ func _ready() -> void:
 	_tabs.add_theme_constant_override("separation", 10)
 	var group := ButtonGroup.new()
 	for i in TABS.size():
-		var tab := _button(_tabs, ["Снаряжение", "Зачарования"][i], 44)
-		tab.name = ["GearTab", "EnchantsTab"][i]
+		var tab := _button(_tabs, ["Снаряжение", "Зачарования", "Войско"][i], 44)
+		tab.name = ["GearTab", "EnchantsTab", "ArmsTab"][i]
 		tab.toggle_mode = true
 		tab.button_group = group
 		tab.pressed.connect(_switch.bind(TABS[i]))
@@ -162,6 +162,8 @@ func open(st: GameState, my_id: int, opts: Dictionary, spells: bool) -> void:
 
 func _switch(section: String, opts: Dictionary = {}) -> void:
 	_section = section
+	# Два широких предложения или четыре в два ряда. Вкладки остаются на месте.
+	_grid.columns = 2 if section == "forge_arms" else 1
 	if _tabs.visible:
 		var tab: Button = _tabs.get_child(TABS.find(section))
 		tab.button_pressed = true
@@ -214,6 +216,9 @@ func refresh(opts: Dictionary) -> bool:
 			_hint.text = "Личный выбор   ·   Каждая смена оплачивается со склада"
 		"enchants":
 			_hint.text = "Одно зачарование до рассвета   ·   Обычные удары мечом и выстрелы из арбалета"
+		"forge_arms":
+			_hint.text = "Улучшения для всего войска   ·   Каждую ветку можно развивать отдельно"
+			keys.append("knives")
 		"spells":
 			_hint.text = "Днём купите один заряд на ночь   ·   Ночью нажмите 4 и щёлкните по видимой земле"
 			keys.push_front("soul")
@@ -229,12 +234,16 @@ func refresh(opts: Dictionary) -> bool:
 			status = "Сменить"
 		elif key == "soul":
 			status = "Исцелить"
+		elif _section == "forge_arms":
+			status = "Улучшить"
 		if offer.selected:
 			status = "Действует"
 			if _section == "spells" and key != "soul":
 				status = "Заряд израсходован" if h.spell_spent else "1 заряд до рассвета"
 			elif key == "soul":
 				status = "Камень цел"
+			elif _section == "forge_arms" and key != "knives":
+				status = "Максимальный уровень"
 		elif not offer.ok:
 			status = offer.reason
 		_show_card(card, key, offer, status)
@@ -249,7 +258,19 @@ func _offer(opts: Dictionary, key: String) -> Dictionary:
 		var heal: bool = use.get("what") == "heal"
 		return _purchase(hp, "Восстанавливает до %d здоровья камня." % int(Defs.SOUL_HEAL),
 			use.cost if heal else {}, ["use"], not heal)
-	return opts[_section][key]
+	if key == "knives":
+		var knives := _st.forge_knives_offer(_st.heroes[_my_id])
+		return _purchase("Ножи работягам", "Работяги дают отпор, когда на них нападают.",
+			knives.get("cost", {}), ["forge_knives"], knives.is_empty())
+	var offer: Dictionary = opts[_section][key]
+	if _section != "forge_arms":
+		return offer
+	var level: int = offer.level
+	var damage := "Урон  +%d%%" % roundi((Defs.FORGE_ARMS_MUL[level] - 1.0) * 100)
+	if not offer.max:
+		damage += "   →   +%d%%" % roundi((Defs.FORGE_ARMS_MUL[level + 1] - 1.0) * 100)
+	return _purchase("%s   ·   Ур. %d" % [Defs.FORGE_ARMS_NAME[key], level], damage,
+		offer.cost, ["forge_arms", key], offer.max)
 
 
 func _purchase(title: String, text: String, cost: Dictionary, cmd: Array, selected: bool) -> Dictionary:
@@ -283,7 +304,7 @@ func _choose(card: Card) -> void:
 	# Пока держали кнопку, мог наступить рассвет или напарник купил ступень оружия.
 	var opts := _st.options_for(h)
 	var key := card.key
-	if not opts.has(_section) or (key != "soul" and not opts[_section].has(key)):
+	if not opts.has(_section) or (key not in ["soul", "knives"] and not opts[_section].has(key)):
 		return
 	var offer := _offer(opts, key)
 	var shown := card.offer if card.held.is_empty() else card.held

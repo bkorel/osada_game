@@ -1939,7 +1939,7 @@ func on_watch_road(tower: Struct, x: float, z: float) -> bool:
 	return watch_road_gap(x, z, index) <= Defs.WATCH_ROAD
 
 
-## Ближайшее, что берёт клавиша F: стена, хижина, лесник, кузница, лазарет, вышка без самострела или шпиль башни магов.
+## Ближайшее улучшение: стена, хижина, лесник, кузница, лазарет, вышка без самострела или шпиль башни магов.
 ## Пустой словарь — не у чего. Текст и выбор одни для сервера и для подсказки.
 ## Кузница стене по-прежнему нужна, но это проверяет уже Sim: здесь стена остаётся кандидатом.
 ## Самострел без живой мастерской игрока в список не попадает: подсказка его не обещает.
@@ -2013,9 +2013,16 @@ func upgrade_offer(h: Hero) -> Dictionary:
 		var spire_info: Dictionary = Defs.STRUCT["mage_tower"]
 		var spire_cost: Dictionary = spire_info["upgrade"]
 		return {"s": best, "what": "spire", "cost": spire_cost, "text": "Шпиль: один маг бьёт дальше (%s)" % Defs.cost_text(spire_cost)}
-	var info: Dictionary = Defs.STRUCT["forge"]
-	var cost: Dictionary = info["upgrade"]
-	return {"s": best, "what": "forge", "cost": cost, "text": "Ножи работягам: дают отпор, когда на них нападают (%s)" % Defs.cost_text(cost)}
+	return forge_knives_offer(h)
+
+
+## В меню кузницы выбор однозначный, даже когда ближе стена или хижина.
+func forge_knives_offer(h: Hero) -> Dictionary:
+	var forge := forge_in_reach(h)
+	if forge == null or forge.tier >= 2:
+		return {}
+	var cost: Dictionary = Defs.STRUCT["forge"]["upgrade"]
+	return {"s": forge, "what": "forge", "cost": cost, "text": "Ножи работягам: дают отпор, когда на них нападают (%s)" % Defs.cost_text(cost)}
 
 
 ## Ножи куплены: ярус кузницы 2. Руины его не снимают — улучшение лежит на строении.
@@ -2361,7 +2368,7 @@ func options_for(h: Hero) -> Dictionary:
 	var up := upgrade_offer(h)
 	if not up.is_empty():
 		out["upgrade"] = up
-	# Три ветки у кузницы: G/H/J. Текст и цена — те же, что сервер читает в forge_arms_offer.
+	# Три ветки во вкладке войска. Текст и цена — те же, что сервер читает в forge_arms_offer.
 	if forge_in_reach(h) != null:
 		var arms := {}
 		for branch: String in ["sword", "bow", "musket"]:

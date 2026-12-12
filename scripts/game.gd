@@ -999,13 +999,9 @@ func _unhandled_input(event: InputEvent) -> void:
 				elif not opts.has("revive"):
 					_cmd(["use"])
 			KEY_F:
-				_cmd(["upgrade"])
-			KEY_G:
-				_cmd(["forge_arms", "sword"])
-			KEY_H:
-				_cmd(["forge_arms", "bow"])
-			KEY_J:
-				_cmd(["forge_arms", "musket"])
+				var h: GameState.Hero = st.heroes.get(my_id)
+				if h != null and st.upgrade_offer(h).get("what", "") != "forge":
+					_cmd(["upgrade"])
 			KEY_Q:
 				_cmd(["horn"])
 			KEY_MINUS:

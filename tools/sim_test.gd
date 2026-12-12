@@ -430,6 +430,7 @@ func _suite() -> bool:
 	ok = _run("hut_stay", _hut_stay) and ok
 	ok = _run("forester", _forester) and ok
 	ok = _run("knife_buy", _knife_buy) and ok
+	ok = _run("forge_menu", _forge_menu) and ok
 	ok = _run("knife_hit", _knife_hit) and ok
 	ok = _run("knife_seek", _knife_seek) and ok
 	ok = _run("knife_hp", _knife_hp) and ok
@@ -10951,6 +10952,30 @@ func _knife_wall(st: GameState) -> GameState.Struct:
 			best_d = d
 			best = s
 	return best
+
+
+## У южной стены F относится к стене. Из меню покупаем ровно ножи, даже если герой сместился.
+func _forge_menu() -> bool:
+	var pack := _forge_arms_world()
+	var st: GameState = pack.st
+	var sim: Sim = pack.sim
+	var hero: GameState.Hero = pack.hero
+	var forge: GameState.Struct = pack.forge
+	hero.pos = forge.pos + Vector3.BACK * 4.1
+	var wall: GameState.Struct = st.upgrade_offer(hero).get("s")
+	if wall == null or wall.kind != "wall" or st.forge_in_reach(hero) != forge:
+		return false
+	var wood: int = st.stock.wood
+	var iron: int = st.stock.iron
+	hero.pos = Defs.HERO_SPAWN
+	sim.command(hero.id, ["forge_knives"])
+	if st.knives():
+		return false
+	hero.pos = forge.pos + Vector3.BACK * 4.1
+	sim.command(hero.id, ["forge_knives"])
+	sim.command(hero.id, ["forge_knives"])
+	print("  меню кузницы, ножи %s, ярус стены %d" % [st.knives(), wall.tier])
+	return st.knives() and wall.tier == 1 and wood - st.stock.wood == 30 and iron - st.stock.iron == 20
 
 
 ## Покупка у кузницы: цена один раз, клиент видит тот же ярус, F у хижины и стены не отбирается.
