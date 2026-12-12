@@ -122,11 +122,15 @@ class Roster:
 	## Строка лучников длиннее, панель чуть шире миникарты; не влезла — вторая строка у той же иконки.
 	## Ярус в вид не копируется. Круг подготовки у постройки рисует она сама.
 	const GAP_BELOW_MAP := 10.0
+	const PANEL_TOP := 244.0
 	const PAD_X := 14.0
 	const PAD_Y := 9.0
 	const ROW := 30.0
 	const EXTRA_LINE := 18.0
 	const PANEL_W := 292.0
+	const COMPACT_W := 348.0
+	const COMPACT_ROW := 23.0
+	const COLUMNS := 3
 	const ICON := 22.0
 	const TEXT_X := PAD_X + ICON + 8.0
 	## Справа ромб «готовят»: текст до него не доезжает.
@@ -144,6 +148,9 @@ class Roster:
 	var st: GameState
 	var _box: StyleBoxFlat
 	var _show: Array = []
+	var _compact := false
+	var _archers := ""
+	var _choices := 0
 	var _t := 0.0
 
 	func _ready() -> void:
@@ -159,28 +166,44 @@ class Roster:
 		if st == null:
 			visible = false
 			return
+		_choices = st.specialty_points() if st.phase == "day" and st.over == "" else 0
 		_show = _collect()
-		visible = not _show.is_empty()
-		# Якорь в точке справа: ширину и низ задаём смещениями, иначе панель схлопывается.
+		visible = not _show.is_empty() or _choices > 0
 		var h := PAD_Y * 2.0
-		for item in _show:
-			var row: Dictionary = item
-			h += _row_span(PackedStringArray(row["lines"]))
-		offset_left = -20.0 - PANEL_W
+		for row: Dictionary in _show:
+			h += _row_span(row.lines)
+		if _choices > 0:
+			h += COMPACT_ROW
+		# На низком экране под списком должны помещаться приёмы и мастерство.
+		_compact = PANEL_TOP + h + 220.0 > get_viewport_rect().size.y
+		if _compact:
+			h = 10.0 + ceilf(float(_show.size()) / COLUMNS) * COMPACT_ROW
+			if _archers != "":
+				h += 20.0
+			if _choices > 0:
+				h += COMPACT_ROW
+		offset_left = -20.0 - (COMPACT_W if _compact else PANEL_W)
 		offset_right = -20.0
-		offset_top = 244.0
+		offset_top = PANEL_TOP
 		offset_bottom = offset_top + h
 		queue_redraw()
 
 	func _draw() -> void:
-		if _box == null or _show.is_empty() or size.x < 2.0:
+		if _box == null or size.x < 2.0:
 			return
 		_box.draw(get_canvas_item(), Rect2(Vector2.ZERO, size))
 		var font: Font = ThemeDB.fallback_font
+		var y := 5.0 if _compact else PAD_Y
+		if _choices > 0:
+			var hint := "Специализации  +%d   ·   E у казармы" % _choices
+			draw_string(font, Vector2(0, y + 17), hint, HORIZONTAL_ALIGNMENT_CENTER, size.x, 15, GOLD)
+			y += COMPACT_ROW
+		if _compact:
+			_draw_compact(font, y)
+			return
 		var font_size := 16
 		var text_h := font.get_height(font_size)
 		var ascent := font.get_ascent(font_size)
-		var y := PAD_Y
 		for i in _show.size():
 			var row: Dictionary = _show[i]
 			var lines := PackedStringArray(row["lines"])
@@ -197,6 +220,23 @@ class Roster:
 				_draw_mark(Vector2(size.x - PAD_X - 2.0, mid), pulse)
 			y += span
 
+	func _draw_compact(font: Font, y: float) -> void:
+		var width := size.x / COLUMNS
+		for i in _show.size():
+			var row: Dictionary = _show[i]
+			var x := float(i % COLUMNS) * width
+			var mid := y + COMPACT_ROW * 0.5
+			_draw_role(row.kind, Vector2(x + 17, mid))
+			var line := "%d / %d" % [row.n, row.cap]
+			draw_string(font, Vector2(x + 33, mid + 5), line, HORIZONTAL_ALIGNMENT_LEFT, -1, 15, INK)
+			if row.training:
+				_draw_mark(Vector2(x + width - 10, mid), 1.0 + 0.16 * sin(_t * 5.0))
+			if i % COLUMNS == COLUMNS - 1 or i == _show.size() - 1:
+				y += COMPACT_ROW
+		if _archers != "":
+			_icon_archer(Vector2(17, y + 10))
+			draw_string(font, Vector2(33, y + 15), _archers, HORIZONTAL_ALIGNMENT_LEFT, size.x - 38, 14, INK)
+
 	## Строка есть, если постройка роли стоит или кто-то этой роли жив.
 	## Порядок — ключи Defs.SOLDIERS, чтобы новый вид сам попал в список.
 	func _collect() -> Array:
@@ -206,11 +246,15 @@ class Roster:
 			orders[row.kind] = row
 		var yards := _yards_by_kind()
 		var caps: Dictionary = st.roster_caps()
+		_archers = ""
+		var rings := {}
 		var kinds: Array = Defs.SOLDIERS.keys()
 		for key in kinds:
 			var kind := String(key)
 			var yard: GameState.Struct = yards.get(kind) as GameState.Struct
 			var order: Dictionary = orders.get(kind, {})
+			if kind in Defs.SPECIALTY_ROLES and order.is_empty():
+				continue
 			var n := int(order.get("alive", 0))
 			if kind == "worker" and yard != null:
 				n = st.soldiers_alive(yard.id)
@@ -223,12 +267,15 @@ class Roster:
 				cap = st.train_cap(yard) if order.is_empty() else int(order.quota)
 				# Отметка только у роли, чей таймер train уже сдвинулся.
 				# Доля ноль — срок не начался; круг на земле при этом не трогаем.
-				var ring: Dictionary = st.train_ring(yard)
+				if not rings.has(yard.id):
+					rings[yard.id] = st.train_ring(yard)
+				var ring: Dictionary = rings[yard.id]
 				training = (not ring.is_empty()) and String(ring.get("kind", "")) == kind and float(ring.get("frac", 0.0)) > 0.0
 			var format := "%d из %d" if order.is_empty() else "%d в строю · квота %d"
 			var lines := PackedStringArray([format % [n, cap]])
 			if kind == "archer":
-				lines = _wrap_roster(String(caps["archer_line"]))
+				_archers = caps["archer_line"]
+				lines = _wrap_roster(_archers)
 			out.append({"kind": kind, "n": n, "cap": cap, "training": training, "lines": lines})
 		return out
 
@@ -272,7 +319,7 @@ class Roster:
 			var info: Dictionary = Defs.STRUCT.get(s.kind, {})
 			if not info.has("train"):
 				continue
-			var roster: Array = info["train"]
+			var roster: Array = info["train"] + info.get("specialties", [])
 			for key in roster:
 				var kind := String(key)
 				var prev: GameState.Struct = by_kind.get(kind) as GameState.Struct
@@ -298,6 +345,12 @@ class Roster:
 				_icon_musket(at)
 			"griffin":
 				_icon_griffin(at)
+			"guardian":
+				_icon_guardian(at)
+			"greatsword":
+				_icon_greatsword(at)
+			"longbow":
+				_icon_longbow(at)
 			_:
 				_glyph(at, PackedVector2Array([Vector2(0, -8), Vector2(7, -2), Vector2(7, 5), Vector2(0, 9), Vector2(-7, 5), Vector2(-7, -2)]), INK, STEEL_EDGE)
 
@@ -333,6 +386,25 @@ class Roster:
 			Vector2(2.0, 1.8), Vector2(0.6, 2.8), Vector2(-1.2, 2.3),
 			Vector2(-3.6, 1.0), Vector2(-2.2, 0)])
 		_glyph(o + Vector2(3.9, 0), arrow, Color(0.95, 0.9, 0.7), Color(0.42, 0.28, 0.08), -PI / 2.0)
+
+	func _icon_guardian(at: Vector2) -> void:
+		_glyph(at, PackedVector2Array([Vector2(-7, -8), Vector2(7, -8), Vector2(7, 4),
+			Vector2(0, 9), Vector2(-7, 4)]), Color("6599db"), GOLD_EDGE)
+		draw_line(at + Vector2(0, -8), at + Vector2(0, 8), GOLD, 2.0)
+		draw_line(at + Vector2(-7, -4), at + Vector2(7, -4), GOLD, 2.0)
+
+	func _icon_greatsword(at: Vector2) -> void:
+		_glyph(at, PackedVector2Array([Vector2(0, -13), Vector2(3, -8), Vector2(3, 4),
+			Vector2(-3, 4), Vector2(-3, -8)]), STEEL, STEEL_EDGE, PI / 4.0)
+		draw_line(at + Vector2(-3, 3), at + Vector2(-9, 9), WOOD, 3.0)
+		draw_line(at + Vector2(-8, -2), at + Vector2(2, 8), GOLD, 2.5)
+
+	func _icon_longbow(at: Vector2) -> void:
+		draw_line(at + Vector2(-5, -10), at + Vector2(-5, 10), INK, 1.0)
+		draw_arc(at + Vector2(-6, 0), 10.0, -1.5, 1.5, 16, GOLD, 2.5, true)
+		draw_line(at + Vector2(-9, 0), at + Vector2(8, 0), INK, 2.0)
+		_glyph(at + Vector2(7, 0), PackedVector2Array([Vector2(-2, -4),
+			Vector2(4, 0), Vector2(-2, 4)]), STEEL, STEEL_EDGE)
 
 	func _icon_worker(at: Vector2) -> void:
 		_glyph(at, PackedVector2Array([Vector2(-1.4, -4.2), Vector2(1.4, -4.2), Vector2(1.4, 8.6), Vector2(-1.4, 8.6)]), WOOD, WOOD_EDGE)
@@ -955,7 +1027,13 @@ func _update_prompts(h: GameState.Hero) -> void:
 		var revive: Dictionary = opts["revive"]
 		lines.append(["E", String(revive["text"]), true])
 	elif offers_army(opts):
-		lines.append(["E", "Состав войска, развитие и полевой обед" if opts.has("army") else "Развитие мастерской", true])
+		var action := "Развитие мастерской"
+		if opts.has("army"):
+			var points := st.specialty_points()
+			action = "Состав войска, развитие, обед и специализации"
+			if st.phase == "day" and points > 0:
+				action = "Специализации гарнизона   ·   Доступно выборов — %d" % points
+		lines.append(["E", action, true])
 	elif opts.has("use"):
 		lines.append(["E", opts["use"]["text"], true if not opts["use"].has("cost") else Defs.can_pay(st.stock, opts["use"]["cost"])])
 	elif offers_gear(opts):
