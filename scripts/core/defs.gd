@@ -462,6 +462,13 @@ const ENEMIES := {
 
 const FACTION_NAME := {"horde": "Орда", "beasts": "Чудовища", "humans": "Осаждающие", "necropolis": "Некрополис", "all": "Все силы врага"}
 
+# Опыт по фактической потере или прибавке здоровья. За само добивание премии нет.
+const XP_DAMAGE := 1.0
+const XP_HEAL := 1.0
+const XP_ASSIST := 5
+const VETERAN_XP := 200
+const VETERAN_HP_BONUS := 0.05
+
 # Свои солдаты. Числа отдельно от врагов: циклы их не смешивают.
 # cost — со склада, когда казарма готовит. hit и alen — как у врагов: доля замаха и его длина.
 # Порядок ключей — номер вида в снимке. Договорённый: swordsman, commander, archer, worker, doctor, mage, musketeer, griffin.

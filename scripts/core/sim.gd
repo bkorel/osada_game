@@ -985,7 +985,7 @@ func _fire(h: GameState.Hero, target: Vector3) -> void:
 
 
 ## Общий выстрел орудия: и герой, и расчёт. owner −1 — не герой, «задел своих» ему не сказать.
-func _loose_weapon(s: GameState.Struct, target: Vector3, owner: int, cd_mul: float) -> void:
+func _loose_weapon(s: GameState.Struct, target: Vector3, owner: int, cd_mul: float, soldier_id: int = -1) -> void:
 	if s.weapon == "" or s.cd > 0.0:
 		return
 	var w: Dictionary = Defs.WEAPONS[s.weapon]
@@ -1009,6 +1009,7 @@ func _loose_weapon(s: GameState.Struct, target: Vector3, owner: int, cd_mul: flo
 		shot.dmg = float(w["dmg"])
 		shot.pierce = int(w["pierce"])
 		shot.owner = owner
+		shot.soldier_id = soldier_id
 		shot.launch = s.id
 	else:
 		dist = clampf(dist, float(w["min"]), float(w["range"]))
@@ -1022,6 +1023,7 @@ func _loose_weapon(s: GameState.Struct, target: Vector3, owner: int, cd_mul: flo
 		shot.dmg = float(w["dmg"])
 		shot.radius = float(w["radius"])
 		shot.owner = owner
+		shot.soldier_id = soldier_id
 	events.append(["fire", s.id, dir])
 
 
@@ -1311,6 +1313,11 @@ func _tick_phase(dt: float) -> void:
 	if over:
 		_wave_retreat()
 	if (st.wave_left == 0 and st.night_time >= Defs.NIGHT_MIN) or over:
+		# Последняя ночь заканчивается победой без отдельной дневной фазы.
+		for u: GameState.Soldier in st.soldiers.values():
+			if u.at_dusk and u.alive:
+				u.nights += 1
+			u.at_dusk = false
 		if st.day >= Defs.NIGHTS:
 			_emit(["over", "victory"])
 			return
@@ -1668,6 +1675,8 @@ func _start_night() -> void:
 		var lane_i: int = int(dirs[rng.randi() % dirs.size()])
 		_queue.push_front({"t": 3.0, "kind": String(kind), "pos": _base_gate(lane_i) + Vector3(rng.randf_range(-5, 5), 0, rng.randf_range(-5, 5)), "lane": lane_i})
 	_retreated.clear()
+	for u: GameState.Soldier in st.soldiers.values():
+		u.at_dusk = u.alive and u.kind != "worker"
 	_emit(["phase", "night", st.day, 0.0])
 	_emit(["wave", plan["faction"], dirs, units.size() + back])
 	_fx("dusk", Vector3.ZERO)
@@ -2517,6 +2526,38 @@ func _damage_soldier(u: GameState.Soldier, amount: float, by: String = "", tone:
 	_fx("soldier_down", u.pos, u.id)
 
 
+func _earn_xp(u: GameState.Soldier, points: float) -> void:
+	if points <= 0.0:
+		return
+	var before := u.veteran()
+	u.xp_frac += points
+	var whole := floori(u.xp_frac)
+	u.xp_frac -= whole
+	u.xp += whole
+	if not before and u.veteran():
+		u.max_hp = u.combat_max_hp()
+
+
+## Измеритель боя перехватывает _damage_enemy. Передаём ему прежний id героя,
+## а вклад солдата считаем по результату того же удара, уже после брони.
+func _garrison_hit(e: GameState.Enemy, amount: float, how: String, soldier_id: int, hero_id: int = -1, tone: String = "foe") -> void:
+	var u: GameState.Soldier = st.soldiers.get(soldier_id)
+	if u == null or hero_id >= 0:
+		_damage_enemy(e, amount, how, hero_id, tone)
+		return
+	if not e.alive or amount <= 0.0:
+		return
+	# Добивший не помогает сам себе. Выживет цель — вернём бойца в список.
+	e.helpers.erase(u.id)
+	var before := e.hp
+	_damage_enemy(e, amount, how, hero_id, tone)
+	_earn_xp(u, (before - e.hp) * Defs.XP_DAMAGE)
+	if e.alive:
+		e.helpers[u.id] = true
+	else:
+		u.kills += 1
+
+
 # ---------- враги ----------
 
 func _damage_enemy(e: GameState.Enemy, amount: float, how: String, hero_id: int = -1, tone: String = "foe") -> void:
@@ -2543,6 +2584,13 @@ func _damage_enemy(e: GameState.Enemy, amount: float, how: String, hero_id: int 
 		e.form = false
 		e.lift = 0.0
 		e.died = st.time
+		# Уход пустой осадной машины после высадки не считается добиванием.
+		if how != "siege":
+			for id in e.helpers:
+				var helper: GameState.Soldier = st.soldiers.get(id)
+				if helper != null:
+					_earn_xp(helper, Defs.XP_ASSIST)
+		e.helpers.clear()
 		e.pos.y = st.ground(e.pos.x, e.pos.z)
 		if how == "arrow":
 			fell_arrow += 1
@@ -6218,7 +6266,7 @@ func _tick_shots(dt: float) -> void:
 					gap = _seg_flat(prev, s.pos, c)
 				if gap < r + 0.75:
 					s.hit[e.id] = true
-					_damage_enemy(e, s.dmg, s.kind, s.owner)
+					_garrison_hit(e, s.dmg, s.kind, s.soldier_id, s.owner)
 					s.pierce -= 1
 					if s.pierce <= 0:
 						done = true
@@ -6501,7 +6549,7 @@ func _land_fireball(s: GameState.Shot) -> void:
 		var dist := _xz(foe.pos, at)
 		if dist > s.radius:
 			continue
-		_damage_enemy(foe, s.dmg * _splash_mul(dist, s.radius), "fireball", -1, "magic")
+		_garrison_hit(foe, s.dmg * _splash_mul(dist, s.radius), "fireball", s.soldier_id, -1, "magic")
 	_fx("boom", at, 1.1)
 
 
@@ -6535,7 +6583,7 @@ func _land(s: GameState.Shot) -> void:
 		var dist := _xz(e.pos, at)
 		var r := s.radius + float(Defs.ENEMIES[e.kind]["r"])
 		if dist <= r:
-			_damage_enemy(e, s.dmg * _splash_mul(dist, r), "boulder", s.owner)
+			_garrison_hit(e, s.dmg * _splash_mul(dist, r), "boulder", s.soldier_id, s.owner)
 	var own := false
 	var hp_before := 0.0
 	for piece: GameState.Struct in st.structs:
@@ -6645,7 +6693,6 @@ func _tick_barracks(dt: float) -> void:
 
 
 func _spawn_soldier(s: GameState.Struct, kind: String) -> GameState.Soldier:
-	var spec: Dictionary = Defs.SOLDIERS[kind]
 	var u := GameState.Soldier.new()
 	u.id = _next_id
 	_next_id += 1
@@ -6662,7 +6709,7 @@ func _spawn_soldier(s: GameState.Struct, kind: String) -> GameState.Soldier:
 	if kind == "griffin":
 		u.pos = Vector3(s.pos.x, s.pos.y, s.pos.z)
 		u.slot = u.pos
-	u.max_hp = st.worker_max_hp() if kind == "worker" else float(spec["hp"])
+	u.max_hp = st.worker_max_hp() if kind == "worker" else u.combat_max_hp()
 	u.hp = u.max_hp
 	var forward := GameState.struct_forward(s)
 	u.yaw = atan2(-forward.x, -forward.z)
@@ -8036,7 +8083,7 @@ func _griffin_hit(u: GameState.Soldier, spec: Dictionary) -> void:
 			return
 	elif _griffin_lift(u) > Defs.SWORD_LIFT:
 		return
-	_damage_enemy(foe, float(spec["dmg"]), "claw")
+	_garrison_hit(foe, float(spec["dmg"]), "claw", u.id)
 
 
 func _griffin_job(u: GameState.Soldier) -> Dictionary:
@@ -8278,6 +8325,7 @@ func _doctor_tend(u: GameState.Soldier) -> void:
 	var radius := float(spec["range"])
 	var amount := float(spec["hp"])
 	var pts: Array = []
+	var restored := 0.0
 	for other: GameState.Soldier in st.soldiers.values():
 		if not other.alive or other.hidden or other.hp >= other.max_hp - 0.05:
 			continue
@@ -8285,6 +8333,7 @@ func _doctor_tend(u: GameState.Soldier) -> void:
 			continue
 		var before := other.hp
 		other.hp = minf(other.hp + amount, other.max_hp)
+		restored += other.hp - before
 		_float_heal(_num_key("u", other.id), other.hp - before, other.pos + Vector3(0, 1.1, 0))
 		pts.append(other.pos + Vector3(0, 1.1, 0))
 	for h: GameState.Hero in st.heroes.values():
@@ -8294,10 +8343,12 @@ func _doctor_tend(u: GameState.Soldier) -> void:
 			continue
 		var before_h := h.hp
 		h.hp = minf(h.hp + amount, Defs.HERO_HP)
+		restored += h.hp - before_h
 		_float_heal(_num_key("h", h.id), h.hp - before_h, h.pos + Vector3(0, 1.2, 0))
 		pts.append(h.pos + Vector3(0, 1.2, 0))
 	if pts.is_empty():
 		return
+	_earn_xp(u, restored * Defs.XP_HEAL)
 	u.task_at = st.time + float(spec["every"])
 	u.act_seq += 1
 	_fx("mend", u.pos + Vector3(0, 1.4, 0), pts)
@@ -8531,7 +8582,7 @@ func _soldier_hit(u: GameState.Soldier, spec: Dictionary) -> void:
 		return
 	var reach := float(spec["reach"]) + float(Defs.ENEMIES[foe.kind]["r"]) + 0.45
 	if _xz(u.pos, foe.pos) <= reach:
-		_damage_enemy(foe, float(spec["dmg"]) * _arms_mul(u.kind), "sword")
+		_garrison_hit(foe, float(spec["dmg"]) * _arms_mul(u.kind), "sword", u.id)
 
 
 ## Меч достаёт. Тот же радиус, с которым солдат начинает замах, без допуска кадра удара.
@@ -8760,6 +8811,7 @@ func _loose_archer(u: GameState.Soldier, spec: Dictionary) -> void:
 	if _flies(foe) and Defs.shot_air("arrow"):
 		aim.y += foe.lift
 	var shot := _shot("arrow", origin)
+	shot.soldier_id = u.id
 	shot.from = origin
 	shot.to = aim
 	var flat := aim - origin
@@ -8981,6 +9033,7 @@ func _loose_musket(u: GameState.Soldier, spec: Dictionary) -> void:
 	if _shot_line(origin, chest, -1) <= 1.0:
 		return
 	var shot := _shot("musket", origin)
+	shot.soldier_id = u.id
 	shot.dir = dir
 	shot.speed = Defs.MUSKET_SPEED
 	shot.dur = reach / Defs.MUSKET_SPEED
@@ -9045,7 +9098,7 @@ func _land_archer(s: GameState.Shot) -> void:
 			continue
 		if _xz(foe.pos, s.to) > Defs.ARCHER_HIT:
 			continue
-		_damage_enemy(foe, s.dmg, "arrow")
+		_garrison_hit(foe, s.dmg, "arrow", s.soldier_id)
 		hit = true
 	if not hit:
 		_fx("stick", s.to, "arrow")
@@ -9257,6 +9310,7 @@ func _loose_watch_bow(u: GameState.Soldier, tower: GameState.Struct) -> void:
 		return
 	dir = dir.normalized()
 	var shot := _shot("bolt", origin)
+	shot.soldier_id = u.id
 	shot.dir = dir
 	shot.speed = Defs.WATCH_BOW_SPEED
 	shot.dur = Defs.WATCH_BOW_RANGE / Defs.WATCH_BOW_SPEED
@@ -9331,7 +9385,7 @@ func _crew_weapon(u: GameState.Soldier, tower: GameState.Struct) -> void:
 		return
 	var at: Vector3 = marks[0]
 	_face_soldier(u, at, 1.0)
-	_loose_weapon(tower, at, -1, Defs.CREW_CD)
+	_loose_weapon(tower, at, -1, Defs.CREW_CD, u.id)
 
 
 func _crew_mark(tower: GameState.Struct) -> Array:
@@ -9849,6 +9903,7 @@ func _loose_ball(u: GameState.Soldier, spec: Dictionary) -> void:
 	var origin := u.pos + Vector3(0.0, 1.55, 0.0)
 	var to := Vector3(aim.x, st.ground(aim.x, aim.z) + 0.5, aim.z)
 	var shot := _shot("fireball", origin)
+	shot.soldier_id = u.id
 	shot.from = origin
 	shot.to = to
 	var flat := to - origin
@@ -9873,6 +9928,8 @@ func _loose_frost(u: GameState.Soldier, spec: Dictionary) -> void:
 		return
 	if not st.sight_at(foe.pos.x, foe.pos.z, night):
 		return
+	if foe.slow < float(spec["slow_time"]):
+		foe.helpers[u.id] = true
 	foe.slow = maxf(foe.slow, float(spec["slow_time"]))
 	# Видимый импульс: chill уже на цели, шар только для глаз (и сети через shots).
 	var origin := u.pos + Vector3(0.0, 1.55, 0.0)

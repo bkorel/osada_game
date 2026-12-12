@@ -122,6 +122,7 @@ class Enemy:
 	var bulk := false              # поднятый из крупного трупа; хост, для потолка крупных
 	var spent := false             # труп уже отдан подъёму; хост
 	var died := -1.0               # секунда смерти, −1 пока жив; хост
+	var helpers := {}              # id бойцов, ранивших или заморозивших этого врага; только хост
 	var haul_n := 0                # сколько несёт на склад базы; хост, в снимок не входит
 	var haul_res := ""             # wood | stone | iron, пока руки заняты
 	var haul_node := -1            # залежь, к которой идёт; −1 — несёт на склад или стоит
@@ -132,6 +133,11 @@ class Enemy:
 class Soldier:
 	var id := 0
 	var kind := ""                 # вид: ключ Defs.SOLDIERS
+	var kills := 0
+	var xp := 0
+	var nights := 0
+	var xp_frac := 0.0             # дробь до следующего очка; только хост
+	var at_dusk := false           # был в строю на закате; только хост
 	var squad := 0                 # отряд мечников, 0 или 1; лучники делятся между ними
 	var home := -1                 # id казармы
 	var slot_i := 0
@@ -172,6 +178,15 @@ class Soldier:
 	var spent := false             # труп уже отдан подъёму; хост
 
 
+	func veteran() -> bool:
+		return xp >= Defs.VETERAN_XP
+
+
+	func combat_max_hp() -> float:
+		var base := float(Defs.SOLDIERS[kind]["hp"])
+		return base * (1.0 + Defs.VETERAN_HP_BONUS) if veteran() else base
+
+
 class Shot:
 	var id := 0
 	var kind := ""                 # arrow, bolt, boulder, keg
@@ -190,6 +205,7 @@ class Shot:
 	var radius := 0.0
 	var pierce := 1
 	var owner := -1
+	var soldier_id := -1           # кто выпустил снаряд, даже если на посту уже сменщик; только хост
 	var launch := -1               # строение, с площадки которого вылетел; свои клетки его не гасят
 	var target_struct := -1
 	var hit := {}
@@ -2003,7 +2019,7 @@ var _snap_got := {}                 # какие части текущего н�
 var _snap_cur := -1
 
 
-## Снимок подвижных сущностей: массив пакетов. Враги — 12 байт, свои солдаты — 18.
+## Снимок подвижных сущностей: массив пакетов. Враги — 12 байт, свои солдаты — 18, с историей — 25.
 ## Солдат целиком в первом пакете: их мало, дробить незачем.
 func pack_dynamic() -> Array:
 	var hs := []
@@ -2088,6 +2104,9 @@ func _pack_soldiers() -> PackedByteArray:
 		# 8 — замах ножа: клиенту нужен только факт, таймер удара остаётся на хосте.
 		# 16/32 — вид заклинания мага на замахе: клиент рисует сгусток в руках.
 		var flags := (1 if u.alive else 0) | (2 if u.moving else 0) | (4 if u.working else 0) | (8 if u.attack_t >= 0.0 else 0)
+		# У новичка и работяги хвоста нет. Ранг и потолок здоровья выводятся из опыта.
+		if u.xp > 0 or u.kills > 0 or u.nights > 0:
+			flags |= 64
 		if u.spell == "ball":
 			flags |= 16
 		elif u.spell == "frost":
@@ -2100,6 +2119,10 @@ func _pack_soldiers() -> PackedByteArray:
 		var lift := u.pos.y - ground(u.pos.x, u.pos.z)
 		buf.put_u8(clampi(int(round(clampf(lift, 0.0, 25.5) * 10.0)), 0, 255))
 		buf.put_u16(0xffff if u.crew < 0 else u.crew & 0xffff)
+		if flags & 64:
+			buf.put_u32(u.xp)
+			buf.put_u16(u.kills)
+			buf.put_u8(u.nights)
 	return buf.data_array
 
 
@@ -2129,7 +2152,10 @@ func _unpack_soldiers(raw: PackedByteArray) -> void:
 			soldiers[id] = u
 		seen[id] = true
 		u.kind = kind
-		u.max_hp = worker_max_hp() if kind == "worker" else float(Defs.SOLDIERS[kind]["hp"])
+		u.xp = buf.get_u32() if flags & 64 else 0
+		u.kills = buf.get_u16() if flags & 64 else 0
+		u.nights = buf.get_u8() if flags & 64 else 0
+		u.max_hp = worker_max_hp() if kind == "worker" else u.combat_max_hp()
 		u.home = home
 		u.squad = squad
 		u.crew = -1 if crew == 0xffff else crew
@@ -2295,7 +2321,7 @@ func pack_full() -> Dictionary:
 		if String(bags[id].kind) != "":
 			row.append(bags[id].kind)
 		bs.append(row)
-	return {"seed": map.seed_value, "structs": ss, "nodes": ns, "plants": plants, "craters": craters, "orders": crater_orders.duplicate(), "stock": stock, "bases": base_stock.duplicate(true), "phase": ["phase", phase, day, phase_left], "wave": ["wave", wave_faction, wave_dirs, wave_total], "over": over, "bags": bs, "heroes": hero_rows, "forge_arms": forge_arms_event(), "torches": ["torches", torch_lit.duplicate()]}
+	return {"seed": map.seed_value, "structs": ss, "nodes": ns, "plants": plants, "craters": craters, "orders": crater_orders.duplicate(), "stock": stock, "bases": base_stock.duplicate(true), "phase": ["phase", phase, day, phase_left], "wave": ["wave", wave_faction, wave_dirs, wave_total], "over": over, "bags": bs, "heroes": hero_rows, "soldiers": _pack_soldiers(), "forge_arms": forge_arms_event(), "torches": ["torches", torch_lit.duplicate()]}
 
 
 func unpack_full(data: Dictionary) -> void:
@@ -2332,6 +2358,8 @@ func unpack_full(data: Dictionary) -> void:
 		apply(ev)
 	if data.has("forge_arms"):
 		apply(data["forge_arms"])
+	if data.has("soldiers"):
+		_unpack_soldiers(data["soldiers"])
 	for item in data.get("heroes", []):
 		var row: Array = item
 		if row.size() < 7:

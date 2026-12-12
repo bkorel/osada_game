@@ -321,6 +321,12 @@ func _suite() -> bool:
 	ok = _run("army_ranged", _army_ranged) and ok
 	ok = _run("army_gate", _army_gate) and ok
 	ok = _run("army_snap", _army_snap) and ok
+	ok = _run("veteran_hits", _veteran_hits) and ok
+	ok = _run("veteran_support", _veteran_support) and ok
+	ok = _run("veteran_shots", _veteran_shots) and ok
+	ok = _run("veteran_crew", _veteran_crew) and ok
+	ok = _run("veteran_nights", _veteran_nights) and ok
+	ok = _run("veteran_net", _veteran_net) and ok
 	ok = _run("north_gate", _north_gate) and ok
 	ok = _run("army_sortie", _army_sortie) and ok
 	ok = _run("army_at_wall", _army_at_wall) and ok
@@ -2615,6 +2621,206 @@ func _fly_shots(sim: Sim, seconds: float) -> void:
 	var steps := int(round(seconds / Defs.TICK))
 	for _i in steps:
 		sim._tick_shots(Defs.TICK)
+
+
+## Два попадания до добивания дают одну помощь. У добившего только остаток здоровья и убийство.
+func _veteran_hits() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var yard := _army_arm(st)
+	var lead := sim._spawn_soldier(yard, "commander")
+	var man := sim._spawn_soldier(yard, "swordsman")
+	var hero := sim.add_hero(man.id)
+	var foe := _plant(sim, "orc", man.pos)
+	lead.pos = man.pos
+	lead.target = foe.id
+	man.target = foe.id
+	foe.hp = 45.5
+	sim.events.clear()
+	for i in 2:
+		sim._soldier_hit(man, Defs.SOLDIERS[man.kind])
+		sim._soldier_hit(lead, Defs.SOLDIERS[lead.kind])
+	var first: bool = man.get("xp") == 27 and lead.get("xp") == 23 and man.get("kills") == 1 and lead.get("kills") == 0
+	var quiet := not _fx_has(sim, "hero_kill")
+	# Половина очка от добивания сохраняется. Герой с тем же номером не присваивает солдату свои удары.
+	var other := _plant(sim, "orc", man.pos)
+	other.hp = 28.5
+	man.target = other.id
+	for i in 2:
+		sim._soldier_hit(man, Defs.SOLDIERS[man.kind])
+	sim._damage_enemy(other, 50.0, "sword", hero.id)
+	sim._damage_enemy(other, 50.0, "sword", hero.id)
+	var assisted: bool = man.get("xp") == 60 and man.get("kills") == 1
+	var last := _plant(sim, "orc", man.pos)
+	last.hp = 0.5
+	man.target = last.id
+	sim._soldier_hit(man, Defs.SOLDIERS[man.kind])
+	print("  личный счёт мечника и командира: ", man.get("xp"), " / ", lead.get("xp"))
+	return first and quiet and assisted and _fx_has(sim, "hero_kill") and man.get("xp") == 61 and man.get("kills") == 2
+
+
+func _veteran_support() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var doc := sim._spawn_soldier(_of_kind(st, "infirmary"), "doctor")
+	var griffin := sim._spawn_soldier(_of_kind(st, "griffin_nest"), "griffin")
+	var hero := sim.add_hero(1)
+	hero.pos = doc.pos
+	hero.attack_cd = 0.1
+	hero.hp -= 2.5
+	griffin.pos = doc.pos
+	griffin.hp -= 3.5
+	doc.hp -= 1.0
+	sim._doctor_tend(doc)
+	st.time += 10.0
+	sim._doctor_tend(doc)
+	var foe := _plant(sim, "orc", doc.pos)
+	foe.hp = 3.0
+	griffin.target = foe.id
+	sim._griffin_hit(griffin, Defs.SOLDIERS[griffin.kind])
+	print("  лечение доктора, добивание грифона: ", doc.get("xp"), " / ", griffin.get("xp"))
+	return doc.get("xp") == 7 and doc.get("kills") == 0 and griffin.get("xp") == 3 and griffin.get("kills") == 1
+
+
+func _veteran_shots() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var bow := sim._spawn_soldier(_bow_arm(st), "archer")
+	var mage := sim._spawn_soldier(_mage_arm(st), "mage")
+	var gun := sim._spawn_soldier(_musket_arm(st), "musketeer")
+	bow.pos = Vector3(0, st.ground(0, 14), 14)
+	mage.pos = bow.pos
+	gun.pos = bow.pos
+	var knight := _plant(sim, "knight", Vector3(0, 0, 19))
+	knight.hp = 18.0
+	bow.target = knight.id
+	mage.target = knight.id
+	sim._loose_frost(mage, Defs.SOLDIERS[mage.kind])
+	for i in 2:
+		sim._loose_archer(bow, Defs.SOLDIERS[bow.kind])
+	_fly_shots(sim, 1.0)
+	var armor: bool = bow.get("xp") == 9 and mage.get("xp") == 0
+	var orc := _plant(sim, "orc", Vector3(0, 0, 22))
+	orc.hp = 4.0
+	gun.target = knight.id
+	sim._loose_musket(gun, Defs.SOLDIERS[gun.kind])
+	_fly_shots(sim, 1.0)
+	var pierced: bool = gun.get("xp") == 13 and gun.get("kills") == 2 and bow.get("xp") == 14 and mage.get("xp") == 5
+	mage.aim_pos = orc.pos
+	for i in 2:
+		var extra := _plant(sim, "orc", orc.pos + Vector3.RIGHT * i)
+		extra.hp = 6.0
+	sim._loose_ball(mage, Defs.SOLDIERS[mage.kind])
+	_fly_shots(sim, 1.0)
+	print("  броня, пробивание, мороз и взрыв: ", armor, " / ", pierced, " / ", mage.get("xp"))
+	return armor and pierced and mage.get("xp") == 17 and mage.get("kills") == 2
+
+
+func _veteran_crew() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var yard := _bow_arm(st)
+	var man := sim._spawn_soldier(yard, "archer")
+	var relief := sim._spawn_soldier(yard, "archer")
+	var hero := sim.add_hero(man.id)
+	st.phase = "night"
+	for weapon in ["ballista", "catapult"]:
+		var tower := _crew_gate(st, weapon)
+		var at := tower.pos + Vector3.BACK * (14.0 if weapon == "ballista" else 24.0)
+		var foe := _plant(sim, "orc", at)
+		foe.hp = 3.0
+		sim._bind_crew(tower, man)
+		sim.events.clear()
+		sim._crew_weapon(man, tower)
+		sim._release_crew(man)
+		sim._bind_crew(tower, relief)
+		_fly_shots(sim, 2.0)
+		if foe.alive or _fx_has(sim, "hero_kill"):
+			return false
+		hero.mount = tower.id
+		tower.cd = 0.0
+		foe = _plant(sim, "orc", at)
+		foe.hp = 3.0
+		sim._fire(hero, foe.pos)
+		_fly_shots(sim, 2.0)
+		if foe.alive or not _fx_has(sim, "hero_kill"):
+			return false
+		sim._release_crew(relief)
+	print("  выстрел до смены расчёта, сменщик: ", man.get("xp"), " / ", relief.get("xp"))
+	return man.get("xp") == 6 and man.get("kills") == 2 and relief.get("xp") == 0 and relief.get("kills") == 0
+
+
+func _veteran_nights() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var yard := _army_arm(st)
+	var man := sim._spawn_soldier(yard, "swordsman")
+	var doc := sim._spawn_soldier(_of_kind(st, "infirmary"), "doctor")
+	var worker := sim._spawn_soldier(_of_kind(st, "hut"), "worker")
+	sim._start_night()
+	var late := sim._spawn_soldier(yard, "swordsman")
+	var dusk: bool = man.get("nights") == 0
+	sim._queue.clear()
+	sim._tick_phase(Defs.NIGHT_MIN)
+	var dawn: bool = man.get("nights") == 1 and doc.get("nights") == 1 and late.get("nights") == 0 and worker.get("nights") == 0
+	st.day = Defs.NIGHTS
+	sim._start_night()
+	sim._damage_soldier(man, man.hp)
+	var fresh := sim._spawn_soldier(yard, "swordsman")
+	sim._queue.clear()
+	sim._tick_phase(Defs.NIGHT_MIN)
+	print("  рассвет и последняя ночь: ", dawn, " / ", st.over, " / ", doc.get("nights"))
+	return dusk and dawn and st.over == "victory" and doc.get("nights") == 2 and man.get("nights") == 1 and late.get("nights") == 1 and fresh.get("nights") == 0
+
+
+func _veteran_net() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var yard := _army_arm(st)
+	var man := sim._spawn_soldier(yard, "swordsman")
+	var base := man.max_hp
+	var client := GameState.new(st.map)
+	for packet in st.pack_dynamic():
+		client.unpack_dynamic(packet, 1)
+	var foe := _plant(sim, "orc", man.pos)
+	foe.hp = 199.0
+	man.target = foe.id
+	for i in 15:
+		sim._soldier_hit(man, Defs.SOLDIERS[man.kind])
+	if man.get("xp") != 199 or not man.has_method("veteran") or man.call("veteran") or man.max_hp != base:
+		return false
+	foe = _plant(sim, "orc", man.pos)
+	foe.hp = 1.0
+	man.target = foe.id
+	sim._soldier_hit(man, Defs.SOLDIERS[man.kind])
+	if not man.call("veteran") or not _near(man.max_hp, base * 1.05) or man.hp != base:
+		return false
+	foe = _plant(sim, "orc", man.pos)
+	foe.hp = 15.0
+	man.target = foe.id
+	sim._soldier_hit(man, Defs.SOLDIERS[man.kind])
+	sim._soldier_hit(man, Defs.SOLDIERS[man.kind])
+	sim._start_night()
+	sim._queue.clear()
+	sim._tick_phase(Defs.NIGHT_MIN)
+	var late := GameState.new(st.map)
+	late.unpack_full(st.pack_full())
+	for packet in st.pack_dynamic():
+		client.unpack_dynamic(packet, 1)
+	for side: GameState in [st, client, late]:
+		var seen = side.soldiers.get(man.id)
+		if seen == null or not seen.veteran() or seen.kills != 3 or seen.xp != 215 or seen.nights != 1 or not _near(seen.max_hp, base * 1.05):
+			return false
+	sim._damage_soldier(man, man.hp)
+	var recruit := sim._spawn_soldier(yard, "swordsman")
+	# Только история ветерана удлиняет запись, сменщик идёт сразу за ним.
+	if st._pack_soldiers().size() != 18 * 2 + 7:
+		return false
+	for packet in st.pack_dynamic():
+		client.unpack_dynamic(packet, 1)
+	var back = client.soldiers.get(recruit.id)
+	print("  ветеран у хоста и двух клиентов, максимум здоровья: ", man.max_hp, " / пополнение: ", recruit.max_hp)
+	return back != null and back.id != man.id and not back.veteran() and back.kills == 0 and back.xp == 0 and back.nights == 0 and back.max_hp == base and client.soldiers[man.id].xp == 215
 
 
 func _hero_kill_fx() -> bool:
