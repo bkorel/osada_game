@@ -150,9 +150,12 @@ func _swing(look: String) -> void:
 	if not is_instance_valid(got):
 		return
 	var view := got as UnitView
-	# Без секунд: клип в свою длину, не под alen боя. reel не задан — клип случайный.
+	# На каждом наведении показываем следующий взмах, начиная с первого в серии.
 	if look == "hero_meshy":
-		PortraitPose.leave_stance(view)
+		var step := int(view.get_meta("next_swing", 0))
+		view.act(["attack", "attack2", "attack3"][step], -1.0, true)
+		view.set_meta("next_swing", (step + 1) % 3)
+		return
 	view.act("attack")
 	if look == "hero_red":
 		# У выпадов разное начало отсчёта. Оставляем место для шага перед кнопками.

@@ -17,6 +17,7 @@ var model: Node3D
 var player: AnimationPlayer
 var height := 2.0
 var walk_speed := 1.0
+var run_on_move := false
 
 var _busy := ""
 var _swing := "attack"
@@ -117,7 +118,7 @@ func setup(model_name: String, _tint: Color, bar_color: Color, fallback_height: 
 			_looped[model_name] = true
 			for name in player.get_animation_list():
 				var clip := String(name).get_file()
-				if clip == "idle" or clip.begins_with("walk"):
+				if clip == "idle" or clip.begins_with("walk") or (model_name == "hero_knight" and clip in ["run", "guard"]):
 					player.get_animation(name).loop_mode = Animation.LOOP_LINEAR
 	else:
 		height = fallback_height
@@ -833,7 +834,7 @@ func follow(pos: Vector3, yaw: float, moving: bool, dt: float) -> void:
 	if _busy == "":
 		if moving:
 			if _gait == "":
-				_gait = _variant("walk")
+				_gait = "run" if run_on_move and player != null and player.has_animation("run") else _variant("walk")
 			_play(_gait, walk_speed)
 		else:
 			_play("idle", 1.0)
@@ -991,10 +992,10 @@ func _is_swing(name: String) -> bool:
 
 ## Разовая анимация. seconds > 0 растягивает её на заданное время.
 ## Пока фигура держит позу, повторный attack не сбрасывает уже опущенный кадр.
-func act(name: String, seconds: float = -1.0) -> void:
+func act(name: String, seconds: float = -1.0, exact: bool = false) -> void:
 	if _dead or player == null:
 		return
-	if name == "attack" or name == "work":
+	if not exact and (name == "attack" or name == "work"):
 		name = _variant(name)
 	if not player.has_animation(name):
 		return
@@ -1007,18 +1008,20 @@ func act(name: String, seconds: float = -1.0) -> void:
 		_swing = name
 	_busy = name
 	_frozen = false
-	player.stop()
+	# Между взмахами сохраняем последнюю позу для смешивания с новой.
+	if not exact or player.current_animation == name:
+		player.stop()
 	player.play(name, 0.06, speed)
 
 
 ## Сразу простой. Экран выбора сбрасывает удар, когда курсор ушёл; бой сюда не зовёт.
-func show_idle() -> void:
+func show_idle(stance: String = "idle") -> void:
 	if _dead or player == null:
 		return
 	_busy = ""
 	_frozen = false
 	_pose = false
-	_play("idle", 1.0)
+	_play(stance, 1.0)
 
 
 ## Держать позу удара: attack доигрывается и замирает на последнем кадре, пока признак стоит.

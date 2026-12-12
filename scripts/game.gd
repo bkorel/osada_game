@@ -1150,15 +1150,18 @@ func _land_dust(at: Vector3) -> void:
 		fx.puff(at + Vector3(0, 0.35, 0), Color(0.5, 0.46, 0.4), 6, 1.0, 0.6)
 
 
-## Снаряжение героя. У синего меч и кирка лежат парами: в руке на время
-## действия, иначе в укладке. У красной нет sword_belt — меч остаётся в руке
-## и прячется только когда в той же кисти кирка. Щит на спине не из этого
-## списка, его не прячем.
+## Рыцарь убирает щит за спину вместе с мечом на поясе.
+## У следопытки клинок остаётся в руке, пока не нужна кирка или арбалет.
 func _set_hero_gear(view: UnitView, state: String) -> void:
+	if view.get_meta("gear_state", "") == state:
+		return
+	view.set_meta("gear_state", state)
 	var sword_stows := view.model.find_child("sword_belt", true, false) != null
 	var want := {
 		"sword_hand": state == "sword" or (not sword_stows and state != "pick" and state != "crossbow"),
 		"sword_belt": sword_stows and state != "sword",
+		"shield_hand": state == "sword",
+		"shield_back": state != "sword",
 		"crossbow_hand": state == "crossbow",
 		"crossbow_back": state != "crossbow",
 		"pick_hand": state == "pick",
@@ -1215,6 +1218,7 @@ func _sync_heroes(dt: float) -> void:
 		elif _heroes.has(id):
 			_heroes.erase(id)
 		var model_name := _hero_model(h)
+		var knight := model_name == "hero_knight"
 		if view != null and String(view.get_meta("model", "")) != model_name:
 			view.queue_free()
 			_heroes.erase(id)
@@ -1224,9 +1228,9 @@ func _sync_heroes(dt: float) -> void:
 				continue
 			view = UnitView.new()
 			add_child(view)
-			var knight := model_name == "hero_knight"
 			view.setup(model_name, Color(0.3, 0.5, 0.9), Color(0.3, 0.8, 0.35), 1.9, Color(0.35, 0.65, 1.0, 0.7) if knight else Color(1.0, 0.45, 0.35, 0.7))
-			view.walk_speed = 2.0
+			view.run_on_move = knight
+			view.walk_speed = 1.0 if knight else 2.0
 			view.set_meta("seq", h.act_seq)
 			view.set_meta("model", model_name)
 			_heroes[id] = view
@@ -1244,6 +1248,8 @@ func _sync_heroes(dt: float) -> void:
 			view.place(pos, yaw)
 		# В кадре и на разведанной клетке фигура играет. Иначе стоит где сказано, без анимации.
 		var shown := fog.known(pos.x, pos.z) and _unit_in_frame(view, pos)
+		if knight and not h.alive and not view.is_dead():
+			_set_hero_gear(view, "sword")
 		if not h.alive and not view.is_dead() and not shown:
 			view.visible = false
 			view.place(pos, yaw)
@@ -1265,7 +1271,12 @@ func _sync_heroes(dt: float) -> void:
 					view.set_meta("seq", h.act_seq)
 					if shown:
 						if h.act == "attack":
-							view.act("attack", 0.36)
+							if knight and h.ability_slot > 0:
+								view.act(["spin", "charge", "shout"][h.ability_slot - 1], Defs.ABILITY_LOCK, true)
+							elif knight and h.combo > 0:
+								view.act(["attack", "attack2", "attack3"][h.combo - 1], 0.36, true)
+							else:
+								view.act("attack", 0.36)
 						elif h.act == "shoot":
 							view.act("shoot", 0.4)
 						elif h.act == "work":
@@ -1278,7 +1289,7 @@ func _sync_heroes(dt: float) -> void:
 				var gear := "stow"
 				if view.player != null and view.player.is_playing():
 					var anim := view.player.current_animation
-					if anim.begins_with("attack"):
+					if anim.begins_with("attack") or anim in ["spin", "charge", "shout"]:
 						gear = "sword"
 					elif anim == "shoot":
 						gear = "crossbow"

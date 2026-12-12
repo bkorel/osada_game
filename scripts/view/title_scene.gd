@@ -204,7 +204,7 @@ func _tick_runners(dt: float) -> void:
 			facing = lerp_angle(facing, atan2(-tangent.x, -tangent.z), into_run)
 		if v == _knight:
 			v.place(_CASTLE_AT + radial, facing)
-			_tick_knight(moving, t, u)
+			_tick_knight(moving, radial.length() * absf(_QUARTER) * u)
 			continue
 		if v == _ranger:
 			# В walk подошвы выше, чем в idle. Сводим высоту за время смешивания клипов.
@@ -219,23 +219,19 @@ func _tick_runners(dt: float) -> void:
 
 
 ## follow на стоянке включает idle и сбивает портретную стойку.
-func _tick_knight(moving: bool, t: float, distance_ratio: float) -> void:
+func _tick_knight(moving: bool, distance: float) -> void:
 	var v := _knight
 	if moving != bool(v.get_meta("running", false)):
 		v.set_meta("running", moving)
 		if moving:
-			_PortraitPose.leave_stance(v)
-			v.model.find_child("sword_hand", true, false).hide()
-			v.model.find_child("sword_belt", true, false).show()
-			# В нижней точке шага подошва на 6,1 см ниже начала модели.
-			v.model.position.y = 0.061
+			_PortraitPose.equip(v, false)
 			v.player.play("run", 0.0)
 			v.player.pause()
 		else:
 			_PortraitPose.stand(v)
 	if moving:
-		# Основной шаг идёт по пройденной дуге, ещё два цикла — на развороты.
-		var phase := fposmod(11.0 * distance_ratio + 2.0 * t, 1.0)
+		# За цикл бега рыцарь проходит 3,28 м. Привязываем шаг к дуге даже на разгоне.
+		var phase := fposmod(distance / 3.28, 1.0)
 		v.player.seek(phase * v.player.get_animation("run").length, true)
 
 
