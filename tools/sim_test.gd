@@ -11588,27 +11588,40 @@ func _knife_hit() -> bool:
 
 ## Гоблин в 6 м: работяга остаётся на работе и сам к нему не идёт.
 func _knife_seek() -> bool:
+	var control := _knife_pair(true)
 	var scene := _knife_pair(true)
-	if scene.is_empty():
+	if control.is_empty() or scene.is_empty():
 		print("  ножи, не воин: нет сцены")
 		return false
-	var st: GameState = scene["st"]
+	var base: Sim = control["sim"]
+	var worker: GameState.Soldier = control["man"]
+	var removed: GameState.Enemy = control["foe"]
+	base.st.enemies.erase(removed.id)
+	var seconds := 2.0
+	var start := worker.pos
+	for _i in int(round(seconds / Defs.TICK)):
+		base.tick(Defs.TICK)
+		base.events.clear()
+	# После двух ударов работяга уже идёт на склад. Ставим гоблина сбоку от этого пути.
+	var route := worker.pos - start
+	route.y = 0.0
+	if worker.job != "haul" or worker.carry_res != "wood" or worker.carry_n != 10 or route.length() < 1.0:
+		print("  ножи, контроль: работа %s, груз %s %d, путь %.2f м" % [worker.job, worker.carry_res, worker.carry_n, route.length()])
+		return false
 	var sim: Sim = scene["sim"]
 	var man: GameState.Soldier = scene["man"]
 	var foe: GameState.Enemy = scene["foe"]
-	var anchor := man.pos + Vector3(0.0, 0.0, 6.0)
 	var pos0 := man.pos
+	var toward := Vector3(route.z, 0.0, -route.x).normalized()
+	var anchor := pos0 + toward * 6.0
 	var hp0 := foe.hp
-	_knife_ticks(sim, foe, anchor, 2.0)
-	var toward := Vector3(anchor.x - pos0.x, 0.0, anchor.z - pos0.z)
-	var step := Vector3(man.pos.x - pos0.x, 0.0, man.pos.z - pos0.z)
-	var advance := 0.0
-	if toward.length() > 0.1:
-		advance = step.dot(toward.normalized())
-	var working := man.job == "chop" or man.job == "go" or man.job == "haul" or man.working
+	_knife_ticks(sim, foe, anchor, seconds)
+	var advance := (man.pos - pos0).dot(toward)
+	var deviation := _xy(man.pos, worker.pos)
+	var hauling := man.job == "haul" and man.carry_res == "wood" and man.carry_n == 10
 	var hurt := hp0 - foe.hp
-	print("  ножи, не воин: к гоблину %.2f м, работа %s, урон гоблину %.0f" % [advance, man.job, hurt])
-	return advance < 1.0 and working and hurt == 0.0 and _xy(man.pos, anchor) > 4.0
+	print("  ножи, не воин: к гоблину %.2f м, отклонение от контроля %.2f м, работа %s, груз %s %d, урон гоблину %.0f" % [advance, deviation, man.job, man.carry_res, man.carry_n, hurt])
+	return advance < 1.0 and deviation < 1.0 and hauling and hurt == 0.0 and _xy(man.pos, anchor) > 4.0
 
 
 ## Предел 40 до покупки и 55 после. Раненому текущее здоровье растёт на ту же разницу.
