@@ -174,8 +174,17 @@ const DODGE_SPEED := 22.0
 # Восемь повышений дают два открытия и по два усиления трёх приёмов.
 const HERO_XP_KILL := 10
 const HERO_XP_ASSIST := 5
-const HERO_LEVEL_XP := [0, 40, 100, 180, 280, 400, 540, 700, 880]
+const HERO_LEVEL_XP := [0, 40, 100, 180, 280, 400, 540, 700, 880,
+	1100, 1350, 1625, 1925, 2250, 2600, 2975, 3375, 3800]
+const HERO_TRAINING_LIMIT := 9
 const HERO_POINTS_PER_LEVEL := 1
+const MASTERY_POINTS_PER_LEVEL := 1
+# Индексы в снимке героя. Шаг ветки — в процентах от базового значения.
+const MASTERY := {
+	"health": {"index": 0, "title": "Здоровье", "step": 5},
+	"damage": {"index": 1, "title": "Урон", "step": 4},
+	"recovery": {"index": 2, "title": "Восстановление приёмов", "step": 6},
+}
 const ABILITY_COST := 1
 const HERO_GEAR_COST := {"wood": 20, "iron": 12}
 const HERO_GEAR := {

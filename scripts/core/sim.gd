@@ -343,6 +343,9 @@ func add_hero(id: int, look: String = "") -> GameState.Hero:
 		h.ability_lock = maxf(previous.ability_lock - elapsed, 0.0)
 		h.xp = previous.xp
 		h.ability_points = previous.ability_points
+		h.mastery_points = previous.mastery_points
+		h.mastery.assign(previous.mastery)
+		h.hp = h.max_hp
 		h.ability_levels.assign(previous.ability_levels)
 		h.gear = previous.gear
 		_away_heroes.erase(h.look)
@@ -686,6 +689,8 @@ func command(id: int, cmd: Array) -> void:
 	match cmd[0]:
 		"ability_up":
 			_ability_up(h, cmd)
+		"mastery":
+			_mastery(h, cmd)
 		"hero_gear":
 			_hero_gear(h, cmd)
 		"ability":
@@ -782,6 +787,20 @@ func _ability_up(h: GameState.Hero, cmd: Array) -> void:
 		return
 	h.ability_points -= int(offer.cost)
 	h.ability_levels[slot - 1] += 1
+
+
+func _mastery(h: GameState.Hero, cmd: Array) -> void:
+	if cmd.size() != 3 or not cmd[1] is String or not cmd[2] is int:
+		return
+	var key: String = cmd[1]
+	var offer := st.mastery_offer(h, key)
+	if offer.is_empty() or not offer.ok or offer.rank != cmd[2]:
+		return
+	var before := h.max_hp
+	h.mastery_points -= 1
+	h.mastery[Defs.MASTERY[key].index] += 1
+	if key == "health" and h.alive:
+		h.hp += h.max_hp - before
 
 
 func _hero_gear(h: GameState.Hero, cmd: Array) -> void:
@@ -1440,7 +1459,7 @@ func _tick_phase(dt: float) -> void:
 		_grow_saplings()
 		for h: GameState.Hero in st.heroes.values():
 			if h.alive:
-				h.hp = Defs.HERO_HP
+				h.hp = h.max_hp
 		_fx("dawn", Vector3.ZERO)
 
 
@@ -2488,7 +2507,7 @@ func _tick_heroes(dt: float) -> void:
 			h.respawn -= dt * rate
 			if h.respawn <= 0.0:
 				h.alive = true
-				h.hp = Defs.HERO_HP
+				h.hp = h.max_hp
 				h.pos = _spawn_point(h.slot)
 				h.mark = h.pos
 				h.slow = 0.0
@@ -2517,11 +2536,11 @@ func _tick_heroes(dt: float) -> void:
 				h.carry[key] = 0
 			_emit(["stock", stock])
 			_fx("deposit", h.pos)
-		if inside and h.hp < Defs.HERO_HP:
+		if inside and h.hp < h.max_hp:
 			var before := h.hp
 			var infirmary := st.has_building("infirmary")
 			var mul: float = Defs.INFIRMARY_REGEN_MUL if infirmary else 1.0
-			h.hp = minf(h.hp + Defs.HERO_REGEN * mul * dt, Defs.HERO_HP)
+			h.hp = minf(h.hp + Defs.HERO_REGEN * mul * dt, h.max_hp)
 			# Без лазарета жизнь всё так же растёт, но цифры нет.
 			if infirmary:
 				_float_heal(_num_key("h", h.id), h.hp - before, h.pos + Vector3(0, 1.2, 0))
@@ -2674,7 +2693,10 @@ func _damage_soldier(u: GameState.Soldier, amount: float, by: String = "", tone:
 func _hero_xp(h: GameState.Hero, amount: int) -> void:
 	var level := h.level
 	h.xp += amount
-	h.ability_points += (h.level - level) * Defs.HERO_POINTS_PER_LEVEL
+	var reached := h.level
+	var training := mini(reached, Defs.HERO_TRAINING_LIMIT) - mini(level, Defs.HERO_TRAINING_LIMIT)
+	h.ability_points += training * Defs.HERO_POINTS_PER_LEVEL
+	h.mastery_points += (reached - level - training) * Defs.MASTERY_POINTS_PER_LEVEL
 
 
 func _earn_xp(u: GameState.Soldier, points: float) -> void:
@@ -2714,6 +2736,9 @@ func _garrison_hit(e: GameState.Enemy, amount: float, how: String, soldier_id: i
 func _damage_enemy(e: GameState.Enemy, amount: float, how: String, hero_id: int = -1, tone: String = "foe") -> void:
 	if not e.alive:
 		return
+	var hero: GameState.Hero = st.heroes.get(hero_id)
+	if hero != null:
+		amount *= 1.0 + hero.mastery_bonus("damage") / 100.0
 	if how == "arrow":
 		amount *= 1.0 - float(Defs.ENEMIES[e.kind].get("armor", 0.0))
 	var before := e.hp
@@ -2724,7 +2749,6 @@ func _damage_enemy(e: GameState.Enemy, amount: float, how: String, hero_id: int 
 				band.reply_by = 0.0
 	if e.hp < 0.0:
 		e.hp = 0.0
-	var hero: GameState.Hero = st.heroes.get(hero_id)
 	if hero != null and e.hp < before and e.hp > 0.0:
 		e.hero_helpers[hero.look] = true
 	# Броня стрелы уже в amount. Цифра — сколько жизни реально ушло, не замах.
@@ -8562,12 +8586,12 @@ func _doctor_tend(u: GameState.Soldier) -> void:
 		_float_heal(_num_key("u", other.id), other.hp - before, other.pos + Vector3(0, 1.1, 0))
 		pts.append(other.pos + Vector3(0, 1.1, 0))
 	for h: GameState.Hero in st.heroes.values():
-		if not _hero_fights(h) or h.hp >= Defs.HERO_HP - 0.05:
+		if not _hero_fights(h) or h.hp >= h.max_hp - 0.05:
 			continue
 		if _xz(u.pos, h.pos) > radius:
 			continue
 		var before_h := h.hp
-		h.hp = minf(h.hp + amount, Defs.HERO_HP)
+		h.hp = minf(h.hp + amount, h.max_hp)
 		restored += h.hp - before_h
 		_float_heal(_num_key("h", h.id), h.hp - before_h, h.pos + Vector3(0, 1.2, 0))
 		pts.append(h.pos + Vector3(0, 1.2, 0))

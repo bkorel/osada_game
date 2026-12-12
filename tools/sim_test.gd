@@ -264,6 +264,12 @@ func _suite() -> bool:
 	ok = _run("late_nights", _late_nights) and ok
 	ok = _run("hero_xp", _hero_xp) and ok
 	ok = _run("hero_training", _hero_training) and ok
+	ok = _run("mastery_levels", _mastery_levels) and ok
+	ok = _run("mastery_offers", _mastery_offers) and ok
+	ok = _run("mastery_health", _mastery_health) and ok
+	ok = _run("mastery_damage", _mastery_damage) and ok
+	ok = _run("mastery_recovery", _mastery_recovery) and ok
+	ok = _run("mastery_net", _mastery_net) and ok
 	ok = _run("hero_gear_buy", _hero_gear_buy) and ok
 	ok = _run("hero_gear_effects", _hero_gear_effects) and ok
 	ok = _run("hero_growth_net", _hero_growth_net) and ok
@@ -2773,7 +2779,7 @@ func _hero_training() -> bool:
 		if i == 3 and (h.get("level") != 2 or h.get("ability_points") != 1):
 			return false
 	var info: Dictionary = st.call("hero_progress", h)
-	if not info.max or info.level != 9 or info.points != 8 or info.floor != info.next:
+	if info.max or info.level != 9 or info.points != 8 or info.floor != 880 or info.next != 1100:
 		return false
 	for bad: Array in [["ability_up"], ["ability_up", 2], ["ability_up", "2", 0], ["ability_up", 2, false],
 			["ability_up", 0, 0], ["ability_up", 4, 0], ["ability_up", 2, 1], ["ability_up", 2, 0, 0]]:
@@ -2797,6 +2803,208 @@ func _hero_training() -> bool:
 	print("  предел героя и ранги: ", info.level, " / ", h.ability_levels)
 	return h.ability_levels == [3, 3, 3] and h.get("ability_points") == 0 and st.stock == stock \
 		and other.ability_levels == [1, 0, 0] and other.get("xp") == 0
+
+
+func _mastery_levels() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(42)
+	var thresholds := [1100, 1350, 1625, 1925, 2250, 2600, 2975, 3375, 3800]
+	for i in thresholds.size():
+		var target: int = thresholds[i]
+		sim._hero_xp(h, target - h.xp - 1)
+		var before := st.hero_progress(h)
+		if before.max or before.next != target or before.level != 9 + i or before.points != 8 or h.get("mastery_points") != i:
+			return false
+		sim._hero_xp(h, 1)
+		var after := st.hero_progress(h)
+		if after.floor != target or after.level != 10 + i or after.points != 8 or h.get("mastery_points") != i + 1:
+			return false
+	sim._hero_xp(h, 1000)
+	var end := st.hero_progress(h)
+	# За раз пересекаем границу двух видов очков. Старые очки можно тратить и после неё.
+	var other := sim.add_hero(7)
+	sim._hero_xp(other, 3800)
+	sim.command(other.id, ["ability_up", 2, 0])
+	print("  предел мастерства: ", end.level, ", очки приёмов и мастерства: ", end.points, " / ", h.get("mastery_points"))
+	return end.max and end.level == 18 and end.floor == end.next and end.points == 8 and h.get("mastery_points") == 9 \
+		and other.ability_points == 7 and other.ability_levels == [1, 1, 0] and other.get("mastery_points") == 9
+
+
+func _mastery_buy(sim: Sim, h: GameState.Hero, key: String, count: int) -> bool:
+	if not sim.st.has_method("mastery_offer"):
+		return false
+	for i in count:
+		var offer: Dictionary = sim.st.call("mastery_offer", h, key)
+		if not offer.ok:
+			return false
+		sim.command(h.id, offer.cmd)
+		sim.command(h.id, offer.cmd)
+	return true
+
+
+func _mastery_health() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(42)
+	sim._hero_xp(h, 3800)
+	h.hp = 50.0
+	if not _mastery_buy(sim, h, "health", 9):
+		return false
+	if h.get("mastery") != [9, 0, 0] or h.get("max_hp") != 174.0 or h.hp != 104.0:
+		return false
+	h.hp = 173.9
+	sim._tick_heroes(1.0)
+	if h.hp != 174.0:
+		return false
+	h.hp = 173.0
+	h.attack_cd = 0.1
+	var doctor := sim._spawn_soldier(_of_kind(st, "infirmary"), "doctor")
+	doctor.pos = h.pos
+	sim._doctor_tend(doctor)
+	if h.hp != 174.0:
+		return false
+	h.hp = 30.0
+	st.phase = "night"
+	st.night_time = Defs.NIGHT_MIN
+	sim._tick_phase(Defs.TICK)
+	if h.hp != 174.0:
+		return false
+	sim._damage_hero(h, 999.0)
+	sim._tick_heroes(h.respawn + Defs.TICK)
+	return h.alive and h.hp == 174.0 and h.get("mastery_points") == 0
+
+
+func _mastery_damage() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var man := sim._spawn_soldier(_army_arm(st), "swordsman")
+	var h := sim.add_hero(man.id)
+	var other := sim.add_hero(42)
+	sim._hero_xp(h, 3800)
+	if not _mastery_buy(sim, h, "damage", 9):
+		return false
+	h.pos = Vector3(0, st.ground(0, 40), 40)
+	var e := _plant(sim, "orc", h.pos + Vector3.BACK)
+	e.hp = 500.0
+	sim._garrison_hit(e, 10.0, "sword", man.id)
+	sim._damage_enemy(e, 10.0, "sword", other.id)
+	if not _near(e.hp, 480.0):
+		return false
+	sim.command(h.id, ["atk", Vector3.BACK])
+	sim._tick_heroes(Defs.SWING_DELAY + Defs.TICK)
+	if not _near(480.0 - e.hp, Defs.SWORD_DMG * 1.36):
+		return false
+	var before := e.hp
+	sim.command(h.id, ["shoot", Vector3.BACK])
+	_fly_shots(sim, 0.3)
+	if not _near(before - e.hp, Defs.BOLT_DMG * 1.36):
+		return false
+	before = e.hp
+	sim.command(h.id, ["ability", 1, e.pos])
+	sim._tick_heroes(Defs.SWING_DELAY + Defs.TICK)
+	if not _near(before - e.hp, Defs.SPIN_DAMAGE * 1.36):
+		return false
+	var tree := _work_face(st, h, "tree")
+	if tree == null:
+		return false
+	var left := tree.left
+	sim.command(h.id, ["atk", Vector3.LEFT])
+	sim._tick_heroes(Defs.SWING_DELAY + Defs.TICK)
+	return tree.left == left - 1 and h.carry.wood == 3
+
+
+func _mastery_recovery() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	for id in [42, 7]:
+		var h := sim.add_hero(id)
+		h.pos = Vector3(0, st.ground(0, 40), 40)
+		sim._hero_xp(h, 3800)
+		for slot in [2, 3]:
+			sim.command(id, ["ability_up", slot, 0])
+		sim.command(id, ["ability", 1, h.pos + Vector3.BACK])
+		var first := HeroTechniques.cooldown(h.look, 1)
+		if not _mastery_buy(sim, h, "recovery", 9) or not is_equal_approx(h.ability_cd[0], first):
+			return false
+		sim._tick_heroes(first)
+		for slot in [1, 2, 3]:
+			sim.command(id, ["ability", slot, h.pos + Vector3.BACK * 3.0])
+			var base := HeroTechniques.cooldown(h.look, slot)
+			if not is_equal_approx(h.ability_cd[slot - 1], base / 1.54):
+				return false
+			sim._tick_heroes(base)
+	return true
+
+
+func _mastery_offers() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(42)
+	if not st.has_method("mastery_offer") or not st.call("mastery_offer", h, "speed").is_empty():
+		return false
+	var locked: Dictionary = st.call("mastery_offer", h, "health")
+	if locked.ok or locked.reason == "" or st.hero_progress(h).mastery_points != 0:
+		return false
+	var stock := st.stock.duplicate()
+	sim._hero_xp(h, 3800)
+	for bad: Array in [["mastery"], ["mastery", "health"], ["mastery", 0, 0], ["mastery", "health", false],
+			["mastery", "health", -1], ["mastery", "health", 1], ["mastery", "speed", 0], ["mastery", "damage", 0, 0]]:
+		sim.command(h.id, bad)
+	var steps := {"health": 5, "damage": 4, "recovery": 6}
+	for key: String in steps:
+		for rank in 3:
+			var offer: Dictionary = st.call("mastery_offer", h, key)
+			if not offer.ok or offer.reason != "" or offer.title == "" or offer.cmd != ["mastery", key, rank]:
+				return false
+			if offer.rank != rank or offer.step != steps[key] or offer.bonus != rank * int(steps[key]):
+				return false
+			if not _mastery_buy(sim, h, key, 1):
+				return false
+	var spent: Dictionary = st.call("mastery_offer", h, "recovery")
+	return not spent.ok and spent.reason != "" and spent.bonus == 18 and h.get("mastery") == [3, 3, 3] \
+		and st.hero_progress(h).mastery_points == 0 and h.ability_points == 8 and st.stock == stock
+
+
+func _mastery_net() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(42, "hero_red")
+	sim._hero_xp(h, 1925)
+	if not _mastery_buy(sim, h, "health", 1):
+		return false
+	var client := GameState.new(WorldMap.new(7))
+	client.unpack_full(bytes_to_var(var_to_bytes(st.pack_full())))
+	var mine: GameState.Hero = client.heroes[h.id]
+	if mine.get("max_hp") != 126.0 or mine.hp != 126.0 or mine.get("mastery_points") != 3 or mine.get("mastery") != [1, 0, 0]:
+		return false
+	var row := HeroTechniques.pack(h)
+	if not _mastery_buy(sim, h, "damage", 1) or not _mastery_buy(sim, h, "recovery", 1):
+		return false
+	var copy := GameState.Hero.new()
+	HeroTechniques.unpack(copy, row)
+	if copy.get("mastery") != [1, 0, 0]:
+		return false
+	HeroTechniques.unpack(copy, row.slice(0, 14))
+	if copy.get("mastery") != [0, 0, 0] or copy.get("mastery_points") != 0 or copy.get("max_hp") != Defs.HERO_HP:
+		return false
+	var buy: Dictionary = st.call("mastery_offer", h, "health")
+	h.mount = 0
+	sim.command(h.id, buy.cmd)
+	h.mount = -1
+	sim._damage_hero(h, 999.0)
+	sim.command(h.id, buy.cmd)
+	for packet in st.pack_dynamic():
+		client.unpack_dynamic(bytes_to_var(var_to_bytes(packet)), h.id)
+	if mine.alive or mine.hp != 0.0 or mine.get("mastery") != [1, 1, 1] or mine.get("mastery_points") != 1:
+		return false
+	sim._tick_heroes(h.respawn + Defs.TICK)
+	sim.remove_hero(h.id)
+	var back := sim.add_hero(9, h.look)
+	if back.get("mastery") != [1, 1, 1] or back.get("mastery_points") != 1 or back.get("max_hp") != 126.0:
+		return false
+	sim.command(back.id, buy.cmd)
+	return back.get("mastery") == [2, 1, 1] and back.get("mastery_points") == 0 and h.get("mastery") == [1, 1, 1]
 
 
 func _hero_gear_buy() -> bool:

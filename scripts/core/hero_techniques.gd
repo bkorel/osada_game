@@ -21,6 +21,11 @@ static func cooldown(look: String, slot: int) -> float:
 	return Defs.RANGER_CD[slot - 1] if look == "hero_red" else Defs.KNIGHT_CD[slot - 1]
 
 
+## При покупке мастерства уже начавшееся восстановление идёт по старому сроку.
+static func cooldown_for(h: GameState.Hero, slot: int) -> float:
+	return cooldown(h.look, slot) / (1.0 + h.mastery_bonus("recovery") / 100.0)
+
+
 static func power(h: GameState.Hero, slot: int) -> float:
 	if slot < 1 or slot > 3 or slot > h.ability_levels.size():
 		return 0.0
@@ -38,7 +43,7 @@ static func ready(h: GameState.Hero, slot: int) -> bool:
 static func pack(h: GameState.Hero) -> Array:
 	return [h.combo, h.combo_left, h.ability_cd.duplicate(), h.ability_lock, h.ability_slot,
 		h.aura_left, h.rain_pos, h.rain_left, h.swing, h.spin_left, h.ability_levels.duplicate(),
-		h.xp, h.ability_points, h.gear]
+		h.xp, h.ability_points, h.gear, h.mastery_points, h.mastery.duplicate()]
 
 
 static func unpack(h: GameState.Hero, row: Array) -> void:
@@ -58,6 +63,12 @@ static func unpack(h: GameState.Hero, row: Array) -> void:
 		h.xp = row[11]
 		h.ability_points = row[12]
 		h.gear = row[13]
+	if row.size() > 15:
+		h.mastery_points = row[14]
+		h.mastery.assign(row[15])
+	else:
+		h.mastery_points = 0
+		h.mastery.fill(0)
 
 
 static func begin_swing(h: GameState.Hero) -> void:
@@ -141,7 +152,7 @@ static func cast(sim: Sim, h: GameState.Hero, cmd: Array) -> void:
 		target.z = clampf(target.z, -Defs.HALF, Defs.HALF)
 		target.y = sim.st.ground(target.x, target.z)
 	_break_combo(h)
-	h.ability_cd[slot - 1] = cooldown(h.look, slot)
+	h.ability_cd[slot - 1] = cooldown_for(h, slot)
 	h.ability_lock = Defs.ABILITY_LOCK
 	h.ability_slot = slot
 	h.attack_cd = maxf(h.attack_cd, h.ability_lock)

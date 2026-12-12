@@ -61,6 +61,9 @@ class Hero:
 	var yaw := 0.0
 	var moving := false
 	var hp := Defs.HERO_HP
+	var max_hp: float:
+		get:
+			return Defs.HERO_HP * (100 + mastery_bonus("health")) / 100.0
 	var alive := true
 	var respawn := 0.0
 	var carry := {"wood": 0, "stone": 0, "iron": 0, "crystal": 0, "food": 0}
@@ -84,6 +87,8 @@ class Hero:
 		get:
 			return Defs.HERO_LEVEL_XP.bsearch(xp, false)
 	var ability_points := 0
+	var mastery_points := 0
+	var mastery: Array[int] = [0, 0, 0]
 	var gear := ""
 	var ability_levels: Array[int] = [1, 0, 0]  # 0 — закрыт, 1 — открыт, 2 и 3 — улучшения
 	var ability_cd := PackedFloat64Array([0.0, 0.0, 0.0])
@@ -103,6 +108,10 @@ class Hero:
 	var slow := 0.0                # секунд холода; в снимок едет, клиент режет свой шаг сам
 	var slow_mul := 1.0
 	var mark := Vector3.ZERO       # где стоял на прошлом тике, чтобы отличить шаг от переноса
+
+	func mastery_bonus(key: String) -> int:
+		var branch: Dictionary = Defs.MASTERY[key]
+		return mastery[branch.index] * int(branch.step)
 
 	func shoot_interval() -> float:
 		return Defs.BOLT_CD / (1.0 + Defs.SHOT_HASTE) if gear == "speed" else Defs.BOLT_CD
@@ -1840,7 +1849,8 @@ func forge_arms_level(branch: String) -> int:
 func hero_progress(h: Hero) -> Dictionary:
 	var level := h.level
 	var limit := Defs.HERO_LEVEL_XP.size()
-	return {"level": level, "xp": h.xp, "points": h.ability_points, "max": level == limit,
+	return {"level": level, "xp": h.xp, "points": h.ability_points, "mastery_points": h.mastery_points,
+		"max": level == limit,
 		"floor": Defs.HERO_LEVEL_XP[level - 1], "next": Defs.HERO_LEVEL_XP[mini(level, limit - 1)]}
 
 
@@ -1872,6 +1882,19 @@ func ability_offer(h: Hero, slot: int) -> Dictionary:
 			reason = "Не хватает очков способностей"
 	return {"title": title, "text": text, "level": level, "max": capped, "cost": 0 if capped else Defs.ABILITY_COST,
 		"ok": reason == "", "reason": reason, "cmd": ["ability_up", slot, level]}
+
+
+func mastery_offer(h: Hero, key: String) -> Dictionary:
+	if not Defs.MASTERY.has(key):
+		return {}
+	var branch: Dictionary = Defs.MASTERY[key]
+	var rank: int = h.mastery[branch.index]
+	var reason := _growth_reason(h)
+	if reason == "" and h.mastery_points <= 0:
+		reason = "Не хватает очков мастерства"
+	var ok := reason == ""
+	return {"ok": ok, "cmd": ["mastery", key, rank] if ok else [], "reason": reason,
+		"rank": rank, "title": branch.title, "bonus": h.mastery_bonus(key), "step": branch.step}
 
 
 func hero_gear_offer(h: Hero, key: String) -> Dictionary:
