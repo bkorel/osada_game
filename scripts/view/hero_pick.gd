@@ -7,6 +7,7 @@ signal go(look: String)
 signal wait_friend(look: String)
 signal cancelled
 
+const PortraitPose := preload("res://scripts/view/hero_portrait_pose.gd")
 const _GAP := 5.0
 const _TITLES := {
 	"hero_meshy": "Рыцарь",
@@ -14,7 +15,7 @@ const _TITLES := {
 }
 const _X := {
 	"hero_meshy": -0.95,
-	"hero_red": 0.95,
+	"hero_red": 1.29,
 }
 
 var _role := "solo"
@@ -31,9 +32,6 @@ var _note: Label
 var _hot := ""
 var _gap := 0.0
 var _in_swing := false
-var _rng := RandomNumberGenerator.new()
-# Занятые круги двора (x, z, радиус): ноги героев, дома, стволы — трава туда не сыплется.
-var _clear: Array[Vector3] = []
 
 
 func setup(role: String, taken: String, mine: String) -> void:
@@ -153,8 +151,18 @@ func _swing(look: String) -> void:
 		return
 	var view := got as UnitView
 	# Без секунд: клип в свою длину, не под alen боя. reel не задан — клип случайный.
+	if look == "hero_meshy":
+		PortraitPose.leave_stance(view)
 	view.act("attack")
-	_gear(view, "sword")
+	if look == "hero_red":
+		# У выпадов разное начало отсчёта. Оставляем место для шага перед кнопками.
+		match view.player.current_animation:
+			"attack2":
+				view.model.position = Vector3(-0.47, 0.035, 1.12)
+			"attack4":
+				view.model.position = Vector3(-0.2, 0.035, 0.66)
+			_:
+				view.model.position = Vector3(-0.06, 0.035, 0.10)
 
 
 func _rest(look: String) -> void:
@@ -162,64 +170,70 @@ func _rest(look: String) -> void:
 	if not is_instance_valid(got):
 		return
 	var view := got as UnitView
-	view.show_idle()
-	_gear(view, "stow")
+	if look == "hero_meshy":
+		PortraitPose.stand(view)
+	else:
+		view.model.position = Vector3(0.35, 0.035, 0.06)
+		view.show_idle()
 
 
 func _build_stage() -> void:
 	var env := Environment.new()
 	var sky_mat := ProceduralSkyMaterial.new()
-	sky_mat.sky_top_color = Color(0.15, 0.22, 0.36)
-	sky_mat.sky_horizon_color = Color(0.76, 0.62, 0.44)
-	sky_mat.ground_horizon_color = Color(0.30, 0.24, 0.18)
-	sky_mat.ground_bottom_color = Color(0.06, 0.05, 0.045)
+	sky_mat.sky_top_color = Color("#6598b5")
+	sky_mat.sky_horizon_color = Color("#f4dfbb")
+	sky_mat.ground_horizon_color = sky_mat.sky_horizon_color
 	var sky := Sky.new()
 	sky.sky_material = sky_mat
 	env.background_mode = Environment.BG_SKY
 	env.sky = sky
-	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
-	env.ambient_light_energy = 0.9
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	env.ambient_light_color = Color("#e7efff")
+	env.ambient_light_energy = 0.48
 	env.tonemap_mode = Environment.TONE_MAPPER_ACES
-	env.tonemap_white = 6.0
+	env.tonemap_white = 5.2
+	env.fog_enabled = true
+	env.fog_light_color = Color("#bacbd1")
+	env.fog_depth_begin = 5.0
+	env.fog_depth_end = 65.0
+	env.fog_sky_affect = 0.08
+	env.fog_depth_curve = 1.5
+	env.fog_mode = Environment.FOG_MODE_DEPTH
 	var world := WorldEnvironment.new()
 	world.environment = env
 	add_child(world)
-	var sun := DirectionalLight3D.new()
-	sun.rotation_degrees = Vector3(-38, 24, 0)
-	sun.light_energy = 1.4
-	sun.shadow_enabled = true
-	add_child(sun)
-	var floor := MeshInstance3D.new()
-	var plane := PlaneMesh.new()
-	# Земля шире площадки и уходит назад: дома и деревья двора стоят на ней, а не в небе.
-	plane.size = Vector2(26, 18)
-	floor.mesh = plane
-	var mat := StandardMaterial3D.new()
-	mat.albedo_color = Color(0.29, 0.34, 0.18)
-	mat.roughness = 0.94
-	floor.material_override = mat
-	floor.position = Vector3(0.0, -0.03, -2.5)
-	add_child(floor)
+	_light(Vector3(-33, -32, 0), Color("#ffe4ba"), 1.15, true)
+	_light(Vector3(-12, 35, 0), Color("#daeaff"), 0.46)
+	_light(Vector3(-30, 152, 0), Color("#fff1cf"), 0.92)
+	# Низкий отражённый свет под капюшоном раскрывает глаза следопытки.
+	var bounce := OmniLight3D.new()
+	bounce.position = Vector3(1.05, 1.24, 1.65)
+	bounce.omni_range = 3.2
+	bounce.light_color = Color("#ffeddb")
+	bounce.light_energy = 1.25
+	add_child(bounce)
 	_ring = MeshInstance3D.new()
-	var disc := CylinderMesh.new()
-	disc.top_radius = 0.62
-	disc.bottom_radius = 0.62
-	disc.height = 0.03
-	disc.radial_segments = 28
-	_ring.mesh = disc
-	var ring_mat := StandardMaterial3D.new()
-	ring_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	ring_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	ring_mat.albedo_color = Color(1.0, 0.78, 0.32, 0.92)
-	ring_mat.emission_enabled = true
-	ring_mat.emission = Color(0.95, 0.68, 0.22)
-	ring_mat.emission_energy_multiplier = 0.45
-	_ring.material_override = ring_mat
+	var band := TorusMesh.new()
+	band.inner_radius = 0.65
+	band.outer_radius = 0.68
+	band.rings = 64
+	band.ring_segments = 8
+	_ring.mesh = band
+	var gold := StandardMaterial3D.new()
+	gold.albedo_color = Color("#e4b466")
+	gold.metallic = 0.46
+	_ring.material_override = gold
 	_ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(_ring)
 	_cam = Camera3D.new()
 	_cam.name = "Cam"
 	_cam.fov = 36.0
+	var focus := CameraAttributesPractical.new()
+	focus.dof_blur_far_enabled = true
+	focus.dof_blur_far_distance = 8.0
+	focus.dof_blur_far_transition = 17.0
+	focus.dof_blur_amount = 0.055
+	_cam.attributes = focus
 	_cam.current = true
 	# Дальше и выше: под фигурами остаются подписи и кнопки, ноги не уезжают за край.
 	_cam.position = Vector3(0.0, 1.45, 5.05)
@@ -227,103 +241,117 @@ func _build_stage() -> void:
 	_cam.look_at(Vector3(0.0, 1.05, 0.0), Vector3.UP)
 
 
-## Двор вокруг площадки: дома, деревья, кусты и утварь сзади и по бокам, трава по земле.
-## Просвет между фигурами и место под ногами пустые: декор не встаёт ни между героями,
-## ни перед ними, кольцо выбора ничем не накрыто. Расстановка от зерна — кадр стабилен.
+func _light(angles: Vector3, color: Color, energy: float, shadows := false) -> void:
+	var light := DirectionalLight3D.new()
+	light.rotation_degrees = angles
+	light.light_color = color
+	light.light_energy = energy
+	light.shadow_enabled = shadows
+	add_child(light)
+
+
 func _build_yard() -> void:
-	_rng.seed = 261130
-	# Круги под ногами и полоса перед ногами к камере: кольцо и сапоги на чистом месте.
-	_keep(Vector2(float(_X["hero_meshy"]), 0.0), 1.05)
-	_keep(Vector2(float(_X["hero_meshy"]), 1.0), 1.0)
-	_keep(Vector2(float(_X["hero_red"]), 0.0), 1.05)
-	_keep(Vector2(float(_X["hero_red"]), 1.0), 1.0)
-	# Камера смотрит в −Z: двор — это z < −2. Дома сжаты, чтобы крыша не резалась
-	# верхней кромкой кадра, а стены по экрану не заходили за фигуры.
-	_prop("izba", Vector3(-4.2, 0.0, -4.5), PI - 0.42, 0.85, 2.1)
-	_prop("cottage", Vector3(4.4, 0.0, -5.0), PI + 0.54, 0.9, 1.9)
-	# Деревья за домами и по краям кадра; стволы не попадают в просвет между героями.
-	_prop("tree_pine_a", Vector3(-7.0, 0.0, -5.6), _rng.randf() * TAU, 0.9, 0.9)
-	_prop("tree_birch", Vector3(-2.9, 0.0, -6.4), _rng.randf() * TAU, 1.0, 0.9)
-	_prop("tree_oak_a", Vector3(2.0, 0.0, -7.2), _rng.randf() * TAU, 0.8, 0.9)
-	_prop("tree_pine_a", Vector3(7.3, 0.0, -5.8), _rng.randf() * TAU, 0.85, 0.9)
-	# Кусты у стен и по бокам двора.
-	_prop("bush_a", Vector3(-2.7, 0.0, -3.2), _rng.randf() * TAU, 1.2, 0.7)
-	_prop("bush_juniper", Vector3(2.8, 0.0, -3.0), _rng.randf() * TAU, 1.15, 0.7)
-	_prop("bush_a", Vector3(6.1, 0.0, -3.5), _rng.randf() * TAU, 1.3, 0.7)
-	_prop("bush_juniper", Vector3(-6.0, 0.0, -2.8), _rng.randf() * TAU, 1.1, 0.7)
-	# Утварь у домов, как на хуторах карты: бочка с ящиком у избы, мешки у хаты.
-	_prop("barrel", Vector3(-3.3, 0.0, -3.0), _rng.randf() * TAU, 1.0, 0.6)
-	_prop("crate", Vector3(-2.85, 0.0, -3.4), 0.5, 1.0, 0.6)
-	_prop("sack_pile", Vector3(3.35, 0.0, -3.6), -0.8, 1.0, 0.6)
-	_scatter_grass()
+	# Дальние ворота замыкают перспективу мощения; башни обрамляют двор по краям.
+	_prop("gatehouse", Vector3(0, 0, -25), PI, 0.64)
+	_prop("keep", Vector3(-1, 0, -38), PI + 0.13, 0.62)
+	for side: int in [-1, 1]:
+		_prop("keep", Vector3(10.8 * side, 0, -21), PI + side * 0.18, 0.52)
+		_planter(side)
+		for i in 4:
+			_prop("wall_t1", Vector3(side * (5.9 + i * 4.0), 0, -25), 0.0, 1.0)
+	_ground()
 
 
-## Модель двора только через Models.make: он подменяет материалы, иначе модель белая.
-func _prop(model: String, at: Vector3, yaw: float, scale: float = 1.0, clear_r: float = 0.0) -> void:
+func _planter(side: int) -> void:
+	var trough := BoxMesh.new()
+	trough.size = Vector3(1.64, 0.35, 5.95)
+	var stone := StandardMaterial3D.new()
+	stone.albedo_color = Color("#a39984")
+	trough.material = stone
+	var base := MeshInstance3D.new()
+	base.mesh = trough
+	base.position = Vector3(side * 5.8, 0.175, -8.87)
+	add_child(base)
+	for i in 4:
+		_prop("bush_a", Vector3(side * 5.8, 0.32, -6.8 - i * 1.38), side * (0.32 + i), 0.65)
+
+
+func _prop(model: String, at: Vector3, yaw: float, factor: float) -> void:
 	var node := Models.make(model)
 	node.position = at
 	node.rotation.y = yaw
-	node.scale = Vector3.ONE * scale
+	node.scale = Vector3.ONE * factor
+	var chunks := node.find_child("chunks", true, false) as Node3D
+	if chunks != null:
+		chunks.hide()
 	add_child(node)
-	if clear_r > 0.0:
-		_keep(Vector2(at.x, at.z), clear_r)
 
 
-func _keep(at: Vector2, radius: float) -> void:
-	_clear.append(Vector3(at.x, at.y, radius))
-
-
-func _yard_open(x: float, z: float) -> bool:
-	for c: Vector3 in _clear:
-		if Vector2(x - c.x, z - c.y).length() < c.z:
-			return false
-	return true
-
-
-## Трава одним MultiMesh на вид, как в NatureView. Пучки про занятые места не знают,
-## поэтому круги под ногами, домами и стволами пропускаем сами.
-func _scatter_grass() -> void:
-	for spec: Array in [["grass_tuft", 80, 0.9, 1.5], ["grass_short", 55, 0.9, 1.4], ["grass_tall", 26, 0.8, 1.2]]:
-		var got: Array = Models.mesh_of(String(spec[0]))
-		if got.is_empty():
-			continue
-		var mesh: Mesh = got[0]
-		var base: Transform3D = got[1]
-		var points: Array[Transform3D] = []
-		var guard := 0
-		while points.size() < int(spec[1]) and guard < int(spec[1]) * 14:
-			guard += 1
-			var x := _rng.randf_range(-8.0, 8.0)
-			var z := _rng.randf_range(-8.0, 2.2)
-			if not _yard_open(x, z):
-				continue
-			var s := _rng.randf_range(float(spec[2]), float(spec[3]))
-			var basis := Basis(Vector3.UP, _rng.randf() * TAU).scaled(Vector3(s, s * _rng.randf_range(0.85, 1.2), s))
-			points.append(Transform3D(basis, Vector3(x, 0.0, z)))
-		if points.is_empty():
-			continue
-		var mm := MultiMesh.new()
-		mm.transform_format = MultiMesh.TRANSFORM_3D
-		mm.mesh = mesh
-		mm.instance_count = points.size()
-		for i in points.size():
-			mm.set_instance_transform(i, points[i] * base)
-		var mmi := MultiMeshInstance3D.new()
-		mmi.multimesh = mm
-		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		add_child(mmi)
+func _ground() -> void:
+	var floor_mesh := PlaneMesh.new()
+	floor_mesh.size = Vector2(70, 60)
+	var floor_view := MeshInstance3D.new()
+	floor_view.mesh = floor_mesh
+	floor_view.position = Vector3(0, 0, -17)
+	# Швы кладки затихают с расстоянием, чтобы дорожка не рябила за фигурами.
+	var paving := Shader.new()
+	paving.code = """
+shader_type spatial;
+varying vec2 tile;
+void vertex() {
+	tile = VERTEX.xz / vec2(1.05, 0.63);
+}
+void fragment() {
+	vec2 cell = vec2(tile.x + 0.5 * mod(floor(tile.y), 2.0), tile.y);
+	vec2 edge = 0.5 - abs(fract(cell) - 0.5);
+	vec2 seam = smoothstep(vec2(0.0), vec2(0.012) + fwidth(tile), edge);
+	float grain = fract(sin(dot(floor(cell), vec2(12.9898, 78.233))) * 43758.5453);
+	ALBEDO = mix(vec3(0.145, 0.125, 0.105), vec3(0.29, 0.25, 0.203),
+		min(seam.x, seam.y) * (0.74 + 0.26 * grain));
+	ROUGHNESS = 0.92;
+}
+"""
+	var mat := ShaderMaterial.new()
+	mat.shader = paving
+	floor_view.material_override = mat
+	add_child(floor_view)
 
 
 func _build_figures() -> void:
-	for look in ["hero_meshy", "hero_red"]:
+	for look: String in ["hero_meshy", "hero_red"]:
 		var view := UnitView.new()
 		add_child(view)
-		var knight: bool = String(look) == "hero_meshy"
-		view.setup(look, Color(0.3, 0.5, 0.9), Color(0.3, 0.8, 0.35), 1.9, Color(0.35, 0.65, 1.0, 0.55) if knight else Color(1.0, 0.45, 0.35, 0.55))
-		# Перёд модели смотрит в −Z, камера стоит в +Z: разворот к зрителю.
-		view.place(Vector3(float(_X[look]), 0.0, 0.0), PI)
-		_gear(view, "stow")
+		var knight := look == "hero_meshy"
+		var model_name := "hero_knight" if knight else look
+		view.setup(model_name, Color.WHITE, Color.WHITE, 2.25 if knight else 2.05, Color.TRANSPARENT, true)
+		view.place(Vector3(float(_X[look]), 0, 0), PI + (0.36 if knight else -0.18))
 		_views[look] = view
+		if not knight:
+			_fit_jump(view.player)
+			for gear: String in ["pick_hand", "pick_back"]:
+				view.model.find_child(gear, true, false).hide()
+		_rest(look)
+
+
+## В прыжке голова выходила за верх портрета. Снижаем только подъём таза
+## в копии клипа для меню. Движение стоп при приземлении остаётся прежним.
+func _fit_jump(player: AnimationPlayer) -> void:
+	if not player.has_animation("attack4"):
+		return
+	var library := player.get_animation_library("").duplicate() as AnimationLibrary
+	var jump := player.get_animation("attack4").duplicate() as Animation
+	for track in jump.get_track_count():
+		if jump.track_get_type(track) != Animation.TYPE_POSITION_3D or not String(jump.track_get_path(track)).ends_with(":Hips"):
+			continue
+		for i in jump.track_get_key_count(track):
+			var pos: Vector3 = jump.track_get_key_value(track, i)
+			if pos.y > 1.08:
+				pos.y = 1.08 + (pos.y - 1.08) * 0.14
+				jump.track_set_key_value(track, i, pos)
+	library.remove_animation("attack4")
+	library.add_animation("attack4", jump)
+	player.remove_animation_library("")
+	player.add_animation_library("", library)
 
 
 func _build_ui() -> void:
@@ -333,13 +361,22 @@ func _build_ui() -> void:
 	root.set_anchors_preset(Control.PRESET_FULL_RECT)
 	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	layer.add_child(root)
+	var face := SystemFont.new()
+	face.font_names = PackedStringArray(["Georgia", "Liberation Serif", "DejaVu Serif"])
 	for look in ["hero_meshy", "hero_red"]:
 		var label := Label.new()
 		label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		label.vertical_alignment = VERTICAL_ALIGNMENT_TOP
-		label.add_theme_font_size_override("font_size", 28)
+		label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		label.add_theme_font_override("font", face)
+		label.add_theme_font_size_override("font_size", 36)
 		label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		_outline(label, 6)
+		var plaque := StyleBoxFlat.new()
+		plaque.bg_color = Color("#283841ee")
+		plaque.border_color = Color("#baa273")
+		plaque.border_width_top = 1
+		plaque.border_width_bottom = 2
+		plaque.set_corner_radius_all(3)
+		label.add_theme_stylebox_override("normal", plaque)
 		root.add_child(label)
 		_names[look] = label
 	var note := Label.new()
@@ -378,6 +415,18 @@ func _button(text: String, action: Callable) -> Button:
 	b.text = text
 	b.custom_minimum_size = Vector2(210, 52)
 	b.add_theme_font_size_override("font_size", 22)
+	for state: String in ["normal", "hover", "pressed", "disabled"]:
+		var panel := StyleBoxFlat.new()
+		var primary := action == _on_go
+		panel.bg_color = Color("#264b58") if primary else Color("#353d41")
+		if state == "hover":
+			panel.bg_color = panel.bg_color.lightened(0.15)
+		elif state == "pressed" or state == "disabled":
+			panel.bg_color = panel.bg_color.darkened(0.18)
+		panel.border_color = Color("#c4a56e") if primary else Color("#92938a")
+		panel.set_border_width_all(2)
+		panel.set_corner_radius_all(4)
+		b.add_theme_stylebox_override(state, panel)
 	b.pressed.connect(action)
 	return b
 
@@ -394,7 +443,7 @@ func _refresh_names() -> void:
 		var key := String(look)
 		label.text = (title + "\nзанят") if key == _taken else title
 		var gold: bool = key == _selected
-		label.add_theme_color_override("font_color", Color(1.0, 0.86, 0.42) if gold else Color(0.82, 0.78, 0.7))
+		label.add_theme_color_override("font_color", Color("#ffe3a2") if gold else Color("#fff9ea"))
 
 
 func _place_names() -> void:
@@ -406,15 +455,15 @@ func _place_names() -> void:
 			continue
 		var view := got as UnitView
 		var label: Label = _names[look]
-		var at := _cam.unproject_position(view.global_position + Vector3(0.0, view.height + 0.12, 0.0))
-		label.position = at + Vector2(-110, -40)
-		label.size = Vector2(220, 72)
+		var at := _cam.unproject_position(view.global_position + Vector3(0.0, 2.26, 0.0))
+		label.size = Vector2(244, label.get_minimum_size().y + 6)
+		label.position = at - Vector2(label.size.x * 0.5, label.size.y - 12.0)
 
 
 func _move_ring() -> void:
 	if _ring == null:
 		return
-	_ring.position = Vector3(float(_X[_selected]), 0.02, 0.0)
+	_ring.position = Vector3(float(_X[_selected]), 0.013, 0.0)
 
 
 func _figure_at_mouse() -> String:
@@ -442,22 +491,3 @@ func _figure_at_mouse() -> String:
 			best_d = dist
 			best = String(look)
 	return best
-
-
-## Как в партии: меч в руке только на замахе, иначе в укладке. У следопытки ножен нет.
-func _gear(view: UnitView, state: String) -> void:
-	if view.model == null:
-		return
-	var sword_stows: bool = view.model.find_child("sword_belt", true, false) != null
-	var want := {
-		"sword_hand": state == "sword" or (not sword_stows and state != "pick" and state != "crossbow"),
-		"sword_belt": sword_stows and state != "sword",
-		"crossbow_hand": state == "crossbow",
-		"crossbow_back": state != "crossbow",
-		"pick_hand": state == "pick",
-		"pick_back": state != "pick",
-	}
-	for node_name: String in want:
-		var n: Node3D = view.model.find_child(node_name, true, false)
-		if n != null:
-			n.visible = want[node_name]
