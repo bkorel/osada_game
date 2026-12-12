@@ -2627,7 +2627,11 @@ func pack_dynamic() -> Array:
 	var ss := []
 	for id in shots:
 		var s: Shot = shots[id]
-		ss.append([s.id, s.kind, s.pos, s.dir])
+		# Только облако меняет вид после приземления и продолжает наносить урон.
+		if s.kind == "cloud":
+			ss.append([s.id, s.kind, s.pos, s.dir, s.arc, s.radius, s.t, s.dur])
+		else:
+			ss.append([s.id, s.kind, s.pos, s.dir])
 	var kinds: Array = Defs.ENEMIES.keys()
 	var list: Array = enemies.values()
 	var parts := maxi(int(ceil(list.size() / float(SNAP_ENEMIES))), 1)
@@ -2917,6 +2921,11 @@ func _unpack_shots(list: Array) -> void:
 		seen[s.id] = true
 		s.pos = a[2]
 		s.dir = a[3]
+		if s.kind == "cloud" and a.size() >= 8:
+			s.arc = a[4]
+			s.radius = a[5]
+			s.t = a[6]
+			s.dur = a[7]
 	for id in shots.keys():
 		if not seen.has(id):
 			shots.erase(id)

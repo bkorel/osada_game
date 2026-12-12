@@ -555,6 +555,7 @@ func _suite() -> bool:
 	ok = _run("necro_hp", _necro_hp) and ok
 	ok = _run("vampire_bite", _vampire_bite) and ok
 	ok = _run("lich_cloud", _lich_cloud) and ok
+	ok = _run("cloud_view", _cloud_view) and ok
 	ok = _run("ice_breath", _ice_breath) and ok
 	ok = _run("faction_bases", _faction_bases) and ok
 	ok = _run("farm_land", _farm_land) and ok
@@ -17067,6 +17068,32 @@ func _lich_cloud() -> bool:
 	var shell := absf(_break_hp(st) - shell0) < 0.05
 	print("  лич: человеку −%.0f, стены %s" % [man0 - man.hp, shell])
 	return man.hp < man0 - 0.5 and shell
+
+
+## Клиент не должен развернуть облако, пока оно летит над стеной.
+func _cloud_view() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var client := GameState.new(WorldMap.new(7))
+	var lich := _plant(sim, "lich", Vector3(0, 0, Defs.WALL + 9.0))
+	sim._loose_cloud(lich, Defs.ENEMIES["lich"])
+	var cloud: GameState.Shot = st.shots.values()[0]
+	var arrow := sim._shot("arrow", lich.pos)
+	var ok := true
+	for dt: float in [0.1, cloud.dur, 0.6]:
+		sim._tick_cloud(cloud, dt)
+		var snap: Array = bytes_to_var(var_to_bytes(st.pack_dynamic()[0]))
+		client.unpack_dynamic(snap, -1)
+		var seen: GameState.Shot = client.shots[cloud.id]
+		ok = ok and is_equal_approx(seen.arc, cloud.arc) and is_equal_approx(seen.radius, cloud.radius)
+		ok = ok and is_equal_approx(seen.dur, cloud.dur) and is_equal_approx(seen.t, cloud.t)
+		for row: Array in snap[8]:
+			if row[0] == arrow.id:
+				ok = ok and row.size() == 4
+		print("  лич у клиента, дуга %.2f, радиус %.1f, время %.1f из %.1f" % [seen.arc, seen.radius, seen.t, seen.dur])
+	sim._tick_cloud(cloud, cloud.dur)
+	client.unpack_dynamic(st.pack_dynamic()[0], -1)
+	return ok and not client.shots.has(cloud.id) and client.shots.has(arrow.id)
 
 
 ## Холод ранит и замедляет, дерево не горит. Меч на высоте полёта не достаёт.
