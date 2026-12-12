@@ -5,8 +5,8 @@ extends SceneTree
 const HOME := Vector3(1, 0, 19)
 const GATE := Vector3(0, 0, Defs.WALL + 5)
 const THINK := 6  # Решения пять раз в секунду, движение и симуляция — каждый тик.
-const COMMON := ["barracks_bow", "hut", "storehouse", "barracks_sword", "hut+", "workshop", "forge", "barracks_bow+"]
-const LATE := ["infirmary", "infirmary+", "hut++", "mine", "barracks_sword+", "barracks_musket",
+const COMMON := ["barracks_bow", "hut", "storehouse", "barracks_sword", "hut+", "workshop", "mine"]
+const LATE := ["forge", "barracks_bow+", "infirmary", "infirmary+", "hut++", "barracks_sword+", "barracks_musket",
 	"mage_tower", "barracks_bow++", "griffin_nest", "barracks_musket+", "quarry"]
 
 
