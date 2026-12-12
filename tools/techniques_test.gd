@@ -337,9 +337,17 @@ func _life() -> void:
 	sim._damage_hero(r, r.hp)
 	_advance(80)
 	ok = ok and _events("rain") == 0 and r.rain_left == 0.0 and r.ability_cd[2] > 0.0
+	_check("Гибель гасит эффекты и замах, при подъёме остаётся откат", ok)
+	var remaining := r.ability_cd[2]
 	sim.remove_hero(r.id)
-	var fresh := sim.add_hero(r.id)
-	_check("Гибель гасит эффекты и замах, при подъёме остаётся откат, новый герой чист", ok and fresh.ability_cd[2] == 0.0 and fresh.ability_levels == [1, 0, 0])
+	var back := sim.add_hero(r.id)
+	_check("В той же партии сохраняются приёмы и откат, дождь не возобновляется",
+			back.look == r.look and back.ability_levels == [1, 1, 1] and back.ability_cd[2] == remaining
+			and back.rain_left == 0.0 and back.ability_slot == 0)
+	_setup(r.look, false)
+	_check("В новой партии тот же облик начинает с первого приёма без отката",
+			h.look == r.look and h.ability_levels == [1, 0, 0] and h.ability_cd == PackedFloat64Array([0.0, 0.0, 0.0])
+			and h.xp == 0 and h.gear == "" and h.mastery_points == 0 and h.mastery == [0, 0, 0])
 
 
 func _network() -> void:
