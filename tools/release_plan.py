@@ -104,7 +104,11 @@ def plan(releases: list, version: str, sha: str, before: str, build_body: dict |
 			raise SystemExit("имя предыдущего релиза нельзя сделать тегом: %s" % (name or "пусто"))
 		if "databaseId" not in build:
 			raise SystemExit("у релиза build нет databaseId")
-		target = before if _sha_ok(before) else ""
+		# После неудачной сборки before указывает на неё, а не на опубликованную игру.
+		marker = re.match(r"^Собрано из ([0-9a-fA-F]{40})[.]", build.get("body") or "")
+		target = marker[1] if marker and _sha_ok(marker[1]) else ""
+		if not target and _sha_ok(before):
+			target = before
 		if not target:
 			prev = str(build.get("targetCommitish") or "")
 			if _sha_ok(prev):
@@ -390,6 +394,12 @@ def _self_test() -> int:
 	if "build" in data["drop"] or data["drop"] != ["0.0"]:
 		raise SystemExit("повторный прогон плохо чистит релизы: %s" % data)
 	print("повтор того же коммита файлы заменяет и патч заново не считает")
+
+	previous = _rel("build", "0.3", "2026-04-01T00:00:00Z", old, 4, notes(old))
+	data = plan([previous], "0.4", new, "c" * 40, None)
+	if data["demote"]["target_sha"] != old:
+		raise SystemExit("после сбоя нужен коммит опубликованной версии")
+	print("после сбоя сохраняется коммит из описания релиза")
 
 	# Первая выкладка и нынешний релиз «Сборка».
 	data = plan([], "0.1", new, zero, None)
