@@ -266,6 +266,8 @@ func _suite() -> bool:
 	ok = _run("bark_pool", _bark_pool) and ok
 	ok = _run("voice_name", _voice_name) and ok
 	ok = _run("hit_cue", _hit_cue) and ok
+	ok = _run("combat_release_fx", _combat_release_fx) and ok
+	ok = _run("combat_magic_fx", _combat_magic_fx) and ok
 	ok = _run("spider_off_wall", _spider_off_wall) and ok
 	ok = _run("spider_crests(1)", _spider_crests.bind(1)) and ok
 	ok = _run("spider_crests(2)", _spider_crests.bind(2)) and ok
@@ -2747,7 +2749,7 @@ func _hit_cue() -> bool:
 			bad.append("топор по камню")
 		if SfxCombat.cue(st, "struct_hit", gate.id, "goblin") != "axe_wood":
 			bad.append("гоблин по дереву")
-		if SfxCombat.cue(st, "struct_hit", wall.id, "goblin") != "axe_wood":
+		if SfxCombat.cue(st, "struct_hit", wall.id, "goblin") != "axe_stone":
 			bad.append("гоблин по камню")
 		if SfxCombat.cue(st, "struct_hit", wall.id, "ogre") != "ogre_stone":
 			bad.append("огр по стене")
@@ -2868,6 +2870,134 @@ func _hit_cue() -> bool:
 			bad.append("урон тарана")
 	print("  звук удара: ", "ок" if bad.is_empty() else ", ".join(bad))
 	return bad.is_empty()
+
+
+## События проходят через тот же выбор клипа, что у хоста и клиента.
+func _expect_combat_cues(sim: Sim, label: String, expected: Array[String]) -> bool:
+	var heard: Array[String] = []
+	for ev: Array in sim.events:
+		if ev[0] != "fx":
+			continue
+		var clip := SfxCombat.cue(sim.st, String(ev[1]), ev[3], ev[4])
+		if clip != "":
+			heard.append(clip)
+	sim.events.clear()
+	print("  %s: %s" % [label, ", ".join(heard) if not heard.is_empty() else "тишина"])
+	for clip: String in expected:
+		if not SfxCombat.CLIPS.has(clip):
+			return false
+		var path := Sfx.DIR + clip
+		if not ResourceLoader.exists(path + ".wav") and not ResourceLoader.exists(path + ".mp3"):
+			return false
+	return heard == expected
+
+
+func _combat_release_fx() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	h.pos = Vector3(0, st.ground(0, 50), 50)
+	sim.events.clear()
+	sim.command(h.id, ["atk", Vector3.BACK])
+	sim.command(h.id, ["atk", Vector3.BACK])
+	sim._tick_heroes(0.2)
+	var miss := h.act == "attack" and not _fx_has(sim, "hit") and not _fx_has(sim, "chop")
+	var ok := _expect_combat_cues(sim, "меч в пустоту, повтор на перезарядке", ["sword_air"])
+	ok = miss and ok
+	sim.command(h.id, ["shoot", Vector3.BACK])
+	ok = _expect_combat_cues(sim, "арбалет героя", ["xbow_hero"]) and ok
+
+	var foe := _plant(sim, "orc", h.pos + Vector3.BACK * 9.0)
+	var archer := GameState.Soldier.new()
+	archer.kind = "archer"
+	archer.pos = h.pos
+	archer.target = foe.id
+	sim._loose_archer(archer, Defs.SOLDIERS["archer"])
+	ok = _expect_combat_cues(sim, "свой лучник", ["bow_loose"]) and ok
+	archer.target = -1
+	sim._loose_archer(archer, Defs.SOLDIERS["archer"])
+	ok = _expect_combat_cues(sim, "лучник потерял цель", []) and ok
+
+	var musket := GameState.Soldier.new()
+	musket.kind = "musketeer"
+	musket.pos = h.pos
+	musket.target = foe.id
+	sim._loose_musket(musket, Defs.SOLDIERS["musketeer"])
+	ok = _expect_combat_cues(sim, "мушкетёр", ["musket_shot"]) and ok
+
+	var bow := _plant(sim, "crossbowman", foe.pos)
+	bow.target_hero = h.id
+	sim._strike(bow, Defs.ENEMIES["crossbowman"])
+	ok = _expect_combat_cues(sim, "вражеский арбалетчик по герою", ["ebow_loose"]) and ok
+	var skel := _plant(sim, "skel_archer", foe.pos)
+	skel.target_struct = _struct_near(st, "wall", h.pos).id
+	sim._strike(skel, Defs.ENEMIES["skel_archer"])
+	ok = _expect_combat_cues(sim, "скелет-лучник по стене", ["ebow_loose"]) and ok
+	var fire := _plant(sim, "fire_archer", foe.pos)
+	fire.target_hero = h.id
+	sim._strike(fire, Defs.ENEMIES["fire_archer"])
+	ok = _expect_combat_cues(sim, "огненная стрела", ["firearrow_loose"]) and ok
+
+	var tower := _watch_build(st)
+	if tower == null:
+		return false
+	tower.tier = 2
+	archer.pos = tower.pos
+	var target := _plant(sim, "ogre", tower.pos + Vector3.BACK * 10.0)
+	archer.target = target.id
+	sim.events.clear()
+	sim._loose_watch_bow(archer, tower)
+	ok = _expect_combat_cues(sim, "самострел вышки", ["xbow_hero"]) and ok
+	sim._fx("combat_sound", h.pos, "res://assets/audio/sfx/sword_air.mp3")
+	ok = _expect_combat_cues(sim, "неизвестный ключ звука", []) and ok
+	return ok
+
+
+func _combat_magic_fx() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	h.pos = Vector3(0, st.ground(0, 50), 50)
+	var foe := _plant(sim, "orc", h.pos + Vector3.BACK * 8.0)
+	var mage := GameState.Soldier.new()
+	mage.kind = "mage"
+	mage.pos = h.pos
+	mage.aim_pos = foe.pos
+	mage.target = foe.id
+	sim.events.clear()
+	sim._loose_ball(mage, Defs.SOLDIERS["mage"])
+	var ok := _expect_combat_cues(sim, "огненный шар своего мага", ["mage_cast_fire"])
+	sim._loose_frost(mage, Defs.SOLDIERS["mage"])
+	ok = _expect_combat_cues(sim, "заморозка своего мага", ["mage_cast_frost"]) and ok
+	var dark := _plant(sim, "dark_mage", foe.pos)
+	dark.target_hero = h.id
+	sim._strike(dark, Defs.ENEMIES["dark_mage"])
+	ok = _expect_combat_cues(sim, "сгусток тёмного мага", ["dark_cast"]) and ok
+	var lich := _plant(sim, "lich", foe.pos)
+	sim._strike(lich, Defs.ENEMIES["lich"])
+	ok = _expect_combat_cues(sim, "облако лича", ["lich_cast"]) and ok
+	var shaman := _plant(sim, "shaman", foe.pos + Vector3.BACK * 2.0)
+	sim._shaman_tend(shaman, Defs.ENEMIES["shaman"], Defs.TICK)
+	ok = _expect_combat_cues(sim, "шаман без раненых", []) and ok
+	foe.hp -= 10.0
+	sim._shaman_tend(shaman, Defs.ENEMIES["shaman"], Defs.TICK)
+	ok = _expect_combat_cues(sim, "лечение шамана", ["sham_cast"]) and ok
+	var doctor := GameState.Soldier.new()
+	doctor.kind = "doctor"
+	doctor.pos = h.pos
+	doctor.max_hp = float(Defs.SOLDIERS["doctor"]["hp"])
+	doctor.hp = doctor.max_hp - 10.0
+	st.soldiers[doctor.id] = doctor
+	sim._doctor_tend(doctor)
+	var mended := _fx_has(sim, "mend")
+	ok = _expect_combat_cues(sim, "лечение доктора", []) and mended and ok
+	var dragon := _plant(sim, "dragon", foe.pos)
+	sim._drake_breath(dragon, Defs.ENEMIES["dragon"], {"at": Vector3(0, 0, 100)})
+	ok = _expect_combat_cues(sim, "дыхание красного дракона", ["dragon_fire"]) and ok
+	var ice := _plant(sim, "ice_dragon", foe.pos)
+	sim._drake_breath(ice, Defs.ENEMIES["ice_dragon"], {"at": Vector3(0, 0, 100)})
+	ok = _expect_combat_cues(sim, "дыхание ледяного дракона", ["ice_breath"]) and ok
+	return ok
 
 
 ## Герой во дворе стреляет сквозь наружную стену. Целая стена держит болт, пролом — нет.
@@ -13640,6 +13770,9 @@ func _necro_raise() -> bool:
 	st.stock = {"wood": 0, "stone": 0, "iron": 0, "crystal": 0}
 	var necro := _plant(sim, "necromancer", Vector3(36, 0, 36))
 	necro.cd = 0.0
+	sim.events.clear()
+	sim._raise_near(necro, Defs.ENEMIES["necromancer"]["raise"])
+	var silent := _expect_combat_cues(sim, "некромант без трупов", [])
 	var man := sim._spawn_soldier(yard, "swordsman")
 	man.pos = necro.pos + Vector3(2.0, 0.0, 0.0)
 	man.pos.y = st.ground(man.pos.x, man.pos.z)
@@ -13658,8 +13791,11 @@ func _necro_raise() -> bool:
 				event_ok = true
 		if event_ok:
 			break
-	var kinds := {"skeleton": true, "skel_archer": true, "zombie": true}
+	var kinds := {"skeleton": "skel_rise", "skel_archer": "skarch_rise", "zombie": "zom_rise"}
 	var fresh := risen != null and kinds.has(risen.kind) and risen.risen and not st.soldiers.has(man.id)
+	var sound := false
+	if fresh:
+		sound = _expect_combat_cues(sim, "колдовство некроманта и подъём", ["necro_cast", String(kinds[risen.kind])])
 	var bag := false
 	var second := false
 	var body := false
@@ -13716,7 +13852,7 @@ func _necro_raise() -> bool:
 		if String(row_ogre[0]) == "bag":
 			ogre_bag = true
 	print("  подъём: свежий %s событие %s, второй %s мешок %s тело %s, скелет %s, дракон %s, старый %s, кристаллы %s" % [fresh, event_ok, second, bag, body, skel_ok, ice_ok, old_ok, ogre_bag])
-	return fresh and event_ok and not second and not bag and body and skel_ok and ice_ok and old_ok and not ogre_bag
+	return fresh and event_ok and silent and sound and not second and not bag and body and skel_ok and ice_ok and old_ok and not ogre_bag
 
 
 ## Вампир пьёт солдата и лечится. Стены целы. Мышью оказывается за стеной.

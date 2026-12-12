@@ -1,6 +1,6 @@
 class_name SfxCombat
 extends RefCounted
-## Имена ударов и выстрелов по событиям, которые симуляция уже шлёт.
+## Имена ударов, выстрелов и заклинаний по событиям симуляции.
 ## Поток грузит и играет Sfx: здесь только выбор, без узлов сцены.
 
 # Номера в fx chop — те же, что у вспышки «+N»: −1 каменоломня, −3 шахта.
@@ -26,6 +26,16 @@ const BODY := {
 	"ice_dragon": "dragon_bite",
 }
 
+## В combat_sound передаётся действие. Имя клипа выбирается только здесь.
+const ACTION_CLIPS := {
+	"ally_bow": "bow_loose",
+	"watch_bow": "xbow_hero",
+	"enemy_bow": "ebow_loose",
+	"fire_bow": "firearrow_loose",
+	"musket_fire": "musket_shot",
+	"sword_swing": "sword_air",
+}
+
 ## Всё, что cue и fire могут вернуть. Sfx грузит wav, если он есть, иначе mp3.
 const CLIPS: Array[String] = [
 	"sword_flesh", "sword_armor", "sword_bone", "sword_wood", "sword_stone",
@@ -37,6 +47,9 @@ const CLIPS: Array[String] = [
 	"repair_wood", "repair_stone", "shovel_crater",
 	"ram_wood", "ram_stone", "pitch_splash", "fireball_flesh", "frost_flesh", "keg_boom",
 	"bow_hit_flesh", "ballista_hit", "ballista_shot", "musket_hit", "cat_shot", "xbow_hero",
+	"bow_loose", "ebow_loose", "firearrow_loose", "musket_shot", "sword_air",
+	"mage_cast_fire", "mage_cast_frost", "dark_cast", "lich_cast", "sham_cast", "necro_cast", "ice_breath", "dragon_fire",
+	"skel_rise", "skarch_rise", "zom_rise", "lich_rise",
 ]
 
 
@@ -75,6 +88,14 @@ static func cue(st: GameState, kind: String, a: Variant, b: Variant) -> String:
 			return _boom(a)
 		"shoot":
 			return "xbow_hero"
+		"combat_sound":
+			return String(ACTION_CLIPS.get(a, ""))
+		"combat_cast":
+			return _cast(a) if a is String else ""
+		"combat_rise":
+			return SfxVoices.voice_name(a, "rise") if a is String else ""
+		"mend":
+			return SfxVoices.voice_name("shaman", "cast") if b == "shaman" else ""
 		"struct_hit":
 			return _struct(st, a, b)
 		_:
@@ -88,6 +109,20 @@ static func fire(weapon: String) -> String:
 	if weapon == "catapult":
 		return "cat_shot"
 	return ""
+
+
+static func _cast(kind: String) -> String:
+	match kind:
+		"mage_fire":
+			return SfxVoices.voice_name("mage", "cast_fire")
+		"mage_frost":
+			return SfxVoices.voice_name("mage", "cast_frost")
+		"dragon":
+			return "dragon_fire"
+		"ice_dragon":
+			return "ice_breath"
+		_:
+			return SfxVoices.voice_name(kind, "cast")
 
 
 static func _hit(st: GameState, id: Variant, how_v: Variant) -> String:
@@ -204,16 +239,12 @@ static func _struct(st: GameState, id: Variant, by_v: Variant) -> String:
 		if mat == "stone":
 			return "ram_stone"
 		return ""
-	if by == "orc":
+	if by == "orc" or by == "goblin":
 		if mat == "wood":
 			return "axe_wood"
 		if mat == "stone":
 			return "axe_stone"
 		return ""
-	# Каталог дал гоблину один удар по дереву. Каменная стена того же клипа:
-	# отдельного удара дубинкой по камню нет, а старый треск здесь больше не оставляем.
-	if by == "goblin" and (mat == "wood" or mat == "stone"):
-		return "axe_wood"
 	if by == "ogre" and mat == "stone":
 		return "ogre_stone"
 	return ""

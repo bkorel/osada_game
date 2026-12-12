@@ -680,6 +680,8 @@ func command(id: int, cmd: Array) -> void:
 				var chop: Dictionary = st.gather_target(h, h.swing_dir)
 				h.act = "work" if not chop.is_empty() else "attack"
 				h.act_seq += 1
+				if h.act == "attack":
+					_fx("combat_sound", h.pos, "sword_swing")
 		"shoot":
 			if h.alive and h.mount < 0 and h.shoot_cd <= 0.0:
 				h.shoot_cd = Defs.BOLT_CD
@@ -1254,6 +1256,9 @@ func tick(dt: float) -> void:
 			fresh.cd = 0.2
 			# Вид по этому событию играет вылезание из земли. Сам кадр здесь не рисуем.
 			events.append(["rise", fresh.id, fresh.pos, fresh.kind])
+			match fresh.kind:
+				"skeleton", "skel_archer", "zombie", "lich":
+					_fx("combat_rise", fresh.pos, fresh.kind)
 	_born.clear()
 	for item in _eat:
 		var rec: Dictionary = item
@@ -2933,7 +2938,7 @@ func _shaman_tend(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
 		pts.append(o.pos + Vector3(0, 1.1, 0))
 	e.act_seq += 1
 	_mend_ready[e.id] = st.time + float(spec["every"])
-	_fx("mend", e.pos + Vector3(0, 1.4, 0), pts)
+	_fx("mend", e.pos + Vector3(0, 1.4, 0), pts, e.kind)
 
 
 func _shaman_patient(e: GameState.Enemy, o: GameState.Enemy, radius: float) -> bool:
@@ -3339,6 +3344,7 @@ func _strike(e: GameState.Enemy, d: Dictionary) -> void:
 			s.dur = (aim - s.pos).length() / s.speed + 0.25
 			s.dmg = float(d["dmg"])
 			s.foe = true
+			_fx("combat_sound", s.pos, "enemy_bow")
 			return
 		# На стене и башне дубина не достаёт: туда глыба летит навесом.
 		if bool(d.get("lob", false)) and _aim.mount >= 0:
@@ -3833,10 +3839,12 @@ func _drake_hit(e: GameState.Enemy, d: Dictionary) -> void:
 
 
 ## Пятно у точки прицела. Камень получает удар и гаснет сразу, дерево остаётся гореть.
-func _drake_breath(_e: GameState.Enemy, d: Dictionary, job: Dictionary) -> void:
+func _drake_breath(e: GameState.Enemy, d: Dictionary, job: Dictionary) -> void:
 	if d.has("frost"):
-		_frost_breath(_e, d, job)
+		_fx("combat_cast", e.pos, "ice_dragon")
+		_frost_breath(e, d, job)
 		return
+	_fx("combat_cast", e.pos, "dragon")
 	var at: Vector3 = job["at"]
 	var radius := float(d["scorch"])
 	var burn: Dictionary = d["burn"]
@@ -4016,6 +4024,7 @@ func _loose_fire(e: GameState.Enemy, d: Dictionary) -> void:
 	shot.struct_dmg = struct_dmg
 	shot.foe = true
 	shot.target_struct = struct_id
+	_fx("combat_sound", origin, "fire_bow")
 
 
 ## Сгусток по дуге. Попадание в момент падения: клетку стены на пути не спрашивает.
@@ -4037,6 +4046,7 @@ func _loose_blob(e: GameState.Enemy, d: Dictionary) -> void:
 	shot.arc = 6.0 + dist * 0.12
 	shot.dmg = float(d["dmg"])
 	shot.foe = true
+	_fx("combat_cast", origin, e.kind)
 
 
 ## Общее поле: шаг к клетке, чей центр уже в range от живого дерева.
@@ -5774,6 +5784,7 @@ func _loose_cloud(e: GameState.Enemy, d: Dictionary) -> void:
 	shot.hang = float(spec["hang"])
 	shot.foe = true
 	shot.speed = 0.0
+	_fx("combat_cast", origin, e.kind)
 
 
 func _tick_cloud(s: GameState.Shot, dt: float) -> void:
@@ -5821,6 +5832,7 @@ func _loose_wall_shot(e: GameState.Enemy, _d: Dictionary, s: GameState.Struct) -
 	shot.dmg = 0.0
 	shot.struct_dmg = 0.0
 	shot.foe = true
+	_fx("combat_sound", origin, "enemy_bow")
 
 
 func _back_shot(e: GameState.Enemy, d: Dictionary, dt: float) -> bool:
@@ -6047,6 +6059,7 @@ func _raise_near(e: GameState.Enemy, spec: Dictionary) -> void:
 		return
 	_eat.append({"foe": best_foe, "id": best_id})
 	_born.append([kind, best_pos, true, bulk])
+	_fx("combat_cast", e.pos, e.kind)
 
 
 # ---------- снаряды ----------
@@ -8742,6 +8755,7 @@ func _loose_archer(u: GameState.Soldier, spec: Dictionary) -> void:
 	shot.arc = Defs.ARCHER_ARC + dist * Defs.ARCHER_ARC_M
 	shot.dmg = float(spec["shot"]) * _arms_mul(u.kind)
 	shot.foe = false
+	_fx("combat_sound", origin, "ally_bow")
 
 
 ## Залп отряда. Враг вплотную — шаг за мечников, прикладом не бьёт и пулю не выпускает.
@@ -8957,6 +8971,7 @@ func _loose_musket(u: GameState.Soldier, spec: Dictionary) -> void:
 	shot.foe = false
 	shot.from = origin
 	shot.to = origin + dir * reach
+	_fx("combat_sound", origin, "musket_fire")
 
 
 ## С отрядом — за шеренгой мечников. Без вылазки — на своё место у казармы.
@@ -9231,6 +9246,7 @@ func _loose_watch_bow(u: GameState.Soldier, tower: GameState.Struct) -> void:
 	shot.foe = false
 	shot.launch = tower.id
 	shot.owner = -1
+	_fx("combat_sound", origin, "watch_bow")
 
 
 func _crew_bow(u: GameState.Soldier, spec: Dictionary) -> void:
@@ -9814,6 +9830,7 @@ func _loose_ball(u: GameState.Soldier, spec: Dictionary) -> void:
 	shot.dmg = float(spec["shot"])
 	shot.radius = float(spec["splash"])
 	shot.foe = false
+	_fx("combat_cast", origin, "mage_fire")
 
 
 func _loose_frost(u: GameState.Soldier, spec: Dictionary) -> void:
@@ -9840,6 +9857,7 @@ func _loose_frost(u: GameState.Soldier, spec: Dictionary) -> void:
 	shot.dur = 0.22 + dist / 55.0
 	shot.arc = 1.2 + dist * 0.02
 	shot.foe = false
+	_fx("combat_cast", origin, "mage_frost")
 
 
 ## Снаружи — ближайшие к месту встречи. Враг уже во дворе важнее. С площадки мерим от неё.
