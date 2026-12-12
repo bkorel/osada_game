@@ -1319,6 +1319,7 @@ func _sync_heroes(dt: float) -> void:
 			if not h.alive and not view.is_dead():
 				# Героя у орудия убивают на верху башни: тело остаётся там, а не падает внутрь её модели.
 				view.die(false)
+		HeroGearView.sync(view, h.gear)
 		if id == my_id:
 			_hero_light.position = pos + Vector3(0, 2.6, 0)
 	for id in _heroes.keys():
