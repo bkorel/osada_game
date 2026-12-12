@@ -26,6 +26,7 @@ var nature: NatureView
 var critters: CrittersView
 var castle_torches: CastleTorchesView
 var fx: Fx
+var _hero_effects: HeroEffects
 var sfx: Sfx
 var ambient: Ambient
 var fog: FogView
@@ -251,6 +252,8 @@ func _build_view() -> void:
 	fx = Fx.new()
 	fx.ground = st.ground
 	add_child(fx)
+	_hero_effects = HeroEffects.new()
+	add_child(_hero_effects)
 	nature = NatureView.new()
 	add_child(nature)
 	nature.build(st, fx)
@@ -462,6 +465,7 @@ func _process(dt: float) -> void:
 	_sync_bags()
 	_update_camera(dt)
 	_update_fog(dt)
+	_hero_effects.sync(st, fog, dt)
 	_sync_burn()
 	_update_light(dt)
 	_update_enemy_shadows(dt)
@@ -981,10 +985,19 @@ func _on_fx(kind: String, pos: Vector3, a: Variant, b: Variant) -> void:
 	var known := fog.known(pos.x, pos.z)
 	var seen := fog.seen(pos.x, pos.z)
 	match kind:
+		"ability":
+			var hero: GameState.Hero = st.heroes.get(a)
+			if seen and hero != null:
+				_hero_effects.cast(fx, hero, pos, int(b[0]), b[1])
+		"rain":
+			if seen:
+				fx.burst(pos + Vector3.UP * 0.25, HeroEffects.FIRE, 6, 3.2, 0.07, 0.3, -9.0, 65.0, false, 1.2)
 		"hit":
 			# Вспышка на фигуре яркая и рисуется поверх тумана — только в зоне обзора.
 			if seen and _enemies.has(a) and is_instance_valid(_enemies[a]):
 				_enemies[a].hit_flash()
+				if b == "sword":
+					fx.burst(pos, HeroEffects.GOLD, 4, 3.5, 0.075, 0.22, -9.0, 75.0, false, 1.3)
 			if known:
 				fx.burst(pos, Color(0.55, 0.08, 0.06), 7, 5.0, 0.16, 0.45, -14.0, 80.0)
 		"die":
@@ -1271,6 +1284,7 @@ func _sync_heroes(dt: float) -> void:
 					view.set_meta("seq", h.act_seq)
 					if shown:
 						if h.act == "attack":
+							_hero_effects.swing(h)
 							if knight and h.ability_slot > 0:
 								view.act(["spin", "charge", "shout"][h.ability_slot - 1], Defs.ABILITY_LOCK, true)
 							elif knight and h.combo > 0:

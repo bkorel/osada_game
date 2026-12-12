@@ -1,0 +1,177 @@
+class_name HeroEffects
+extends MeshInstance3D
+## Один прозрачный слой для двух героев. Долгие эффекты восстанавливаются
+## из снимков, короткие оставляют след там, где прошёл удар или рывок.
+
+const GOLD := Color(1.0, 0.79, 0.33)
+const FROST := Color(0.44, 0.87, 1.0)
+const FIRE := Color(1.0, 0.53, 0.25)
+
+class Trace:
+	var kind := ""
+	var a := Vector3.ZERO
+	var b := Vector3.ZERO
+	var age := 0.0
+	var life := 0.0
+	var step := 0
+
+var _traces: Array[Trace] = []
+var _batch := ImmediateMesh.new()
+var _drawing := false
+
+
+func _ready() -> void:
+	mesh = _batch
+	cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	mat.vertex_color_use_as_albedo = true
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	material_override = mat
+
+
+func _trace(kind: String, a: Vector3, b: Vector3, life: float, step: int = 0) -> void:
+	var item := Trace.new()
+	item.kind = kind
+	item.a = a
+	item.b = b
+	item.life = life
+	item.step = step
+	_traces.append(item)
+
+
+func swing(h: GameState.Hero) -> void:
+	if h.ability_slot == 0 and h.combo > 0:
+		_trace("blade", h.pos, Vector3.FORWARD.rotated(Vector3.UP, h.yaw), 0.29, h.combo)
+
+
+func cast(fx: Fx, h: GameState.Hero, origin: Vector3, slot: int, target: Vector3) -> void:
+	var ranger := h.look == "hero_red"
+	if slot == 1 and not ranger:
+		_trace("spin", origin, Vector3.FORWARD, 0.42)
+	elif slot == 2:
+		_trace("jump" if ranger else "charge", origin, target, 0.34)
+		fx.puff(origin + Vector3.UP * 0.2, Color(0.7, 0.61, 0.45), 5, 1.0, 0.4)
+	elif slot == 3 and not ranger:
+		_trace("cry", origin, origin, 0.55)
+		fx.burst(origin + Vector3.UP * 1.1, GOLD, 15, 3.2, 0.09, 0.65, -3.0, 62.0, false, 1.4)
+
+
+func _vertex(pos: Vector3, color: Color, strength: float) -> void:
+	if not _drawing:
+		_batch.surface_begin(Mesh.PRIMITIVE_TRIANGLES)
+		_drawing = true
+	_batch.surface_set_color(Color(color, strength))
+	_batch.surface_add_vertex(pos)
+
+
+func _quad(a: Vector3, b: Vector3, c: Vector3, d: Vector3, color: Color, bright: float, dim: float) -> void:
+	_vertex(a, color, bright)
+	_vertex(b, color, bright)
+	_vertex(c, color, dim)
+	_vertex(c, color, dim)
+	_vertex(d, color, dim)
+	_vertex(a, color, bright)
+
+
+## Лента повторяет рельеф. Вне открытой части карты её сегменты не видны.
+func _circle(st: GameState, fog: FogView, at: Vector3, radius: float, width: float, color: Color, alpha: float) -> void:
+	var prev := Vector3.ZERO
+	var inside := Vector3.ZERO
+	var visible_prev := false
+	for i in 65:
+		var dir := Vector3.FORWARD.rotated(Vector3.UP, TAU * i / 64.0)
+		var point := at + dir * radius
+		var shown := fog.seen(point.x, point.z)
+		point.y = st.ground(point.x, point.z) + 0.12
+		var inner := point - dir * width
+		if shown and visible_prev:
+			_quad(prev, point, inner, inside, color, alpha, 0.0)
+		prev = point
+		inside = inner
+		visible_prev = shown
+
+
+func _sweep(item: Trace, t: float) -> void:
+	var spin := item.kind == "spin"
+	var heavy := item.step == 3
+	var col := GOLD if spin or heavy else FROST
+	var arc := PI if spin else acos(Defs.SWORD_ARC)
+	var top := item.a + Vector3.UP * 1.18
+	var reach := Defs.SPIN_RADIUS if spin else Defs.SWORD_RANGE * 0.86
+	var fade := smoothstep(0.0, 0.22, t) * (1.0 - smoothstep(0.62, 1.0, t))
+	var prev := Vector3.ZERO
+	var inside := Vector3.ZERO
+	for i in 33:
+		var u := i / 32.0
+		var phase := clampf(t * 1.6 - (1.0 - u) * 0.69, 0.0, 1.0)
+		var angle := lerpf(arc, -arc, phase) * (-1.0 if item.step == 2 else 1.0)
+		var dir := item.b.rotated(Vector3.UP, angle)
+		if heavy:
+			dir = item.b * cos(angle * 0.7) + Vector3.UP * sin(angle * 0.7) * 0.52
+		var point := top + dir * reach
+		var inner := point - dir * u * (0.72 if spin else 0.48)
+		if i > 0:
+			_quad(prev, point, inner, inside, col, fade * u * 0.92, 0.0)
+		prev = point
+		inside = inner
+
+
+func _rain(st: GameState, fog: FogView, h: GameState.Hero) -> void:
+	var at := h.rain_pos
+	_circle(st, fog, at, Defs.RAIN_RADIUS, 0.19, FIRE, 0.65)
+	var elapsed := Defs.RAIN_TIME - h.rain_left
+	var wave := floori(elapsed / Defs.RAIN_INTERVAL)
+	var phase := fmod(elapsed, Defs.RAIN_INTERVAL) / Defs.RAIN_INTERVAL
+	# Рисуем стрелы до прихода залпа. Разброс один для обоих экранов.
+	for i in 13:
+		var dir := Vector3.FORWARD.rotated(Vector3.UP, i * 2.4 + wave)
+		var point := at + dir * sqrt((i + 0.5) / 13.0) * Defs.RAIN_RADIUS
+		if not fog.seen(point.x, point.z):
+			continue
+		point.y = st.ground(point.x, point.z) + 0.12
+		var slope := Vector3(-0.2, 1.0, 0.12)
+		var low := point + slope * (1.0 - phase * phase) * 7.0
+		var edge := Vector3.RIGHT * 0.07
+		_quad(low - edge, low + edge, low + slope * 1.75 + edge, low + slope * 1.75 - edge, GOLD, 0.48 + 0.52 * phase, 0.05)
+
+
+func sync(st: GameState, fog: FogView, dt: float) -> void:
+	if _batch.get_surface_count() > 0:
+		_batch.clear_surfaces()
+	_drawing = false
+	for h: GameState.Hero in st.heroes.values():
+		if not h.alive:
+			continue
+		if h.aura_left > 0.0:
+			var pulse := 0.52 + 0.17 * sin(h.aura_left * 4.0)
+			_circle(st, fog, h.pos, Defs.AURA_RADIUS, 0.28, GOLD, pulse * minf(h.aura_left * 2.0, 1.0))
+		if h.rain_left > 0.0:
+			_rain(st, fog, h)
+	for i in range(_traces.size() - 1, -1, -1):
+		var item := _traces[i]
+		item.age += dt
+		if item.age >= item.life:
+			_traces.remove_at(i)
+			continue
+		if not fog.seen(item.a.x, item.a.z):
+			continue
+		var t := item.age / item.life
+		match item.kind:
+			"blade", "spin":
+				_sweep(item, t)
+			"cry":
+				_circle(st, fog, item.a, Defs.AURA_RADIUS * t, 0.64, GOLD, 1.0 - t)
+			"jump", "charge":
+				if not fog.seen(item.b.x, item.b.z):
+					continue
+				var side := (item.b - item.a).cross(Vector3.UP).normalized()
+				for j: int in [-1, 1]:
+					var offset := side * j * 0.46 + Vector3.UP * 0.85
+					var end := item.b + offset
+					var start := item.a.lerp(item.b, t) + offset
+					_quad(end, end + Vector3.UP * 0.17, start + Vector3.UP * 0.17, start, FROST if item.kind == "charge" else FIRE, 1.0 - t, 0.0)
+	if _drawing:
+		_batch.surface_end()
