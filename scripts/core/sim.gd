@@ -102,7 +102,7 @@ var _lich_at := {}     # лич: куда летит облако
 var _hold := {}        # лич и некромант: точка, вокруг которой ходят сзади строя
 var _jam := {}         # id → бок, которым выходим из толпы у пролома, и точка, откуда начали
 var _wave_lane_n := PackedInt32Array()  # пеших волны по направлению; собирается с _hash
-var _wave_mates: Array = []             # по направлению: [x, z, cost, id] для темпа
+var _wave_mates: Array[Dictionary] = [] # направление → квадрат → снимки [x, z, цена, id]
 var _bell_day := -1                     # день, в который уже звонил колокол
 var _tail_hero := -1                    # герой снаружи в начале ночи; -1 — хвоста нет
 var _tail_left := 0                     # сколько ещё пеших назначить в хвост
@@ -1240,7 +1240,7 @@ func tick(dt: float) -> void:
 	_wave_lane_n.fill(0)
 	_wave_mates.clear()
 	for _li in lanes:
-		_wave_mates.append([])
+		_wave_mates.append({})
 	for e: GameState.Enemy in st.enemies.values():
 		if e.alive:
 			var cell := WorldMap.cell_of(e.pos.x, e.pos.z)
@@ -1256,8 +1256,7 @@ func tick(dt: float) -> void:
 					_wave_lane_n[e.lane] = _wave_lane_n[e.lane] + 1
 					var wcost: int = _field[cell] if cell >= 0 and cell < _field.size() else INF
 					if wcost < INF:
-						var mates: Array = _wave_mates[e.lane]
-						mates.append([e.pos.x, e.pos.z, wcost, e.id])
+						_wave_pace_add(e, wcost)
 	_tick_pitch(dt)
 	for e: GameState.Enemy in st.enemies.values():
 		_tick_enemy(e, dt)
@@ -5375,8 +5374,25 @@ func _wave_form_ok(e: GameState.Enemy) -> bool:
 	return _ring_at(e.pos) > Defs.WAVE_FORM_RING
 
 
+## Два квадрата на радиус. Координаты живых фиксируем до первого шага всей волны.
+const _PACE_SIDE := Defs.WAVE_PACE_RAD * 0.5
+# Начинаем со своего квадрата: его максимум точно в круге и часто уже даёт полный сброс темпа.
+const _PACE_OFFSETS := [0, -1, 1, -2, 2]
+
+
+func _wave_pace_add(e: GameState.Enemy, cost: int) -> void:
+	var key := Vector2i(floori(e.pos.x / _PACE_SIDE), floori(e.pos.z / _PACE_SIDE))
+	var mates: Array = _wave_mates[e.lane].get_or_add(key, [])
+	var rec := [e.pos.x, e.pos.z, cost, e.id]
+	# Максимум впереди: обычно хватает одной проверки на квадрат, без сортировки.
+	if not mates.is_empty() and cost > int(mates[0][2]):
+		mates.append(mates[0])
+		mates[0] = rec
+	else:
+		mates.append(rec)
+
+
 ## Передний придерживает шаг, пока хвост того же направления далеко. Не ниже WAVE_PACE_MIN.
-## Соседей берём из кэша тика — полный обход врагов на каждый шаг слишком тяжёл.
 func _wave_pace_mul(e: GameState.Enemy) -> float:
 	if e.lane < 0:
 		e.lane = _lane_of(e.pos)
@@ -5386,27 +5402,37 @@ func _wave_pace_mul(e: GameState.Enemy) -> float:
 	if my >= INF:
 		return 1.0
 	var tail := my
-	var peers := 0
 	var rad2 := Defs.WAVE_PACE_RAD * Defs.WAVE_PACE_RAD
-	var mates: Array = _wave_mates[e.lane]
-	for item in mates:
-		var rec: Array = item
-		if int(rec[3]) == e.id:
-			continue
-		var dx: float = float(rec[0]) - e.pos.x
-		var dz: float = float(rec[1]) - e.pos.z
-		if dx * dx + dz * dz > rad2:
-			continue
-		var cost := int(rec[2])
-		peers += 1
-		if cost > tail:
-			tail = cost
-	if peers < 1 or tail <= my:
+	var lane := _wave_mates[e.lane]
+	var cx := floori(e.pos.x / _PACE_SIDE)
+	var cz := floori(e.pos.z / _PACE_SIDE)
+	for oz: int in _PACE_OFFSETS:
+		for ox: int in _PACE_OFFSETS:
+			var key := Vector2i(cx + ox, cz + oz)
+			if not lane.has(key):
+				continue
+			var mates: Array = lane[key]
+			var peak := int(mates[0][2])
+			if peak <= tail:
+				continue
+			# В углу квадрата максимум может быть за кругом, а второй боец — внутри.
+			for rec: Array in mates:
+				var cost := int(rec[2])
+				if cost <= tail or int(rec[3]) == e.id:
+					continue
+				var dx := float(rec[0]) - e.pos.x
+				var dz := float(rec[1]) - e.pos.z
+				if dx * dx + dz * dz > rad2:
+					continue
+				tail = cost
+				if float(tail - my) * 0.2 >= Defs.WAVE_PACE_LEAD:
+					return Defs.WAVE_PACE_MIN
+				if tail == peak:
+					break
+	if tail <= my:
 		return 1.0
 	# Цена пути: 10 за клетку 2 м → метры опережения = (хвост − я) * 0.2.
 	var lead_m := float(tail - my) * 0.2
-	if lead_m <= 0.0:
-		return 1.0
 	return lerpf(1.0, Defs.WAVE_PACE_MIN, clampf(lead_m / Defs.WAVE_PACE_LEAD, 0.0, 1.0))
 
 

@@ -547,6 +547,8 @@ func _suite() -> bool:
 	ok = _run("wave_spread", _wave_spread) and ok
 	ok = _run("big_gap", _big_gap) and ok
 	ok = _run("wave_pace", _wave_pace) and ok
+	ok = _run("wave_pace_index", _wave_pace_index) and ok
+	ok = _run("wave_pace_radius", _wave_pace_radius) and ok
 	ok = _run("bell_once", _bell_once) and ok
 	ok = _run("wave_tail", _wave_tail) and ok
 	ok = _run("revive_near", _revive_near) and ok
@@ -16329,6 +16331,77 @@ func _wave_pace() -> bool:
 	var free := moved_near > full_near * 0.72
 	print("  темп волны: впереди %.2f/%.2f м, разрыв %.2f→%.2f, рядом %.2f/%.2f м" % [moved_lead, full, gap0, gap1, moved_near, full_near])
 	return slowed and free
+
+
+## Две перемешанные колонны. На время сверки с прямым перебором замах удерживает всех на месте.
+func _wave_pace_index() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	st.enemies.clear()
+	var wave: Array[GameState.Enemy] = []
+	for i in 240:
+		var at := Vector3((i % 24 - 12) * 3.25, 0.0, -42.5 - (i / 24) * 4.5)
+		var e := _plant(sim, "orc", at)
+		e.lane = i % 2
+		e.attack_t = 0.0
+		# Вперемешку малые и большие разрывы цен, независимо от реки и бродов.
+		sim._field[WorldMap.cell_of(at.x, at.z)] = 100 + (i * 17) % 53 + i / 24
+		wave.append(e)
+	sim.tick(Defs.TICK)
+	var misses := 0
+	var rad2 := Defs.WAVE_PACE_RAD * Defs.WAVE_PACE_RAD
+	for e in wave:
+		var my: int = sim._field[WorldMap.cell_of(e.pos.x, e.pos.z)]
+		var tail := my
+		for other in wave:
+			if other == e or other.lane != e.lane:
+				continue
+			var dx := other.pos.x - e.pos.x
+			var dz := other.pos.z - e.pos.z
+			if dx * dx + dz * dz > rad2:
+				continue
+			var cost: int = sim._field[WorldMap.cell_of(other.pos.x, other.pos.z)]
+			if cost < Sim.INF:
+				tail = maxi(tail, cost)
+		var lead := float(tail - my) * 0.2
+		var expected := lerpf(1.0, Defs.WAVE_PACE_MIN, clampf(lead / Defs.WAVE_PACE_LEAD, 0.0, 1.0))
+		if sim._wave_pace_mul(e) != expected:
+			misses += 1
+	# Проверяем разбиение без часов: плоский список даёт по записи на каждого бойца.
+	var groups: int = sim._wave_mates[0].size()
+	print("  темп колонн: бойцов %d, групп первого направления %d, расхождений %d" % [wave.size(), groups, misses])
+	return misses == 0 and groups > 1 and groups < wave.size() / 2
+
+
+## Максимум цены в квадрате может лежать за кругом. Сосед ровно на окружности ещё влияет.
+func _wave_pace_radius() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	st.enemies.clear()
+	var at := Vector3(-1.0, 0.0, -45.0)
+	var edge := at + Vector3(0, 0, -Defs.WAVE_PACE_RAD)
+	var front := _plant(sim, "orc", at)
+	var rear := _plant(sim, "orc", edge)
+	var outside := _plant(sim, "orc", edge + Vector3(-2.0, 0, 0))
+	var dead := _plant(sim, "orc", at + Vector3(0, 0, -6.0))
+	var cross := _plant(sim, "orc", at + Vector3(0, 0, -10.0))
+	var blocked := _plant(sim, "orc", at + Vector3(0, 0, -14.0))
+	for e: GameState.Enemy in st.enemies.values():
+		e.lane = 0
+		e.attack_t = 0.0
+		sim._field[WorldMap.cell_of(e.pos.x, e.pos.z)] = 200
+	dead.alive = false
+	cross.lane = 1
+	sim._field[WorldMap.cell_of(blocked.pos.x, blocked.pos.z)] = Sim.INF
+	sim._field[WorldMap.cell_of(at.x, at.z)] = 100
+	sim._field[WorldMap.cell_of(edge.x, edge.z)] = 120
+	sim.tick(Defs.TICK)
+	rear.pos = outside.pos
+	var boundary := sim._wave_pace_mul(front)
+	sim.tick(Defs.TICK)
+	var clear := sim._wave_pace_mul(front)
+	print("  темп на окружности %.3f, за ней %.3f" % [boundary, clear])
+	return boundary == lerpf(1.0, Defs.WAVE_PACE_MIN, 4.0 / Defs.WAVE_PACE_LEAD) and clear == 1.0
 
 
 ## Колокол один раз, когда дневной остаток пересекает порог. Рог через порог — тоже ровно один.
