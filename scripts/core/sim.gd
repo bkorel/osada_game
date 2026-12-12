@@ -21,6 +21,11 @@ class Aim:
 	var mount := -1
 
 
+class Front:
+	var eta := 1.0e20
+	var at := Vector3.ZERO
+
+
 ## Куда идёт один отряд. Поле — число шагов до цели по клеткам, куда прошёл бы герой.
 class Band:
 	var leader: GameState.Soldier
@@ -32,6 +37,7 @@ class Band:
 	var post := Vector3.ZERO       # место встречи, пока держат направление
 	var arrived := false
 	var review := 0.0
+	var urgent := false
 	var intruder := -1
 	var shooter := -1              # кто попал по строю на посту
 	var exposed := Vector3.ZERO    # место попадания, откуда пришлось уйти
@@ -10829,17 +10835,80 @@ func _wave_pending() -> bool:
 
 
 ## Ближайший живой враг волны уже во дворе. Его важнее любого направления.
-func _intruder(from: Vector3) -> GameState.Enemy:
+func _intruder(from: Vector3, avoid: int) -> GameState.Enemy:
 	var best: GameState.Enemy = null
 	var best_d := 1.0e9
 	for e in st.enemies.values():
 		var foe: GameState.Enemy = e
-		if not foe.alive or foe.camp >= 0 or _sword_high(foe) or not st.inside_walls(foe.pos):
+		if not foe.alive or foe.camp >= 0 or foe.retreat or foe.id == avoid or _sword_high(foe) or not st.inside_walls(foe.pos):
 			continue
 		var dist := _xz(foe.pos, from)
 		if dist < best_d:
 			best_d = dist
 			best = foe
+	return best
+
+
+## Направление поста — как в BASES (юг, запад, восток, север).
+## Боец мог обойти угол с другой базы, его lane для строя волны не меняем.
+func _post_dir(at: Vector3) -> int:
+	const BY_SIDE := [0, 3, 2, 1]
+	return BY_SIDE[_side_of(at)]
+
+
+## Расстояние до ближайшей точки квадратной стены. Если здесь есть целое
+## наружное кольцо, штурм начнётся у него. За углом учитываем обе координаты.
+func _front_gap(at: Vector3) -> float:
+	var edge := Defs.WALL
+	var x := clampf(at.x, -Defs.RING, Defs.RING)
+	var z := clampf(at.z, -Defs.RING, Defs.RING)
+	if x != at.x or z != at.z:
+		var s := st.struct_at(WorldMap.cell_of(x, z))
+		if s != null and s.blocks and s.alive() and s.kind in ["rwall", "rgate"]:
+			edge = Defs.RING
+	return Vector2(maxf(absf(at.x) - edge, 0.0), maxf(absf(at.z) - edge, 0.0)).length()
+
+
+## Общий расчёт для обоих командиров. До первого живого противника
+## остаётся прежняя подготовка по весу очереди.
+func _band_fronts() -> Dictionary[int, Front]:
+	var fronts: Dictionary[int, Front] = {}
+	for e: GameState.Enemy in st.enemies.values():
+		if not e.alive or e.camp >= 0 or e.retreat or _tail_of.has(e.id) or _sword_high(e) or st.inside_walls(e.pos):
+			continue
+		var at := e.pos
+		var contact := _ring_at(at) <= 0.0
+		# В перезарядке между ударами цель ещё актуальна. На ходу это уже старое назначение.
+		if e.target_struct >= 0 and (e.attack_t >= 0.0 or (e.cd > 0.0 and not e.moving)):
+			var s := st.structs[e.target_struct]
+			if s.camp < 0 and s.blocks and s.alive() and WALLISH.has(s.kind):
+				contact = true
+				at = s.pos
+		var dir_i := _post_dir(at)
+		var eta := 0.0 if contact else _front_gap(at) / (float(Defs.ENEMIES[e.kind]["speed"]) * _slow_mul(e))
+		var front: Front = fronts.get(dir_i)
+		if front == null:
+			front = Front.new()
+			fronts[dir_i] = front
+		if eta < front.eta:
+			front.eta = eta
+			front.at = at
+	return fronts
+
+
+func _front_choice(fronts: Dictionary[int, Front], cur: int, avoid: int) -> int:
+	var best := -1
+	for i: int in fronts:
+		if i == avoid and fronts.size() > 1:
+			continue
+		if best < 0 or fronts[i].eta < fronts[best].eta:
+			best = i
+	if cur != avoid and fronts.has(cur):
+		var soon := fronts[best].eta
+		var own := fronts[cur].eta
+		# Удар или прорыв (ноль) важнее даже очень близкого подхода.
+		if own == soon or (soon > 0.0 and own <= soon + Defs.SORTIE_ETA_MARGIN):
+			return cur
 	return best
 
 
@@ -11073,8 +11142,10 @@ func _prepare_bands() -> void:
 		var extra := int(key)
 		if extra != 0 and extra != 1:
 			order.append(extra)
-	var primary_dir := -1
-	var primary_alive := false
+	var fronts: Dictionary[int, Front] = {}
+	if pending and st.phase == "night" and not groups.is_empty():
+		fronts = _band_fronts()
+	var primary: Band = null
 	for squad in order:
 		var units: Array[GameState.Soldier] = groups[squad] as Array[GameState.Soldier]
 		var band: Band = _bands.get(squad) as Band
@@ -11082,10 +11153,9 @@ func _prepare_bands() -> void:
 			band = Band.new()
 			_bands[squad] = band
 		seen[squad] = true
-		_drive_band(band, units, pending, squad, primary_dir, primary_alive)
-		if squad == 0:
-			primary_alive = band.leader != null
-			primary_dir = band.dir
+		_drive_band(band, units, pending, squad, fronts, primary)
+		if squad == 0 and band.leader != null:
+			primary = band
 	var drop: Array = []
 	for key in _bands.keys():
 		if not seen.has(int(key)):
@@ -11094,7 +11164,7 @@ func _prepare_bands() -> void:
 		_bands.erase(key)
 
 
-func _drive_band(band: Band, units: Array[GameState.Soldier], pending: bool, squad: int = 0, primary_dir: int = -1, primary_alive: bool = false) -> void:
+func _drive_band(band: Band, units: Array[GameState.Soldier], pending: bool, squad: int, fronts: Dictionary[int, Front], primary: Band) -> void:
 	var followers: Array[GameState.Soldier] = []
 	var leader: GameState.Soldier = null
 	var home := -1
@@ -11124,34 +11194,45 @@ func _drive_band(band: Band, units: Array[GameState.Soldier], pending: bool, squ
 		if u.kind != "doctor" and _marches(u) and _xz(u.pos, muster) > 6.5:
 			away = true
 			break
-	var breach: GameState.Enemy = null
-	if leader != null and st.phase == "night":
-		breach = _intruder(leader.pos)
-	if leader != null and st.phase == "night" and (pending or breach != null):
+	var old_dir := band.dir
+	var was_inside := band.intruder >= 0
+	band.urgent = false
+	if leader != null and st.phase == "night" and pending:
 		band.mode = "out"
+		var avoid := primary.dir if primary != null else -1
+		var taken := primary.intruder if primary != null else -1
+		var breach := _intruder(leader.pos, taken)
+		# Вдвоём за одним прорвавшимся только если снаружи больше никого нет.
+		if breach == null and taken >= 0 and fronts.is_empty():
+			breach = st.enemies[taken]
 		if breach != null:
 			band.intruder = breach.id
+			band.dir = _post_dir(breach.pos)
 			band.goal = breach.pos
 			band.arrived = false
+			band.urgent = true
+			band.review = 0.0
 		else:
 			band.intruder = -1
-			if band.dir < 0 or st.time >= band.review:
+			var nxt := band.dir
+			band.urgent = not fronts.is_empty()
+			if band.urgent:
+				nxt = _front_choice(fronts, band.dir, avoid)
+				band.review = 0.0
+			elif band.dir < 0 or st.time >= band.review:
 				var weights := _dir_weights()
-				var nxt := _keep_dir(band.dir, weights)
-				# Нет своего командира у первого — второй выбирает как единственный.
-				if squad > 0 and primary_alive:
-					nxt = _keep_dir_rest(band.dir, weights, primary_dir)
-				if nxt != band.dir:
-					band.shooter = -1
-					band.arrived = false
-				band.dir = nxt
+				nxt = _keep_dir_rest(band.dir, weights, avoid) if avoid >= 0 else _keep_dir(band.dir, weights)
 				band.review = st.time + Defs.SORTIE_REVIEW
+			if nxt != band.dir:
+				band.shooter = -1
+				band.arrived = false
+			band.dir = nxt
 			if band.dir < 0:
 				band.mode = "back" if away else "yard"
 				band.goal = muster
 			else:
-				var meet := _meet_point(band.dir)
-				if squad > 0 and primary_alive and primary_dir >= 0 and band.dir == primary_dir:
+				var meet := _meet_point(band.dir, fronts.get(band.dir))
+				if band.dir == avoid and taken < 0:
 					meet = _meet_aside(meet, band.dir)
 				# Место встречи сдвинулось вместе с проломом — старый «уже на месте» держит у стены.
 				if _xz(meet, band.post) > Defs.SORTIE_POST + 1.5:
@@ -11175,6 +11256,10 @@ func _drive_band(band: Band, units: Array[GameState.Soldier], pending: bool, squ
 	if band.shooter >= 0:
 		_cover_band(band, muster)
 	if band.mode != "yard":
+		# Старый маршрут ещё секунду уводил в противоположную сторону.
+		# Новый строим в первый свободный тик, как при выходе из казармы.
+		if band.urgent and (old_dir != band.dir or was_inside != (band.intruder >= 0)):
+			band.field = PackedInt32Array()
 		_ensure_field(band, units)
 
 
@@ -11374,7 +11459,7 @@ func _touch_foe(u: GameState.Soldier, spec: Dictionary) -> GameState.Enemy:
 
 func _waiting(band: Band) -> bool:
 	# Только вылазка. Домой мечники уже на площадке, и те же 12 м держат командира вдали от лазарета.
-	if band.mode != "out":
+	if band.mode != "out" or band.urgent:
 		return false
 	var leader: GameState.Soldier = band.leader
 	if leader == null:
@@ -11739,11 +11824,11 @@ func _dial_friend(goal: int, need: PackedInt32Array, marks: PackedByteArray = Pa
 	return dist
 
 
-func _meet_point(dir_i: int) -> Vector3:
-	# У стены каждый тик заново: кэш пути от входа держал бы отряд на старом углу.
-	var live := _meet_at_foes(dir_i)
-	if live.x < 1.0e8:
-		return live
+func _meet_point(dir_i: int, front: Front = null) -> Vector3:
+	# Пока идут издалека, встречаем на пути от базы. Вблизи встаём напротив
+	# места удара, даже если на соседнюю стену вышло больше бойцов той же базы.
+	if front != null and _ring_at(front.at) <= Defs.SORTIE_MEET + 4.0:
+		return _meet_on_side(_side_of(front.at), front.at)
 	if _meet_gen != _pass_gen:
 		_meet_cache = {}
 		_meet_gen = _pass_gen
@@ -11753,36 +11838,6 @@ func _meet_point(dir_i: int) -> Vector3:
 	var p := _trace_meet(dir_i)
 	_meet_cache[dir_i] = p
 	return p
-
-
-## Враги этой стороны уже у стены — напротив них, а не на сухом пути от входа.
-## Путь с востока заворачивает к южным воротам, и «уже на месте» оставляло отряд в стороне,
-## пока орк бил восточную стену.
-func _meet_at_foes(dir_i: int) -> Vector3:
-	var cnt := PackedInt32Array()
-	cnt.resize(4)
-	var acc: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO]
-	for e in st.enemies.values():
-		var foe: GameState.Enemy = e
-		if not foe.alive or foe.camp >= 0 or foe.lane != dir_i or _sword_high(foe):
-			continue
-		if st.inside_walls(foe.pos):
-			continue
-		var ring := _ring_at(foe.pos)
-		if ring < -0.5 or ring > Defs.SORTIE_MEET + 4.0:
-			continue
-		var side := _side_of(foe.pos)
-		cnt[side] += 1
-		acc[side] += foe.pos
-	var best := -1
-	var best_n := 0
-	for i in 4:
-		if cnt[i] > best_n:
-			best_n = cnt[i]
-			best = i
-	if best < 0:
-		return Vector3(1.0e9, 0.0, 0.0)
-	return _meet_on_side(best, acc[best] / float(best_n))
 
 
 ## SORTIE_MEET метров снаружи выбранной стороны, поперёк стены — где стоит толпа.

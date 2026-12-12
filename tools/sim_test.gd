@@ -479,6 +479,9 @@ func _suite() -> bool:
 	ok = _run("squad_train", _squad_train) and ok
 	ok = _run("squad_pads", _squad_pads) and ok
 	ok = _run("squad_dirs", _squad_dirs) and ok
+	ok = _run("band_night10", _band_night10) and ok
+	ok = _run("band_contact", _band_contact) and ok
+	ok = _run("band_gate", _band_gate) and ok
 	ok = _run("squad_same", _squad_same) and ok
 	ok = _run("squad_back", _squad_back) and ok
 	ok = _run("squad_refill", _squad_refill) and ok
@@ -11851,6 +11854,120 @@ func _squad_pads() -> bool:
 		gap = 0.0
 	print("  площадки: солдат %d, ближе всех %.2f, непроходимых %d, север %d, путь %d" % [men.size(), gap, blocked, north, diff])
 	return men.size() == 12 and gap >= 1.2 and blocked == 0 and north >= 5 and diff == 0
+
+
+## Десятая ночь. Командиры уже на юге, по одному отставшему ещё у казармы.
+## Огр ближе к стене, но вурдалак добежит первым. Очередь ночи ещё не вышла.
+func _band_night10() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	if not _two_swords(sim, st):
+		return false
+	_army_stock(st, 0, 0)
+	st.day = 10
+	sim._start_night()
+	if st.wave_dirs.size() != 4:
+		return false
+	var a := _commander_of(st, 0)
+	var b := _commander_of(st, 1)
+	var lag := [0.0, 0.0]
+	_drop_squad(st, 0, 3.0, 32.0)
+	_drop_squad(st, 1, -3.0, 32.0)
+	var start_a := a.pos
+	var start_b := b.pos
+	for u: GameState.Soldier in st.soldiers.values():
+		if u.kind == "swordsman" and u.slot_i == 1:
+			u.pos = u.slot
+			lag[u.squad] = _xy(u.pos, start_a if u.squad == 0 else start_b)
+	_step_sim(sim)
+	sim.spawn_enemy("ogre", Vector3(0, 0, 85)).lane = 0
+	sim.spawn_enemy("ogre", Vector3(-40, 0, 0)).lane = 1
+	sim.spawn_enemy("ghoul", Vector3(52, 0, 0)).lane = 2
+	sim.spawn_enemy("zombie", Vector3(0, 0, -63)).lane = 3
+	_army_ticks(sim, 2.0)
+	var east := 0
+	var west := 0
+	for u: GameState.Soldier in st.soldiers.values():
+		if u.kind == "swordsman" and u.pos.z > Defs.WALL:
+			if u.squad == 0 and u.pos.x > start_a.x + 2.0:
+				east += 1
+			if u.squad == 1 and u.pos.x < start_b.x - 2.0:
+				west += 1
+	var dx0 := a.pos.x - start_a.x
+	var dx1 := b.pos.x - start_b.x
+	print("  ночь 10, 60 шагов, отставание %.1f/%.1f м, направления %d/%d, сдвиг X %.2f/%.2f м, мечников за ними %d/%d" % [lag[0], lag[1], _band_dir(sim, 0), _band_dir(sim, 1), dx0, dx1, east, west])
+	return lag.min() > Defs.SORTIE_WAIT and _band_dir(sim, 0) == 2 and _band_dir(sim, 1) == 1 and dx0 > 4.0 and dx1 < -4.0 and east >= 3 and west >= 3
+
+
+## Враг с юга уже бьёт западную стену. Второй отряд прикрывает восток
+## и после прорыва, пока первый спешит во двор.
+func _band_contact() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	if not _two_swords(sim, st):
+		return false
+	st.day = 10
+	sim._start_night()
+	_army_stock(st, 0, 0)
+	_drop_squad(st, 0, -3.0, 32.0)
+	_drop_squad(st, 1, 3.0, 32.0)
+	var a := _commander_of(st, 0)
+	var b := _commander_of(st, 1)
+	var wall := st.struct_at(WorldMap.cell_of(-Defs.WALL, 1.0))
+	if wall == null or wall.kind != "wall":
+		return false
+	var east := sim.spawn_enemy("ghoul", Vector3(51, 0, 0))
+	east.lane = 2
+	_step_sim(sim)
+	var west := sim.spawn_enemy("orc", wall.pos + Vector3(-2, 0, 0))
+	west.lane = 0
+	west.cd = 0.0
+	sim._begin(west, -1, wall.id)
+	var hp := wall.hp
+	var x := a.pos.x
+	_army_ticks(sim, 1.5)
+	var split := _band_dir(sim, 0) == 1 and _band_dir(sim, 1) == 2
+	var dx := a.pos.x - x
+	print("  удар по западу, урон %.0f, направления %d/%d, первый X %.2f м" % [hp - wall.hp, _band_dir(sim, 0), _band_dir(sim, 1), dx])
+	var hit := wall.hp < hp
+	sim._damage_struct(wall, wall.hp, wall.pos, "orc")
+	# Сам проход проверяем с порога пролома, независимо от обхода башен снаружи.
+	west.pos = Vector3(-Defs.WALL, st.ground(-Defs.WALL, 1.0), 1.0)
+	for _tick in int(round(1.4 / Defs.TICK)):
+		_step_sim(sim)
+		if st.inside_walls(west.pos):
+			break
+	var first: Sim.Band = sim._bands[0]
+	var second: Sim.Band = sim._bands[1]
+	print("  прорыв во двор %s, t=%.2f с, цели отрядов %d/%d, второй X %.2f м" % [st.inside_walls(west.pos), st.night_time, first.intruder, second.intruder, b.pos.x - 3.0])
+	return hit and split and dx < -2.0 and st.inside_walls(west.pos) and first.intruder == west.id and second.intruder < 0 and second.dir == 2 and b.pos.x > 7.0
+
+
+## Небольшое преимущество меняется каждый шаг. Удар по воротам важнее гонки.
+func _band_gate() -> bool:
+	var pack := _sortie_world([0, 1, 2, 3])
+	var sim: Sim = pack["sim"]
+	var st: GameState = pack["st"]
+	st.day = 10
+	var east := sim.spawn_enemy("orc", Vector3(50, 0, 0))
+	var west := sim.spawn_enemy("orc", Vector3(-62, 0, 0))
+	_step_sim(sim)
+	var kept := true
+	for i in 150:
+		_hold_enemy(st, east, Vector3(50, 0, 0))
+		_hold_enemy(st, west, Vector3(-49 - 2 * (i % 2), 0, 0))
+		_step_sim(sim)
+		kept = kept and _band_dir(sim, 0) == 2
+	var gate := _south_gate(st)
+	var orc := sim.spawn_enemy("orc", gate.pos + Vector3(0, 0, 2))
+	orc.lane = 1
+	orc.cd = 0.0
+	sim._begin(orc, -1, gate.id)
+	var hp := gate.hp
+	_army_ticks(sim, 0.8)
+	var post := _band_post(sim, 0)
+	print("  близкие сроки, восток удержан %s, урон воротам %.0f, пост (%.1f, %.1f)" % [kept, hp - gate.hp, post.x, post.z])
+	return kept and hp > gate.hp and _band_dir(sim, 0) == 0 and _south_meet(post)
 
 
 ## Юг тяжелее севера: первый отряд на юг, второй на север.
