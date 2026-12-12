@@ -2,6 +2,10 @@ class_name TitleScene
 extends Node3D
 ## Главное меню. Четыре армии стоят у своих крепостей вокруг одного замка.
 ## У победы своя композиция, камера и свет. Земля, модели и огонь общие.
+
+signal title_projectile(kind: String)
+
+const _TitleVolley := preload("res://scripts/view/title_volley.gd")
 const _PortraitPose := preload("res://scripts/view/hero_portrait_pose.gd")
 const _TitleSky := preload("res://scripts/view/title_sky.gd")
 const _TitleFlight := preload("res://scripts/view/title_flight.gd")
@@ -44,15 +48,16 @@ var _stage: Node3D
 var _foe_home: Node3D
 var _front := 0
 var _progress := 0.0
-var _changing_front := false
 var _knight: UnitView
 var _ranger: UnitView
 var _runners: Array[UnitView] = []
 var _cull_in := 0.0
 
 var _acts: Array = []
-var _bolts: Array = []
-var _bolt_wait: Array = []
+var _actors_rng := RandomNumberGenerator.new()
+var _shooters: Array[_TitleVolley] = []
+var _defenders: Array[UnitView] = []
+var _armies: Array[Array] = []
 var _air: Array[_TitleFlight] = []
 var _lamps: Array[OmniLight3D] = []
 var _lamp_energy: Array[float] = []
@@ -96,6 +101,7 @@ func _orbit(angle: float) -> Transform3D:
 
 
 func _compose() -> void:
+	_actors_rng.seed = _scene_seed() + 1
 	_build_atmosphere()
 	_env.adjustment_saturation = 1.04
 	_env.adjustment_contrast = 1.02
@@ -124,6 +130,7 @@ func _compose() -> void:
 		army.position = Vector3(-17.5, 0.0, 34.0)
 		army.scale = Vector3.ONE * 1.55
 		_foe_home = army
+		_armies.append([])
 		match i:
 			0: _build_horde()
 			1: _build_beasts()
@@ -144,13 +151,12 @@ func _process(dt: float) -> void:
 	# и до его удаления в дереве уже может жить другая сцена.
 	var previous_night := UnitView.night
 	UnitView.night = _torch_night()
+	var phase := 0.0
 	if _ours != null:
 		var period := _FOE_PERIOD + _TURN_SEC
 		var clock := fposmod(_time, period * _FRONT_COUNT)
 		_front = int(clock / period)
-		var phase := fposmod(clock, period)
-		# Шар должен долететь до начала перебежки, иначе маг стреляет в спины своим.
-		_changing_front = phase >= _FOE_PERIOD - 1.8
+		phase = fposmod(clock, period)
 		_progress = clampf((phase - _FOE_PERIOD) / _TURN_SEC, 0.0, 1.0)
 		_escort_air.transform = _orbit((_front + smoothstep(0.0, 1.0, _progress)) * _QUARTER)
 		_tick_runners(dt)
@@ -161,12 +167,13 @@ func _process(dt: float) -> void:
 			_cull_in = 0.18
 			_cull_foes()
 	_tick_acts(dt)
-	_tick_bolt_wait(dt)
-	_tick_bolts(dt)
 	for v in _figures:
 		if bool(v.get_meta("air", false)) or bool(v.get_meta("march", false)) or bool(v.get_meta("distant", false)):
 			continue
-		v.follow(v.position, v.rotation.y, false, dt)
+		var yaw := float(v.get_meta("face")) if _ours != null else v.rotation.y
+		v.follow(v.position, float(v.get_meta("aim", yaw)), false, dt)
+	if _ours != null:
+		_tick_volley(phase, dt)
 	_tick_air(dt)
 	_tick_lamps(dt)
 	_tick_extra(dt)
@@ -224,6 +231,8 @@ func _tick_runners(dt: float) -> void:
 		v.set_meta("running", moving)
 		if moving and bool(v.get_meta("has_run")) and not v.busy():
 			v.act("run")
+		if not moving and v.has_meta("aim"):
+			facing = float(v.get_meta("aim"))
 		v.follow(_CASTLE_AT + radial, facing, moving, dt)
 
 
@@ -840,13 +849,12 @@ func _ally_model(kind: String, model: String, at: Vector3, yaw: float = _FACE_DE
 		view.model.position.y = 0.035
 		for gear: String in ["pick_hand", "pick_back"]:
 			view.model.find_child(gear, true, false).hide()
-	# Наш маг на заставке кидает видимый шар в момент hit клипа.
-	if kind == "mage":
-		view.set_meta("title_spell", "fireball")
-		view.set_meta("title_alen", float(Defs.SOLDIERS["mage"]["alen"]))
-		view.set_meta("title_hit", float(Defs.SOLDIERS["mage"]["hit"]))
-		# Первый выстрел раньше случайного окна — чтобы снимок at≈2 ловил шар.
-		_hastening_title_cast(view, 1.15)
+	if kind != "hero_knight" and kind != "hero_red":
+		_defenders.append(view)
+	if kind == "archer":
+		_register_shooter(view, "arrow", Defs.SOLDIERS[kind], 0.55 + _shooters.size() * 0.42, 2.55)
+	elif kind == "mage":
+		_register_shooter(view, "fireball", Defs.SOLDIERS[kind], 1.15, 4.3)
 	return view
 
 
@@ -865,19 +873,17 @@ func _foe_model(kind: String, model: String, at: Vector3, shadow: bool, yaw: flo
 		attack = String(spec["anim_attack"])
 	_keep(Vector2(at.x, at.z))
 	var view := _actor(model, at, yaw, float(spec["h"]), attack, light, shadow, false, true)
+	_armies[-1].append(view)
 	if kind == "dark_mage":
-		view.set_meta("title_spell", "blob")
-		view.set_meta("title_alen", float(spec["alen"]))
-		view.set_meta("title_hit", float(spec["hit"]))
-		_hastening_title_cast(view, 1.55)
+		_register_shooter(view, "blob", spec, 2.35, 3.8)
 
 
-func _hastening_title_cast(view: UnitView, when: float) -> void:
-	for i in range(_acts.size() - 1, -1, -1):
-		var rec: Dictionary = _acts[i]
-		if rec.get("view") == view:
-			rec["t"] = when
-			return
+## Стрелки живут по времени фронта. Случайный замах им больше не нужен.
+func _register_shooter(view: UnitView, kind: String, spec: Dictionary, first: float, period: float) -> void:
+	if _acts.is_empty() or _acts.back()["view"] != view:
+		return
+	_acts.pop_back()
+	_shooters.append(_TitleVolley.new(view, kind, spec, first, period, _shooters.size()))
 
 
 ## Центр маршрута задан в координатах строя: при смене летун уходит со своей фракцией.
@@ -1120,130 +1126,21 @@ func _tick_acts(dt: float) -> void:
 		var view: UnitView = rec["view"]
 		# Сохраняем ритм случайных действий отряда, но герои остаются в стойках.
 		var ready := view != _knight and view != _ranger and not view.busy()
-		if _changing_front and view.has_meta("title_spell"):
-			ready = false
 		if ready and not bool(view.get_meta("distant", false)) and not bool(view.get_meta("running", false)):
 			view.act(String(rec["anim"]))
-			_maybe_cast_title(view)
-		rec["t"] = _rng.randf_range(7.5, 15.0)
+		rec["t"] = _actors_rng.randf_range(7.5, 15.0)
 
 
-## Замах сгустком у кисти и отложенный вылет шара в долю hit.
-func _maybe_cast_title(view: UnitView) -> void:
-	if not view.has_meta("title_spell"):
-		return
-	var kind := String(view.get_meta("title_spell"))
-	var charge := "blob" if kind == "blob" else "ball"
-	view.charge_spell(charge)
-	var alen := float(view.get_meta("title_alen"))
-	var hit := float(view.get_meta("title_hit"))
-	_bolt_wait.append({
-		"view": view,
-		"kind": kind,
-		"left": maxf(alen * hit, 0.05),
-	})
-
-
-func _tick_bolt_wait(dt: float) -> void:
-	var keep: Array = []
-	for item in _bolt_wait:
-		var rec: Dictionary = item
-		rec["left"] = float(rec["left"]) - dt
-		if float(rec["left"]) > 0.0:
-			keep.append(rec)
+func _tick_volley(phase: float, dt: float) -> void:
+	var foes: Array = _armies[_front]
+	for shooter in _shooters:
+		var ours := shooter.view in _defenders
+		if phase >= _FOE_PERIOD or (not ours and shooter.view not in foes):
+			shooter.reset()
 			continue
-		var view: UnitView = rec["view"]
-		if is_instance_valid(view):
-			view.charge_spell("")
-			_launch_title_bolt(view, String(rec["kind"]))
-	_bolt_wait = keep
-
-
-func _launch_title_bolt(view: UnitView, kind: String) -> void:
-	var start := view.global_position + Vector3(0.0, view.height * 0.72, 0.0)
-	# Правая кисть, если кость есть — иначе грудь.
-	if view.model != null:
-		for item in view.model.find_children("*", "Skeleton3D", true, false):
-			var skeleton: Skeleton3D = item
-			var bi := skeleton.find_bone("hand_r")
-			if bi >= 0:
-				start = skeleton.to_global(skeleton.get_bone_global_pose(bi).origin)
-				break
-	var forward := -view.global_transform.basis.z
-	forward.y = 0.0
-	if forward.length() < 0.01:
-		forward = Vector3(0, 0, 1)
-	else:
-		forward = forward.normalized()
-	var dist := _rng.randf_range(8.0, 12.0)
-	var flight := _rng.randf_range(0.6, 0.9)
-	var node := _make_title_orb(kind)
-	add_child(node)
-	node.global_position = start
-	_bolts.append({
-		"node": node,
-		"from": start,
-		"to": start + forward * dist + Vector3(0, 0.4, 0),
-		"t": 0.0,
-		"dur": flight,
-	})
-
-
-func _tick_bolts(dt: float) -> void:
-	var keep: Array = []
-	for item in _bolts:
-		var rec: Dictionary = item
-		var node: Node3D = rec["node"]
-		if not is_instance_valid(node):
-			continue
-		rec["t"] = float(rec["t"]) + dt
-		var u := clampf(float(rec["t"]) / float(rec["dur"]), 0.0, 1.0)
-		node.global_position = (rec["from"] as Vector3).lerp(rec["to"] as Vector3, u)
-		if u < 1.0:
-			keep.append(rec)
-		else:
-			node.queue_free()
-	_bolts = keep
-
-
-## Тот же вид, что Game._make_spell_orb: шар + emission + OmniLight.
-func _make_title_orb(kind: String) -> Node3D:
-	var node := Node3D.new()
-	var col := Color(1.0, 0.45, 0.12)
-	var emit := Color(1.0, 0.35, 0.05)
-	var radius := 0.48
-	var energy := 3.0
-	var reach := 9.0
-	var glow := 5.0
-	if kind == "blob":
-		col = Color(0.62, 0.22, 1.0)
-		emit = Color(0.55, 0.15, 1.0)
-		radius = 0.38
-		energy = 2.2
-		reach = 6.5
-		glow = 4.5
-	var ball := SphereMesh.new()
-	ball.radius = radius
-	ball.height = radius * 2.0
-	var mi := MeshInstance3D.new()
-	mi.mesh = ball
-	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	var mat := StandardMaterial3D.new()
-	mat.albedo_color = col
-	mat.emission_enabled = true
-	mat.emission = emit
-	mat.emission_energy_multiplier = glow
-	mat.roughness = 0.35
-	mi.material_override = mat
-	node.add_child(mi)
-	var light := OmniLight3D.new()
-	light.light_color = col
-	light.omni_range = reach
-	light.omni_attenuation = 1.35
-	light.light_energy = energy
-	light.shadow_enabled = false
-	node.add_child(light)
-	return node
+		var targets: Array = foes if ours else _defenders
+		if shooter.tick(self, _cam, targets, phase, _FOE_PERIOD - phase, dt) and ours:
+			title_projectile.emit(shooter.kind)
 
 
 func _tick_air(_dt: float) -> void:
