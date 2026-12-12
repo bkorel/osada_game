@@ -131,7 +131,7 @@ func _match(look: String) -> bool:
 			and client.st.has_building("forge") and _same_world(), "начальный снимок"):
 		return false
 	print("Хост ", look, ", клиент ", client.st.heroes[client.my_id].look, " — начальный снимок совпал")
-	return _heroes() and _gear() and _fields() and _army() and _mastery() and _reconnect(look)
+	return _heroes() and _gear() and _fields() and _army() and _specialties() and _mastery() and _reconnect(look)
 
 
 func _mastery() -> bool:
@@ -170,7 +170,7 @@ func _same_world() -> bool:
 	for i in a.farms.size():
 		if a.struct_event(a.farms[i]) != b.struct_event(b.farms[i]) or a.farms[i].pos != b.farms[i].pos:
 			return false
-	if a.army_roster() != b.army_roster() or a.castle_paths_event() != b.castle_paths_event():
+	if a.specialties != b.specialties or a.army_roster() != b.army_roster() or a.castle_paths_event() != b.castle_paths_event():
 		return false
 	for id in a.heroes:
 		if not b.heroes.has(id) or _progress(a.heroes[id]) != _progress(b.heroes[id]):
@@ -397,6 +397,36 @@ func _army() -> bool:
 	if not _sync("рассвет") or not _check(client.st.day == 2 and u.nights == 1 and client.st.meal == "" and u.max_hp == base_hp, "пережитая ночь"):
 		return false
 	print("Обед ", kind, " на одну ночь, квоты, еда за пополнение, две конкурирующие покупки и ветеран совпали")
+	return true
+
+
+func _specialties() -> bool:
+	var yard := host.st.sword_barracks()
+	if not _near(yard):
+		return false
+	host.sim._emit(["phase", "day", 11, 90.0])
+	if not _sync("два накопленных выбора"):
+		return false
+	var remote: GameState.Hero = client.st.heroes[client.my_id]
+	var places := host.st.army_available()
+	var first := client.st.specialty_offer(remote, yard.id, "guardian")
+	var stale := host.st.specialty_offer(host.st.heroes[1], yard.id, "greatsword")
+	if not _check(first.ok and stale.ok, "обоим игрокам предложен выбор"):
+		return false
+	client._cmd(first.cmd)
+	if not _wait(func(): return host.st.specialties.size() == 1, "выбор щитника гостем"):
+		return false
+	host._cmd(stale.cmd)
+	if not _sync("одновременный выбор") or not _check(client.st.specialties == ["guardian"]
+			and client.st.specialty_points() == 1 and client.st.army_available() == places + 2,
+			"устаревшая команда не должна занимать второй выбор"):
+		return false
+	client._cmd(["army_quota", yard.id, "guardian", 1])
+	if not _wait(func(): return host.st._army_quota("guardian") == 1, "квота щитников"):
+		return false
+	if not _sync("общие места") or not _check(client.st.army_available() == places + 1, "занято одно место"):
+		return false
+	print("Специализации совпали, повторный выбор отклонён, одно новое место занято вручную")
 	return true
 
 
