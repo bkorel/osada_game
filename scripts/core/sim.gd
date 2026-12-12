@@ -2505,7 +2505,8 @@ func _haul_chop(e: GameState.Enemy, n: GameState.ResNode, dt: float) -> bool:
 	var res := String(info["res"])
 	if room <= 0 or (e.haul_n > 0 and e.haul_res != res):
 		return false
-	var gain := mini(int(info["gain"]), room)
+	var amount := Defs.HAUL_WOOD_GAIN if n.kind == "tree" else int(info["gain"])
+	var gain := mini(amount, room)
 	if gain <= 0:
 		return false
 	e.haul_res = res

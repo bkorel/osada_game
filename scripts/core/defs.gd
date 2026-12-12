@@ -509,6 +509,7 @@ const HAULERS := 3
 # Живой барак носильщиков. Складывается: два барака — это +4 к утреннему пополнению.
 const CAMP_HAUL_EXTRA := 2
 const HAUL_CARRY := 8
+const HAUL_WOOD_GAIN := 3  # темп снабжения баз не зависит от рубки героев и работяг
 const HAUL_STRIKE := 1.8
 const HAUL_REACH := 120.0
 const HAUL_PIT := 18.0

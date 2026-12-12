@@ -602,6 +602,7 @@ func _suite() -> bool:
 	ok = _run("depot_map", _depot_map) and ok
 	ok = _run("map_wide", _map_wide) and ok
 	ok = _run("cliff_far", _cliff_far) and ok
+	ok = _run("haul_wood", _haul_wood) and ok
 	ok = _run("haul_camps", _haul_camps) and ok
 	ok = _run("haul_stand", _haul_stand) and ok
 	ok = _run("camp_slots", _camp_slots) and ok
@@ -19411,6 +19412,22 @@ func _base_decor(map: WorldMap) -> bool:
 		if not has:
 			old = false
 	return near and clear and old
+
+
+## Добыча игрока не должна менять частоту рейсов носильщиков вражеских баз.
+func _haul_wood() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var tree := _work_face(st, sim.add_hero(1), "tree")
+	if tree == null:
+		return false
+	var carrier := sim.spawn_enemy("hauler", tree.pos + Vector3.RIGHT, 0)
+	for expected in [3, 6, 8]:
+		carrier.cd = 0.0
+		if not sim._haul_chop(carrier, tree, Defs.TICK) or carrier.haul_n != expected:
+			print("  носильщик лагеря набрал %d, ожидали %d" % [carrier.haul_n, expected])
+			return false
+	return tree.left == 2 and carrier.haul_res == "wood" and tree.hit_gain() == 5
 
 
 ## За день склады баз выросли. Ночью носильщики у укрытия и не в волне. После ночи остаток тот же.
