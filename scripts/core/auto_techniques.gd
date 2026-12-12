@@ -34,7 +34,9 @@ static func _spin(st: GameState, pos: Vector3, visible: Array[GameState.Enemy]) 
 			continue
 		if _flat(e.pos - pos).length() > Defs.SPIN_RADIUS + float(Defs.ENEMIES[e.kind]["r"]):
 			continue
-		if _clear(st, pos, e.pos):
+		var drake: bool = e.lift > Defs.SWORD_LIFT and Defs.ENEMIES[e.kind]["role"] == "drake"
+		var clear := st.sword_along_wall(pos, e) if drake else _clear(st, pos, e.pos)
+		if clear:
 			count += 1
 			if count >= Defs.AUTO_SPIN_MIN:
 				return e.pos

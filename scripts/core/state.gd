@@ -571,6 +571,25 @@ func on_wall_walk(p: Vector3) -> bool:
 	return _stair_t(p.x, p.z) >= 0.2
 
 
+## Снимок отбрасывает сотые метра высоты. Выше гребня дракон ещё в полёте.
+func drake_on_wall(e: Enemy) -> bool:
+	if not e.alive or Defs.ENEMIES[e.kind]["role"] != "drake":
+		return false
+	var wall := _outer_wall_at(e.pos.x, e.pos.z)
+	if wall == null:
+		return false
+	var top := Defs.WALL2_CREST if wall.tier == 2 else Defs.WALL_TOP
+	return e.lift <= top and top - e.lift < 0.1
+
+
+## Между соседними секциями боевого хода зубцы не перекрывают взмах вдоль стены.
+func sword_along_wall(pos: Vector3, e: Enemy) -> bool:
+	if not drake_on_wall(e) or absf(e.pos.y + e.lift - pos.y) > Defs.SWORD_LIFT:
+		return false
+	var start := _outer_wall_at(pos.x, pos.z)
+	return start != null and on_wall_walk(pos) and ring_side(start) == ring_side(_outer_wall_at(e.pos.x, e.pos.z))
+
+
 ## Стена укрывает так же, как двор: сумка сдаётся, регенерация идёт, хвост ночи не цепляется.
 func hero_sheltered(p: Vector3) -> bool:
 	return inside_walls(p) or on_wall_walk(p)

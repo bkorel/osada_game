@@ -2774,7 +2774,7 @@ func _sword_hit(h: GameState.Hero) -> void:
 		dmg *= 1.0 + Defs.BLADE_BONUS
 	var first_hit := true
 	for e: GameState.Enemy in st.enemies.values():
-		if not e.alive or e.lift > Defs.SWORD_LIFT:
+		if not e.alive or (e.lift > Defs.SWORD_LIFT and Defs.ENEMIES[e.kind]["role"] != "drake"):
 			continue
 		var to := Vector3(e.pos.x - h.pos.x, 0, e.pos.z - h.pos.z)
 		var d := to.length()
@@ -3149,6 +3149,8 @@ func _move_enemy(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
 		return
 	if d["role"] == "healer":
 		_shaman_tend(e, d, dt)
+	if d["role"] == "drake":
+		_drake_support(e)
 	if e.attack_t >= 0.0:
 		e.attack_t += dt
 		var alen := float(d.get("alen", 0.7))
@@ -4188,8 +4190,7 @@ func _drake_goto(e: GameState.Enemy, d: Dictionary, at: Vector3, dt: float) -> v
 	_flyer_above_wall(e)
 
 
-## Чётная посадка — двор у дерева, нечётная — к наружной стене снаружи сегмента.
-## Брюхо ниже меча, но не внутри кладки: иначе модель торчит из стены.
+## Чётная посадка — двор у дерева, нечётная — гребень ближайшей наружной стены.
 func _drake_land(e: GameState.Enemy, d: Dictionary, job: Dictionary) -> void:
 	var yard := int(job["lands"]) % 2 == 0
 	job["lands"] = int(job["lands"]) + 1
@@ -4209,10 +4210,8 @@ func _drake_land(e: GameState.Enemy, d: Dictionary, job: Dictionary) -> void:
 			around = bite.pos
 		spot = _drake_yard(around)
 	else:
-		spot = _drake_wall_perch(bite, float(d["reach"]))
-		lift = minf(_wall_top(bite) - 0.2, Defs.SWORD_LIFT - 0.25)
-		if lift < 0.0:
-			lift = 0.0
+		spot = bite.pos
+		lift = _wall_top(bite)
 	job["spot"] = spot
 	job["lift"] = lift
 	job["bite"] = -1 if bite == null else bite.id
@@ -4231,24 +4230,6 @@ func _drake_wall(e: GameState.Enemy) -> GameState.Struct:
 		best_d = dist
 		best = s
 	return best
-
-
-## Снаружи сегмента: зубы ещё достают стену, клетка под брюхом — не кладка.
-func _drake_wall_perch(wall: GameState.Struct, reach: float) -> Vector3:
-	var out := Vector3(wall.pos.x - st.sanctuary.pos.x, 0.0, wall.pos.z - st.sanctuary.pos.z)
-	if out.length_squared() < 0.04:
-		out = Vector3(0.0, 0.0, 1.0 if wall.pos.z >= 0.0 else -1.0)
-	out = out.normalized()
-	var meters: Array[float] = [3.2, 2.6, 3.8, 4.4, 2.0, 5.0]
-	for i in meters.size():
-		var p := wall.pos + out * meters[i]
-		if _masonry_under(p) != null:
-			continue
-		if _dist_struct(p, wall) > reach:
-			continue
-		return Vector3(p.x, st.ground(p.x, p.z), p.z)
-	var fallback := wall.pos + out * 3.2
-	return Vector3(fallback.x, st.ground(fallback.x, fallback.z), fallback.z)
 
 
 func _drake_yard(around: Vector3) -> Vector3:
@@ -4278,6 +4259,24 @@ func _drake_stand(p: Vector3) -> bool:
 	return st.inside_walls(p) and st.hero_fits(p.x, p.z)
 
 
+## Проверяем и во время замаха, до _strike: над проломом укус уже не состоится.
+func _drake_support(e: GameState.Enemy) -> void:
+	var job := _drake_job(e)
+	if job["mode"] != "down" and job["mode"] != "sit":
+		return
+	var spot: Vector3 = job["spot"]
+	var wall := _masonry_under(spot)
+	if float(job["lift"]) > 0.0:
+		if wall != null and wall.id == int(job["bite"]):
+			job["lift"] = _wall_top(wall)
+			return
+	elif wall == null:
+		return
+	# Сегмент разрушен, стал воротами или на месте посадки восстановили стену.
+	e.attack_t = -1.0
+	job["mode"] = "up"
+
+
 func _drake_perch(e: GameState.Enemy, d: Dictionary, dt: float, job: Dictionary) -> void:
 	var mode := String(job["mode"])
 	var spot: Vector3 = job["spot"]
@@ -4291,27 +4290,33 @@ func _drake_perch(e: GameState.Enemy, d: Dictionary, dt: float, job: Dictionary)
 			job["mode"] = "out"
 			job["from"] = e.pos
 		return
+	var bite_id := int(job["bite"])
 	if mode == "down":
-		e.lift = move_toward(e.lift, want, dive * dt)
-		if _xz(e.pos, spot) > 0.85:
+		# Сначала перелетаем кладку на высоте захода. Снижаемся строго над опорой.
+		if _xz(e.pos, spot) >= 0.05:
 			_drake_goto(e, d, spot, dt)
 			return
+		e.pos = Vector3(spot.x, st.ground(spot.x, spot.z), spot.z)
 		e.moving = false
-		_flyer_above_wall(e)
-		if absf(e.lift - want) <= 0.2:
+		# Надстройка во время снижения сразу поднимает опору.
+		var step := dive * dt
+		e.lift = maxf(want, e.lift - step)
+		if want > 0.0:
+			# Разворачиваемся вдоль стены за оставшееся время снижения.
+			var yaw := st.structs[bite_id].yaw + PI * 0.5
+			e.yaw = lerp_angle(e.yaw, yaw, step / (e.lift - want + step))
+		if e.lift == want:
 			job["mode"] = "sit"
 			job["until"] = st.time + float(d["sit"])
 		return
-	e.lift = move_toward(e.lift, want, dive * dt)
+	e.lift = want
 	e.moving = false
-	_flyer_above_wall(e)
-	var bite_id := int(job["bite"])
-	if bite_id >= 0 and bite_id < st.structs.size():
+	if want == 0.0 and bite_id >= 0 and bite_id < st.structs.size():
 		_face(e, st.structs[bite_id].pos, dt)
-	if e.cd <= 0.0 and e.attack_t < 0.0:
-		_begin(e, -1, bite_id)
-	if st.time >= float(job["until"]) and e.attack_t < 0.0:
+	if st.time >= float(job["until"]):
 		job["mode"] = "up"
+	elif e.cd <= 0.0:
+		_begin(e, -1, bite_id)
 
 
 func _drake_hit(e: GameState.Enemy, d: Dictionary) -> void:
@@ -4361,6 +4366,8 @@ func _drake_bite(e: GameState.Enemy, d: Dictionary, job: Dictionary) -> void:
 		var s := st.structs[bite_id]
 		if s.breakable() and s.alive() and s.camp < 0 and _dist_struct(e.pos, s) <= reach:
 			var hit_at := (e.pos + s.pos) * 0.5 + Vector3(0, 1.2, 0)
+			if s.kind == "wall":
+				hit_at = e.pos + Vector3.UP * e.lift
 			_damage_struct(s, float(d["struct"]), hit_at, e.kind)
 	var body := float(d["dmg"])
 	for h: GameState.Hero in st.heroes.values():
@@ -5327,7 +5334,7 @@ func _climb_lift(e: GameState.Enemy, dt: float) -> void:
 func _wall_top(s: GameState.Struct) -> float:
 	match s.kind:
 		"wall", "rwall":
-			return Defs.WALL2_TOP + 1.6 if s.kind == "wall" and s.tier == 2 else Defs.WALL_TOP
+			return Defs.WALL2_CREST if s.kind == "wall" and s.tier == 2 else Defs.WALL_TOP
 		"cwall":
 			return 3.7
 		"rgate":

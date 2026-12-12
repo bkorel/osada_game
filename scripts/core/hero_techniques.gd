@@ -235,6 +235,8 @@ static func sword_hit(sim: Sim, h: GameState.Hero, e: GameState.Enemy, damage: f
 
 
 static func _reachable(sim: Sim, pos: Vector3, e: GameState.Enemy) -> bool:
+	if e.lift > Defs.SWORD_LIFT and Defs.ENEMIES[e.kind]["role"] == "drake":
+		return sim.st.sword_along_wall(pos, e)
 	var feet := e.pos + Vector3.UP * e.lift
 	if absf(feet.y - pos.y) > Defs.SWORD_LIFT:
 		return false

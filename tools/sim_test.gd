@@ -536,6 +536,7 @@ func _suite() -> bool:
 	ok = _run("dragon_hp", _dragon_hp) and ok
 	ok = _run("dragon_breath", _dragon_breath) and ok
 	ok = _run("flyer_wall", _flyer_wall) and ok
+	ok = _run("dragon_perch", _dragon_perch) and ok
 	ok = _run("lead_night3", _lead_night3) and ok
 	ok = _run("mage_produce", _mage_produce) and ok
 	ok = _run("mage_gate", _mage_gate) and ok
@@ -15189,7 +15190,7 @@ func _flyer_wall_kind(kind: String) -> bool:
 	return hit and worst <= 1
 
 
-## Посадка дракона на стену: точка снаружи сегмента, брюхо ниже меча, не в кладке.
+## Точка посадки прямо на гребне выбранного сегмента, зубы достают стену.
 func _flyer_wall_dragon() -> bool:
 	var st := GameState.new(WorldMap.new(7))
 	var sim := Sim.new(st, 7)
@@ -15205,12 +15206,138 @@ func _flyer_wall_dragon() -> bool:
 	sim._drake_land(e, Defs.ENEMIES["dragon"], job)
 	var spot: Vector3 = job["spot"]
 	var lift := float(job["lift"])
-	var in_wall := _in_live_wall(st, spot)
+	var on_wall := st._outer_wall_at(spot.x, spot.z) == wall
 	var top := sim._wall_top(wall)
 	var reach := float(Defs.ENEMIES["dragon"]["reach"])
 	var bite := sim._dist_struct(spot, wall) <= reach
-	print("  дракон на стене: в кладке %s, высота %.2f (верх %.2f), зубы %s, у (%.1f, %.1f)" % [in_wall, lift, top, bite, spot.x, spot.z])
-	return not in_wall and lift <= Defs.SWORD_LIFT and lift < top and bite
+	print("  дракон на стене: над сегментом %s, высота %.2f (верх %.2f), зубы %s, у (%.1f, %.1f)" % [on_wall, lift, top, bite, spot.x, spot.z])
+	return on_wall and _xy(spot, wall.pos) < 0.01 and is_equal_approx(lift, top) and bite
+
+
+func _dragon_perch() -> bool:
+	var ok := _dragon_support()
+	for kind: String in ["dragon", "ice_dragon"]:
+		for tier in [1, 2]:
+			ok = _dragon_perch_case(kind, tier) and ok
+	return ok
+
+
+## Пока дракон снижается, стена может вырасти или исчезнуть.
+func _dragon_support() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var wall := _flyer_wall_south(st)
+	var d: Dictionary = Defs.ENEMIES["dragon"]
+	for upgrade in [true, false]:
+		var e := _plant(sim, "dragon", wall.pos)
+		var job := sim._drake_job(e)
+		job["lands"] = 1
+		sim._drake_land(e, d, job)
+		e.lift = Defs.WALL_TOP + 1.0
+		if upgrade:
+			wall.tier = 2
+			_step_sim(sim)
+			if not is_equal_approx(e.lift, sim._wall_top(wall)) or job["mode"] != "sit":
+				return false
+			wall.tier = 1
+			st.remove_enemy(e)
+		else:
+			sim._damage_struct(wall, wall.hp, wall.pos)
+			_step_sim(sim)
+			if job["mode"] != "up" or e.lift <= Defs.WALL_TOP + 1.0:
+				return false
+	return true
+
+
+## Подход издалека, взмах с земли и с соседней секции, настоящий укус и уход.
+## На втором ярусе выбиваем опору во время следующего замаха.
+func _dragon_perch_case(kind: String, tier: int) -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var outward := Vector3.BACK if tier == 1 else Vector3.RIGHT
+	var along := outward.cross(Vector3.UP)
+	var wall := _struct_near(st, "wall", outward * Defs.WALL + along * 12.0)
+	var next := _struct_near(st, "wall", wall.pos + along * 4.0)
+	wall.tier = tier
+	next.tier = tier
+	var top := sim._wall_top(wall)
+	var d: Dictionary = Defs.ENEMIES[kind]
+	var e := _plant(sim, kind, wall.pos + outward * 20.0)
+	var job := sim._drake_job(e)
+	job["lands"] = 1
+	sim._drake_land(e, d, job)
+	var approach := true
+	for i in int(6.0 / Defs.TICK):
+		var prev := e.lift
+		_step_sim(sim)
+		if (_xy(e.pos, wall.pos) > 0.01 and e.lift < float(d["alt"])) or e.lift < top or absf(e.lift - prev) > float(d["dive"]) * Defs.TICK + 0.001:
+			approach = false
+		if job["mode"] == "sit":
+			break
+	var forward := Vector3(-sin(e.yaw), 0.0, -cos(e.yaw))
+	var sat: bool = job["mode"] == "sit" and _xy(e.pos, wall.pos) < 0.01 and is_equal_approx(e.lift, top) and absf(forward.dot(outward)) < 0.001
+	if not approach or not sat:
+		print("  %s, ярус %d: подход %s, посадка %s, от центра %.2f м, высота %.2f / %.2f" % [kind, tier, approach, sat, _xy(e.pos, wall.pos), e.lift, top])
+		return false
+	var h := sim.add_hero(1)
+	h.pos = wall.pos + outward * 2.0
+	h.pos.y = st.ground(h.pos.x, h.pos.z)
+	var full := e.hp
+	sim.command(h.id, ["atk", -outward])
+	_run_sim(sim, Defs.SWORD_CD + Defs.TICK)
+	var safe := e.hp == full
+	h.pos = wall.pos + along * 2.2
+	h.pos.y = st.ground(h.pos.x, h.pos.z) + st._wall_deck(next)
+	var hp := h.hp
+	var stone := wall.hp
+	sim.command(h.id, ["atk", -along])
+	_run_sim(sim, 0.5)
+	var sword := e.hp < full
+	var bite := h.hp < hp and wall.hp < stone and is_equal_approx(e.lift, top)
+	var spin := _dragon_spin(sim, e, h, wall, next)
+	if tier == 2:
+		for i in int(5.0 / Defs.TICK):
+			_step_sim(sim)
+			if e.attack_t >= 0.0 and not e.hit_done:
+				break
+		sim._damage_struct(wall, wall.hp, wall.pos)
+		hp = h.hp
+	var up := false
+	var airborne := false
+	for i in int((float(d["sit"]) + 3.0) / Defs.TICK):
+		_step_sim(sim)
+		if not airborne and e.lift > top:
+			airborne = true
+			var before := e.hp
+			sim._sword_hit(h)
+			if e.hp < before:
+				return false
+		if job["mode"] == "out":
+			up = e.lift >= float(d["alt"]) - 0.35
+			break
+		if tier == 2 and (h.hp < hp or job["mode"] != "up"):
+			break
+	print("  %s, ярус %d: снизу мимо %s, сверху удар %s, круговой %s, укус %s, взлёт %s" % [kind, tier, safe, sword, spin, bite, up])
+	return safe and sword and spin and bite and airborne and up
+
+
+## У клиента высота в десятых метра. Автоматика должна увидеть обе цели, хост — засчитать удар.
+func _dragon_spin(sim: Sim, e: GameState.Enemy, h: GameState.Hero, wall: GameState.Struct, next: GameState.Struct) -> bool:
+	const Auto := preload("res://scripts/core/auto_techniques.gd")
+	var st := sim.st
+	var spider := _plant(sim, "spider", h.pos)
+	spider.lift = sim._wall_top(next)
+	var client := GameState.new(st.map)
+	client.apply(st.struct_event(wall))
+	client.apply(st.struct_event(next))
+	for packet in st.pack_dynamic():
+		client.unpack_dynamic(packet, -1)
+	var pair: Array[GameState.Enemy] = [client.enemies[e.id], client.enemies[spider.id]]
+	var cmd := Auto.choose(client, h, 1, pair)
+	var before := e.hp
+	HeroTechniques._spin(sim, h)
+	st.remove_enemy(spider)
+	return not cmd.is_empty() and e.hp < before
 
 
 ## Ночь 3, зерно 7, казармы и расчёты, герой у точки рождения, не у стены.
