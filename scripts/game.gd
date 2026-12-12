@@ -9,6 +9,7 @@ signal finished
 signal entered
 
 const BerryView := preload("res://scripts/view/berry_view.gd")
+const _DragonView := preload("res://scripts/view/dragon_view.gd")
 const _AutoTechniques := preload("res://scripts/core/auto_techniques.gd")
 
 var mode := "solo"
@@ -1274,11 +1275,13 @@ func _enemy_model(e: GameState.Enemy) -> String:
 
 func _make_enemy(e: GameState.Enemy, model_name: String) -> UnitView:
 	var d: Dictionary = Defs.ENEMIES[e.kind]
-	var view := UnitView.new()
+	var view: UnitView = _DragonView.new(st, e, _structs) if d["role"] == "drake" else UnitView.new()
 	add_child(view)
 	var big: bool = float(d.get("h", 1.8)) > 2.4 or float(d["r"]) > 0.7
 	view.setup(model_name, Color(0.7, 0.2, 0.2), Color(0.86, 0.2, 0.15), float(d.get("h", 1.8)), Color(1.0, 0.25, 0.2, 0.0 if big else 0.26), true)
 	view.walk_speed = clampf(float(d["speed"]) / float(d.get("pace", 1.3 * pow(view.height, 0.7))), 0.45, 2.3)
+	if view is _DragonView:
+		view.bind_body()
 	view.set_meta("seq", e.act_seq)
 	view.set_meta("model", model_name)
 	view.reel(e.id)
@@ -1496,7 +1499,8 @@ func _sync_enemies(dt: float) -> void:
 		if want_rise:
 			_rising.erase(eid)
 		var pos := e.pos + Vector3(0, e.lift, 0)
-		var shown := fog.known(e.pos.x, e.pos.z) and _unit_in_frame(view, pos)
+		var feet := view.position if view is _DragonView and not e.alive else pos
+		var shown := fog.known(e.pos.x, e.pos.z) and _unit_in_frame(view, feet)
 		if not e.alive:
 			if not view.is_dead():
 				# За кадром труп уже лежит. В кадре — одно падение, свежий труп сразу на земле.
@@ -1511,12 +1515,14 @@ func _sync_enemies(dt: float) -> void:
 					if fresh and not held:
 						_figure_die(view, false, true)
 					else:
-						if not fresh:
+						if not fresh and not view is _DragonView:
 							view.follow(pos, e.yaw, false, dt)
 						_figure_die(view, false)
 			else:
 				view.visible = shown
 				view.set_offscreen(not shown)
+			if view is _DragonView:
+				view.fall_step(dt)
 			continue
 		view.visible = shown
 		view.set_offscreen(not shown)
@@ -1537,8 +1543,8 @@ func _sync_enemies(dt: float) -> void:
 					view.charge_spell("blob")
 				var d: Dictionary = Defs.ENEMIES[e.kind]
 				view.act(d.get("anim_attack", "attack"), float(d.get("alen", 0.7)))
-				# Сел — укус, та же анимация удара. Дыхание только в полёте, выше меча.
-				if (e.kind == "dragon" or e.kind == "ice_dragon") and e.lift > Defs.SWORD_LIFT:
+				# На гребне тоже выше меча, но там укус. Высота снимка округлена до дециметра.
+				if view is _DragonView and e.lift >= float(d["alt"]) - 0.1:
 					view.breathe("frost" if e.kind == "ice_dragon" else "fire")
 		if e.kind == "dark_mage" and e.attack_t < 0.0:
 			view.charge_spell("")
