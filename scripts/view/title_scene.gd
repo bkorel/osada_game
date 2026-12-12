@@ -1,71 +1,33 @@
 class_name TitleScene
 extends Node3D
-## Живая заставка меню: защитники у стены, напротив — одна фракция врага за раз.
-## Фракции идут по кругу, _FOE_PERIOD секунд на каждую: орда (без летуна), чудовища
-## с драконом, осаждающие с цеппелином, некрополис с ледяным драконом.
-## Смена не встык: камера уходит назад и влево, стена и наши доворачиваются,
-## старая орда уходит поворотом, следующая входит с другого края. После смены кадр снова как был.
-## Партию не ведёт — ни GameState, ни Sim. Фигуры и огонь те же, что в игре (UnitView, Models).
-## Земля, постановка фигуры, огонь и небо общие со сценой победы: та подменяет числа и _compose.
-
+## Главное меню. Четыре армии стоят у своих крепостей вокруг одного замка.
+## У победы своя композиция, камера и свет. Земля, модели и огонь общие.
+const _PortraitPose := preload("res://scripts/view/hero_portrait_pose.gd")
 const _TitleFlight := preload("res://scripts/view/title_flight.gd")
 
-# Камера ниже и ближе прежней: герой на ~11 м занимает около пятой части высоты
-# при вертикальном fov 46. Шеренги держатся в полосе 16°…33° от оси, чтобы не
-# залезать под столбец меню и не прилипать к краю на 16:10.
-# Это var, а не const: сцена победы пишет сюда свои числа до сборки.
-# Пока значения те, меню не меняется.
-var _CAM_AT := Vector3(0.2, 2.7, -12.6)
-var _CAM_LOOK := Vector3(-0.2, 1.45, 6.5)
+var _CAM_AT := Vector3(0.0, 3.2, -13.2)
+var _CAM_LOOK := Vector3(0.0, 2.45, 7.0)
 var _CAM_FOV := 46.0
-# Камера смотрит в +Z, поэтому левый край кадра — это +X.
-# Модель смотрит в −Z: защитники (слева) глядят в −X, осаждающие (справа) — в +X.
 const _FACE_DEF := PI * 0.5
 const _FACE_FOE := -PI * 0.5
-# Замок повёрнут фасадом к полю, а не торцом стены вдоль взгляда.
-# Локальные оси pivot: X вдоль стены, +Z во двор, −Z наружу к дороге.
-var _CASTLE_YAW := 0.70
-var _CASTLE_AT := Vector3(16.9, 0.0, 30.1)
-# Небо — ранний вечер (как _update_light при dusk 0.8 и ночи 0.18).
-# Яркость факелов выше: иначе на заставке огонь не читается. Партия при старте
-# перезаписывает UnitView.night своим значением.
-var _DUSK := 0.8
-var _NIGHT := 0.18
-const _TORCH_NIGHT := 0.75
-# Солнце и дымка меню. Победа подменяет их перед _build_atmosphere.
-var _SUN_ROT := Vector3(-24.0, 62.0, 0.0)
-var _SUN_MUL := 1.0
-var _AMBIENT := -1.0
-var _FOG_DENSITY := 0.0008
-var _FOG_AERIAL := 0.14
-var _FOG_SKY := 0.16
-var _FOG_HEIGHT := 0.9
-var _FOG_HEIGHT_DENSITY := 0.045
-# Столько же точечных теней, сколько партия включает у врагов (Game.ENEMY_SHADOW_LIGHTS).
-const _SHADOW_CAP := 4
-# Круг фракций напротив защитников: 9 секунд на фракцию, порядок задан постановкой.
+const _CASTLE_AT := Vector3(14.5, 0.0, 19.5)
+const _FRONT_COUNT := 4
+const _QUARTER := -TAU / _FRONT_COUNT
 const _FOE_PERIOD := 9.0
-const _FOE_COUNT := 4
-# Смена — поворот, не пролёт. Камера на горбе уходит влево и назад, стена и наши
-# доворачиваются на месте. Фракции только рыскают: в глубину (+Z) их не везём.
-# Дымка на горбе густеет, прячет строй всё равно поворот.
-const _TURN_SEC := 3.4
-const _TURN_YAW := 0.35
-const _TURN_SWEEP := 0.9
-# Вдоль кадра, в −X. Не больше 4 м и без составляющей в глубину.
-const _TURN_SLIDE := 3.5
-const _CAM_TURN := Vector3(5.5, 0.35, -4.0)
-const _LOOK_TURN := Vector3(2.2, 0.0, 1.2)
-const _FOG_VEIL := 0.02
-const _FOG_VEIL_AERIAL := 0.7
-const _FOG_VEIL_HEIGHT := 0.12
-const _FOG_ENERGY := 0.38
-# Пик яркости дымки на горбе. База 0.38 при плотности вуали гасит кадр серым;
-# чуть выше единицы — светлая дымка: строй тает, герои в десятке метров ещё читаются.
-const _FOG_VEIL_ENERGY := 1.05
-# Доли 3.4 с по часам: к 0.62 уходящие уже довернулись, с 0.38 входящие едут к нулю.
-const _TURN_LEAVE_AT := 0.62
-const _TURN_ENTER_AT := 0.38
+const _TURN_SEC := 7.0
+const _SHADOW_CAP := 4
+const _TORCH_NIGHT := 0.32
+
+var _DUSK := 0.22
+var _NIGHT := 0.0
+var _SUN_ROT := Vector3(-48.0, -155.0, 0.0)
+var _SUN_MUL := 1.55
+var _AMBIENT := 0.72
+var _FOG_DENSITY := 0.0007
+var _FOG_AERIAL := 0.18
+var _FOG_SKY := 0.06
+var _FOG_HEIGHT := 0.0
+var _FOG_HEIGHT_DENSITY := 0.0
 
 var _rng := RandomNumberGenerator.new()
 var _cam: Camera3D
@@ -74,25 +36,22 @@ var _sun: DirectionalLight3D
 var _time := 0.0
 var _shadows := 0
 var _figures: Array[UnitView] = []
-# Текущая фракция врага: контейнер для сноса, таймер круга, приёмник узлов на время сборки.
-# У сцены победы _foe_root всегда null — круг не крутится.
-var _foe_root: Node3D
-var _foe_home: Node3D
-var _foe_i := -1
-var _foe_t := 0.0
-# Наши (стена и защитники) и уходящая орда на время смены. У победы их нет.
 var _ours: Node3D
+var _escort_air: Node3D
 var _stage: Node3D
-var _castle_pivot: Node3D
-var _leaving: Node3D
-var _turning := false
-var _turn_u := 0.0
-var _turn_side := 1.0
-var _turn_yaw := 0.0
+var _foe_home: Node3D
+var _front := 0
+var _progress := 0.0
+var _changing_front := false
+var _knight: UnitView
+var _ranger: UnitView
+var _runners: Array[UnitView] = []
+var _cull_in := 0.0
+
 var _acts: Array = []
 var _bolts: Array = []
 var _bolt_wait: Array = []
-var _air: Array = []
+var _air: Array[_TitleFlight] = []
 var _lamps: Array[OmniLight3D] = []
 var _lamp_energy: Array[float] = []
 var _lamp_phase: Array[float] = []
@@ -128,192 +87,156 @@ func _torch_night() -> float:
 	return _TORCH_NIGHT
 
 
-## Меню. Сцена победы подменяет этот набор, общие куски те же.
+## Положения в постановке заданы для первого фронта. Каждая следующая
+## площадка занимает свою четверть вокруг общего донжона.
+func _orbit(angle: float) -> Transform3D:
+	var basis := Basis(Vector3.UP, angle)
+	return Transform3D(basis, _CASTLE_AT - basis * _CASTLE_AT)
+
+
 func _compose() -> void:
 	_build_atmosphere()
-	_lamp(Vector3(4.2, 2.5, -3.2), Color(0.45, 0.62, 1.0), 1.45, 9.5, false)
-	_lamp(_castle_point(Vector3(2.0, 7.2, 1.4)), Color(0.34, 0.5, 0.95), 0.7, 16.0, false)
+	_env.adjustment_saturation = 1.04
+	_env.adjustment_contrast = 1.02
+	_env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	_env.ambient_light_color = Color("#bccce9")
+	_env.ambient_light_sky_contribution = 0.55
 	_build_ground()
-	_ours = Node3D.new()
-	_ours.name = "Ours"
-	add_child(_ours)
-	_stage = _ours
 	_build_castle()
+	_ours = Node3D.new()
+	_ours.name = "Defenders"
+	add_child(_ours)
+	_escort_air = Node3D.new()
+	_ours.add_child(_escort_air)
+	_stage = _ours
 	_build_defenders()
 	_stage = null
-	_swap_foes(0)
+	for i in _FRONT_COUNT:
+		_foe_home = Node3D.new()
+		_foe_home.name = "Front%d" % (i + 1)
+		_foe_home.transform = _orbit(i * _QUARTER)
+		add_child(_foe_home)
+		_lamp(Vector3(4.0, 3.5, -8.0), Color("#ffdfbb"), 0.8, 8.0, false)
+		_build_fort(i)
+		var army := Node3D.new()
+		army.name = "Army"
+		_foe_home.add_child(army)
+		army.position = Vector3(-17.5, 0.0, 34.0)
+		army.scale = Vector3.ONE * 1.55
+		_foe_home = army
+		match i:
+			0: _build_horde()
+			1: _build_beasts()
+			2: _build_besiegers()
+			3: _build_necropolis()
+	_foe_home = null
 	_build_horizon()
 	_build_lawn()
 
 
-## Вражеская сторона меняется по кругу: старая фракция уходит целиком,
-## новая собирается с нуля — фигуры поверх старых не копятся.
-func _swap_foes(i: int) -> void:
-	_clear_foes()
-	_mount_foes(i)
-
-
-## Новая фракция рядом со старой: старую ещё не сносим, она доезжает в дымку.
-func _mount_foes(i: int) -> void:
-	_foe_i = i
-	_foe_t = 0.0
-	_shadows = 0
-	# Свой жребий на фракцию: постановка не зависит от того, сколько кадров прошло.
-	_rng.seed = _scene_seed() + 77 * (i + 1)
-	_foe_root = Node3D.new()
-	_foe_root.name = "Foes"
-	add_child(_foe_root)
-	_foe_home = _foe_root
-	match i:
-		0:
-			_build_horde()
-		1:
-			_build_beasts()
-		2:
-			_build_besiegers()
-		3:
-			_build_necropolis()
-	_foe_home = null
-
-
-func _clear_foes() -> void:
-	_drop_foes(_foe_root)
-	_foe_root = null
-
-
-## У фракции уходят её узлы и все записи кадра, которые на них ссылаются.
-func _drop_foes(root: Node3D) -> void:
-	if root == null:
-		return
-	var figures: Array[UnitView] = []
-	for v in _figures:
-		if not root.is_ancestor_of(v):
-			figures.append(v)
-	_figures = figures
-	var acts: Array = []
-	for rec: Dictionary in _acts:
-		var actor: UnitView = rec["view"]
-		if not root.is_ancestor_of(actor):
-			acts.append(rec)
-	_acts = acts
-	var air: Array = []
-	for rec: Dictionary in _air:
-		var flier: UnitView = rec["view"]
-		if not root.is_ancestor_of(flier):
-			air.append(rec)
-	_air = air
-	var waiting: Array = []
-	for rec: Dictionary in _bolt_wait:
-		var caster: UnitView = rec["view"]
-		if not root.is_ancestor_of(caster):
-			waiting.append(rec)
-	_bolt_wait = waiting
-	var lamps: Array[OmniLight3D] = []
-	var energy: Array[float] = []
-	var phase: Array[float] = []
-	var flick: Array[bool] = []
-	for i in _lamps.size():
-		if root.is_ancestor_of(_lamps[i]):
-			continue
-		lamps.append(_lamps[i])
-		energy.append(_lamp_energy[i])
-		phase.append(_lamp_phase[i])
-		flick.append(_lamp_flick[i])
-	_lamps = lamps
-	_lamp_energy = energy
-	_lamp_phase = phase
-	_lamp_flick = flick
-	root.queue_free()
-
-
 func _process(dt: float) -> void:
 	_time += dt
-	if _turning:
-		_tick_turn(dt)
-	elif _foe_root != null:
-		_foe_t += dt
-		if _foe_t >= _FOE_PERIOD:
-			_begin_turn()
+	if _ours != null:
+		var period := _FOE_PERIOD + _TURN_SEC
+		var clock := fposmod(_time, period * _FRONT_COUNT)
+		_front = int(clock / period)
+		var phase := fposmod(clock, period)
+		# Шар должен долететь до начала перебежки, иначе маг стреляет в спины своим.
+		_changing_front = phase >= _FOE_PERIOD - 1.8
+		_progress = clampf((phase - _FOE_PERIOD) / _TURN_SEC, 0.0, 1.0)
+		_escort_air.transform = _orbit((_front + smoothstep(0.0, 1.0, _progress)) * _QUARTER)
+		_tick_runners(dt)
 	_drift_camera()
+	if _ours != null:
+		_cull_in -= dt
+		if _cull_in <= 0.0:
+			_cull_in = 0.18
+			_cull_foes()
 	_tick_acts(dt)
 	_tick_bolt_wait(dt)
 	_tick_bolts(dt)
 	for v in _figures:
-		if bool(v.get_meta("air", false)):
+		if bool(v.get_meta("air", false)) or bool(v.get_meta("march", false)) or bool(v.get_meta("distant", false)):
 			continue
-		# Убегающие на победе идут сами: общий follow с moving=false затирал бы шаг.
-		if bool(v.get_meta("march", false)):
-			continue
-		var yaw := v.rotation.y
-		if _ours != null and _ours.is_ancestor_of(v):
-			yaw = float(v.get_meta("face")) + _turn_yaw
-		v.follow(v.position, yaw, false, dt)
+		v.follow(v.position, v.rotation.y, false, dt)
 	_tick_air(dt)
 	_tick_lamps(dt)
 	_tick_extra(dt)
 
 
-## Круг фракций не встык. Победа сюда не заходит: у неё _foe_root остаётся null.
-func _begin_turn() -> void:
-	_leaving = _foe_root
-	_turning = true
-	_turn_u = 0.0
-	_turn_yaw = 0.0
-	var next := (_foe_i + 1) % _FOE_COUNT
-	_mount_foes(next)
-	# Сразу с другого края поворота, иначе вспыхнет строем в нуле.
-	_foe_root.position = Vector3(-_TURN_SLIDE, 0.0, 0.0)
-	_foe_root.rotation.y = _TURN_SWEEP
+## Даже в середине облёта видимость определяется настоящим положением фигур.
+## Запас в несколько метров учитывает крылья, оружие и время до следующей проверки.
+func _cull_foes() -> void:
+	var planes := _cam.get_frustum()
+	for v in _figures:
+		if _ours.is_ancestor_of(v):
+			continue
+		var center := v.global_position + Vector3.UP * v.height * 0.5
+		var outside := false
+		for plane: Plane in planes:
+			if plane.distance_to(center) > maxf(4.0, v.height):
+				outside = true
+				break
+		v.set_offscreen(outside)
+		v.set_meta("distant", outside)
 
 
-func _tick_turn(dt: float) -> void:
-	_turn_u += dt
-	var raw := clampf(_turn_u / _TURN_SEC, 0.0, 1.0)
-	var u := smoothstep(0.0, 1.0, raw)
-	var hump := sin(PI * u)
-	# Стена и защитники на месте. К концу горба рысканье снова ноль.
-	_turn_yaw = _TURN_YAW * hump
-	if _castle_pivot != null:
-		_castle_pivot.rotation.y = _CASTLE_YAW + _turn_yaw
-	var leave_p := smoothstep(0.0, _TURN_LEAVE_AT, raw)
-	if _leaving != null:
-		# Вдоль кадра в −X, не вглубь. Из кадра уносит поворот вместе с камерой.
-		_leaving.position = Vector3(-_TURN_SLIDE * leave_p, 0.0, 0.0)
-		_leaving.rotation.y = -_TURN_SWEEP * leave_p
-	var enter_p := smoothstep(_TURN_ENTER_AT, 1.0, raw)
-	if _foe_root != null:
-		_foe_root.position = Vector3(-_TURN_SLIDE * (1.0 - enter_p), 0.0, 0.0)
-		_foe_root.rotation.y = lerpf(_TURN_SWEEP, 0.0, enter_p)
-	_apply_turn_fog(hump)
-	if _turn_u >= _TURN_SEC:
-		_end_turn()
+func _tick_runners(dt: float) -> void:
+	for v in _runners:
+		var home: Vector3 = v.get_meta("post")
+		var delay := float(v.get_meta("delay"))
+		var t := clampf((_progress - delay) / 0.88, 0.0, 1.0)
+		var moving := t > 0.0 and t < 1.0
+		# Короткий разгон и торможение оставляют большую часть пути ровному бегу.
+		var ramp := 0.18
+		var distance := t - ramp * 0.5
+		if t < ramp:
+			distance = t * t / (2.0 * ramp)
+		elif t > 1.0 - ramp:
+			distance = 1.0 - ramp - (1.0 - t) * (1.0 - t) / (2.0 * ramp)
+		var u := distance / (1.0 - ramp)
+		var angle := (_front + u) * _QUARTER
+		var radial := (home - _CASTLE_AT).rotated(Vector3.UP, angle)
+		var facing := float(v.get_meta("face")) + angle
+		if moving:
+			var tangent := radial.cross(Vector3.UP)
+			var into_run := smoothstep(0.0, 0.12, t) * (1.0 - smoothstep(0.86, 1.0, t))
+			facing = lerp_angle(facing, atan2(-tangent.x, -tangent.z), into_run)
+		if v == _knight:
+			v.place(_CASTLE_AT + radial, facing)
+			_tick_knight(moving, t, u)
+			continue
+		if v == _ranger:
+			# В walk подошвы выше, чем в idle. Сводим высоту за время смешивания клипов.
+			var lift := -0.052 if moving else 0.035
+			v.model.position.y = move_toward(v.model.position.y, lift, dt * 0.62)
+		if moving != bool(v.get_meta("running", false)):
+			v.show_idle()
+		v.set_meta("running", moving)
+		if moving and bool(v.get_meta("has_run")) and not v.busy():
+			v.act("run")
+		v.follow(_CASTLE_AT + radial, facing, moving, dt)
 
 
-func _end_turn() -> void:
-	_turn_yaw = 0.0
-	if _castle_pivot != null:
-		_castle_pivot.rotation.y = _CASTLE_YAW
-	if _foe_root != null:
-		_foe_root.position = Vector3.ZERO
-		_foe_root.rotation = Vector3.ZERO
-	_apply_turn_fog(0.0)
-	_drop_foes(_leaving)
-	_leaving = null
-	_turning = false
-	_turn_u = 0.0
-	# Новые 9 секунд — после приезда, не с середины проезда.
-	_foe_t = 0.0
-	_turn_side = -_turn_side
-
-
-func _apply_turn_fog(hump: float) -> void:
-	if _env == null:
-		return
-	var k := clampf(hump, 0.0, 1.0)
-	_env.fog_density = lerpf(_FOG_DENSITY, _FOG_VEIL, k)
-	_env.fog_aerial_perspective = lerpf(_FOG_AERIAL, _FOG_VEIL_AERIAL, k)
-	_env.fog_height_density = lerpf(_FOG_HEIGHT_DENSITY, _FOG_VEIL_HEIGHT, k)
-	_env.fog_light_energy = lerpf(_FOG_ENERGY, _FOG_VEIL_ENERGY, k)
+## follow на стоянке включает idle и сбивает портретную стойку.
+func _tick_knight(moving: bool, t: float, distance_ratio: float) -> void:
+	var v := _knight
+	if moving != bool(v.get_meta("running", false)):
+		v.set_meta("running", moving)
+		if moving:
+			_PortraitPose.leave_stance(v)
+			v.model.find_child("sword_hand", true, false).hide()
+			v.model.find_child("sword_belt", true, false).show()
+			# В нижней точке шага подошва на 6,1 см ниже начала модели.
+			v.model.position.y = 0.061
+			v.player.play("run", 0.0)
+			v.player.pause()
+		else:
+			_PortraitPose.stand(v)
+	if moving:
+		# Основной шаг идёт по пройденной дуге, ещё два цикла — на развороты.
+		var phase := fposmod(11.0 * distance_ratio + 2.0 * t, 1.0)
+		v.player.seek(phase * v.player.get_animation("run").length, true)
 
 
 func _tick_extra(_dt: float) -> void:
@@ -408,27 +331,15 @@ func _build_ground(menu_road: bool = true) -> void:
 	_noise_tex.height = 256
 	_noise_tex.seamless = true
 	_noise_tex.noise = noise
-	if menu_road:
-		var mouth := _castle_point(Vector3(0.0, 0.0, -1.6))
-		# Та же ширина и цвет, что у WorldMap.road_mask: пыль сходит между 1.8 и 4.6 м.
-		# От ворот через середину кадра к лагерю и ближе к камере: пыль видна под меню, не только у шатров.
-		_road = PackedVector2Array([
-			Vector2(mouth.x, mouth.z),
-			Vector2(6.0, 16.0),
-			Vector2(1.0, 8.0),
-			Vector2(-2.5, 3.5),
-			Vector2(-9.5, 1.2),
-			Vector2(-12.6, 0.2),
-		])
 	var mat := ShaderMaterial.new()
 	mat.shader = load("res://shaders/terrain.gdshader")
 	mat.set_shader_parameter("noise_tex", _noise_tex)
-	var x0 := -80.0
-	var x1 := 80.0
-	var z0 := -24.0
-	var z1 := 120.0
-	var nx := 90
-	var nz := 80
+	var x0 := -112.0 if menu_road else -80.0
+	var x1 := 142.0 if menu_road else 80.0
+	var z0 := -112.0 if menu_road else -24.0
+	var z1 := 142.0 if menu_road else 120.0
+	var nx := 144 if menu_road else 90
+	var nz := 144 if menu_road else 80
 	var verts := PackedVector3Array()
 	var normals := PackedVector3Array()
 	var colors := PackedColorArray()
@@ -439,9 +350,17 @@ func _build_ground(menu_road: bool = true) -> void:
 			var z := lerpf(z0, z1, float(iz) / float(nz - 1))
 			var nx1 := _tone.get_noise_2d(x + 3.0, z) - _tone.get_noise_2d(x - 3.0, z)
 			var nz1 := _tone.get_noise_2d(x, z + 3.0) - _tone.get_noise_2d(x, z - 3.0)
-			verts.append(Vector3(x, 0.0, z))
+			var y := 0.0
+			var color := _ground_color(x, z)
+			if menu_road:
+				y = _hill(x, z)
+				nx1 += (_hill(x + 1.0, z) - _hill(x - 1.0, z)) * 0.8
+				nz1 += (_hill(x, z + 1.0) - _hill(x, z - 1.0)) * 0.8
+				var distance := Vector2(x - _CASTLE_AT.x, z - _CASTLE_AT.z).length()
+				color = color.lerp(Color("#75939b").srgb_to_linear(), smoothstep(59.0, 115.0, distance) * 0.84)
+			verts.append(Vector3(x, y, z))
 			normals.append(Vector3(-nx1, 1.6, -nz1).normalized())
-			colors.append(_ground_color(x, z))
+			colors.append(color)
 	for iz in nz - 1:
 		for ix in nx - 1:
 			var a := iz * nx + ix
@@ -464,6 +383,11 @@ func _build_ground(menu_road: bool = true) -> void:
 	add_child(mi)
 
 
+func _hill(x: float, z: float) -> float:
+	var radius := Vector2(x - _CASTLE_AT.x, z - _CASTLE_AT.z).length()
+	return smoothstep(72.0, 110.0, radius) * (12.0 + 16.0 * _tone.get_noise_2d(x * 1.4, z * 1.4))
+
+
 ## Те же тона, что TerrainView._color: зелень поля, сухие пятна и пыль дороги.
 func _ground_color(x: float, z: float) -> Color:
 	var t := _tone.get_noise_2d(x, z) * 0.5 + 0.5
@@ -482,7 +406,13 @@ func _ground_color(x: float, z: float) -> Color:
 
 func _road_w(x: float, z: float) -> float:
 	if _road.size() < 2:
-		return 0.0
+		var q := Vector2(x - _CASTLE_AT.x, z - _CASTLE_AT.z)
+		var outward := maxf(absf(q.x), absf(q.y))
+		var across := -signf(q.x) * q.y if absf(q.x) > absf(q.y) else signf(q.y) * q.x
+		var bend := maxf(outward - 14.0, 0.0)
+		var spoke := (1.0 - smoothstep(1.2, 3.4, absf(across - bend))) * (1.0 - smoothstep(48.0, 55.0, outward))
+		var ring := 1.0 - smoothstep(0.9, 3.2, absf(q.length() - 15.0))
+		return maxf(ring, spoke)
 	var p := Vector2(x, z)
 	var best := 1e9
 	for i in range(1, _road.size()):
@@ -498,57 +428,118 @@ func _road_w(x: float, z: float) -> float:
 
 
 func _build_castle() -> void:
-	var pivot := Node3D.new()
-	pivot.name = "Castle"
-	pivot.position = _CASTLE_AT
-	pivot.rotation.y = _CASTLE_YAW
-	_castle_pivot = pivot
-	_attach(pivot, null)
-	# Ворота — главный объём. Сегмент стены только стыкует круглую башню, иначе кладка занимает треть кадра.
-	_prop("gatehouse", Vector3(0.0, 0.0, 2.5), 0.0, pivot)
-	# Башня у внешнего края ворот, но не за рамкой: сегмент на +11 м уже уходил из кадра.
-	_prop("wall_t1", Vector3(8.2, 0.0, 0.8), 0.0, pivot)
-	_prop("tower", Vector3(9.0, 0.0, 2.85), 0.0, pivot)
-	_brazier(Vector3(7.6, Defs.WALL_TOP + 0.4, 0.18), pivot)
-	_brazier(Vector3(8.8, Defs.WALL_TOP + 0.4, 0.18), pivot)
-	_brazier(Vector3(4.0, Defs.GATE_TOWER_TOP, 2.1), pivot)
-	_brazier(Vector3(-3.6, Defs.GATE_TOWER_TOP, 2.4), pivot)
+	var castle := Node3D.new()
+	castle.name = "Castle"
+	castle.position = _CASTLE_AT
+	castle.scale = Vector3.ONE * 0.60
+	add_child(castle)
+	_prop("keep", Vector3.ZERO, 0.0, castle)
+	for i in _FRONT_COUNT:
+		var side := Node3D.new()
+		castle.add_child(side)
+		side.rotation.y = i * _QUARTER
+		if i == 0:
+			_prop("gatehouse", Vector3(0, 0, -11), 0.0, side)
+		else:
+			for x: float in [-4.0, 0.0, 4.0]:
+				_wall(Vector3(x, 0, -11), side)
+			if i == 2:
+				_prop("banner_blue", Vector3(0, 2.0, -12.0), 0.0, side)
+		for x: float in [-8.0, 8.0]:
+			_wall(Vector3(x, 0, -11), side)
+		_prop("tower", Vector3(11, 0, -11), 0.0, side)
+		match i:
+			1: _prop("ballista", Vector3(11, Defs.TOWER_TOP, -11), -0.5, side)
+			3: _prop("catapult", Vector3(11, Defs.TOWER_TOP, -11), 0.3, side)
+			_: _prop("banner_blue", Vector3(11, Defs.TOWER_TOP, -11), 0.2, side)
+
+
+## У блока стены есть также набор обломков для разрушения в партии.
+## На заставке каждой секции достаточно единственного целого меша.
+func _wall(at: Vector3, parent: Node3D) -> void:
+	var wall := Models.chunk_set("wall_t1")
+	var mi := MeshInstance3D.new()
+	mi.mesh = wall["whole"]
+	parent.add_child(mi)
+	mi.transform = Transform3D(Basis.IDENTITY, at) * (wall["whole_xf"] as Transform3D)
+
+
+func _build_fort(front: int) -> void:
+	var fort := Node3D.new()
+	_foe_home.add_child(fort)
+	fort.position = Vector3(-37.0, 0.0, 61.0)
+	fort.scale = Vector3.ONE * 1.65
+	fort.rotation.y = -0.94
+	match front:
+		0:
+			_prop("camp_barracks", Vector3(-1, 0, 3), 0.1, fort, 1.4)
+			for side: float in [-1.0, 1.0]:
+				_prop("camp_palisade", Vector3(side * 4.2, 0, 0), side * -0.12, fort, 1.35)
+				_prop("camp_watch", Vector3(side * 6.4, 0, 1.4), 0.0, fort, 1.55)
+			_prop("banner_red", Vector3(3.2, 0, -0.6), 0.0, fort, 1.25)
+		1:
+			_prop("mine_entrance", Vector3.ZERO, 0.0, fort, 1.55)
+			_prop("cliff_a", Vector3(-4.3, 0, 3), 0.55, fort, 1.6)
+			_prop("cliff_a", Vector3(4.7, 0, 2.2), -0.7, fort, 1.18)
+			_prop("crystal_node", Vector3(3.5, 0, -1.5), 0.2, fort, 1.6)
+		2:
+			_prop("gatehouse", Vector3.ZERO, 0.0, fort, 0.75)
+			_prop("watchtower", Vector3(-5.3, 0, 2), 0.0, fort)
+			_prop("banner_red", Vector3(3, 7.4, 0), 0.1, fort, 0.7)
+		3:
+			_prop("ruin_arch", Vector3.ZERO, 0.0, fort, 1.85)
+			_prop("ruin_wall", Vector3(-5.4, 0, 1), -0.3, fort, 1.5)
+			_prop("ruin_pillar", Vector3(5, 0, 0.5), -0.2, fort, 2.0)
+			_prop("mage_tower", Vector3(-3.2, 0, 6), 0.0, fort)
+
+
+## Свет едет с героем. Второй слой оставляет землю и соседние ряды без подсветки.
+func _hero_fill(view: UnitView, energy: float) -> void:
+	for mesh: MeshInstance3D in view.model.find_children("*", "MeshInstance3D", true, false):
+		mesh.set_layer_mask_value(2, true)
+	var light := OmniLight3D.new()
+	light.light_cull_mask = 2
+	light.position = Vector3(0.45, 1.95, -1.65)
+	light.light_color = Color("#fff0df")
+	light.light_energy = energy
+	light.omni_range = 3.2
+	view.add_child(light)
 
 
 func _build_defenders() -> void:
-	# Оба героя партии на переднем плане, шеренга на несколько метров сзади — иначе их не отличить от мечников.
-	# Следопытка правее рыцаря и чуть глубже — не в одной точке; место вплотную к нему занято камнем rock_a.
-	# Мечников меньше, чем раньше: рядом мушкетёр, маг, доктор и грифон, иначе шеренга снова из одних мечей.
-	_ally("hero_meshy", Vector3(4.05, 0.0, -5.15), _FACE_DEF - 0.62, false)
-	_ally("hero_red", Vector3(2.35, 0.0, -4.55), _FACE_DEF - 0.45, false)
-	_ally("musketeer", Vector3(5.55, 0.0, -2.35))
-	_ally("commander", Vector3(6.7, 0.0, 1.55))
-	_ally("doctor", Vector3(6.15, 0.0, 3.35))
-	_prop("banner_blue", Vector3(7.4, 0.0, 3.85), -0.4)
-	for i in 3:
-		_ally("swordsman", Vector3(7.15 + float(i) * 0.45, 0.0, 0.85 + float(i) * 1.15))
-	var archer_at: Array[Vector3] = [Vector3(8.55, 0.0, 1.35), Vector3(9.05, 0.0, 2.85)]
-	for at in archer_at:
-		_ally("archer", at)
-	_ally_model("mage", "restyle_necro/mage_meshy", Vector3(3.35, 0.0, -3.4))
-	# Дуга над своим строем, ниже и глубже прежнего места у верхней кромки.
-	_flyer("griffin", "restyle_necro/griffin_meshy", Vector3(7.3, 3.9, 7.0), 2.65, 0.95)
+	_knight = _ally("hero_knight", Vector3(4.28, 0.0, -4.85), _FACE_DEF - 0.64, false)
+	_ranger = _ally("hero_red", Vector3(3.46, 0.0, -3.32), _FACE_DEF - 0.83, false)
+	_hero_fill(_knight, 1.0)
+	_hero_fill(_ranger, 3.2)
+	_ally("commander", Vector3(7.7, 0.0, 1.4))
+	_ally("musketeer", Vector3(6.6, 0.0, 2.9))
+	_ally("doctor", Vector3(9.2, 0.0, 4.8))
+	_ally("swordsman", Vector3(5.8, 0.0, 3.9))
+	_ally("swordsman", Vector3(6.65, 0.0, 5.3))
+	_ally("swordsman", Vector3(7.4, 0.0, 6.6))
+	_ally("archer", Vector3(8.35, 0.0, 3.8))
+	_ally("archer", Vector3(8.8, 0.0, 6.2))
+	_ally_model("mage", "restyle_necro/mage_meshy", Vector3(5.05, 0.0, -0.25))
+
+	# Грифон сопровождает отряд при смене фронта.
+	_stage = _escort_air
+	_flyer("griffin", "restyle_necro/griffin_meshy", Vector3(7.3, 5.52, 7.0), 2.65, 0.95)
 
 
 ## Орда — первая фракция круга. Летуна у неё нет: небо над строем пустое.
 func _build_horde() -> void:
 	var gz: Array[float] = [0.15, 1.55, 2.95, 4.35]
 	for i in 4:
-		_foe("goblin", Vector3(-5.5, 0.0, gz[i]), i < 2)
+		_foe("goblin", Vector3(-1.0 - i * 1.2, 0.0, gz[i]), i < 2)
 	var oz: Array[float] = [0.7, 2.3, 3.9, 5.6]
 	for z in oz:
-		_foe("orc", Vector3(-6.9, 0.0, z), false)
+		_foe("orc", Vector3(-8.0 - z * 0.65, 0.0, z), false)
 	# Огр выше строя, но не у самого края: вплотную к камере его срезало рамкой.
 	# Циклоп ещё выше — стоит глубже, иначе рамка срезает голову.
-	_foe_model("ogre", "ogre_afk", Vector3(-7.2, 0.0, 4.7), false, _FACE_FOE + 0.5)
-	_foe("troll", Vector3(-7.15, 0.0, 3.35), false)
+	_foe_model("ogre", "ogre_afk", Vector3(-5.8, 0.0, 4.7), false, _FACE_FOE + 0.5)
+	_foe("troll", Vector3(-3.6, 0.0, 3.35), false)
 	_foe("shaman", Vector3(-7.7, 0.0, 6.5), false)
-	_foe_model("cyclops", "restyle_necro/cyclops_meshy", Vector3(-6.15, 0.0, 6.15), false)
+	_foe_model("cyclops", "restyle_necro/cyclops_meshy", Vector3(-11.5, 0.0, 6.15), false)
 	# Второй эшелон с костром в тылу: без лагеря осаждающих глубина поля пустела.
 	_foe("goblin", Vector3(-8.7, 0.0, 8.4), false)
 	_foe("orc", Vector3(-9.6, 0.0, 9.9), false)
@@ -563,24 +554,24 @@ func _build_horde() -> void:
 func _build_beasts() -> void:
 	var wz: Array[float] = [0.3, 1.5, 2.7, 3.9, 5.1]
 	for i in wz.size():
-		_foe("wolf", Vector3(-5.6 - float(i % 2) * 0.8, 0.0, wz[i]), i < 2)
+		_foe("wolf", Vector3(-2.2 - float(i) * 1.7, 0.0, wz[i]), i < 2)
 	_foe("spider", Vector3(-7.5, 0.0, 1.1), false)
-	_foe("spider", Vector3(-8.2, 0.0, 3.4), false)
-	_foe("spider", Vector3(-7.7, 0.0, 5.8), false)
+	_foe("spider", Vector3(-11.5, 0.0, 3.4), false)
+	_foe("spider", Vector3(-14.0, 0.0, 5.8), false)
 	_foe("wolf", Vector3(-9.3, 0.0, 7.6), false)
 	_foe("spider", Vector3(-9.9, 0.0, 9.2), false)
 	_foe("wolf", Vector3(-8.6, 0.0, 10.6), false)
-	# Выше 7 м летун уходит за верх кадра: в небе оставалась только лапа.
-	_flyer("dragon", "restyle_necro/dragon_meshy", Vector3(-8.5, 5.0, 6.5), 4.5, 0.22)
-	_flyer("wyvern", "wyvern", Vector3(-10.4, 5.3, 24.0), 3.3, -0.98)
-	_flyer("wyvern", "wyvern", Vector3(-18.5, 6.8, 29.5), 3.8, 0.88)
+	# Виверны держатся на дальнем круге, за траекторией камеры соседнего фронта.
+	_flyer("dragon", "restyle_necro/dragon_meshy", Vector3(-9.0, 6.9, 8.5), 4.5, 0.22)
+	_flyer("wyvern", "wyvern", Vector3(-8.0, 11.6, 20.0), 3.3, -0.98)
+	_flyer("wyvern", "wyvern", Vector3(-18.0, 10.1, 20.5), 3.8, 0.88)
 
 
 ## Осаждающие — лагерь с осадной техникой, над ним дрейфует цеппелин.
 func _build_besiegers() -> void:
 	var z0 := 4.1
 	for i in 3:
-		_foe("knight", Vector3(-9.15, 0.0, z0 + float(i) * 1.4), false)
+		_foe("knight", Vector3(-3.5 - i * 1.9, 0.0, z0 + float(i) * 1.4), false)
 	_foe("fire_archer", Vector3(-9.9, 0.0, z0 + 0.35), false)
 	_foe_model("dark_mage", "restyle_necro/dark_mage_meshy", Vector3(-10.15, 0.0, z0 + 4.55), false)
 	_prop("banner_red", Vector3(-10.35, 0.0, 6.3), 0.45)
@@ -608,16 +599,16 @@ func _build_besiegers() -> void:
 	_smoke(Vector3(-14.8, 1.6, 16.5))
 	# Один летун фракции. Нетопыри ушли вместе с общей толпой: круг над лагерем
 	# уже, чем у дракона, — цеппелин длинный и у края кадра цеплял рамку.
-	_flyer("zeppelin", "zeppelin", Vector3(-11.0, 6.5, 12.0), 4.5, 0.07)
+	_flyer("zeppelin", "zeppelin", Vector3(-13.0, 9.25, 22.0), 4.5, 0.07)
 
 
 ## Некрополис — мертвечина у руин, над ней кружит ледяной дракон.
 func _build_necropolis() -> void:
 	# Передний ряд у пустой полосы: низкие фигуры, крупные — глубже, иначе слипаются.
-	_foe_model("skeleton", "restyle_necro/skeleton_meshy", Vector3(-7.7, 0.0, -1.7), false)
+	_foe_model("skeleton", "restyle_necro/skeleton_meshy", Vector3(-3.0, 0.0, -1.7), false)
 	_foe_model("skeleton", "restyle_necro/skeleton_meshy", Vector3(-8.55, 0.0, -0.45), false)
-	_foe_model("skel_archer", "restyle_necro/skel_archer_meshy", Vector3(-7.35, 0.0, 0.35), false)
-	_foe_model("zombie", "zombie_meshy", Vector3(-8.85, 0.0, 1.05), false)
+	_foe_model("skel_archer", "restyle_necro/skel_archer_meshy", Vector3(-5.2, 0.0, 0.35), false)
+	_foe_model("zombie", "zombie_meshy", Vector3(-11.1, 0.0, 1.05), false)
 	_foe_model("vampire", "restyle_necro/vampire_meshy", Vector3(-7.55, 0.0, 1.7), false)
 	_foe("lich", Vector3(-8.7, 0.0, 2.45), false)
 	# Глубина: некромант с охраной у руин.
@@ -630,38 +621,22 @@ func _build_necropolis() -> void:
 	_keep(Vector2(-10.9, 5.5))
 	_keep(Vector2(-11.8, 7.8))
 	_keep(Vector2(-10.2, 8.9))
-	_flyer("ice_dragon", "restyle_necro/ice_dragon_meshy", Vector3(-8.5, 5.2, 6.0), 4.5, 0.2)
+	_flyer("ice_dragon", "restyle_necro/ice_dragon_meshy", Vector3(-9.0, 7.1, 8.5), 4.5, 0.2)
 
 
 func _build_horizon() -> void:
-	var line: Array[Vector3] = [
-		Vector3(26.0, 0.0, 34.0), Vector3(20.0, 0.0, 38.0), Vector3(14.0, 0.0, 41.0),
-		Vector3(8.0, 0.0, 39.0), Vector3(2.5, 0.0, 43.0), Vector3(-3.0, 0.0, 40.5),
-		Vector3(-8.5, 0.0, 44.0), Vector3(-14.0, 0.0, 39.0), Vector3(-19.0, 0.0, 36.0),
-		Vector3(-24.0, 0.0, 32.0), Vector3(23.0, 0.0, 42.0), Vector3(-6.0, 0.0, 36.5),
-		Vector3(11.0, 0.0, 36.0), Vector3(-16.5, 0.0, 33.0), Vector3(5.0, 0.0, 36.5),
-		Vector3(-11.0, 0.0, 42.5), Vector3(17.0, 0.0, 44.0), Vector3(-1.0, 0.0, 46.0),
-		Vector3(30.0, 0.0, 36.0), Vector3(-28.0, 0.0, 34.0), Vector3(9.0, 0.0, 46.5),
-		Vector3(-20.0, 0.0, 42.0),
-	]
-	var kinds: Array[String] = ["tree_pine_a", "tree_oak_a", "tree_pine_b", "tree_oak_b"]
-	for i in line.size():
-		_prop(kinds[i % kinds.size()], line[i], _rng.randf() * TAU, null, 1.0, false)
-	_prop("cliff_a", Vector3(27.5, 0.0, 40.0), 0.6, null, 1.85, false)
-	_prop("cliff_a", Vector3(-26.5, 0.0, 38.0), -0.5, null, 2.05, false)
-	_prop("bush_a", Vector3(12.4, 0.0, 18.5), 0.4, null, 1.0, false)
-	_prop("bush_b", Vector3(-15.2, 0.0, 20.0), 1.2, null, 1.0, false)
-	_prop("rock_a", Vector3(2.6, 0.0, -5.6), 0.7, null, 1.0, false)
-	_prop("rock_a", Vector3(-2.4, 0.0, -6.4), 1.8, null, 1.0, false)
-	_prop("rock_b", Vector3(7.2, 0.0, 11.5), 0.3, null, 1.0, false)
-	_prop("rock_a", Vector3(-4.6, 0.0, 9.2), 2.2, null, 1.0, false)
-	_prop("rock_c", Vector3(-21.0, 0.0, 26.0), -0.8, null, 1.15, false)
-	_prop("flower_red", Vector3(1.5, 0.0, -5.4), 0.4, null, 1.0, false)
-	_prop("flower_yellow", Vector3(-1.6, 0.0, -4.6), 1.1, null, 1.0, false)
-	_prop("flower_red", Vector3(6.8, 0.0, -5.2), 0.2, null, 1.0, false)
-	_prop("flower_yellow", Vector3(-5.8, 0.0, -5.5), 2.0, null, 1.0, false)
-	_prop("flower_yellow", Vector3(3.4, 0.0, 4.2), 0.6, null, 1.0, false)
-	_prop("flower_red", Vector3(-3.2, 0.0, 7.4), 1.4, null, 1.0, false)
+	var trees := ["tree_pine_a", "tree_oak_a", "tree_birch", "tree_pine_b"]
+	for i in 32:
+		var angle := TAU * i / 32.0 + _rng.randf_range(-0.06, 0.06)
+		var distance := _rng.randf_range(74.0, 83.0)
+		var grove := _CASTLE_AT + Vector3(cos(angle), 0.0, sin(angle)) * distance
+		for j in 3:
+			var spot := grove + Vector3(_rng.randf_range(-3.5, 3.5), 0, _rng.randf_range(-3.5, 3.5))
+			spot.y = _hill(spot.x, spot.z)
+			_prop(trees[(i + j) % trees.size()], spot, _rng.randf() * TAU, null, _rng.randf_range(0.8, 1.45), false)
+		if i % 4 == 0:
+			grove.y = _hill(grove.x, grove.z)
+			_prop("cliff_a", grove, angle, null, 1.65, false)
 
 
 func _build_lawn() -> void:
@@ -676,13 +651,18 @@ func _build_lawn() -> void:
 	var tints: Array[Color] = []
 	var guard := 0
 	# Ближние травинки закрывают полкадра и сажают частоту. Внизу остаются пучки и цвет земли.
-	while points.size() < 1400 and guard < 5000:
+	var count := 3000 if _ours != null else 1400
+	while points.size() < count and guard < count * 4:
 		guard += 1
 		var x := _rng.randf_range(-26.0, 28.0)
 		var z := _rng.randf_range(-6.0, 36.0)
 		if _rng.randf() < 0.5:
 			z = _rng.randf_range(-5.5, 8.0)
 			x = _rng.randf_range(-16.0, 16.0)
+		if _ours != null:
+			var spot := _meadow_spot()
+			x = spot.x
+			z = spot.y
 		if not _open(x, z, 0.45):
 			continue
 		var s := _rng.randf_range(0.7, 1.15)
@@ -703,12 +683,18 @@ func _scatter_model(model: String, count: int, gap: float, s0: float, s1: float,
 	var points: Array[Transform3D] = []
 	var tints: Array[Color] = []
 	var guard := 0
+	if _ours != null:
+		count *= 3
 	while points.size() < count and guard < count * 14:
 		guard += 1
 		var x := _rng.randf_range(-24.0, 26.0)
 		var z := _rng.randf_range(-9.0, 32.0)
 		if near and _rng.randf() < 0.6:
 			z = _rng.randf_range(-8.5, 6.0)
+		if _ours != null:
+			var spot := _meadow_spot()
+			x = spot.x
+			z = spot.y
 		if not _open(x, z, gap):
 			continue
 		var s := _rng.randf_range(s0, s1)
@@ -716,6 +702,12 @@ func _scatter_model(model: String, count: int, gap: float, s0: float, s1: float,
 		points.append(Transform3D(basis, Vector3(x, 0.0, z)))
 		tints.append(Color(1, 1, 1, 1))
 	_place_multi(mesh, base, null, points, tints)
+
+
+func _meadow_spot() -> Vector2:
+	var angle := _rng.randf() * TAU
+	var radius := _rng.randf_range(9.0, 37.0)
+	return Vector2(_CASTLE_AT.x, _CASTLE_AT.z) + Vector2.from_angle(angle) * radius
 
 
 func _place_multi(mesh: Mesh, base: Transform3D, mat: Material, points: Array[Transform3D], tints: Array[Color]) -> void:
@@ -761,7 +753,7 @@ func _blade_mesh() -> Mesh:
 
 ## Дорога и пятачки под ногами без пучков: иначе трава торчит из сапог и из пыли.
 func _castle_clear(x: float, z: float) -> bool:
-	return x > 13.0 and x < 30.0 and z > 22.0 and z < 40.0
+	return absf(x - _CASTLE_AT.x) < 8.5 and absf(z - _CASTLE_AT.z) < 8.5
 
 
 func _open(x: float, z: float, gap: float) -> bool:
@@ -785,6 +777,8 @@ func _build_camera() -> void:
 	add_child(_cam)
 	_cam.position = _CAM_AT
 	_cam.look_at(_CAM_LOOK, Vector3.UP)
+	if _ours != null:
+		_drift_camera()
 
 
 func _warm() -> void:
@@ -792,33 +786,46 @@ func _warm() -> void:
 		if bool(v.get_meta("air", false)):
 			continue
 		v.follow(v.position, v.rotation.y, false, 0.016)
+	if _knight != null:
+		_PortraitPose.stand(_knight)
 	_tick_air(0.016)
 
 
-func _castle_point(local: Vector3) -> Vector3:
-	var c := cos(_CASTLE_YAW)
-	var s := sin(_CASTLE_YAW)
-	return _CASTLE_AT + Vector3(local.x * c + local.z * s, local.y, -local.x * s + local.z * c)
-
-
 func _keep(at: Vector2) -> void:
+	if _foe_home != null:
+		var world := to_local(_foe_home.to_global(Vector3(at.x, 0, at.y)))
+		at = Vector2(world.x, world.z)
 	_clear.append(at)
 
 
 # ---------- фигуры и огонь ----------
 
-func _ally(kind: String, at: Vector3, yaw: float = _FACE_DEF, jitter: bool = true) -> void:
-	_ally_model(kind, kind, at, yaw, jitter)
+func _ally(kind: String, at: Vector3, yaw: float = _FACE_DEF, jitter: bool = true) -> UnitView:
+	return _ally_model(kind, kind, at, yaw, jitter)
 
 
 ## Имя файла не всегда совпадает с видом: рестайл Meshy лежит в restyle_necro/.
-func _ally_model(kind: String, model: String, at: Vector3, yaw: float = _FACE_DEF, jitter: bool = true) -> void:
+func _ally_model(kind: String, model: String, at: Vector3, yaw: float = _FACE_DEF, jitter: bool = true) -> UnitView:
 	var h := 1.9
-	if kind != "hero_blue" and kind != "hero_red" and kind != "hero_meshy":
+	if kind == "hero_knight":
+		h = 2.25
+	elif kind == "hero_red":
+		h = 2.05
+	elif kind != "hero_blue":
 		var spec: Dictionary = Defs.SOLDIERS[kind]
 		h = float(spec["h"])
 	_keep(Vector2(at.x, at.z))
 	var view := _actor(model, at, yaw, h, "attack", {}, false, false, jitter)
+	view.set_meta("march", true)
+	view.set_meta("post", at)
+	view.set_meta("has_run", view.player != null and view.player.has_animation("run"))
+	view.set_meta("delay", _rng.randf_range(0.0, 0.10))
+	view.walk_speed = clampf(at.distance_to(_CASTLE_AT) * 0.10, 1.3, 2.1)
+	_runners.append(view)
+	if kind == "hero_red":
+		view.model.position.y = 0.035
+		for gear: String in ["pick_hand", "pick_back"]:
+			view.model.find_child(gear, true, false).hide()
 	# Наш маг на заставке кидает видимый шар в момент hit клипа.
 	if kind == "mage":
 		view.set_meta("title_spell", "fireball")
@@ -826,13 +833,14 @@ func _ally_model(kind: String, model: String, at: Vector3, yaw: float = _FACE_DE
 		view.set_meta("title_hit", float(Defs.SOLDIERS["mage"]["hit"]))
 		# Первый выстрел раньше случайного окна — чтобы снимок at≈2 ловил шар.
 		_hastening_title_cast(view, 1.15)
+	return view
 
 
 func _foe(kind: String, at: Vector3, shadow: bool, yaw: float = _FACE_FOE) -> void:
 	_foe_model(kind, kind, at, shadow, yaw)
 
 
-## Имя файла не всегда совпадает с видом: скелет-лучник лежит в skeleton_archer.
+## Для обновлённых моделей врагов имя файла отличается от ключа в правилах.
 func _foe_model(kind: String, model: String, at: Vector3, shadow: bool, yaw: float = _FACE_FOE) -> void:
 	var spec: Dictionary = Defs.ENEMIES[kind]
 	var light: Dictionary = {}
@@ -861,12 +869,9 @@ func _hastening_title_cast(view: UnitView, when: float) -> void:
 ## Центр маршрута задан в координатах строя: при смене летун уходит со своей фракцией.
 func _flyer(kind: String, model: String, center: Vector3, radius: float, speed: float) -> void:
 	var spec: Dictionary = Defs.SOLDIERS[kind] if kind == "griffin" else Defs.ENEMIES[kind]
-	# Длинные модели пролетают за передним рядом; на ближнем витке хвост остаётся в кадре.
-	if kind in ["dragon", "ice_dragon", "zeppelin"]:
-		center += Vector3(-1.0, -0.55, 10.0)
 	var view := _actor(model, center, 0.0, float(spec["h"]), "", spec.get("light", {}), false, true, false)
 	var flight := _TitleFlight.new(view, kind, center, radius, speed, _rng.randf() * TAU)
-	_air.append({"view": view, "flight": flight})
+	_air.append(flight)
 	flight.pose(_time)
 
 
@@ -1033,17 +1038,19 @@ func _soft_disc() -> Texture2D:
 # ---------- кадр ----------
 
 func _drift_camera() -> void:
-	# Меньше метра: на ближнем кадре сильный сдвиг заводил бы героя под кнопки.
-	var sway := Vector3(sin(_time * 0.11) * 0.4, sin(_time * 0.07) * 0.1, cos(_time * 0.09) * 0.45)
-	var look := _CAM_LOOK + Vector3(sin(_time * 0.06) * 0.25, sin(_time * 0.05) * 0.08, cos(_time * 0.05) * 0.2)
-	# Горб смены: влево (+X) и назад (−Z). Сдвиг взгляда делает это поворотом, не отъездом.
-	# Победа метод перекрывает, её камера остаётся своей.
-	if _turn_yaw != 0.0:
-		var hump := _turn_yaw / _TURN_YAW
-		sway += _CAM_TURN * hump
-		look += _LOOK_TURN * hump
-	_cam.position = _CAM_AT + sway
-	_cam.look_at(look, Vector3.UP)
+	var u := smoothstep(0.0, 1.0, _progress)
+	var arc := _orbit((_front + u) * _QUARTER)
+	var pull := sin(PI * _progress)
+	pull *= pull
+	var back := (_CAM_AT - _CASTLE_AT).slide(Vector3.UP).normalized()
+	_cam.position = arc * (_CAM_AT + (back * 6.0 + Vector3.UP * 5.0) * pull)
+	# Небольшое упреждение взгляда оставляет обоих героев слева и на верхней точке дуги.
+	var focus := (_knight.position + _ranger.position) * 0.5 + Vector3.UP
+	var to_heroes := focus - _cam.position
+	var flat := to_heroes.slide(Vector3.UP)
+	var ray := flat.normalized().rotated(Vector3.UP, -0.415)
+	ray.y = tan(atan2(to_heroes.y, flat.length()) + 0.16 + 0.045 * pull)
+	_cam.look_at(_cam.position + ray, Vector3.UP)
 
 
 func _tick_acts(dt: float) -> void:
@@ -1053,7 +1060,11 @@ func _tick_acts(dt: float) -> void:
 		if float(rec["t"]) > 0.0:
 			continue
 		var view: UnitView = rec["view"]
-		if not view.busy():
+		# Сохраняем ритм случайных действий отряда, но герои остаются в стойках.
+		var ready := view != _knight and view != _ranger and not view.busy()
+		if _changing_front and view.has_meta("title_spell"):
+			ready = false
+		if ready and not bool(view.get_meta("distant", false)) and not bool(view.get_meta("running", false)):
 			view.act(String(rec["anim"]))
 			_maybe_cast_title(view)
 		rec["t"] = _rng.randf_range(7.5, 15.0)
@@ -1178,8 +1189,7 @@ func _make_title_orb(kind: String) -> Node3D:
 
 
 func _tick_air(_dt: float) -> void:
-	for rec: Dictionary in _air:
-		var flight: _TitleFlight = rec["flight"]
+	for flight in _air:
 		flight.pose(_time)
 
 
