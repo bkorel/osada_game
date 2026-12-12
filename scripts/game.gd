@@ -55,6 +55,7 @@ var _dodge := 0.0
 var _dodge_dir := Vector3.ZERO
 var _repair_wait := 0.0
 var _wait_mouse_release := false
+var _held_in_menu: Array[Key] = []
 var _revive_wait := 0.0
 var _hero_light: OmniLight3D
 var _clock := 0.0
@@ -274,7 +275,12 @@ func _build_view() -> void:
 	get_window().mouse_exited.connect(_clear_ability_mouse)
 	hud.weapon_chosen.connect(func(kind: String, tower_id: int) -> void:
 		_cmd(["weapon", kind, tower_id]))
+	hud.growth_requested.connect(_cmd)
 	hud.choice_closed.connect(func() -> void:
+		# Удержание не должно превращаться в шаг, удар или рывок после Esc.
+		for code: Key in [KEY_W, KEY_A, KEY_S, KEY_D, KEY_UP, KEY_DOWN, KEY_LEFT, KEY_RIGHT, KEY_P, KEY_O, KEY_SPACE, KEY_R, KEY_E]:
+			if Input.is_physical_key_pressed(code) and code not in _held_in_menu:
+				_held_in_menu.append(code)
 		_wait_mouse_release = Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) or Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT))
 	hud.restart_pressed.connect(func() -> void: finished.emit())
 	_hero_light = OmniLight3D.new()
@@ -610,7 +616,7 @@ func _cmd(cmd: Array) -> void:
 # ---------- управление ----------
 
 func _key(code: Key) -> bool:
-	return Input.is_physical_key_pressed(code)
+	return code not in _held_in_menu and Input.is_physical_key_pressed(code)
 
 
 func _clear_ability_mouse() -> void:
@@ -648,7 +654,7 @@ func _input_frame(dt: float) -> void:
 				_aim = hit
 	if st.over != "":
 		return
-	var arrows := not hud.choosing_weapon()
+	var arrows := not hud.choice_open()
 	var dir := Vector3.ZERO
 	if _key(KEY_W) or (arrows and _key(KEY_UP)):
 		dir.z -= 1.0
@@ -658,6 +664,9 @@ func _input_frame(dt: float) -> void:
 		dir.x -= 1.0
 	if _key(KEY_D) or (arrows and _key(KEY_RIGHT)):
 		dir.x += 1.0
+	if hud.choice_open() and not hud.choosing_weapon():
+		dir = Vector3.ZERO
+		_dodge = 0.0
 	dir = dir.normalized()
 	if _kb_aim:
 		if h.mount >= 0:
@@ -715,7 +724,7 @@ func _input_frame(dt: float) -> void:
 	var right := Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT)
 	if not left and not right:
 		_wait_mouse_release = false
-	if not h.alive or hud.choosing_weapon():
+	if not h.alive or hud.choice_open():
 		return
 	var can_attack := hud.abilities.selected == 0
 	if can_attack and ((left and not _wait_mouse_release) or _key(KEY_P)):
@@ -728,7 +737,7 @@ func _input_frame(dt: float) -> void:
 			_face_lock = 0.34
 	if can_attack and ((right and not _wait_mouse_release) or _key(KEY_O)) and h.mount < 0 and h.shoot_cd <= 0.0:
 		_cmd(["shoot", aim_dir])
-		h.shoot_cd = Defs.BOLT_CD
+		h.shoot_cd = h.shoot_interval()
 		_face_lock = 0.34
 	_repair_wait -= dt
 	if _key(KEY_R) and h.mount < 0 and _repair_wait <= 0.0:
@@ -750,10 +759,16 @@ func _input_frame(dt: float) -> void:
 func _input(event: InputEvent) -> void:
 	if not _shown:
 		return
-	if hud.choosing_weapon():
-		if event is InputEventKey and event.pressed and event.physical_keycode == KEY_ESCAPE:
-			get_viewport().set_input_as_handled()
-			hud.close_choice()
+	if event is InputEventKey and not event.echo:
+		_held_in_menu.erase(event.physical_keycode)
+	if hud.choice_open():
+		if event is InputEventKey and event.pressed:
+			if event.physical_keycode == KEY_ESCAPE:
+				get_viewport().set_input_as_handled()
+				hud.close_choice()
+			elif not hud.choosing_weapon() and event.physical_keycode == KEY_SPACE:
+				# Пробел для рывка не должен подтвердить покупку через ui_accept.
+				get_viewport().set_input_as_handled()
 		return
 	if event is InputEventMouseMotion or event is InputEventMouseButton:
 		_ability_mouse = event.position
@@ -791,7 +806,7 @@ func drop_look() -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	if st == null or mode == "server" or not _shown or hud.choosing_weapon():
+	if st == null or mode == "server" or not _shown or hud.choice_open():
 		return
 	if event is InputEventMouseButton and event.pressed:
 		if event.button_index == MOUSE_BUTTON_LEFT and hud.abilities.selected != 0:
@@ -840,6 +855,9 @@ func _unhandled_input(event: InputEvent) -> void:
 				if opts.has("weapons"):
 					drop_look()
 					hud.open_choice(opts["weapons"])
+				elif hud.offers_gear(opts):
+					drop_look()
+					hud.open_gear(opts.hero_gear)
 				elif not opts.has("revive"):
 					_cmd(["use"])
 			KEY_F:
@@ -1738,7 +1756,12 @@ func _draw_aim_mark(at: Vector3, radius: float) -> void:
 func _update_hover() -> void:
 	if hud == null or cam == null or _hover_ring == null:
 		return
-	var blocked := hud.choosing_weapon() or hud.abilities.selected != 0 or hud.over_panel(get_viewport().get_mouse_position())
+	var mouse := get_viewport().get_mouse_position()
+	if hud.abilities.visible and hud.abilities.get_global_rect().has_point(mouse):
+		_hover_ring.visible = false
+		hud.hover_tip(hud.abilities.tip_at(st.heroes.get(my_id), mouse), mouse)
+		return
+	var blocked := hud.choice_open() or hud.abilities.selected != 0 or hud.over_panel(mouse)
 	var pick := {} if blocked else _hover_pick()
 	if pick.is_empty():
 		_hover_ring.visible = false

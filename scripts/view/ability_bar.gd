@@ -1,21 +1,35 @@
-extends HBoxContainer
+extends VBoxContainer
 ## Номер приёма в интерфейсе и в команде начинается с единицы. Ноль — цель не выбираем.
+
+signal upgrade_requested(cmd: Array)
 
 var selected := 0
 var _buttons: Array[Button] = []
 var _titles: Array[Label] = []
 var _states: Array[Label] = []
+var _plus: Array[Button] = []
+var _offers: Array[Dictionary] = []
+var _level := Label.new()
+var _xp := ProgressBar.new()
+var _points := Label.new()
 
 
 func _ready() -> void:
-	alignment = BoxContainer.ALIGNMENT_CENTER
 	size_flags_horizontal = Control.SIZE_SHRINK_CENTER
-	add_theme_constant_override("separation", 8)
+	add_theme_constant_override("separation", 5)
 	var normal := _style("241e18ef", "ad8953")
 	var hover := _style("453320f5", "f7cc80")
 	var active := _style("62421bf5", "ffda83")
 	var dim := _style("171513e8", "6d6151")
+	var gold := _style("e3b65e", "ffe29a")
+	_setup_progress(dim)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 10)
+	add_child(row)
 	for slot in range(1, 4):
+		var pair := HBoxContainer.new()
+		pair.add_theme_constant_override("separation", 3)
+		row.add_child(pair)
 		var button := Button.new()
 		button.custom_minimum_size = Vector2(242, 64)
 		button.focus_mode = Control.FOCUS_NONE
@@ -27,12 +41,61 @@ func _ready() -> void:
 		button.add_theme_stylebox_override("hover_pressed", active)
 		button.add_theme_stylebox_override("disabled", dim)
 		button.pressed.connect(func() -> void: selected = slot)
-		add_child(button)
+		pair.add_child(button)
 		_buttons.append(button)
 		var key := _label(button, Vector2(13, 13), 26, Color("ffda83"))
 		key.text = str(slot)
-		_titles.append(_label(button, Vector2(43, 5), 18, Color("f5ebd1")))
-		_states.append(_label(button, Vector2(43, 32), 16, Color("d7c6a9")))
+		_titles.append(_label(button, Vector2(39, 5), 18, Color("f5ebd1")))
+		_states.append(_label(button, Vector2(39, 32), 16, Color("d7c6a9")))
+
+		# Отдельные кнопки: потратить очко можно только начав и закончив щелчок на плюсе.
+		var plus := Button.new()
+		plus.custom_minimum_size.x = 46
+		plus.focus_mode = Control.FOCUS_NONE
+		plus.add_theme_font_size_override("font_size", 28)
+		plus.add_theme_color_override("font_color", Color("332211"))
+		plus.add_theme_color_override("font_hover_color", Color("fff0ba"))
+		plus.add_theme_stylebox_override("normal", gold)
+		plus.add_theme_stylebox_override("hover", hover)
+		plus.add_theme_stylebox_override("pressed", active)
+		plus.add_theme_stylebox_override("disabled", dim)
+		plus.pressed.connect(_upgrade.bind(slot - 1))
+		pair.add_child(plus)
+		_plus.append(plus)
+		_offers.append({})
+
+
+func _setup_progress(dim: StyleBoxFlat) -> void:
+	var strip := PanelContainer.new()
+	strip.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	var frame := _style("1c1916ef", "806644")
+	frame.set_border_width_all(1)
+	frame.content_margin_left = 16
+	frame.content_margin_right = 16
+	frame.content_margin_top = 4
+	frame.content_margin_bottom = 4
+	strip.add_theme_stylebox_override("panel", frame)
+	add_child(strip)
+	var progress := HBoxContainer.new()
+	progress.add_theme_constant_override("separation", 14)
+	strip.add_child(progress)
+	progress.add_child(_level)
+	_xp.custom_minimum_size = Vector2(150, 9)
+	_xp.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_xp.show_percentage = false
+	_xp.add_theme_stylebox_override("background", dim)
+	_xp.add_theme_stylebox_override("fill", _style("74d7be", "74d7be"))
+	progress.add_child(_xp)
+	progress.add_child(_points)
+	for label: Label in [_level, _points]:
+		label.add_theme_font_size_override("font_size", 18)
+
+
+func _upgrade(i: int) -> void:
+	var offer := _offers[i]
+	if visible and offer.get("ok", false):
+		selected = 0
+		upgrade_requested.emit(offer.cmd)
 
 
 func _style(bg: String, edge: String) -> StyleBoxFlat:
@@ -54,26 +117,96 @@ func _label(button: Button, at: Vector2, font_size: int, color: Color) -> Label:
 	return label
 
 
-func refresh(h: GameState.Hero, blocked: bool) -> void:
+func refresh(st: GameState, h: GameState.Hero, blocked: bool) -> void:
 	visible = not blocked and h != null and h.alive and h.mount < 0
 	if not visible:
 		selected = 0
 		return
+	var p := st.hero_progress(h)
+	var goal := "макс." if p.max else "/ %d" % p.next
+	_level.text = "Уровень %d    ·    XP %d %s" % [p.level, p.xp, goal]
+	_xp.value = 100.0 if p.max else 100.0 * (p.xp - p.floor) / (p.next - p.floor)
+	_points.text = "Очки приёмов  %d" % p.points
+	_points.modulate = Color("ffda83") if p.points > 0 else Color("c9beab")
 	if selected != 0 and not HeroTechniques.ready(h, selected):
 		selected = 0
 	for i in _buttons.size():
 		var slot := i + 1
+		var offer := st.ability_offer(h, slot)
+		_offers[i] = offer
+		_plus[i].disabled = not offer.ok
+		_plus[i].text = "✓" if offer.max else "+"
 		var button := _buttons[i]
 		button.disabled = not HeroTechniques.ready(h, slot)
 		button.set_pressed_no_signal(selected == slot)
-		_titles[i].text = HeroTechniques.title(h.look, slot)
+		_titles[i].text = offer.title
 		var status := "Готов"
-		if h.ability_levels[i] == 0:
-			status = "Закрыт · за очки"
-		elif h.ability_cd[i] > 0.0:
+		if offer.level == 0:
+			_states[i].text = "Закрыт  ·  %d очк." % offer.cost
+			continue
+		if h.ability_cd[i] > 0.0:
 			status = "Ещё %d с" % ceili(h.ability_cd[i])
 		elif button.disabled:
 			status = "Герой занят"
 		elif selected == slot:
 			status = "Выберите цель"
-		_states[i].text = status
+		_states[i].text = "Ур. %d  ·  %s" % [offer.level, status]
+
+
+func tip_at(h: GameState.Hero, at: Vector2) -> PackedStringArray:
+	if not visible or h == null or not get_global_rect().has_point(at):
+		return []
+	for i in _buttons.size():
+		if not _buttons[i].get_global_rect().has_point(at) and not _plus[i].get_global_rect().has_point(at):
+			continue
+		var offer := _offers[i]
+		if offer.is_empty():
+			return []
+		var lines := PackedStringArray([offer.title, _effect(h.look, i + 1, offer),
+			"Восстановление %s с" % _number(HeroTechniques.cooldown(h.look, i + 1))])
+		lines.append(offer.text if offer.max else "[+]  " + offer.text)
+		if not offer.max and not offer.ok:
+			lines.append(offer.reason)
+		return lines
+	return []
+
+
+func _number(value: float) -> String:
+	return String.num(value, 2).trim_suffix(".0").replace(".", ",")
+
+
+func _effect(look: String, slot: int, offer: Dictionary) -> String:
+	var level: int = offer.level
+	var base: float
+	var action: String
+	var unit := "Базовый урон"
+	var suffix := ""
+	if look == "hero_red":
+		match slot:
+			1:
+				action = "Веер из %d стрел, одна на цель" % Defs.FAN_COUNT
+				base = Defs.FAN_DAMAGE
+			2:
+				action = "Отскок на %s м и выстрел" % _number(Defs.BACKSTEP_RANGE)
+				base = Defs.BACKSTEP_DAMAGE
+			3:
+				action = "%d залпов в радиусе %s м" % [Defs.RAIN_WAVES, _number(Defs.RAIN_RADIUS)]
+				base = Defs.RAIN_DAMAGE
+				unit = "Базовый урон за залп"
+	else:
+		match slot:
+			1:
+				action = "Отбрасывает врагов в радиусе %s м" % _number(Defs.SPIN_RADIUS)
+				base = Defs.SPIN_DAMAGE
+			2:
+				action = "Рывок до %s м, отталкивает врагов" % _number(Defs.SHIELD_RANGE)
+				base = Defs.SHIELD_DAMAGE
+			3:
+				action = "Ускоряет отряд в радиусе %s м на %s с" % [_number(Defs.AURA_RADIUS), _number(Defs.AURA_TIME)]
+				base = Defs.AURA_HASTE * 100.0
+				unit = "Скорость атак"
+				suffix = "%"
+	var value := _number(base * Defs.ABILITY_POWER[maxi(1, level)]) + suffix
+	if level > 0 and not offer.max:
+		value += " → " + _number(base * Defs.ABILITY_POWER[level + 1]) + suffix
+	return "%s\n%s  %s" % [action, unit, value]

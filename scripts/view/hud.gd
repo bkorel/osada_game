@@ -5,6 +5,7 @@ extends CanvasLayer
 signal restart_pressed
 signal weapon_chosen(kind: String, tower_id: int)
 signal choice_closed
+signal growth_requested(cmd: Array)
 
 var _choice: PanelContainer
 var _tower: GameState.Struct
@@ -13,10 +14,12 @@ var _weapons: Dictionary[String, Button] = {}
 const INK := Color(0.96, 0.92, 0.82)
 const DIM := Color(0.74, 0.7, 0.62)
 
+const HeroPanel := preload("res://scripts/view/hero_panel.gd")
 const AbilityBar := preload("res://scripts/view/ability_bar.gd")
 const HELP := "WASD — идти · ЛКМ / P — меч и добыча · ПКМ / O — арбалет · Пробел — рывок · Q — рог · Колесо / − / = — масштаб"
 
 var abilities: AbilityBar
+var _gear: HeroPanel
 var _panels: Array[Control] = []
 var st: GameState
 var my_id := 1
@@ -540,6 +543,7 @@ func setup(p_state: GameState, p_fog: FogView, p_id: int) -> void:
 	bottom.add_child(_prompts)
 	abilities = AbilityBar.new()
 	bottom.add_child(abilities)
+	abilities.upgrade_requested.connect(growth_requested.emit)
 	_panels = [res_panel, top, minimap, _roster, hero_panel, abilities]
 	_help = _label(14, DIM)
 	_help.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -580,6 +584,10 @@ func setup(p_state: GameState, p_fog: FogView, p_id: int) -> void:
 	_tip.add_child(_tip_box)
 
 	_setup_choice(root)
+	_gear = HeroPanel.new()
+	_gear.hide()
+	root.add_child(_gear)
+	_gear.chosen.connect(_choose_gear)
 
 	# итог
 	_end = _panel()
@@ -658,19 +666,48 @@ func choosing_weapon() -> bool:
 	return _tower != null
 
 
-func open_choice(tower: GameState.Struct) -> void:
+func choice_open() -> bool:
+	return choosing_weapon() or _gear.visible
+
+
+## Прежние действия E у соседних построек и подъём напарника важнее кузницы.
+func offers_gear(opts: Dictionary) -> bool:
+	return opts.has("hero_gear") and not opts.has("revive") and not opts.has("use") and not opts.has("weapons")
+
+
+func _begin_choice(panel: Control) -> void:
 	abilities.selected = 0
 	abilities.hide()
-	_tower = tower
-	_choice.show()
 	_prompts.hide()
 	_help.hide()
+	_tip.hide()
+	panel.show()
+
+
+func open_gear(offers: Dictionary) -> void:
+	_begin_choice(_gear)
+	_gear.refresh(offers)
+
+
+func _choose_gear(key: String) -> void:
+	var h: GameState.Hero = st.heroes.get(my_id)
+	if h == null or not _gear.visible:
+		return
+	var offer := st.hero_gear_offer(h, key)
+	if offer.get("ok", false):
+		growth_requested.emit(offer.cmd)
+
+
+func open_choice(tower: GameState.Struct) -> void:
+	_tower = tower
+	_begin_choice(_choice)
 	_refresh_choice()
 
 
 func close_choice() -> void:
 	_tower = null
 	_choice.hide()
+	_gear.hide()
 	_prompts.show()
 	_help.show()
 	choice_closed.emit()
@@ -820,12 +857,14 @@ func _process(dt: float) -> void:
 		_hp_text.text = "Здоровье %d" % int(ceil(h.hp))
 		_set_bar(_hp_fill, h.hp / Defs.HERO_HP)
 		_set_bar(_cds["attack"], 1.0 - h.attack_cd / Defs.SWORD_CD)
-		_set_bar(_cds["shoot"], 1.0 - h.shoot_cd / Defs.BOLT_CD)
+		_set_bar(_cds["shoot"], 1.0 - h.shoot_cd / h.shoot_interval())
 		_set_bar(_cds["dodge"], 1.0 - h.dodge_cd / Defs.DODGE_CD)
 		_dead.text = ("Герой пал. Возрождение через %d с" % int(ceil(h.respawn))) if not h.alive and st.over == "" else ""
 		_update_prompts(h)
-	abilities.refresh(h, choosing_weapon() or st.over != "")
-	if not choosing_weapon():
+	elif choice_open():
+		close_choice()
+	abilities.refresh(st, h, choice_open() or st.over != "")
+	if not choice_open():
 		_prompts.visible = abilities.selected == 0
 		_help.text = HELP if abilities.selected == 0 else "ЛКМ по земле — применить приём · Esc / ПКМ — отменить"
 	if st.is_night():
@@ -845,8 +884,8 @@ func _process(dt: float) -> void:
 	_toast.modulate.a = clampf(_toast_t * 2.0, 0.0, 1.0)
 	_banner_t -= dt
 	var a := clampf(_banner_t * 1.5, 0.0, 1.0)
-	_banner.visible = not choosing_weapon()
-	_banner_sub.visible = not choosing_weapon()
+	_banner.visible = not choice_open()
+	_banner_sub.visible = not choice_open()
 	_banner.modulate.a = a
 	_banner_sub.modulate.a = a
 	_hurt.color.a = maxf(_hurt.color.a - dt * 0.9, 0.0)
@@ -855,8 +894,11 @@ func _process(dt: float) -> void:
 func _update_prompts(h: GameState.Hero) -> void:
 	var lines: Array = []
 	var opts := st.options_for(h)
-	if choosing_weapon():
-		if st.over == "" and opts.get("weapons") == _tower:
+	if choice_open():
+		if _gear.visible and st.over == "" and opts.has("hero_gear"):
+			_gear.refresh(opts.hero_gear)
+			return
+		if choosing_weapon() and st.over == "" and opts.get("weapons") == _tower:
 			_refresh_choice()
 			return
 		close_choice()
@@ -865,6 +907,8 @@ func _update_prompts(h: GameState.Hero) -> void:
 		lines.append(["E", String(revive["text"]), true])
 	elif opts.has("use"):
 		lines.append(["E", opts["use"]["text"], true if not opts["use"].has("cost") else Defs.can_pay(st.stock, opts["use"]["cost"])])
+	elif offers_gear(opts):
+		lines.append(["E", "Личное снаряжение в кузнице", true])
 	if opts.has("crew"):
 		var crew: Dictionary = opts["crew"]
 		lines.append([String(crew["key"]), String(crew["text"]), true])
