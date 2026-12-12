@@ -6,6 +6,7 @@ signal restart_pressed
 signal weapon_chosen(kind: String, tower_id: int)
 signal choice_closed
 signal growth_requested(cmd: Array)
+signal army_requested(cmd: Array)
 
 var _choice: PanelContainer
 var _tower: GameState.Struct
@@ -14,12 +15,14 @@ var _weapons: Dictionary[String, Button] = {}
 const INK := Color(0.96, 0.92, 0.82)
 const DIM := Color(0.74, 0.7, 0.62)
 
+const ArmyPanel := preload("res://scripts/view/army_panel.gd")
 const HeroPanel := preload("res://scripts/view/hero_panel.gd")
 const AbilityBar := preload("res://scripts/view/ability_bar.gd")
 const HELP := "WASD — идти · ЛКМ / P — меч и добыча · ПКМ / O — арбалет · Пробел — рывок · Q — рог · Колесо / − / = — масштаб"
 
 var abilities: AbilityBar
 var _gear: HeroPanel
+var _army: ArmyPanel
 var _panels: Array[Control] = []
 var st: GameState
 var my_id := 1
@@ -115,7 +118,7 @@ class WaveArrows:
 class Roster:
 	extends Control
 	## Состав своих под миникартой: знак роли и короткая строка, не абзац.
-	## Командир, мечник и лучники читают GameState.roster_caps. Остальные — «живые из train_cap».
+	## Для войска показываем заказ, у работяг остаётся предел хижины.
 	## Строка лучников длиннее, панель чуть шире миникарты; не влезла — вторая строка у той же иконки.
 	## Ярус в вид не копируется. Круг подготовки у постройки рисует она сама.
 	const GAP_BELOW_MAP := 10.0
@@ -198,33 +201,32 @@ class Roster:
 	## Порядок — ключи Defs.SOLDIERS, чтобы новый вид сам попал в список.
 	func _collect() -> Array:
 		var out: Array = []
-		var alive := _alive_counts()
+		var orders := {}
+		for row: Dictionary in st.army_roster():
+			orders[row.kind] = row
 		var yards := _yards_by_kind()
 		var caps: Dictionary = st.roster_caps()
 		var kinds: Array = Defs.SOLDIERS.keys()
 		for key in kinds:
 			var kind := String(key)
-			var n := int(alive.get(kind, 0))
 			var yard: GameState.Struct = yards.get(kind) as GameState.Struct
+			var order: Dictionary = orders.get(kind, {})
+			var n := int(order.get("alive", 0))
+			if kind == "worker" and yard != null:
+				n = st.soldiers_alive(yard.id)
 			var stands := yard != null and yard.alive()
 			if not stands and n <= 0:
 				continue
 			var cap := 0
 			var training := false
 			if yard != null:
-				cap = st.train_cap(yard)
+				cap = st.train_cap(yard) if order.is_empty() else int(order.quota)
 				# Отметка только у роли, чей таймер train уже сдвинулся.
 				# Доля ноль — срок не начался; круг на земле при этом не трогаем.
 				var ring: Dictionary = st.train_ring(yard)
 				training = (not ring.is_empty()) and String(ring.get("kind", "")) == kind and float(ring.get("frac", 0.0)) > 0.0
-			# Общий train_cap казармы мечников на панели не пишем: у командира и мечника свои пределы.
-			if kind == "commander":
-				n = int(caps["commander_n"])
-				cap = int(caps["commander_cap"])
-			elif kind == "swordsman":
-				n = int(caps["swordsman_n"])
-				cap = int(caps["swordsman_cap"])
-			var lines := PackedStringArray(["%d из %d" % [n, cap]])
+			var format := "%d из %d" if order.is_empty() else "%d в строю · квота %d"
+			var lines := PackedStringArray([format % [n, cap]])
 			if kind == "archer":
 				lines = _wrap_roster(String(caps["archer_line"]))
 			out.append({"kind": kind, "n": n, "cap": cap, "training": training, "lines": lines})
@@ -262,14 +264,6 @@ class Roster:
 				top += String(parts[i])
 			return PackedStringArray([top, low])
 		return PackedStringArray([head, tail])
-
-	func _alive_counts() -> Dictionary:
-		var counts := {}
-		for u: GameState.Soldier in st.soldiers.values():
-			if not u.alive:
-				continue
-			counts[u.kind] = int(counts.get(u.kind, 0)) + 1
-		return counts
 
 	## Живая постройка важнее руин: предел и таймер читаем у той, что стоит.
 	func _yards_by_kind() -> Dictionary:
@@ -592,6 +586,11 @@ func setup(p_state: GameState, p_fog: FogView, p_id: int) -> void:
 	_gear.hide()
 	root.add_child(_gear)
 	_gear.chosen.connect(_choose_gear)
+	_army = ArmyPanel.new()
+	_army.hide()
+	root.add_child(_army)
+	_army.requested.connect(army_requested.emit)
+	_army.closed.connect(close_choice)
 
 	# итог
 	_end = _panel()
@@ -671,7 +670,22 @@ func choosing_weapon() -> bool:
 
 
 func choice_open() -> bool:
-	return choosing_weapon() or _gear.visible
+	return choosing_weapon() or _gear.visible or _army.visible
+
+
+func offers_army(opts: Dictionary) -> bool:
+	return ArmyPanel.site_for(opts) != null
+
+
+func open_army(opts: Dictionary) -> void:
+	_begin_choice(_army)
+	_army.open(st, my_id, opts)
+
+
+func cancel_choice() -> void:
+	if _army.visible and _army.cancel_confirmation():
+		return
+	close_choice()
 
 
 ## Прежние действия E у соседних построек и подъём напарника важнее кузницы.
@@ -712,6 +726,7 @@ func close_choice() -> void:
 	_tower = null
 	_choice.hide()
 	_gear.hide()
+	_army.hide()
 	_prompts.show()
 	_help.show()
 	choice_closed.emit()
@@ -902,6 +917,8 @@ func _update_prompts(h: GameState.Hero) -> void:
 	var lines: Array = []
 	var opts := st.options_for(h)
 	if choice_open():
+		if _army.visible and st.over == "" and _army.refresh(opts):
+			return
 		if _gear.visible and st.over == "" and opts.has("hero_gear"):
 			_gear.refresh(opts.hero_gear)
 			return
@@ -912,6 +929,8 @@ func _update_prompts(h: GameState.Hero) -> void:
 	if opts.has("revive"):
 		var revive: Dictionary = opts["revive"]
 		lines.append(["E", String(revive["text"]), true])
+	elif offers_army(opts):
+		lines.append(["E", "Состав войска и развитие казарм" if opts.has("army") else "Развитие мастерской", true])
 	elif opts.has("use"):
 		lines.append(["E", opts["use"]["text"], true if not opts["use"].has("cost") else Defs.can_pay(st.stock, opts["use"]["cost"])])
 	elif offers_gear(opts):
@@ -919,7 +938,7 @@ func _update_prompts(h: GameState.Hero) -> void:
 	if opts.has("crew"):
 		var crew: Dictionary = opts["crew"]
 		lines.append([String(crew["key"]), String(crew["text"]), true])
-	if opts.has("train"):
+	if opts.has("train") and not opts.has("army"):
 		var train: Dictionary = opts["train"]
 		var line := String(train["text"])
 		var ready := line.find("не хватает") < 0 and line.find("стоит") < 0

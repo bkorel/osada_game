@@ -279,6 +279,7 @@ func _build_view() -> void:
 	hud.weapon_chosen.connect(func(kind: String, tower_id: int) -> void:
 		_cmd(["weapon", kind, tower_id]))
 	hud.growth_requested.connect(_cmd)
+	hud.army_requested.connect(_cmd)
 	hud.choice_closed.connect(func() -> void:
 		# Удержание не должно превращаться в шаг, удар или рывок после Esc.
 		for code: Key in [KEY_W, KEY_A, KEY_S, KEY_D, KEY_UP, KEY_DOWN, KEY_LEFT, KEY_RIGHT, KEY_P, KEY_O, KEY_SPACE, KEY_R, KEY_E]:
@@ -769,7 +770,7 @@ func _input(event: InputEvent) -> void:
 		if event is InputEventKey and event.pressed:
 			if event.physical_keycode == KEY_ESCAPE:
 				get_viewport().set_input_as_handled()
-				hud.close_choice()
+				hud.cancel_choice()
 			elif not hud.choosing_weapon() and event.physical_keycode == KEY_SPACE:
 				# Пробел для рывка не должен подтвердить покупку через ui_accept.
 				get_viewport().set_input_as_handled()
@@ -859,6 +860,9 @@ func _unhandled_input(event: InputEvent) -> void:
 				if opts.has("weapons"):
 					drop_look()
 					hud.open_choice(opts["weapons"])
+				elif hud.offers_army(opts):
+					drop_look()
+					hud.open_army(opts)
 				elif hud.offers_gear(opts):
 					drop_look()
 					hud.open_gear(opts.hero_gear)
