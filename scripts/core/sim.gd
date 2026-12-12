@@ -1667,6 +1667,29 @@ func _mix_fits(mix: Dictionary, budget: float) -> bool:
 	return false
 
 
+## Вставляем группы между выходами основной колонны. Не сдвигаем её расписание
+## и не отбираем места у сил, которые лагерь заработал постройками.
+func _queue_light_groups(dirs: Array) -> void:
+	var groups: Array = Defs.LIGHT_GROUPS.get(st.day, [])
+	if groups.is_empty():
+		return
+	for group: Array in groups:
+		var kind := String(group[1])
+		var count := int(group[2] if players == 1 else group[3])
+		if _queue.size() + count > Defs.WAVE_CAP:
+			break
+		for lane: int in dirs:
+			if Defs.BASES[lane]["faction"] != Defs.ENEMIES[kind]["faction"]:
+				continue
+			var gate := _base_gate(lane)
+			var side := Vector3.UP.cross(gate).normalized()
+			for i in count:
+				var pos := gate + side * ((i - (count - 1) * 0.5) * Defs.WAVE_SEP)
+				_queue.append({"t": group[0], "kind": kind, "pos": pos, "lane": lane})
+			break
+	_queue.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return float(a["t"]) < float(b["t"]))
+
+
 func _start_night() -> void:
 	st.night_time = 0.0
 	_tail_of.clear()
@@ -1695,7 +1718,7 @@ func _start_night() -> void:
 		var need := float(Defs.ENEMIES[kind]["cost"])
 		key = String(kind)
 		for _n in int(sure[kind]):
-			if units.size() >= 110 or need > budget:
+			if units.size() >= Defs.WAVE_CAP or need > budget:
 				break
 			budget -= need
 			units.append(key)
@@ -1708,12 +1731,12 @@ func _start_night() -> void:
 		var need := float(info["cost"])
 		key = String(kind)
 		for _slot in dirs.size():
-			if units.size() >= 110 or need > budget:
+			if units.size() >= Defs.WAVE_CAP or need > budget:
 				break
 			budget -= need
 			units.append(key)
 	var guard := 0
-	while units.size() < 110 and guard < 600:
+	while units.size() < Defs.WAVE_CAP and guard < 600:
 		guard += 1
 		if not _mix_fits(mix, budget):
 			break
@@ -1767,7 +1790,7 @@ func _start_night() -> void:
 				continue
 			var price := float(Defs.ENEMIES[String(pair[0])]["cost"])
 			for _n in int(pair[1]):
-				if units.size() >= 110 or price > bonus_left:
+				if units.size() >= Defs.WAVE_CAP or price > bonus_left:
 					break
 				bonus_left -= price
 				units.append(String(pair[0]))
@@ -1777,8 +1800,8 @@ func _start_night() -> void:
 	for i in units.size():
 		var from: Vector3 = _base_gate(int(dirs[slot_of[i]]))
 		_queue.append({"t": 3.0 + span * i / maxf(units.size(), 1.0), "kind": units[i], "pos": from + Vector3(rng.randf_range(-5, 5), 0, rng.randf_range(-5, 5)), "lane": dirs[slot_of[i]]})
+	_queue_light_groups(dirs)
 	# Отступившие в предел прошлой ночи выходят первыми, из ворот этой ночи.
-	var back := _retreated.size()
 	for kind in _retreated:
 		var lane_i: int = int(dirs[rng.randi() % dirs.size()])
 		_queue.push_front({"t": 3.0, "kind": String(kind), "pos": _base_gate(lane_i) + Vector3(rng.randf_range(-5, 5), 0, rng.randf_range(-5, 5)), "lane": lane_i})
@@ -1786,7 +1809,7 @@ func _start_night() -> void:
 	for u: GameState.Soldier in st.soldiers.values():
 		u.at_dusk = u.alive and u.kind != "worker"
 	_emit(["phase", "night", st.day, 0.0])
-	_emit(["wave", plan["faction"], dirs, units.size() + back])
+	_emit(["wave", plan["faction"], dirs, _queue.size()])
 	_fx("dusk", Vector3.ZERO)
 
 

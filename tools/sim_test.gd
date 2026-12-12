@@ -302,6 +302,7 @@ func _suite() -> bool:
 	ok = _run("wood_slow", _wood_slow) and ok
 	ok = _run("tower_docks", _tower_docks) and ok
 	ok = _run("wave_fill", _wave_fill) and ok
+	ok = _run("wave_groups", _wave_groups) and ok
 	ok = _run("tower_pose", _tower_pose) and ok
 	ok = _run("tower_deploys", _tower_deploys) and ok
 	ok = _run("tower_wrecked", _tower_wrecked) and ok
@@ -2192,6 +2193,70 @@ func _tower_docks() -> bool:
 	print("  башня доехала: зазор %.2f м, держалась %.1f с, прочность %.0f из %.0f, жива %s" % [gap, stable, hp1, hp0, tower.alive])
 	print("  башня, долгий тик: %.2f мс на %.2f с, поисков %d" % [float(slow_us) / 1000.0, slow_s, sim._tower_builds])
 	return docked and tower.alive and absf(hp1 - hp0) < 0.1
+
+
+## Основная колонна выходит по одному. Добавочные группы выходят вместе из своих ворот,
+## не тратят бюджет колонны и не открывают направлений, которых не видел дозор.
+func _wave_groups() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var tower := _watch_build(st)
+	if tower == null or not _bow_fill(sim, st):
+		return false
+	var scout: GameState.Soldier = _bow_archers(st)[0]
+	tower.post = 1
+	sim._bind_crew(tower, scout)
+	_watch_put(sim, tower, scout)
+	var solo := {}
+	var ok := true
+	for party: int in [1, 2]:
+		sim.add_hero(party)
+		for day in range(1, Defs.NIGHTS + 1):
+			st.day = day
+			st.phase = "day"
+			sim.rng.seed = 7 * 31 + 5
+			var report := sim.scout_report()
+			sim._start_night()
+			if st.wave_dirs != report["dirs"] or st.wave_faction != report["faction"]:
+				return false
+			if st.wave_total != sim._queue.size() or st.wave_total > 110:
+				return false
+			var by_time := {}
+			var last := 0.0
+			for item: Dictionary in sim._queue:
+				var t := float(item["t"])
+				if t < last:
+					return false
+				last = t
+				var batch: Array = by_time.get_or_add(t, [])
+				batch.append(item)
+			var groups := 0
+			var extra := 0
+			var spent := sim.wave_rest
+			for batch: Array in by_time.values():
+				if batch.size() == 1:
+					spent += float(Defs.ENEMIES[batch[0]["kind"]]["cost"])
+					continue
+				groups += 1
+				extra += batch.size()
+				for item: Dictionary in batch:
+					var lane := int(item["lane"])
+					var kind := String(item["kind"])
+					if kind not in ["goblin", "wolf", "torchbearer", "skeleton"] or lane not in st.wave_dirs:
+						return false
+					if Defs.ENEMIES[kind]["faction"] != Defs.BASES[lane]["faction"] or _xy(item["pos"], sim._base_gate(lane)) > 12.0:
+						return false
+			if day not in [5, 6, 7]:
+				if extra != 0:
+					return false
+				continue
+			var budget := float(Defs.NIGHT_PLAN[day - 1]["budget"]) * (1.0 + Defs.PARTY_BUDGET * (party - 1))
+			if party == 1:
+				solo[day] = extra
+			print("  ночь %d, игроков %d: групп %d, прибавка %d, всего %d, бюджет %.1f/%.1f" % [day, party, groups, extra, st.wave_total, spent, budget])
+			if groups < 2 or not is_equal_approx(spent, budget) or (party == 2 and extra >= int(solo[day])):
+				ok = false
+	return ok
 
 
 ## После набора остаток меньше самого дешёвого в составе ночи: дорогой жребий не обрывает волну.
