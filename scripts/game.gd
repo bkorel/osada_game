@@ -286,6 +286,7 @@ func _build_view() -> void:
 	hud.weapon_chosen.connect(func(kind: String, tower_id: int) -> void:
 		_cmd(["weapon", kind, tower_id]))
 	hud.growth_requested.connect(_cmd)
+	hud.abilities.dash_requested.connect(_shield_dash)
 	hud.army_requested.connect(_cmd)
 	hud.choice_closed.connect(func() -> void:
 		# Удержание не должно превращаться в шаг, удар или рывок после Esc.
@@ -644,12 +645,38 @@ func _clear_ability_mouse() -> void:
 	_ability_mouse = Vector2.INF
 
 
+func _movement_input() -> Vector3:
+	var arrows := not hud.choice_open()
+	var dir := Vector3.ZERO
+	if _key(KEY_W) or (arrows and _key(KEY_UP)):
+		dir.z -= 1.0
+	if _key(KEY_S) or (arrows and _key(KEY_DOWN)):
+		dir.z += 1.0
+	if _key(KEY_A) or (arrows and _key(KEY_LEFT)):
+		dir.x -= 1.0
+	if _key(KEY_D) or (arrows and _key(KEY_RIGHT)):
+		dir.x += 1.0
+	return dir.normalized()
+
+
+func _shield_dash() -> void:
+	_cast_ability(2, Vector2.INF, false)
+
+
 func _cast_ability(slot: int, mouse: Vector2, click: bool) -> void:
 	var h: GameState.Hero = st.heroes.get(my_id)
 	if h == null or st.over != "" or not HeroTechniques.ready(h, slot):
 		return
 	var point: Variant = null
-	if not _look and not _kb_aim and get_viewport().get_visible_rect().has_point(mouse) and not hud.over_panel(mouse):
+	if slot == 2 and h.look != "hero_red":
+		hud.abilities.selected = 0
+		# Угол разворота догоняет шаг и во время удара смотрит на врага.
+		var dir := _movement_input()
+		if dir == Vector3.ZERO:
+			hud.toast("Для рывка начни движение")
+			return
+		point = h.pos + dir * Defs.SHIELD_RANGE
+	elif not _look and not _kb_aim and get_viewport().get_visible_rect().has_point(mouse) and not hud.over_panel(mouse):
 		point = terrain.pick(cam.project_ray_origin(mouse), cam.project_ray_normal(mouse))
 	if point == null:
 		if click:
@@ -663,7 +690,7 @@ func _cast_ability(slot: int, mouse: Vector2, click: bool) -> void:
 
 
 ## Выбор остаётся личным. Хост проверяет тот же запрос, что и при нажатии 1–3.
-func _auto_ability(h: GameState.Hero, dt: float) -> void:
+func _auto_ability(h: GameState.Hero, dt: float, movement: Vector3 = Vector3.ZERO) -> void:
 	_auto_wait = maxf(0.0, _auto_wait - dt)
 	var mask := hud.abilities.auto_mask
 	if mask == 0 or _auto_wait > 0.0 or hud.abilities.selected != 0 or _dodge > 0.0:
@@ -683,7 +710,7 @@ func _auto_ability(h: GameState.Hero, dt: float) -> void:
 	for e: GameState.Enemy in st.enemies.values():
 		if e.alive and fog.seen(e.pos.x, e.pos.z):
 			targets.append(e)
-	var cmd := _AutoTechniques.choose(st, h, mask, targets)
+	var cmd := _AutoTechniques.choose(st, h, mask, targets, movement)
 	if not cmd.is_empty():
 		_auto_wait = Defs.ABILITY_LOCK
 		_cmd(cmd)
@@ -703,20 +730,10 @@ func _input_frame(dt: float) -> void:
 				_aim = hit
 	if st.over != "":
 		return
-	var arrows := not hud.choice_open()
-	var dir := Vector3.ZERO
-	if _key(KEY_W) or (arrows and _key(KEY_UP)):
-		dir.z -= 1.0
-	if _key(KEY_S) or (arrows and _key(KEY_DOWN)):
-		dir.z += 1.0
-	if _key(KEY_A) or (arrows and _key(KEY_LEFT)):
-		dir.x -= 1.0
-	if _key(KEY_D) or (arrows and _key(KEY_RIGHT)):
-		dir.x += 1.0
+	var dir := _movement_input()
 	if hud.choice_open() and not hud.choosing_weapon():
 		dir = Vector3.ZERO
 		_dodge = 0.0
-	dir = dir.normalized()
 	if _kb_aim:
 		if h.mount >= 0:
 			# у орудия без мыши прицел по земле водят клавиши движения
@@ -775,7 +792,7 @@ func _input_frame(dt: float) -> void:
 		_wait_mouse_release = false
 	if not h.alive or hud.choice_open():
 		return
-	_auto_ability(h, dt)
+	_auto_ability(h, dt, dir)
 	var can_attack := hud.abilities.selected == 0
 	if can_attack and ((left and not _wait_mouse_release) or _key(KEY_P)):
 		if h.mount >= 0:

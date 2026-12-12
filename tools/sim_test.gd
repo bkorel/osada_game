@@ -3469,34 +3469,45 @@ func _auto_techniques() -> bool:
 	for hero: GameState.Hero in [h, r]:
 		hero.pos = start
 		a.pos = start + Vector3.BACK * 4.01
-		safe = safe and Auto.choose(st, hero, 2, one).is_empty()
+		safe = safe and Auto.choose(st, hero, 2, one, Vector3.BACK).is_empty()
 		a.pos = start + Vector3.BACK * 4.0
 		a.kind = "hauler"
-		safe = safe and Auto.choose(st, hero, 2, one).is_empty()
+		safe = safe and Auto.choose(st, hero, 2, one, Vector3.BACK).is_empty()
 		a.kind = "orc"
-		cmd = Auto.choose(st, hero, 2, one)
+		if hero == h:
+			safe = safe and Auto.choose(st, h, 2, one, Vector3.FORWARD).is_empty()
+			safe = safe and Auto.choose(st, h, 2, one, Vector3.LEFT).is_empty()
+			a.pos.x += 0.2
+			a.pos.z -= 0.5
+			cmd = Auto.choose(st, h, 2, one, Vector3.BACK)
+			safe = safe and not cmd.is_empty() and is_equal_approx(cmd[2].x, start.x)
+			a.pos = start + Vector3.BACK * 4.0
+		if hero == h and not Auto.choose(st, hero, 2, one).is_empty():
+			print("  рывок со щитом начат без движения")
+			return false
+		cmd = Auto.choose(st, hero, 2, one, Vector3.BACK)
 		safe = safe and cmd == ["ability", 2, a.pos] and hero.pos == start
 		var sign_z := 1.0 if hero == h else -1.0
 		var cell := WorldMap.cell_of(start.x, start.z + sign_z * 2.0)
 		st.moat[cell] = 1
-		safe = safe and Auto.choose(st, hero, 2, one).is_empty()
+		safe = safe and Auto.choose(st, hero, 2, one, Vector3.BACK).is_empty()
 		st.moat[cell] = 0
 		b.pos = start + Vector3(0, 0, sign_z * 5.0)
 		c.pos = b.pos + Vector3.RIGHT
-		safe = safe and Auto.choose(st, hero, 2, group).is_empty()
+		safe = safe and Auto.choose(st, hero, 2, group, Vector3.BACK).is_empty()
 		a.lift = Defs.WALL_TOP
-		safe = safe and Auto.choose(st, hero, 2, one).is_empty()
+		safe = safe and Auto.choose(st, hero, 2, one, Vector3.BACK).is_empty()
 		a.lift = 0.0
 		hero.pos = Vector3(13, 0, 23)
 		a.pos = Vector3(13, 0, 26.1)
 		b.pos = Vector3(13, 0, 22)
-		safe = safe and Auto.choose(st, hero, 2, one).is_empty()
+		safe = safe and Auto.choose(st, hero, 2, one, Vector3.BACK).is_empty()
 		safe = safe and Auto.choose(st, hero, 1, pair).is_empty()
 		b.pos = Vector3(14, 0, 26.1)
 		safe = safe and Auto.choose(st, hero, 1, pair).is_empty()
 		hero.pos = start
 		a.pos = start + Vector3.BACK * 2.0
-		cmd = Auto.choose(st, hero, 2, one)
+		cmd = Auto.choose(st, hero, 2, one, Vector3.BACK)
 		if cmd.is_empty():
 			return false
 		sim.command(hero.id, cmd)

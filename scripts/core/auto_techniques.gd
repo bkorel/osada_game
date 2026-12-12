@@ -2,7 +2,7 @@ extends RefCounted
 ## Местный игрок передаёт только видимых врагов. Выбранную команду ещё проверит хост.
 
 
-static func choose(st: GameState, h: GameState.Hero, mask: int, visible: Array[GameState.Enemy]) -> Array:
+static func choose(st: GameState, h: GameState.Hero, mask: int, visible: Array[GameState.Enemy], movement: Vector3 = Vector3.ZERO) -> Array:
 	if mask == 0 or visible.is_empty():
 		return []
 	var ranger := h.look == "hero_red"
@@ -15,7 +15,7 @@ static func choose(st: GameState, h: GameState.Hero, mask: int, visible: Array[G
 			1:
 				point = _fan(st, h.pos, visible) if ranger else _spin(st, h.pos, visible)
 			2:
-				point = _move(st, h.pos, ranger, visible)
+				point = _move(st, h.pos, ranger, visible, movement)
 			3:
 				point = _rain(h.pos, visible) if ranger else _cry(st, h.pos, visible)
 		if point.is_finite():
@@ -104,7 +104,10 @@ static func _rain(pos: Vector3, visible: Array[GameState.Enemy]) -> Vector3:
 	return Vector3.INF
 
 
-static func _move(st: GameState, pos: Vector3, ranger: bool, visible: Array[GameState.Enemy]) -> Vector3:
+static func _move(st: GameState, pos: Vector3, ranger: bool, visible: Array[GameState.Enemy], movement: Vector3) -> Vector3:
+	var forward := _flat(movement).normalized()
+	if not ranger and forward == Vector2.ZERO:
+		return Vector3.INF
 	var threat: GameState.Enemy = null
 	var best := Defs.AUTO_THREAT_RANGE
 	for e in visible:
@@ -113,13 +116,19 @@ static func _move(st: GameState, pos: Vector3, ranger: bool, visible: Array[Game
 		var dist := _flat(e.pos - pos).length()
 		if dist <= 0.001 or dist > best or not _clear(st, pos, e.pos, true):
 			continue
+		if not ranger:
+			var offset := _flat(e.pos - pos)
+			if offset.dot(forward) < dist * Defs.AUTO_DASH_DOT or absf(offset.cross(forward)) > Defs.SHIELD_RADIUS:
+				continue
 		best = dist
 		threat = e
 	if threat == null or st.on_wall_walk(pos):
 		return Vector3.INF
 	var dir := Vector3(threat.pos.x - pos.x, 0, threat.pos.z - pos.z).normalized()
+	if not ranger:
+		dir = Vector3(forward.x, 0, forward.y)
 	var step := -dir * Defs.BACKSTEP_RANGE if ranger else dir * minf(best, Defs.SHIELD_RANGE)
-	if ranger and not _clear(st, pos, pos + step, true):
+	if not _clear(st, pos, pos + step, true):
 		return Vector3.INF
 	var landing := HeroTechniques._path_end(st, pos, step)
 	# Ручной приём допускает короткий шаг до преграды. Автоматически такой не начинаем.
@@ -133,7 +142,7 @@ static func _move(st: GameState, pos: Vector3, ranger: bool, visible: Array[Game
 		var after := _flat(e.pos - landing).length()
 		if after <= Defs.AUTO_THREAT_RANGE and after < _flat(e.pos - pos).length():
 			return Vector3.INF
-	return threat.pos
+	return threat.pos if ranger else pos + step
 
 
 ## Идём по пересечениям с сеткой: даже узкий угол занятой клетки нельзя пропустить.

@@ -2,6 +2,7 @@ extends VBoxContainer
 ## Номер приёма в интерфейсе и в команде начинается с единицы. Ноль — цель не выбираем.
 
 signal upgrade_requested(cmd: Array)
+signal dash_requested
 
 const MASTERY_KEYS := ["health", "damage", "recovery"]
 const MASTERY_EFFECTS := [
@@ -11,6 +12,7 @@ const MASTERY_EFFECTS := [
 ]
 
 var selected := 0
+var _knight := false
 var auto_mask := 0
 var _buttons: Array[Button] = []
 var _titles: Array[Label] = []
@@ -58,7 +60,7 @@ func _ready() -> void:
 		button.add_theme_stylebox_override("pressed", active)
 		button.add_theme_stylebox_override("hover_pressed", active)
 		button.add_theme_stylebox_override("disabled", dim)
-		button.pressed.connect(func() -> void: selected = slot)
+		button.pressed.connect(_activate.bind(slot))
 		button.draw.connect(_draw_rank.bind(slot - 1))
 		pair.add_child(button)
 		_buttons.append(button)
@@ -109,6 +111,14 @@ func _ready() -> void:
 		_auto_buttons.append(toggle)
 		_offers.append({})
 		_rank_until.append(0)
+
+
+func _activate(slot: int) -> void:
+	if _knight and slot == 2:
+		selected = 0
+		dash_requested.emit()
+	else:
+		selected = slot
 
 
 func _toggle_auto(enabled: bool, i: int) -> void:
@@ -260,6 +270,7 @@ func refresh(st: GameState, h: GameState.Hero, blocked: bool) -> void:
 	if not visible:
 		selected = 0
 		return
+	_knight = h.look != "hero_red"
 	var p := st.hero_progress(h)
 	var goal := "макс." if p.max else "/ %d" % p.next
 	_level.text = "Уровень %d    ·    XP %d %s" % [p.level, p.xp, goal]
@@ -339,7 +350,7 @@ func _auto_condition(look: String, slot: int) -> String:
 				return "Веер сработает, когда в секторе стрельбы хотя бы два врага."
 			return "Круговой удар сработает, когда рядом хотя бы два врага."
 		2:
-			return "Приём сработает только при угрозе вблизи."
+			return "Отскок при близкой угрозе." if look == "hero_red" else "На ходу, если враг близко и прямо впереди."
 		3:
 			if look == "hero_red":
 				return "Дождь стрел накроет группу из трёх и более врагов."
@@ -375,7 +386,7 @@ func _effect(look: String, slot: int, offer: Dictionary) -> String:
 				action = "Отбрасывает врагов в радиусе %s м" % _number(Defs.SPIN_RADIUS)
 				base = Defs.SPIN_DAMAGE
 			2:
-				action = "Рывок до %s м, отталкивает врагов" % _number(Defs.SHIELD_RANGE)
+				action = "Рывок по ходу движения до %s м, отталкивает врагов" % _number(Defs.SHIELD_RANGE)
 				base = Defs.SHIELD_DAMAGE
 			3:
 				action = "Ускоряет отряд в радиусе %s м на %s с" % [_number(Defs.AURA_RADIUS), _number(Defs.AURA_TIME)]

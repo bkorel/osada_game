@@ -235,6 +235,7 @@ const RAIN_TIME := RAIN_WAVES * RAIN_INTERVAL
 const AUTO_SPIN_MIN := 2
 const AUTO_FAN_MIN := 2
 const AUTO_RAIN_MIN := 3
+const AUTO_DASH_DOT := 0.8660254  # сектор по 30° от направления шага
 const AUTO_THREAT_RANGE := 4.0
 const AUTO_STEP_HEIGHT := 1.0   # допустимый перепад земли относительно старта
 
