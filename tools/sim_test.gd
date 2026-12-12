@@ -534,6 +534,7 @@ func _suite() -> bool:
 	ok = _run("farm_land", _farm_land) and ok
 	ok = _run("farm_pass", _farm_pass) and ok
 	ok = _run("farm_food", _farm_food) and ok
+	ok = _run("farm_day_night", _farm_day_night) and ok
 	ok = _run("food_recruits", _food_recruits) and ok
 	ok = _run("farm_fire", _farm_fire) and ok
 	ok = _run("map_wide", _map_wide) and ok
@@ -15670,7 +15671,7 @@ func _farm_food() -> bool:
 		return false
 	fields[1].hp = 0.0
 	var garden := st.food_yield()
-	if garden <= 0 or one <= 2 * garden or both - one != one - garden:
+	if both != 3 or one != 2 or garden != 1 or both - one != one - garden:
 		return false
 	var yard := _army_arm(st)
 	for key in st.stock:
@@ -15688,6 +15689,35 @@ func _farm_food() -> bool:
 		spent += int(Defs.SOLDIERS[u.kind]["cost"]["food"])
 	print("  еда: старт %d, за 10 с %d/%d/%d, без полей за день бойцов %d, расход %d, остаток %d" % [start, both, one, garden, st.soldiers.size(), spent, st.stock["food"]])
 	return _army_leader(st) != null and int(st.stock["food"]) + spent == floori(Defs.DAY_LEN / Defs.FOOD_EVERY) * garden
+
+
+## Две казармы набирают гарнизон днём и заменяют павшего лучника ночью.
+## Считаем приход по складу и цене бойцов независимо от расчёта урожая.
+func _farm_day_night() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	if _army_arm(st) == null or _bow_arm(st) == null:
+		return false
+	var start := int(st.stock["food"])
+	_army_ticks(sim, Defs.DAY_LEN)
+	var archers := _bow_archers(st)
+	if _army_leader(st) == null or _living_kind(st, "swordsman").size() != 5 or archers.size() != 6:
+		return false
+	var spent := 0
+	for u: GameState.Soldier in st.soldiers.values():
+		spent += int(Defs.SOLDIERS[u.kind]["cost"]["food"])
+	var dusk := int(st.stock["food"])
+	st.phase = "night"
+	_queue_lane(sim, "goblin", 0, 1)
+	var fallen: GameState.Soldier = archers[0]
+	sim._damage_soldier(fallen, fallen.hp + 1.0)
+	_army_ticks(sim, 120.0)
+	var replacement := int(Defs.SOLDIERS["archer"]["cost"]["food"])
+	var left := int(st.stock["food"])
+	var day_food := dusk + spent - start
+	var night_food := left + replacement - dusk
+	print("  еда за сутки: день %d, ночь %d, набор %d, замена %d, остаток %d" % [day_food, night_food, spent, replacement, left])
+	return st.phase == "night" and not fallen.alive and _bow_archers(st).size() == 6 and day_food == 39 and night_food == 36
 
 
 ## Списание только на выходе. После гибели новый боец оплачивается заново.

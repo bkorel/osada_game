@@ -77,10 +77,10 @@ const RES_NAME := {"wood": "Дерево", "stone": "Камень", "iron": "Ж�
 const RES_COLOR := {"wood": Color(0.72, 0.5, 0.28), "stone": Color(0.72, 0.72, 0.7), "iron": Color(0.55, 0.62, 0.72), "crystal": Color(0.45, 0.9, 1.0), "food": Color(0.95, 0.78, 0.28)}
 # Стартового запаса хватает на командира и пятерых мечников даже без урожая.
 const START_STOCK := {"wood": 30, "stone": 20, "iron": 0, "crystal": 0, "food": 26}
-# За обычный день 65 еды, с одним огородом 13 — хватит вернуть командира и мечника.
+# За обычный день с двумя полями получаем 39 еды, с одним — 26. Огород даёт 13, хватит вернуть командира и мечника.
 const FOOD_EVERY := 10.0
 const GARDEN_FOOD := 1
-const FARM_FOOD := 2
+const FARM_FOOD := 1
 const FARM_RESTORE := {"wood": 4}
 const FARM_FIRE_REACH := 1.5
 const FARM_FIRE := {"time": 4.0, "dps": 40.0}
