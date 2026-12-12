@@ -547,6 +547,7 @@ func _suite() -> bool:
 	ok = _run("farm_food", _farm_food) and ok
 	ok = _run("farm_day_night", _farm_day_night) and ok
 	ok = _run("food_recruits", _food_recruits) and ok
+	ok = _run("field_meal", _field_meal) and ok
 	ok = _run("farm_fire", _farm_fire) and ok
 	ok = _run("map_wide", _map_wide) and ok
 	ok = _run("cliff_far", _cliff_far) and ok
@@ -16259,6 +16260,198 @@ func _farm_day_night() -> bool:
 	var night_food := left + replacement - dusk
 	print("  еда за сутки: день %d, ночь %d, набор %d, замена %d, остаток %d" % [day_food, night_food, spent, replacement, left])
 	return st.phase == "night" and not fallen.alive and _bow_archers(st).size() == 6 and day_food == 39 and night_food == 36
+
+
+func _field_meal() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	var other := sim.add_hero(2)
+	var yard := _army_arm(st)
+	var bow := _bow_arm(st)
+	_stand_hero(st, h, yard)
+	_stand_hero(st, other, bow)
+	st.stock["food"] = 80
+	var man := sim._spawn_soldier(yard, "swordsman")
+	man.hp = 30.0
+	var crew := sim._spawn_soldier(bow, "archer")
+	sim._bind_crew(_crew_gate(st, "ballista"), crew)
+	var worker := sim._spawn_soldier(_of_kind(st, "hut"), "worker")
+	var fallen := sim._spawn_soldier(yard, "swordsman")
+	sim._damage_soldier(fallen, fallen.hp)
+	var griffin := sim._spawn_soldier(_of_kind(st, "griffin_nest"), "griffin")
+	st.apply(["castle_paths", "", "veterans"])
+	sim._earn_xp(griffin, Defs.VETERAN_XP)
+	griffin.hp = griffin.max_hp
+	var hero_hp := h.hp
+	var worker_hp := worker.hp
+	var client := GameState.new(st.map)
+	client.unpack_full(st.pack_full())
+	sim.events.clear()
+	var hearty := st.meal_offer(h, yard.id, "hearty")
+	var soup := st.meal_offer(other, bow.id, "soup")
+	if not hearty.ok or hearty.cmd != ["meal", yard.id, "hearty", st.day] or hearty.title != "Сытный обед":
+		return false
+	if not soup.ok or soup.cmd != ["meal", bow.id, "soup", st.day] or soup.title != "Горячая похлёбка":
+		return false
+	for offer: Dictionary in [hearty, soup]:
+		if offer.cost != {"food": 40} or offer.reason != "" or offer.text == "":
+			return false
+	# Оба игрока видели свободный заказ. Второй клик в том же тике и повтор первого не списывают еду.
+	sim.command(h.id, hearty.cmd)
+	sim.command(other.id, soup.cmd)
+	sim.command(h.id, hearty.cmd)
+	sim.command(h.id, ["horn"])
+	for ev in sim.events:
+		client.apply(ev)
+	var joined := GameState.new(st.map)
+	joined.unpack_full(st.pack_full())
+	for side: GameState in [st, client, joined]:
+		if side.stock["food"] != 40 or side.meal != "hearty" or side.soldiers[man.id].hp != 30.0 or side.soldiers[man.id].max_hp != 90.0:
+			return false
+		if side.meal_offer(side.heroes[other.id], bow.id, "soup").ok:
+			return false
+	sim.events.clear()
+	sim._tick_phase(6.0)
+	# У подключившегося днём игрока снимок опередил надёжное событие заката.
+	for packet in st.pack_dynamic():
+		joined.unpack_dynamic(packet, -1)
+	for ev in sim.events:
+		client.apply(ev)
+		joined.apply(ev)
+	if joined.soldiers[man.id].hp != man.hp:
+		print("  снимок опередил закат, здоровье ", joined.soldiers[man.id].hp, " вместо ", man.hp)
+		return false
+	for side: GameState in [st, client]:
+		if side.phase != "night" or side.soldiers[man.id].hp != 48.0 or side.soldiers[man.id].max_hp != 108.0:
+			return false
+		if side.soldiers[crew.id].hp != 72.0 or side.soldiers[fallen.id].hp != 0.0 or side.soldiers[fallen.id].alive:
+			return false
+		if side.soldiers[worker.id].max_hp != worker_hp or side.soldiers[worker.id].hp != worker_hp or side.heroes[h.id].hp != hero_hp:
+			return false
+	# Ранг повышает только предел. Грифон-ветеран с обедом выходит за 655,35 здоровья.
+	sim._earn_xp(man, Defs.VETERAN_XP)
+	var late := sim._spawn_soldier(yard, "commander")
+	for packet in st.pack_dynamic():
+		client.unpack_dynamic(packet, -1)
+	joined = GameState.new(st.map)
+	joined.unpack_full(st.pack_full())
+	for side: GameState in [st, client, joined]:
+		if side.meal != "hearty" or not _near(side.soldiers[man.id].max_hp, 124.2) or side.soldiers[man.id].hp != 48.0:
+			return false
+		if not _near(side.soldiers[griffin.id].hp, 662.4) or not _near(side.soldiers[griffin.id].max_hp, 662.4):
+			return false
+		if side.soldiers[late.id].hp != 180.0 or side.soldiers[late.id].max_hp != 180.0:
+			return false
+	var delayed := st.pack_dynamic()
+	sim.events.clear()
+	sim._queue.clear()
+	sim._tick_phase(Defs.NIGHT_MIN)
+	for ev in sim.events:
+		client.apply(ev)
+	for packet in delayed:
+		client.unpack_dynamic(packet, -1)
+	for side: GameState in [st, client]:
+		if side.meal != "" or side.phase != "day" or not _near(side.soldiers[man.id].max_hp, 103.5) or side.soldiers[man.id].hp != 48.0:
+			return false
+		if side.soldiers[late.id].hp != 150.0 or side.soldiers[late.id].max_hp != 150.0:
+			return false
+	sim.command(other.id, soup.cmd)
+	if st.meal != "" or st.stock["food"] != 40:
+		return false
+	var fresh := st.meal_offer(other, bow.id, "soup")
+	if not fresh.ok or fresh.cmd == soup.cmd:
+		return false
+	sim.command(other.id, fresh.cmd)
+	if st.meal != "soup" or st.stock["food"] != 0:
+		return false
+	print("  сытный обед: одна покупка, раненый ветеран ", man.hp, "/", man.max_hp, ", пополнение ", late.hp)
+	return _meal_blocked() and _meal_soup()
+
+
+func _meal_blocked() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	var yard := _musket_arm(st)
+	st.stock["food"] = 40
+	_stand_hero(st, h, yard)
+	var cmd := ["meal", yard.id, "soup", st.day]
+	for bad: Array in [["meal"], ["meal", yard.id, "soup"], ["meal", -1, "soup", st.day], ["meal", yard.id, "other", st.day]]:
+		sim.command(h.id, bad)
+	if st.meal != "" or st.stock["food"] != 40:
+		return false
+	for reason: String in ["далеко", "руины", "площадка", "герой пал", "нет еды", "ночь"]:
+		_stand_hero(st, h, yard)
+		yard.hp = yard.max_hp
+		yard.built = true
+		st.stock["food"] = 40
+		match reason:
+			"далеко": h.pos += Vector3(30, 0, 0)
+			"руины": yard.hp = 0.0
+			"площадка": yard.built = false
+			"герой пал": h.alive = false
+			"нет еды": st.stock["food"] = 39
+			"ночь": sim._start_night()
+		var offer := st.meal_offer(h, yard.id, "soup")
+		var before := st.stock.duplicate()
+		sim.command(h.id, cmd)
+		if offer.ok or offer.reason == "" or st.meal != "" or st.stock != before:
+			print("  пропущен запрет заказа: ", reason)
+			return false
+	return true
+
+
+func _meal_soup() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	var yard := _musket_arm(st)
+	_stand_hero(st, h, yard)
+	st.stock["food"] = 40
+	sim.command(h.id, st.meal_offer(h, yard.id, "soup").cmd)
+	var man := sim._spawn_soldier(yard, "musketeer")
+	var worker := sim._spawn_soldier(_of_kind(st, "hut"), "worker")
+	h.hp = 10.0
+	worker.hp = 10.0
+	man.hp = 10.0
+	sim._tick_phase(5.0)
+	if st.stock["food"] != 0 or st.meal != "soup" or man.hp != 10.0:
+		return false
+	sim._start_night()
+	var client := GameState.new(st.map)
+	client.unpack_full(st.pack_full())
+	sim.events.clear()
+	sim._tick_phase(4.9)
+	if man.hp != 10.0:
+		return false
+	sim._tick_phase(0.1)
+	var nums := _fx_nums(sim)
+	if not _near(man.hp, 11.1) or nums.size() != 1 or not _num_is(nums[0], 1, "heal"):
+		return false
+	for packet in st.pack_dynamic():
+		client.unpack_dynamic(packet, -1)
+	if client.meal != "soup" or not _near(client.soldiers[man.id].hp, 11.1):
+		return false
+	var late := sim._spawn_soldier(_of_kind(st, "griffin_nest"), "griffin")
+	late.hp -= 1.0
+	sim._damage_soldier(man, man.hp)
+	sim.events.clear()
+	sim._tick_phase(5.0)
+	nums = _fx_nums(sim)
+	if late.hp != late.max_hp or nums.size() != 1 or not _num_is(nums[0], 1, "heal"):
+		return false
+	sim.events.clear()
+	sim._tick_phase(5.0)
+	if not sim.events.is_empty() or worker.hp != 10.0 or h.hp != 10.0 or man.hp != 0.0:
+		return false
+	sim._queue.clear()
+	sim._tick_phase(Defs.NIGHT_MIN)
+	late.hp = 10.0
+	sim._start_night()
+	sim._tick_phase(5.0)
+	print("  похлёбка: грифон на следующую ночь без заказа ", late.hp)
+	return st.meal == "" and late.hp == 10.0
 
 
 ## Списание только на выходе. После гибели новый боец оплачивается заново.

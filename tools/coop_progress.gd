@@ -165,7 +165,7 @@ func _progress(h: GameState.Hero) -> Array:
 func _same_world() -> bool:
 	var a := host.st
 	var b := client.st
-	if a.stock != b.stock or a.farms.size() != b.farms.size() or a.day != b.day or a.phase != b.phase:
+	if a.stock != b.stock or a.farms.size() != b.farms.size() or a.day != b.day or a.phase != b.phase or a.meal != b.meal:
 		return false
 	for i in a.farms.size():
 		if a.struct_event(a.farms[i]) != b.struct_event(b.farms[i]) or a.farms[i].pos != b.farms[i].pos:
@@ -371,14 +371,32 @@ func _army() -> bool:
 	var old_limit := u.max_hp
 	if not _paths(yard) or not _check(u.max_hp > old_limit, "усиление ветерана"):
 		return false
+	var pantry := host.st.stock.duplicate()
+	pantry.food = 2 * Defs.MEAL_COST.food
+	host.sim._emit(["stock", pantry])
+	if not _sync("перед обедом"):
+		return false
+	var kind := "hearty" if host.chosen_look == "hero_meshy" else "soup"
+	var remote: GameState.Hero = client.st.heroes[client.my_id]
+	var dish := client.st.meal_offer(remote, yard.id, kind)
+	if not _check(dish.ok, "обед у казармы"):
+		return false
+	client._cmd(dish.cmd)
+	if not _wait(func(): return host.st.meal == kind, "покупка обеда клиентом"):
+		return false
+	host._cmd(["meal", yard.id, "soup" if kind == "hearty" else "hearty", host.st.day])
+	if not _sync("конкурирующие заказы") or not _paid(pantry, dish.cost):
+		return false
+	var base_hp := u.max_hp
 	host.sim._start_night()
-	if not _sync("закат"):
+	if not _sync("закат") or not _check(client.st.meal == kind and
+			(u.max_hp > base_hp) == (kind == "hearty"), "бонус на закате"):
 		return false
 	# Проверяем отметку ночи на настоящем переходе фаз, пропуская ожидание волны.
 	host.sim._tick_phase(Defs.NIGHT_MAX)
-	if not _sync("рассвет") or not _check(client.st.day == 2 and u.nights == 1, "пережитая ночь"):
+	if not _sync("рассвет") or not _check(client.st.day == 2 and u.nights == 1 and client.st.meal == "" and u.max_hp == base_hp, "пережитая ночь"):
 		return false
-	print("Квоты, еда за пополнение, две конкурирующие покупки и ветеран совпали")
+	print("Обед ", kind, " на одну ночь, квоты, еда за пополнение, две конкурирующие покупки и ветеран совпали")
 	return true
 
 
