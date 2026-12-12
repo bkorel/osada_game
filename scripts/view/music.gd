@@ -5,7 +5,7 @@ extends Node
 ## Кроссфейд между пулами; в пуле с несколькими треками один и тот же
 ## не повторяется, пока есть другой. Один файл в пуле — зацикливается.
 ## Возврат в пул раньше минуты продолжает тот же трек с места ухода,
-## дольше — тот же трек с начала.
+## дольше — тот же трек с начала. На рассвете дневная мелодия меняется.
 ## Разовые звуки сюда не входят.
 
 const DIR := "res://assets/audio/music/"
@@ -86,11 +86,17 @@ func on_event(ev: Array) -> void:
 		_goto(_current_pool())
 		return
 	if kind == "phase" and ev.size() > 1:
+		var was_night := _phase == "night"
 		_phase = _norm_phase(String(ev[1]))
 		# Волна в том же ходе назовёт фракцию. До неё пул ночи не выбираем:
 		# иначе кроссфейд стартует дважды.
 		if _phase == "night":
 			return
+		# Длинная мелодия может не закончиться за день. Даже если бой ещё
+		# слышен на рассвете, следующая дневная тема уже должна быть другой.
+		if was_night and _resume.has("day"):
+			var previous := _resume_file("day")
+			_resume["day"] = {"file": _pick("day", previous), "at": _now(), "pos": 0.0}
 		_goto(_current_pool())
 
 
@@ -169,7 +175,7 @@ func _goto(pool: String) -> void:
 	_cross_to(file, pool, pos)
 
 
-func _pick(pool: String) -> String:
+func _pick(pool: String, previous: String = "") -> String:
 	if not POOLS.has(pool):
 		return ""
 	var files: Array = POOLS[pool]
@@ -180,7 +186,7 @@ func _pick(pool: String) -> String:
 	var choices: Array[String] = []
 	for f in files:
 		var name := String(f)
-		if name != _last_file:
+		if name != _last_file and name != previous:
 			choices.append(name)
 	if choices.is_empty():
 		for f in files:

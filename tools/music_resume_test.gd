@@ -30,6 +30,7 @@ func _initialize() -> void:
 func _run() -> void:
 	var volume := GfxSettings.music_volume
 	GfxSettings.music_volume = 1.0
+	_dawn()
 	_return_to_day(59.0, 7.0)
 	_return_to_day(61.0, 0.0)
 	GfxSettings.music_volume = volume
@@ -40,6 +41,31 @@ func _run() -> void:
 		print(message)
 	print("MUSIC ok" if _fails.is_empty() else "MUSIC FAIL")
 	quit(0 if _fails.is_empty() else 1)
+
+
+func _dawn() -> void:
+	var music := TestMusic.new()
+	root.add_child(music)
+	music.start("day")
+	music._tween.custom_step(1.3)
+	for fighting: bool in [false, true]:
+		var last := music._last_file
+		music.on_event(["phase", "night"])
+		music.on_event(["wave", "horde"])
+		music._tween.custom_step(1.3)
+		if fighting:
+			music.on_fx("hero_hit")
+			music._tween.custom_step(1.3)
+		music.now += 75.0
+		music.on_event(["phase", "day"])
+		music._tween.custom_step(1.3)
+		if fighting:
+			music._process(Music.BATTLE_HOLD)
+			music._tween.custom_step(1.3)
+		_check(music._pool == "day" and music._last_file != last and music._front.playing,
+			"На рассвете повторилась вчерашняя мелодия")
+		_position(music._front.get_playback_position(), 0.0, "Рассвет")
+	music.free()
 
 
 func _return_to_day(gap: float, expected: float) -> void:
