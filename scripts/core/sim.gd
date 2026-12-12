@@ -71,6 +71,7 @@ var _nodes_dirty := false
 var _nodes_ready := 0.0          # раньше этого времени поле из-за залежей не пересобираем
 var _sprout_dirty := false       # саженец стал деревом: клетка закрылась, пути своих устарели
 var _queue: Array = []
+var _flank_days := {}    # ночь → ворота второй колонны
 var _retreated: Array = []  # виды ушедших по пределу ночи; вернутся в следующую волну
 var _field_out := PackedInt32Array()  # шаги до ворот для отступающих; пусто до первого предела
 var _plant_wait := Defs.PLANT_EVERY
@@ -180,6 +181,7 @@ func _init(p_state: GameState, p_seed: int) -> void:
 	st = p_state
 	map = st.map
 	rng.seed = p_seed * 31 + 5
+	_plan_flanks()
 	_rebuild_fields()
 	_spawn_camps()
 	_haul_fill_all()
@@ -1537,7 +1539,7 @@ func scout_report() -> Dictionary:
 	var omen := ""
 	if _watch_scout_alive():
 		# Те же стороны, что уйдут в wave: план и _night_bases, без набора отряда.
-		dirs = _night_bases(faction)
+		dirs = _main_dirs(_night_bases(faction))
 		omen = _scout_omen(plan)
 	var fac_name := String(Defs.FACTION_NAME.get(faction, faction))
 	var title := "Доклад дозора"
@@ -1743,6 +1745,96 @@ func _queue_light_groups(dirs: Array) -> void:
 	_queue.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return float(a["t"]) < float(b["t"]))
 
 
+## Расписание одно и при прямом запуске поздней ночи, и после долгой партии.
+## Набор бойцов и карта не должны зависеть от бросков для дозора.
+func _plan_flanks() -> void:
+	var saved := rng.state
+	var night := Defs.FLANK_FIRST
+	while night <= Defs.NIGHTS:
+		var plan: Dictionary = Defs.NIGHT_PLAN[night - 1]
+		var lanes: Array = []
+		for lane in Defs.BASES.size():
+			if Defs.BASES[lane]["faction"] != plan["faction"]:
+				lanes.append(lane)
+		_flank_days[night] = lanes[rng.randi_range(0, lanes.size() - 1)]
+		night += rng.randi_range(Defs.FLANK_GAP_MIN, Defs.FLANK_GAP_MAX)
+	rng.state = saved
+
+
+## В ночь всех сил набираем из четырёх лагерей, но одни ворота молчат до обхода.
+func _main_dirs(dirs: Array) -> Array:
+	var lane := int(_flank_days.get(st.day, -1))
+	if lane not in dirs:
+		return dirs
+	var main := dirs.duplicate()
+	main.erase(lane)
+	return main
+
+
+func _move_column(item: Dictionary, lane: int) -> void:
+	var offset: Vector3 = item["pos"] - _base_gate(item["lane"])
+	item["lane"] = lane
+	item["pos"] = _base_gate(lane) + offset
+
+
+## Резерв остаётся в той же очереди: он входит в остаток волны и отступает
+## по пределу ночи наравне со всеми. Распределяем уже после прибавок лагерей.
+func _reserve_flank(dirs: Array) -> void:
+	if not _flank_days.has(st.day):
+		return
+	var lane := int(_flank_days[st.day])
+	var count := roundi(_queue.size() * Defs.FLANK_SHARE)
+	if count <= 0:
+		return
+	var foot := []
+	var other := []
+	var rear := []
+	var lit := {}
+	var reserve := []
+	for item: Dictionary in _queue:
+		var info: Dictionary = Defs.ENEMIES[item["kind"]]
+		# У каждой основной колонны оставляем её первого факелоносца.
+		if info.get("per_dir", false) and not lit.has(item["lane"]):
+			lit[item["lane"]] = true
+			if item["lane"] == lane:
+				reserve.append(item)
+		elif _wave_foot(info) and not info.get("big", false):
+			foot.append(item)
+		elif info.has("rear") or info.get("machine", false):
+			rear.append(item)
+		else:
+			other.append(item)
+	for item: Dictionary in foot + other + rear:
+		if reserve.size() >= count:
+			break
+		reserve.append(item)
+	if reserve.is_empty():
+		return
+	for item: Dictionary in reserve:
+		_queue.erase(item)
+	var slot := 0
+	for item: Dictionary in _queue:
+		if item["lane"] == lane:
+			_move_column(item, dirs[slot % dirs.size()])
+			slot += 1
+	var start := float(_queue.back()["t"]) + Defs.FLANK_WARNING
+	for i in reserve.size():
+		reserve[i]["t"] = start + i * Defs.FLANK_STEP
+	_queue.append_array(reserve)
+	reserve[0]["flank"] = lane
+
+
+func _warn_flank(lane: int) -> void:
+	# Отсчёт от фактического выхода последнего, даже при перемотке времени.
+	_queue[0].erase("flank")
+	for i in _queue.size():
+		_move_column(_queue[i], lane)
+		_queue[i]["t"] = st.night_time + Defs.FLANK_WARNING + i * Defs.FLANK_STEP
+	_emit(st.flank_event(lane, Defs.FLANK_WARNING))
+	for band: Band in _bands.values():
+		band.review = 0.0
+
+
 func _start_night() -> void:
 	st.night_time = 0.0
 	_tail_of.clear()
@@ -1864,6 +1956,8 @@ func _start_night() -> void:
 		var lane_i: int = int(dirs[rng.randi() % dirs.size()])
 		_queue.push_front({"t": 3.0, "kind": String(kind), "pos": _base_gate(lane_i) + Vector3(rng.randf_range(-5, 5), 0, rng.randf_range(-5, 5)), "lane": lane_i})
 	_retreated.clear()
+	dirs = _main_dirs(dirs)
+	_reserve_flank(dirs)
 	for u: GameState.Soldier in st.soldiers.values():
 		u.at_dusk = u.alive and u.kind != "worker"
 	_emit(["phase", "night", st.day, 0.0])
@@ -1874,7 +1968,19 @@ func _start_night() -> void:
 func _tick_spawns(_dt: float) -> void:
 	if st.phase != "night":
 		return
-	while not _queue.is_empty() and float(_queue[0]["t"]) <= st.night_time:
+	while not _queue.is_empty():
+		if _queue[0].has("flank"):
+			_warn_flank(_queue[0]["flank"])
+			return
+		var left := float(_queue[0]["t"]) - st.night_time
+		if st.flank_dir >= 0:
+			# На границе тика вычитание двух времён может оставить долю наносекунды.
+			if not is_zero_approx(left) and left > 0.0:
+				st.flank_left = left
+				return
+			_emit(st.flank_event(-1, 0.0))
+		elif left > 0.0:
+			return
 		var item: Dictionary = _queue.pop_front()
 		var born := spawn_enemy(item["kind"], item["pos"])
 		var lane := int(item.get("lane", -1))
@@ -10734,6 +10840,8 @@ func _dir_weights() -> PackedFloat32Array:
 			w[foe.lane] += float(Defs.ENEMIES[foe.kind]["cost"])
 	for item in _queue:
 		var q: Dictionary = item
+		if q.has("flank"):
+			break  # Отряды узнают о резерве вместе с дозором.
 		var lane := int(q.get("lane", -1))
 		if lane < 0:
 			var at: Vector3 = q["pos"]

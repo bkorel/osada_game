@@ -378,6 +378,8 @@ var _harvest: Label
 var _carry: Label
 var _clock: Label
 var _sub: Label
+var _scout_alert: PanelContainer
+var _scout_line: Label
 var _soul_fill: ColorRect
 var _soul_text: Label
 var _hp_fill: ColorRect
@@ -473,6 +475,14 @@ func setup(p_state: GameState, p_fog: FogView, p_id: int) -> void:
 	_soul_text.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_shadow(_soul_text)
 	top.add_child(_soul_text)
+	_scout_alert = _panel()
+	_scout_alert.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_scout_alert.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	_scout_alert.hide()
+	top.add_child(_scout_alert)
+	_scout_line = _label(20, Color("ffdb88"))
+	_scout_line.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_scout_alert.add_child(_scout_line)
 
 	# мини-карта — справа сверху
 	minimap = Minimap.new()
@@ -908,6 +918,11 @@ func _process(dt: float) -> void:
 		var left := int(ceil(st.phase_left))
 		_sub.text = "до заката %d:%02d" % [left / 60, left % 60]
 		_clock.add_theme_color_override("font_color", INK if left > 20 else Color(1.0, 0.7, 0.4))
+	# Предупреждение видно весь отсчёт, даже если на экране уже есть сообщение о бое.
+	_scout_alert.visible = st.is_night() and st.flank_dir >= 0 and st.flank_dir < Defs.BASES.size() and st.flank_left > 0.0 and st.over == ""
+	if _scout_alert.visible:
+		_scout_line.text = "Дозор  ·  Обход %s через %d с" % [["с юга", "с запада", "с востока", "с севера"][st.flank_dir], ceili(st.flank_left)]
+		_scout_line.modulate = Color("ff9c77") if st.flank_left <= 5.0 else Color.WHITE
 	var soul := st.sanctuary
 	_set_bar(_soul_fill, soul.hp / soul.max_hp)
 	_soul_fill.color = Color(1.0, 0.3, 0.25).lerp(Color(0.35, 0.85, 1.0), smoothstep(0.15, 0.7, soul.hp / soul.max_hp))

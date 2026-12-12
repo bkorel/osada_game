@@ -312,6 +312,10 @@ func _suite() -> bool:
 	ok = _run("wave_fill", _wave_fill) and ok
 	ok = _run("wave_groups", _wave_groups) and ok
 	ok = _run("wave_roles", _wave_roles) and ok
+	ok = _run("flank_plan", _flank_plan) and ok
+	ok = _run("flank_wave", _flank_wave) and ok
+	ok = _run("flank_sync", _flank_sync) and ok
+	ok = _run("flank_end", _flank_end) and ok
 	ok = _run("artillery_roles", _artillery_roles) and ok
 	ok = _run("wave_pressure", _wave_pressure) and ok
 	ok = _run("tower_pose", _tower_pose) and ok
@@ -2278,6 +2282,240 @@ func _wave_groups() -> bool:
 			if groups < 2 or not is_equal_approx(spent, budget) or (party == 2 and extra >= int(solo[day])):
 				ok = false
 	return ok
+
+
+## По одному зерну расписание не зависит от того, началась партия с первого дня
+## или с позднего. До восьмой ночи сохраняем и порядок, и точки выхода.
+func _flank_plan() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var plain := Sim.new(GameState.new(st.map), 7)
+	if sim._flank_days != plain._flank_days or not sim._flank_days.has(8):
+		return false
+	plain._flank_days.clear()
+	var prev := 0
+	for day in range(1, 21):
+		if sim._flank_days.has(day):
+			if day < 8 or (prev != 0 and day - prev not in [2, 3]):
+				return false
+			prev = day
+		for party in [1, 2]:
+			for side: Sim in [sim, plain]:
+				side.st.day = day
+				side.players = party
+				side._start_night()
+			if sim.rng.state != plain.rng.state or sim.wave_rest != plain.wave_rest:
+				return false
+			if not sim._flank_days.has(day):
+				if sim._queue != plain._queue or st.wave_dirs != plain.st.wave_dirs:
+					return false
+				continue
+			var lane: int = sim._flank_days[day]
+			if lane in st.wave_dirs or st.flank_dir != -1 or st.flank_left != 0.0:
+				return false
+			var kinds := []
+			for item: Dictionary in plain._queue:
+				kinds.append(item["kind"])
+			if st.wave_total != kinds.size() or sim._queue.size() != kinds.size():
+				return false
+			for item: Dictionary in sim._queue:
+				kinds.erase(item["kind"])
+			if not kinds.is_empty():
+				return false
+			# До предупреждения ещё не вышло ровно столько, сколько отложили.
+			st.night_time = 60.0
+			sim._tick_spawns(0.0)
+			if st.flank_dir != lane or sim._queue.size() != roundi(st.wave_total * 0.2):
+				return false
+			for e: GameState.Enemy in st.enemies.values():
+				if e.camp < 0:
+					if e.lane == lane:
+						return false
+					st.remove_enemy(e)
+			plain.rng.state = sim.rng.state
+	print("  20 ночей в одиночку и вдвоём, обходы на зерне 7 %s" % str(sim._flank_days))
+	return prev >= 18 and sim._flank_days != Sim.new(GameState.new(st.map), 8)._flank_days
+
+
+## Основную колонну убираем целиком. До последнего бойца резерва удерживать
+## ночь должна сама очередь, а на рассвете ни одна запись не должна потеряться.
+func _flank_wave() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	if not _two_swords(sim, st):
+		return false
+	st.day = 8
+	for i in 3:
+		sim._retreated.append("orc")
+	sim._start_night()
+	var total := st.wave_total
+	var reserve := roundi(total * 0.2)
+	var expected := []
+	for item: Dictionary in sim._queue:
+		expected.append(item["kind"])
+	if expected.count("orc") != 3 or st.wave_dirs != [2]:
+		return false
+	sim._prepare_bands()
+	if _band_dir(sim, 0) != 2 or _band_dir(sim, 1) != 2:
+		return false
+	var seen := []
+	while st.night_time < 60.0 and st.flank_dir < 0:
+		sim._tick_phase(Defs.TICK)
+		sim._tick_spawns(Defs.TICK)
+		if st.phase != "night" or (st.flank_dir < 0 and st.flank_left != 0.0):
+			return false
+	var lane := st.flank_dir
+	if lane < 0 or lane == 2 or st.flank_left != 18.0 or sim._queue.size() != reserve:
+		return false
+	sim._prepare_bands()
+	if _band_dir(sim, 0) != 2 or _band_dir(sim, 1) != lane:
+		return false
+	for e: GameState.Enemy in st.enemies.values():
+		if e.camp < 0:
+			if e.lane != 2 or _xy(e.home, sim._base_gate(2)) > 12.0:
+				return false
+			seen.append(e.kind)
+			st.remove_enemy(e)
+	if seen.size() != total - reserve:
+		return false
+	var start := st.night_time
+	for i in roundi(18.0 / Defs.TICK) - 1:
+		sim._tick_phase(Defs.TICK)
+		sim._tick_spawns(Defs.TICK)
+		if st.phase != "night" or st.wave_left != reserve or sim._queue.size() != reserve:
+			return false
+		if st.flank_dir != lane or not is_equal_approx(st.flank_left, start + 18.0 - st.night_time):
+			return false
+	var foot := 0
+	while not sim._queue.is_empty() and st.night_time < Defs.NIGHT_MAX:
+		sim._tick_phase(Defs.TICK)
+		sim._tick_spawns(Defs.TICK)
+		if st.phase != "night" or st.flank_dir != -1 or st.flank_left != 0.0:
+			return false
+		for e: GameState.Enemy in st.enemies.values():
+			if e.camp >= 0:
+				continue
+			if e.lane != lane or _xy(e.home, sim._base_gate(lane)) > 12.0:
+				return false
+			if sim._wave_foot(Defs.ENEMIES[e.kind]):
+				foot += 1
+			seen.append(e.kind)
+			st.remove_enemy(e)
+	sim._tick_phase(Defs.TICK)
+	seen.sort()
+	expected.sort()
+	print("  ночь 8, начало отсчёта %.2f с, сторона %d, резерв %d из %d, пеших %d" % [start, lane, reserve, total, foot])
+	return seen == expected and seen.size() == total and foot * 2 > reserve and st.phase == "day" and st.day == 9
+
+
+## Дошла только последняя часть снимка. Событие начала запоздало,
+## а после отмены опоздала и первая часть с ещё активным отсчётом.
+func _flank_sync() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	st.day = 8
+	st.meal = "hearty"
+	sim._start_night()
+	var client := GameState.new(st.map)
+	client.unpack_full(st.pack_full())
+	var partial := GameState.new(st.map)
+	partial.unpack_full(st.pack_full())
+	var old: Array = st.pack_dynamic()[0]
+	sim.events.clear()
+	st.night_time = 60.0
+	sim._tick_spawns(0.0)
+	var lane := st.flank_dir
+	if lane < 0:
+		return false
+	for ev in sim.events:
+		client.apply(ev)
+	client.unpack_dynamic(old, -1)
+	if client.flank_dir != lane or client.flank_left != 18.0:
+		return false
+	while st.enemies.size() <= GameState.SNAP_ENEMIES:
+		sim.spawn_enemy("orc", sim._base_gate(2))
+	sim._tick_phase(4.5)
+	sim._tick_spawns(4.5)
+	var parts: Array = bytes_to_var(var_to_bytes(st.pack_dynamic()))
+	var joined := GameState.new(st.map)
+	joined.unpack_full(bytes_to_var(var_to_bytes(st.pack_full())))
+	client.unpack_dynamic(parts.back(), -1)
+	partial.unpack_dynamic(parts.back(), -1)
+	for ev in sim.events:
+		partial.apply(ev)
+	for side: GameState in [st, joined, client, partial]:
+		if side.flank_dir != lane or side.flank_left != 13.5 or side.wave_dirs != [2, lane]:
+			return false
+		if side.wave_left != st.wave_left or side.wave_total != st.wave_total:
+			return false
+	sim.events.clear()
+	sim._tick_phase(13.5)
+	sim._tick_spawns(13.5)
+	for ev in sim.events:
+		client.apply(ev)
+	var later := st.pack_dynamic()
+	partial.unpack_dynamic(later.back(), -1)
+	joined.unpack_dynamic(later[0], -1)
+	for side: GameState in [st, client, partial, joined]:
+		if side != st:
+			side.unpack_dynamic(parts[0], -1)
+		if side.flank_dir != -1 or side.flank_left != 0.0 or lane not in side.wave_dirs:
+			return false
+	print("  обход, события и снимки, частей %d, полное подключение и обрывок, сброс" % parts.size())
+	return parts.size() > 1
+
+
+## На пределе ночи и ещё скрытый, и уже объявленный резерв уходят по общему
+## правилу. На двадцатой ночи победа ждёт окончания выхода и гибели последнего.
+func _flank_end() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	for warned in [false, true]:
+		st.day = 8
+		sim._start_night()
+		if warned:
+			st.night_time = 60.0
+			sim._tick_spawns(0.0)
+		var rest := sim._queue.size()
+		st.night_time = Defs.NIGHT_MAX
+		sim._tick_phase(Defs.TICK)
+		if rest == 0 or sim._retreated.size() != rest or not sim._queue.is_empty():
+			return false
+		if st.phase != "day" or st.day != 9 or st.flank_dir != -1 or st.flank_left != 0.0:
+			return false
+		sim._retreated.clear()
+		for e: GameState.Enemy in st.enemies.values():
+			if e.camp < 0:
+				st.remove_enemy(e)
+	st.day = 20
+	sim._flank_days[20] = 3
+	sim._start_night()
+	if st.wave_dirs != [0, 1, 2]:
+		return false
+	st.night_time = 60.0
+	sim._tick_spawns(0.0)
+	if st.flank_dir != 3 or st.flank_left != 18.0:
+		return false
+	for e: GameState.Enemy in st.enemies.values():
+		if e.camp < 0:
+			st.remove_enemy(e)
+	sim._tick_phase(18.0)
+	sim._tick_spawns(18.0)
+	if st.over != "" or st.flank_dir != -1 or sim._queue.is_empty():
+		return false
+	sim._tick_phase(30.0)
+	sim._tick_spawns(30.0)
+	sim._tick_phase(Defs.TICK)
+	if st.over != "" or st.wave_left != roundi(st.wave_total * 0.2):
+		return false
+	for e: GameState.Enemy in st.enemies.values():
+		if e.camp < 0:
+			if e.lane != 3 or _xy(e.home, sim._base_gate(3)) > 12.0:
+				return false
+			st.remove_enemy(e)
+	sim._tick_phase(Defs.TICK)
+	print("  отступление до и во время предупреждения, исход ночи 20 %s" % st.over)
+	return st.over == "victory" and st.day == 20
 
 
 ## Проверяем готовую очередь вместе с подкреплениями, а не только запись в плане.

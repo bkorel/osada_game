@@ -763,6 +763,13 @@ const NIGHT_PLAN := [
 ]
 
 const WAVE_CAP := 110
+# Дозор замечает вторую колонну, когда закончился выход первой.
+const FLANK_FIRST := 8
+const FLANK_GAP_MIN := 2
+const FLANK_GAP_MAX := 3
+const FLANK_SHARE := 0.2
+const FLANK_WARNING := 18.0
+const FLANK_STEP := 0.6          # секунд между выходами бойцов резерва
 # Подкрепления сверх обычного набора. Секунды от заката, вид, численность одному и вдвоём.
 # В общую ночь группы разных баз выходят в разное время с учётом скорости подхода.
 const LIGHT_GROUPS := {

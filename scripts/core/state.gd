@@ -279,6 +279,9 @@ var wave_left := 0
 var wave_total := 0
 var wave_dirs: Array = []
 var wave_faction := ""
+var flank_dir: int = -1           # индекс ворот в Defs.BASES, только во время предупреждения
+var flank_left: float = 0.0
+var _flank_seq := -1
 # Оружие войска из кузницы: 0..2. Не на ярусе кузницы — ножи (tier) не ломаем.
 # Руины кузницы уровни не снимают: лежат в состоянии партии.
 var forge_sword := 0
@@ -2417,14 +2420,23 @@ func apply(ev: Array) -> void:
 			phase = ev[1]
 			day = ev[2]
 			phase_left = ev[3]
+			flank_dir = -1
+			flank_left = 0.0
 			if dusk and meal == "hearty":
 				_refresh_meal_hp()
 		"wave":
 			wave_faction = ev[1]
 			wave_dirs = ev[2]
 			wave_total = ev[3]
+			wave_left = wave_total
+		"flank":
+			# Событие надёжное, но снимок с более свежим отсчётом мог прийти раньше.
+			if int(ev[3]) >= _flank_seq:
+				_set_flank(ev[1], ev[2], ev[3])
 		"over":
 			over = ev[1]
+			flank_dir = -1
+			flank_left = 0.0
 		"bag":
 			if ev[2] == null:
 				bags.erase(ev[1])
@@ -2460,6 +2472,19 @@ func apply(ev: Array) -> void:
 			var raw: PackedByteArray = ev[1]
 			for i in mini(raw.size(), torch_lit.size()):
 				torch_lit[i] = raw[i]
+
+
+func flank_event(dir: int, left: float) -> Array:
+	return ["flank", dir, left, _snap_seq]
+
+
+func _set_flank(dir: int, left: float, seq: int) -> void:
+	_flank_seq = seq
+	flank_dir = dir
+	flank_left = left
+	if dir >= 0 and dir not in wave_dirs:
+		# Список заката хранится ещё и в событии wave.
+		wave_dirs = wave_dirs + [dir]
 
 
 func castle_paths_event() -> Array:
@@ -2598,7 +2623,12 @@ func pack_dynamic() -> Array:
 		# Доля подготовки едет здесь, а не событием struct: таймер меняется каждый тик.
 		var trains := _pack_trains() if part == 0 else PackedByteArray()
 		var packet := [_snap_seq, part, parts, time, phase_left, wave_left, _encode_heroes(hs) if part == 0 else [], buf.data_array, ss if part == 0 else [], troops, trains]
-		if part == 0 and _hearty_active():
+		# Отсчёт нужен даже при потере первой части. Поле 11 оставляем за обедом.
+		if flank_dir >= 0:
+			packet.append(_hearty_active())
+			packet.append(flank_dir)
+			packet.append(flank_left)
+		elif part == 0 and _hearty_active():
 			packet.append(true)
 		out.append(packet)
 	return out
@@ -2742,6 +2772,11 @@ func unpack_dynamic(data: Array, own_id: int) -> void:
 	time = data[3]
 	phase_left = data[4]
 	wave_left = data[5]
+	if seq > _flank_seq and phase == "night" and over == "":
+		if data.size() > 13:
+			_set_flank(data[12], data[13], seq)
+		elif flank_dir >= 0:
+			_set_flank(-1, 0.0, seq)
 	if data[1] == 0:
 		var rows: Variant = _decode_heroes(data[6])
 		if rows is Array:
@@ -2882,7 +2917,7 @@ func pack_full() -> Dictionary:
 		if String(bags[id].kind) != "":
 			row.append(bags[id].kind)
 		bs.append(row)
-	return {"seed": map.seed_value, "structs": ss, "nodes": ns, "plants": plants, "craters": craters, "orders": crater_orders.duplicate(), "stock": stock, "bases": base_stock.duplicate(true), "phase": ["phase", phase, day, phase_left], "wave": ["wave", wave_faction, wave_dirs, wave_total], "over": over, "bags": bs, "heroes": hero_rows, "soldiers": _pack_soldiers(), "army_orders": _army_orders.duplicate(), "specialties": specialties.duplicate(), "meal": meal, "forge_arms": forge_arms_event(), "castle_paths": castle_paths_event(), "torches": ["torches", torch_lit.duplicate()]}
+	return {"seed": map.seed_value, "structs": ss, "nodes": ns, "plants": plants, "craters": craters, "orders": crater_orders.duplicate(), "stock": stock, "bases": base_stock.duplicate(true), "phase": ["phase", phase, day, phase_left], "wave": ["wave", wave_faction, wave_dirs, wave_total], "wave_left": wave_left, "flank": flank_event(flank_dir, flank_left), "over": over, "bags": bs, "heroes": hero_rows, "soldiers": _pack_soldiers(), "army_orders": _army_orders.duplicate(), "specialties": specialties.duplicate(), "meal": meal, "forge_arms": forge_arms_event(), "castle_paths": castle_paths_event(), "torches": ["torches", torch_lit.duplicate()]}
 
 
 func unpack_full(data: Dictionary) -> void:
@@ -2912,6 +2947,9 @@ func unpack_full(data: Dictionary) -> void:
 			base_stock[i] = row.duplicate()
 	apply(data["phase"])
 	apply(data["wave"])
+	wave_left = data.get("wave_left", wave_total)
+	_flank_seq = -1
+	apply(data.get("flank", ["flank", -1, 0.0, -1]))
 	over = data["over"]
 	if data.has("torches"):
 		apply(data["torches"])
