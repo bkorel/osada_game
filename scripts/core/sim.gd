@@ -756,6 +756,11 @@ func command(id: int, cmd: Array) -> void:
 				var offer := st.meal_offer(h, cmd[1], cmd[2])
 				if offer.ok and _pay(h.id, offer.cost):
 					_emit(["meal", cmd[2]])
+		"specialty":
+			# Два игрока могли видеть одно и то же решение, даже если накопилось несколько.
+			if cmd.size() == 4 and cmd[1] is int and cmd[2] is String and cmd[3] is int and cmd[3] == st.specialties.size():
+				if st.specialty_offer(h, cmd[1], cmd[2]).ok:
+					_emit(["specialty", cmd[2]])
 		"army_quota":
 			if cmd.size() == 4 and cmd[1] is int and cmd[2] is String and cmd[3] is int:
 				var ev := st.army_quota_event(h, cmd[1], cmd[2], cmd[3])
@@ -6984,7 +6989,7 @@ func _free_slot(s: GameState.Struct, kind: String, squad: int) -> int:
 	var used := {}
 	for u: GameState.Soldier in st.soldiers.values():
 		# Стрелки меняют отряд в бою, но возвращаются на одну площадку.
-		if u.alive and u.home == s.id and (u.squad == squad or kind in ["archer", "mage", "musketeer"]):
+		if u.alive and u.home == s.id and (u.squad == squad or kind in ["archer", "longbow", "mage", "musketeer"]):
 			used[u.slot_i] = true
 	var info: Dictionary = Defs.STRUCT[s.kind]
 	var roster: Array = info["train"]

@@ -288,6 +288,7 @@ var forge_musket := 0
 var workshop_path := ""
 var barracks_path := ""
 var meal := ""                       # общий заказ на ближайшую ночь, в силу вступает на закате
+var specialties: Array[String] = []
 var _army_orders := {}               # роль → ручная квота
 var _army_home := {}                 # роль → постройка, в том числе ещё не построенная
 var _army_yards: Array[Struct] = []
@@ -334,6 +335,8 @@ func _init(p_map: WorldMap) -> void:
 		if s.camp < 0 and s.kind != "hut" and Defs.STRUCT[s.kind].has("train"):
 			_army_yards.append(s)
 			for kind: String in Defs.STRUCT[s.kind]["train"]:
+				_army_home[kind] = s
+			for kind: String in Defs.STRUCT[s.kind].get("specialties", []):
 				_army_home[kind] = s
 		for cell in s.cells:
 			if s.kind == "bridge":
@@ -957,10 +960,10 @@ func _spire_crew_prompt(s: Struct) -> Dictionary:
 	return {"what": "assign", "s": s, "text": "Поставить мага на шпиль", "key": "C"}
 
 
-func soldiers_alive(home: int) -> int:
+func soldiers_alive(home: int, kind: String = "") -> int:
 	var n := 0
 	for u: Soldier in soldiers.values():
-		if u.alive and u.home == home:
+		if u.alive and u.home == home and (kind == "" or u.kind == kind):
 			n += 1
 	return n
 
@@ -1129,9 +1132,49 @@ func roster_caps() -> Dictionary:
 	}
 
 
-## Вклад каждой действующей постройки считаем один раз, даже если у неё две роли.
+## Пропущенные решения остаются у замка и после смены дня или разрушения казармы.
+func specialty_points() -> int:
+	var earned := 0
+	for start: int in Defs.SPECIALTY_DAYS:
+		if day >= start:
+			earned += 1
+	return maxi(0, earned - specialties.size())
+
+
+func specialty_offer(h: Hero, yard_id: int, kind: String) -> Dictionary:
+	var title := ""
+	var text := ""
+	var selected := kind in specialties
+	var reason := _growth_reason(h)
+	match kind:
+		"guardian":
+			text = "Прикрывает союзников ростовым щитом"
+		"greatsword":
+			text = "Бьёт сразу по нескольким врагам широким медленным взмахом"
+		"longbow":
+			text = "Издали бьёт в первую очередь по стрелкам, магам и знаменосцам"
+	if kind not in Defs.SPECIALTY_ROLES:
+		reason = "Неизвестная специализация"
+	else:
+		title = Defs.SOLDIERS[kind]["name"]
+	if reason == "":
+		if selected:
+			reason = "Уже открыто"
+		elif phase != "day":
+			reason = "Выбрать можно днём"
+		elif specialty_points() == 0:
+			reason = "Следующий выбор на %d-й день" % Defs.SPECIALTY_DAYS[specialties.size()]
+		else:
+			var yard: Struct = options_for(h).get("army")
+			if yard == null or yard.id != yard_id:
+				reason = "Подойди к действующей казарме"
+	return {"ok": reason == "", "reason": reason, "title": title, "text": text,
+		"selected": selected, "cmd": ["specialty", yard_id, kind, specialties.size()]}
+
+
+## Дополнительные места принадлежат всему гарнизону. Штатные квоты зданий не растут.
 func army_capacity() -> int:
-	var total := 0
+	var total := specialties.size() * Defs.SPECIALTY_PLACES
 	for s: Struct in _army_yards:
 		if s.alive():
 			total += train_cap(s)
@@ -1141,7 +1184,7 @@ func army_capacity() -> int:
 ## Свободно для заказа. Перенос места не увольняет живого, выпуск дождётся вакансии.
 func army_available() -> int:
 	var free := army_capacity()
-	for kind: String in Defs.ARMY_ROLES:
+	for kind: String in Defs.ARMY_ROLES + specialties:
 		free -= _army_quota(kind)
 	return maxi(0, free)
 
@@ -1156,6 +1199,8 @@ func _army_commanders() -> int:
 func _army_quota(kind: String) -> int:
 	if _army_orders.has(kind):
 		return int(_army_orders[kind])
+	if kind in Defs.SPECIALTY_ROLES:
+		return 0
 	var s: Struct = _army_home[kind]
 	if not s.built:
 		return 0
@@ -1194,6 +1239,8 @@ func _army_cap(kind: String) -> int:
 
 
 func _army_can_change(kind: String, delta: int) -> bool:
+	if kind in Defs.SPECIALTY_ROLES and kind not in specialties:
+		return false
 	if not _army_home.has(kind) or kind == "commander":
 		return false
 	var quota := _army_quota(kind)
@@ -1245,7 +1292,7 @@ func army_roster() -> Array[Dictionary]:
 	for u: Soldier in soldiers.values():
 		if u.alive:
 			counts[u.kind] = int(counts.get(u.kind, 0)) + 1
-	for kind: String in Defs.ARMY_ROLES:
+	for kind: String in Defs.ARMY_ROLES + specialties:
 		var n := int(counts.get(kind, 0))
 		var quota := _army_quota(kind)
 		var cost := recruit_cost(kind)
@@ -1294,7 +1341,7 @@ func _sword_plan(s: Struct) -> Dictionary:
 		if u.alive and u.home == s.id:
 			if u.kind == "commander":
 				leads += 1
-			else:
+			elif u.kind == "swordsman":
 				men += 1
 	var want := _army_quota("swordsman")
 	var squads := squad_count(s)
@@ -1312,17 +1359,32 @@ func _sword_plan(s: Struct) -> Dictionary:
 	return {}
 
 
+## Сначала восполняем штатные роли в прежнем порядке, потом открытые по заказу.
+func _specialty_plan(s: Struct) -> Dictionary:
+	for kind: String in specialties:
+		if _army_home[kind] != s or soldiers_alive(s.id, kind) >= _army_quota(kind):
+			continue
+		if not _army_has_room(false):
+			return {}
+		var squad := _army_squad(s, kind, 0) if s.kind == "barracks_sword" else 0
+		return {"kind": kind, "squad": squad}
+	return {}
+
+
 func recruit_plan(s: Struct) -> Dictionary:
 	var info: Dictionary = Defs.STRUCT.get(s.kind, {})
 	if not info.has("train") or not s.alive():
 		return {}
 	if s.kind == "barracks_sword":
-		return _sword_plan(s)
+		var plan := _sword_plan(s)
+		return plan if not plan.is_empty() else _specialty_plan(s)
 	var kind := String(info["train"][0])
-	var n := soldiers_alive(s.id)
+	var n := soldiers_alive(s.id, kind)
 	if kind == "worker":
 		return {"kind": kind, "squad": 0} if n < train_cap(s) else {}
-	if n >= _army_quota(kind) or _army_requirement(kind) != "" or not _army_has_room(false):
+	if n >= _army_quota(kind):
+		return _specialty_plan(s)
+	if _army_requirement(kind) != "" or not _army_has_room(false):
 		return {}
 	var squad := _army_squad(s, kind, Defs.DOCTORS_PER_SQUAD) if kind == "doctor" else 0
 	return {"kind": kind, "squad": squad}
@@ -1390,7 +1452,7 @@ func barracks_line(s: Struct) -> String:
 		return "Лазарет: нет отряда мечников — докторов не готовит"
 	if not _army_orders.is_empty() and s.kind != "hut":
 		cap = 0
-		for role: String in info["train"]:
+		for role: String in info["train"] + info.get("specialties", []):
 			cap += _army_quota(role)
 	var line := "%s: %d из %d" % [name, n, cap]
 	if s.kind == "barracks_sword" and s.tier >= 2:
@@ -2381,6 +2443,9 @@ func apply(ev: Array) -> void:
 			for u: Soldier in soldiers.values():
 				if u.veteran():
 					u.max_hp = soldier_max_hp(u)
+		"specialty":
+			if ev[1] not in specialties:
+				specialties.append(ev[1])
 		"army_quota":
 			_army_orders[ev[1]] = ev[2]
 		"forge_arms":
@@ -2817,7 +2882,7 @@ func pack_full() -> Dictionary:
 		if String(bags[id].kind) != "":
 			row.append(bags[id].kind)
 		bs.append(row)
-	return {"seed": map.seed_value, "structs": ss, "nodes": ns, "plants": plants, "craters": craters, "orders": crater_orders.duplicate(), "stock": stock, "bases": base_stock.duplicate(true), "phase": ["phase", phase, day, phase_left], "wave": ["wave", wave_faction, wave_dirs, wave_total], "over": over, "bags": bs, "heroes": hero_rows, "soldiers": _pack_soldiers(), "army_orders": _army_orders.duplicate(), "meal": meal, "forge_arms": forge_arms_event(), "castle_paths": castle_paths_event(), "torches": ["torches", torch_lit.duplicate()]}
+	return {"seed": map.seed_value, "structs": ss, "nodes": ns, "plants": plants, "craters": craters, "orders": crater_orders.duplicate(), "stock": stock, "bases": base_stock.duplicate(true), "phase": ["phase", phase, day, phase_left], "wave": ["wave", wave_faction, wave_dirs, wave_total], "over": over, "bags": bs, "heroes": hero_rows, "soldiers": _pack_soldiers(), "army_orders": _army_orders.duplicate(), "specialties": specialties.duplicate(), "meal": meal, "forge_arms": forge_arms_event(), "castle_paths": castle_paths_event(), "torches": ["torches", torch_lit.duplicate()]}
 
 
 func unpack_full(data: Dictionary) -> void:
@@ -2856,6 +2921,7 @@ func unpack_full(data: Dictionary) -> void:
 		apply(data["forge_arms"])
 	apply(data.get("castle_paths", ["castle_paths", "", ""]))
 	_army_orders = data.get("army_orders", {}).duplicate()
+	specialties.assign(data.get("specialties", []))
 	meal = data.get("meal", "")
 	if data.has("soldiers"):
 		_unpack_soldiers(data["soldiers"])

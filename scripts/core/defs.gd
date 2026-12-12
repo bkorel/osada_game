@@ -303,13 +303,14 @@ const STRUCT := {
 	# починкой: покупка лежит на самой вышке. Обзор этой вышки после покупки —
 	# WATCH_BOW_SIGHT, у остальных остаётся WATCH_SIGHT.
 	"watchtower": {"name": "Дозорная вышка", "hp": 350.0, "repair": "wood", "cost": {"wood": 20}, "hint": "открывает обзор вокруг", "top": 7.8, "upgrade": {"wood": 20, "iron": 10}},
+	# Дополнительные роли отдельно от train, чтобы штатный лучник не стал командиром.
 	# train — кого готовит, по порядку: первый вид ведёт отряд, пока в этом отряде нет живого.
 	# cap — размер одного отряда и предел казармы до улучшения. cap2 — предел после.
 	# upgrade — покупка у целой казармы. tier при этом становится 2 и не сбрасывается,
 	# если строение разрушили и восстановили: улучшение лежит на самом строении.
-	"barracks_sword": {"name": "Казарма мечников", "hp": 400.0, "repair": "wood", "cost": {"wood": 40, "stone": 30}, "hint": "готовит мечников и командира", "top": 4.5, "train": ["commander", "swordsman"], "cap": 6, "cap2": 12, "upgrade": {"wood": 60, "stone": 40, "iron": 15}, "every": 18.0},
+	"barracks_sword": {"name": "Казарма мечников", "hp": 400.0, "repair": "wood", "cost": {"wood": 40, "stone": 30}, "hint": "готовит мечников и командира", "top": 4.5, "train": ["commander", "swordsman"], "specialties": ["guardian", "greatsword"], "cap": 6, "cap2": 12, "upgrade": {"wood": 60, "stone": 40, "iron": 15}, "every": 18.0},
 	# У лучников два улучшения подряд: cap → cap2 → cap3, upgrade2 — вторая покупка, ярус 3.
-	"barracks_bow": {"name": "Казарма лучников", "hp": 350.0, "repair": "wood", "cost": {"wood": 40, "stone": 20}, "hint": "готовит лучников", "top": 5.0, "train": ["archer"], "cap": 6, "cap2": 12, "cap3": 18, "upgrade": {"wood": 50, "stone": 30, "iron": 10}, "upgrade2": {"wood": 80, "stone": 50, "iron": 20}, "every": 18.0},
+	"barracks_bow": {"name": "Казарма лучников", "hp": 350.0, "repair": "wood", "cost": {"wood": 40, "stone": 20}, "hint": "готовит лучников", "top": 5.0, "train": ["archer"], "specialties": ["longbow"], "cap": 6, "cap2": 12, "cap3": 18, "upgrade": {"wood": 50, "stone": 30, "iron": 10}, "upgrade2": {"wood": 80, "stone": 50, "iron": 20}, "every": 18.0},
 	# cap без шпиля и с ним один: на шпиль встаёт один из этих трёх, четвёртого нет.
 	# upgrade — шпиль, клавиша F, с первого дня. Ярус становится 2 и не сбрасывается,
 	# если башню разрушили. Кристаллы — порог: стартового склада на покупку не хватает.
@@ -576,6 +577,9 @@ const ELITE_VETERAN_HP_BONUS := 0.15
 # ball_cd и frost_cd — свои сроки двух заклинаний. slow — доля скорости замороженного, slow_time — секунд.
 # line — прямая пуля: идёт с отрядом мечников, пробивает pierce целей подряд, своих не задевает.
 const ARMY_ROLES := ["commander", "swordsman", "archer", "musketeer", "mage", "doctor", "griffin"]
+const SPECIALTY_DAYS := [8, 11, 14]
+const SPECIALTY_ROLES := ["guardian", "greatsword", "longbow"]
+const SPECIALTY_PLACES := 2
 const DOCTORS_PER_SQUAD := 2
 # Прежние статьи цены оставлены нулевыми для прямого чтения по ключу.
 # У бойцов списывается только еда. Работяги по-прежнему стоят дерева.
@@ -591,6 +595,9 @@ const SOLDIERS := {
 	"musketeer": {"name": "Мушкетёр", "hp": 55.0, "speed": 4.6, "dmg": 0.0, "cd": 2.8, "reach": 0.0, "r": 0.45, "h": 1.9, "cost": {"food": 5, "wood": 0, "iron": 0}, "hit": 14.0 / 30.0, "alen": 1.0, "march": true, "range": 18.0, "shot": 22.0, "pierce": 3, "line": true},
 	# Удар атаки — 12-й кадр из 24, клип 0.8 с.
 	"griffin": {"name": "Грифон", "hp": 480.0, "speed": 9.2, "dmg": 22.0, "cd": 2.4, "reach": 2.6, "r": 1.15, "h": 2.6, "cost": {"food": 12, "crystal": 0, "iron": 0}, "hit": 0.5, "alen": 0.8, "march": false, "alt": 9.0, "dive": 12.0, "talon": 1.4},
+	"guardian": {"name": "Щитник", "hp": 170.0, "speed": 4.5, "dmg": 9.0, "cd": 1.2, "reach": 1.8, "r": 0.5, "h": 2.0, "cost": {"food": 7, "wood": 0, "stone": 0}, "hit": 0.45, "alen": 0.65},
+	"greatsword": {"name": "Двуручник", "hp": 105.0, "speed": 4.6, "dmg": 24.0, "cd": 1.7, "reach": 2.45, "r": 0.48, "h": 1.94, "cost": {"food": 7, "wood": 0, "stone": 0}, "hit": 0.60, "alen": 1.05},
+	"longbow": {"name": "Стрелок", "hp": 55.0, "speed": 4.6, "dmg": 0.0, "cd": 2.35, "reach": 0.0, "r": 0.45, "h": 1.87, "cost": {"food": 6, "wood": 0, "stone": 0}, "hit": 14.0 / 24.0, "alen": 24.0 / 30.0, "march": false, "range": 36.0, "shot": 24.0},
 }
 
 # Работяги. Удар по залежи — как у героя, только реже; починка — то же правило, вдвое медленнее.

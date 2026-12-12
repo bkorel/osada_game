@@ -594,6 +594,8 @@ func _suite() -> bool:
 	ok = _run("army_extra", _army_extra) and ok
 	ok = _run("army_rebuild", _army_rebuild) and ok
 	ok = _run("army_recruit_cost", _army_recruit_cost) and ok
+	ok = _run("specialty_choices", _specialty_choices) and ok
+	ok = _run("specialty_recruits", _specialty_recruits) and ok
 	ok = _run("army_quota_net", _army_quota_net) and ok
 	ok = _run("army_quota_post", _army_quota_post) and ok
 	ok = _run("army_roster_access", _army_roster_access) and ok
@@ -11532,6 +11534,162 @@ func _army_recruit_cost() -> bool:
 			if int(st.stock[key]) != 0:
 				return false
 		print("  %s, списано %s" % [kind, Defs.cost_text(price)])
+	return true
+
+
+## Две казармы и два одновременных выбора расходуют одно общее решение.
+func _specialty_choices() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var sword := _army_arm(st)
+	var bow := _bow_arm(st)
+	var h := sim.add_hero(1)
+	var other := sim.add_hero(2)
+	_stand_hero(st, h, sword)
+	_stand_hero(st, other, bow)
+	var stock := st.stock.duplicate()
+	var cap := st.army_capacity()
+	var before := st.army_roster()
+	var first := ["specialty", bow.id, "longbow", 0]
+	var points := {7: 0, 8: 1, 10: 1, 11: 2, 13: 2, 14: 3, 20: 3}
+	for d: int in points:
+		st.day = d
+		if st.specialty_points() != points[d]:
+			return false
+	st.day = 7
+	sim.command(2, first)
+	if before.size() != Defs.ARMY_ROLES.size() or st.army_roster() != before or st.army_capacity() != cap:
+		return false
+	st.day = 8
+	var offer := st.specialty_offer(other, bow.id, "longbow")
+	if not offer.ok or offer.selected or offer.cmd != first or offer.reason != "" or offer.title == "" or offer.text == "":
+		return false
+	st.phase = "night"
+	sim.command(2, first)
+	st.phase = "day"
+	var at_bow := other.pos
+	other.pos = Vector3.ZERO
+	sim.command(2, first)
+	other.pos = at_bow
+	bow.hp = 0.0
+	sim.command(2, first)
+	bow.hp = bow.max_hp
+	sim.command(2, ["specialty", bow.id, "longbow"])
+	sim.command(2, ["specialty", bow.id, "longbow", "0"])
+	sim.command(1, first)
+	sim.command(1, ["specialty", sword.id, "shieldbearer", 0])
+	sim.command(2, ["specialty", bow.id, "banner_orc", 0])
+	if st.army_capacity() != cap:
+		return false
+	st.day = 11
+	var client := GameState.new(st.map)
+	client.unpack_full(bytes_to_var(var_to_bytes(st.pack_full())))
+	sim.events.clear()
+	sim.command(2, first)
+	sim.command(1, ["specialty", sword.id, "guardian", 0])
+	sim.command(2, first)
+	sim.command(1, ["specialty", sword.id, "longbow", 1])
+	sim.command(1, ["army_quota", sword.id, "guardian", 1])
+	if st.army_capacity() != cap + 2 or st.army_available() != 2 or sim.events.size() != 1:
+		print("  после одного выбора свободно %d вместо 2, событий %d" % [st.army_available(), sim.events.size()])
+		return false
+	if st.army_roster().size() != before.size() + 1 or _army_row(st, "longbow").get("quota") != 0:
+		return false
+	offer = st.specialty_offer(other, bow.id, "longbow")
+	if offer.ok or not offer.selected or offer.reason == "" or st.specialty_points() != 1:
+		return false
+	var after := st.army_roster()
+	for i in before.size():
+		var row: Dictionary = after[i]
+		if row.kind != before[i].kind or row.quota != before[i].quota:
+			return false
+	sim.command(1, ["specialty", sword.id, "guardian", 1])
+	sim.command(2, ["specialty", bow.id, "greatsword", 2])
+	for ev in sim.events:
+		client.apply(bytes_to_var(var_to_bytes(ev)))
+	var late := GameState.new(st.map)
+	late.unpack_full(bytes_to_var(var_to_bytes(st.pack_full())))
+	for side: GameState in [st, client, late]:
+		if side.specialties != ["longbow", "guardian"] or side.specialty_points() != 0:
+			return false
+		if side.stock != stock or side.army_capacity() != cap + 4 or side.army_available() != 4:
+			return false
+		if side.army_roster() != st.army_roster() or not _army_row(side, "greatsword").is_empty():
+			return false
+	print("  на 11-й день выбраны две роли, по событиям и при входе свободны четыре места")
+	# Накопленные места можно разделить между обычной ролью и открытой.
+	for kind: String in ["archer", "guardian", "guardian", "longbow", "swordsman"]:
+		sim.command(2, ["army_quota", bow.id, kind, 1])
+	if st.army_available() != 0 or _army_row(st, "archer").quota != 7 or _army_row(st, "guardian").quota != 2:
+		return false
+	if _army_row(st, "longbow").quota != 1 or _army_row(st, "swordsman").quota != 5:
+		return false
+	sword.hp = 0.0
+	if _army_row(st, "guardian").requirement == "" or st.recruit_kind(sword) != "":
+		return false
+	sword.hp = sword.max_hp
+	return _fill_home(sim, sword) == 8 and _fill_home(sim, bow) == 8
+
+
+func _specialty_recruits() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var sword := _army_arm(st)
+	var bow := _bow_arm(st)
+	var h := sim.add_hero(1)
+	_stand_hero(st, h, sword)
+	st.day = 14
+	for kind: String in Defs.SPECIALTY_ROLES:
+		var offer := st.specialty_offer(h, sword.id, kind)
+		if not offer.ok or offer.cmd != ["specialty", sword.id, kind, Defs.SPECIALTY_ROLES.find(kind)]:
+			return false
+		sim.command(1, offer.cmd)
+	if st.army_available() != 6:
+		print("  три отложенных решения дали %d мест вместо 6" % st.army_available())
+		return false
+	if _fill_home(sim, sword) != 6 or _fill_home(sim, bow) != 6 or _living_kind(st, "commander").size() != 1:
+		return false
+	var every := float(Defs.STRUCT[sword.kind]["every"])
+	for kind: String in Defs.SPECIALTY_ROLES:
+		var yard := bow if kind == "longbow" else sword
+		var price := 6 if kind == "longbow" else 7
+		for i in 2:
+			sim.command(1, ["army_quota", sword.id, kind, 1])
+			st.stock["food"] = price - 1
+			var ring := st.train_ring(yard)
+			if ring.get("kind") != kind or ring.cost.food != price or ring.short == "":
+				return false
+			sim._tick_barracks(every)
+			if _living_kind(st, kind).size() != i:
+				return false
+			st.stock["food"] = price
+			sim._tick_barracks(every)
+			if _living_kind(st, kind).size() != i + 1 or st.stock["food"] != 0:
+				return false
+	sim.command(1, ["army_quota", sword.id, "guardian", 1])
+	if st.army_available() != 0 or _army_row(st, "guardian").quota != 2:
+		return false
+	var veteran: GameState.Soldier = _living_kind(st, "guardian")[0]
+	sim._earn_xp(veteran, Defs.VETERAN_XP)
+	_army_shift(sim, sword, "guardian", "longbow", 1)
+	if not veteran.alive or not veteran.veteran() or veteran.kind != "guardian" or st.recruit_kind(bow) != "":
+		return false
+	var joined := GameState.new(st.map)
+	joined.unpack_full(bytes_to_var(var_to_bytes(st.pack_full())))
+	if joined.army_roster() != st.army_roster() or not joined.soldiers[veteran.id].veteran():
+		return false
+	sim._damage_soldier(veteran, veteran.hp)
+	if st.recruit_kind(sword) != "" or st.recruit_kind(bow) != "longbow":
+		return false
+	_fill_home(sim, bow)
+	# Специалисты не должны закрывать собой потери обычных бойцов в той же казарме.
+	for kind: String in ["swordsman", "archer"]:
+		var man: GameState.Soldier = _living_kind(st, kind)[0]
+		sim._damage_soldier(man, man.hp)
+		var home := st.structs[man.home]
+		if st.recruit_kind(home) != kind or _fill_home(sim, home) != 1:
+			return false
+	print("  найм за 7/7/6 еды, ветеран сохранил роль, после потерь пополняются мечники и лучники")
 	return true
 
 
