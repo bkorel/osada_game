@@ -799,15 +799,19 @@ func _input_frame(dt: float) -> void:
 		return
 	_auto_ability(h, dt, dir)
 	var can_attack := hud.abilities.selected == 0
-	if can_attack and ((left and not _wait_mouse_release) or _key(KEY_P)):
+	var primary := can_attack and ((left and not _wait_mouse_release) or _key(KEY_P))
+	var shoot := can_attack and ((right and not _wait_mouse_release) or _key(KEY_O))
+	if primary:
 		if h.mount >= 0:
 			if st.structs[h.mount].cd <= 0.0:
 				_cmd(["fire", _aim])
+		elif hud.ranged_primary and hud.primary_gather_target(h, aim_dir).is_empty():
+			shoot = true
 		elif h.attack_cd <= 0.0:
 			_cmd(["atk", aim_dir])
 			h.attack_cd = Defs.SWORD_CD
 			_face_lock = 0.34
-	if can_attack and ((right and not _wait_mouse_release) or _key(KEY_O)) and h.mount < 0 and h.shoot_cd <= 0.0:
+	if shoot and h.mount < 0 and h.shoot_cd <= 0.0:
 		_cmd(["shoot", aim_dir])
 		h.shoot_cd = h.shoot_interval()
 		_face_lock = 0.34
@@ -853,7 +857,8 @@ func _input(event: InputEvent) -> void:
 	if event is InputEventMouseButton and event.pressed:
 		# Включая закрытые кнопки: их pressed не придёт, но Input видит нажатие.
 		if event.button_index in [MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT]:
-			if targeting or (hud.abilities.visible and hud.abilities.get_global_rect().has_point(event.position)):
+			if targeting or (hud.abilities.visible and hud.abilities.get_global_rect().has_point(event.position)) \
+					or (hud.primary_button.visible and hud.primary_button.get_global_rect().has_point(event.position)):
 				_wait_mouse_release = true
 			if targeting and event.button_index == MOUSE_BUTTON_RIGHT:
 				hud.abilities.selected = 0
@@ -905,6 +910,9 @@ func _unhandled_input(event: InputEvent) -> void:
 					get_viewport().warp_mouse(_look_mouse)
 	if event is InputEventKey and event.pressed and not event.echo:
 		match event.physical_keycode:
+			KEY_V:
+				hud.toggle_primary()
+				get_viewport().set_input_as_handled()
 			KEY_1, KEY_2, KEY_3:
 				var slot: int = event.physical_keycode - KEY_1 + 1
 				if event.shift_pressed:

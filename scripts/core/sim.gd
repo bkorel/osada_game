@@ -6576,7 +6576,7 @@ func _flyer_under(at: Vector3) -> GameState.Enemy:
 		if not foe.alive or not _flies(foe):
 			continue
 		var dist := _xz(foe.pos, at)
-		var slack := float(Defs.ENEMIES[foe.kind]["r"]) + 0.75
+		var slack := float(Defs.ENEMIES[foe.kind]["r"]) + Defs.SHOT_MARGIN
 		if dist > slack or dist >= best_d:
 			continue
 		best_d = dist
@@ -6603,7 +6603,7 @@ func _bolt_at_flyer(origin: Vector3, dir: Vector3, reach: float) -> Vector3:
 		if along < 0.4 or along >= best_t:
 			continue
 		var off := rel - flat * along
-		var slack := float(Defs.ENEMIES[foe.kind]["r"]) + 0.75
+		var slack := float(Defs.ENEMIES[foe.kind]["r"]) + Defs.SHOT_MARGIN
 		if off.length() > slack:
 			continue
 		best_t = along
@@ -6691,7 +6691,7 @@ func _tick_shots(dt: float) -> void:
 				var gap := _seg_dist(prev, s.pos, c)
 				if _flies(e) and Defs.shot_air(s.kind):
 					gap = _seg_flat(prev, s.pos, c)
-				if gap < r + 0.75:
+				if gap < r + Defs.SHOT_MARGIN:
 					s.hit[e.id] = true
 					_garrison_hit(e, s.dmg, s.kind, s.soldier_id, s.owner)
 					s.pierce -= 1

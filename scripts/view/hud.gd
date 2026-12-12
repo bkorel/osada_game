@@ -18,9 +18,14 @@ const DIM := Color(0.74, 0.7, 0.62)
 const ArmyPanel := preload("res://scripts/view/army_panel.gd")
 const HeroPanel := preload("res://scripts/view/hero_panel.gd")
 const AbilityBar := preload("res://scripts/view/ability_bar.gd")
-const HELP := "WASD — идти · ЛКМ / P — меч и добыча · ПКМ / O — арбалет · Пробел — рывок · Q — рог · Колесо / − / = — масштаб"
+const PrimaryWeaponButton := preload("res://scripts/view/primary_weapon_button.gd")
+const HELP := "WASD — идти · ЛКМ / P — %s · ПКМ / O — выстрел · V — оружие · Пробел — рывок · Q — рог · Колесо / − / = — масштаб"
 
 var abilities: AbilityBar
+var primary_button: PrimaryWeaponButton
+var ranged_primary := false
+var _weapon_help: String
+var _fog: FogView
 var _gear: HeroPanel
 var _army: ArmyPanel
 var _panels: Array[Control] = []
@@ -475,6 +480,7 @@ var _tip_box: VBoxContainer
 
 func setup(p_state: GameState, p_fog: FogView, p_id: int) -> void:
 	st = p_state
+	_fog = p_fog
 	my_id = p_id
 	var root := Control.new()
 	root.set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -624,10 +630,17 @@ func setup(p_state: GameState, p_fog: FogView, p_id: int) -> void:
 	abilities = AbilityBar.new()
 	bottom.add_child(abilities)
 	abilities.upgrade_requested.connect(growth_requested.emit)
-	_panels = [res_panel, top, minimap, _roster, hero_panel, abilities]
+	primary_button = PrimaryWeaponButton.new()
+	primary_button.pressed.connect(toggle_primary)
+	root.add_child(primary_button)
+	primary_button.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
+	root.resized.connect(_place_primary)
+	_place_primary()
+	_refresh_primary()
+	_panels = [res_panel, top, minimap, _roster, hero_panel, abilities, primary_button]
 	_help = _label(14, DIM)
 	_help.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_help.text = HELP
+	_help.text = _weapon_help
 	_shadow(_help)
 	bottom.add_child(_help)
 
@@ -739,6 +752,54 @@ func _setup_choice(root: Control) -> void:
 	box.add_child(help)
 
 
+func _place_primary() -> void:
+	var compact := get_viewport().get_visible_rect().size.x < 1200.0
+	var side := 76.0 if compact else 96.0
+	primary_button.offset_left = -side - 18.0
+	primary_button.offset_top = -side - 16.0
+	primary_button.offset_right = -18.0
+	primary_button.offset_bottom = -16.0
+
+
+func _refresh_primary() -> void:
+	primary_button.set_weapon(ranged_primary)
+	var current := "Арбалет" if ranged_primary else "Меч"
+	var other := "меч" if ranged_primary else "арбалет"
+	_weapon_help = HELP % current.to_lower()
+	primary_button.tooltip_text = "%s  ·  ЛКМ / P\nЩелчок или V — выбрать %s\nПКМ / O — всегда арбалет" % [current, other]
+	if ranged_primary:
+		primary_button.tooltip_text += "\nУ ресурса без врага на линии выстрела ЛКМ добывает."
+
+
+func _can_switch_primary(h: GameState.Hero) -> bool:
+	return h != null and h.alive and h.mount < 0 and st.over == "" and not choice_open()
+
+
+func toggle_primary() -> void:
+	if not _can_switch_primary(st.heroes.get(my_id)):
+		return
+	ranged_primary = not ranged_primary
+	_refresh_primary()
+
+
+## Одно решение для подсказки и ввода. Прямой выстрел важнее добычи,
+## но противник за туманом не должен выдавать себя сменой действия.
+func primary_gather_target(h: GameState.Hero, dir: Vector3) -> Dictionary:
+	var got := st.gather_target(h, dir)
+	if ranged_primary and not got.is_empty():
+		for e: GameState.Enemy in st.enemies.values():
+			if not e.alive:
+				continue
+			var to := Vector3(e.pos.x - h.pos.x, 0.0, e.pos.z - h.pos.z)
+			var along := to.dot(dir)
+			if along < 0.0 or along > Defs.BOLT_RANGE:
+				continue
+			var radius := float(Defs.ENEMIES[e.kind]["r"]) + Defs.SHOT_MARGIN
+			if (to - dir * along).length_squared() <= radius * radius and _fog.seen(e.pos.x, e.pos.z):
+				return {}
+	return got
+
+
 func over_panel(at: Vector2) -> bool:
 	# Миникарта и состав пропускают события мыши, но не служат целью приёма.
 	for panel in _panels:
@@ -778,6 +839,7 @@ func offers_gear(opts: Dictionary) -> bool:
 func _begin_choice(panel: Control) -> void:
 	abilities.selected = 0
 	abilities.hide()
+	primary_button.hide()
 	_prompts.hide()
 	_help.hide()
 	_tip.hide()
@@ -977,10 +1039,16 @@ func _process(dt: float) -> void:
 		_update_prompts(h)
 	elif choice_open():
 		close_choice()
+	primary_button.visible = _can_switch_primary(h)
 	abilities.refresh(st, h, choice_open() or st.over != "")
 	if not choice_open():
 		_prompts.visible = abilities.selected == 0
-		_help.text = HELP if abilities.selected == 0 else "ЛКМ по земле — применить приём · Esc / ПКМ — отменить"
+		if abilities.selected != 0:
+			_help.text = "ЛКМ по земле — применить приём · Esc / ПКМ — отменить"
+		elif h != null and h.mount >= 0:
+			_help.text = "ЛКМ / P — выстрел из орудия · E — отойти от орудия"
+		else:
+			_help.text = _weapon_help
 	if st.is_night():
 		_clock.text = "Ночь %d из %d" % [st.day, Defs.NIGHTS]
 		_sub.text = "%s · осталось врагов: %d" % [Defs.FACTION_NAME.get(st.wave_faction, ""), st.wave_left]
@@ -1051,8 +1119,9 @@ func _update_prompts(h: GameState.Hero) -> void:
 	if opts.has("weapons"):
 		lines.append(["E", "Выбрать орудие для башни", true])
 	if h.mount < 0 and h.alive:
-		var face := Vector3(-sin(h.yaw), 0, -cos(h.yaw))
-		var got: Dictionary = st.gather_target(h, face)
+		var face := Vector3(h.aim.x - h.pos.x, 0.0, h.aim.z - h.pos.z)
+		face = face.normalized() if face.length() > 0.2 else Vector3.FORWARD
+		var got := primary_gather_target(h, face)
 		if not got.is_empty():
 			var res := String(got["res"])
 			var what := "Рубить дерево" if res == "wood" else "Добывать: %s" % String(Defs.RES_NAME[res]).to_lower()
