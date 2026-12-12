@@ -666,7 +666,11 @@ func command(id: int, cmd: Array) -> void:
 	if h == null or st.over != "":
 		return
 	match cmd[0]:
+		"ability":
+			HeroTechniques.cast(self, h, cmd)
 		"move":
+			if HeroTechniques.stale_move(h, cmd[1]):
+				return
 			h.aim = cmd[4]
 			if h.alive and h.mount < 0:
 				# Клиент уже посчитал шаг. Высоту берём из правила стены, чтобы оба экрана совпали.
@@ -677,13 +681,14 @@ func command(id: int, cmd: Array) -> void:
 		"atk":
 			if h.alive and h.mount < 0 and h.attack_cd <= 0.0:
 				h.attack_cd = Defs.SWORD_CD
-				h.swing = 0.14
+				h.swing = Defs.SWING_DELAY
 				h.swing_dir = _flat(cmd[1])
 				h.yaw = atan2(-h.swing_dir.x, -h.swing_dir.z)
 				# Добыча в дуге того же удара — кирка. Меч, когда рубить нечего.
 				# Урон врагу считается в _sword_hit и от клипа не зависит.
 				var chop: Dictionary = st.gather_target(h, h.swing_dir)
 				h.act = "work" if not chop.is_empty() else "attack"
+				HeroTechniques.begin_swing(h)
 				h.act_seq += 1
 				if h.act == "attack":
 					_fx("combat_sound", h.pos, "sword_swing")
@@ -788,6 +793,7 @@ func _use(h: GameState.Hero) -> void:
 		"mount":
 			s.user = h.id
 			h.mount = s.id
+			HeroTechniques.cancel(h)
 			h.moving = false
 			_struct_changed(s)
 		"dismount":
@@ -2333,6 +2339,7 @@ func _haul_ground(cell: int, camp: int) -> bool:
 
 func _tick_heroes(dt: float) -> void:
 	for h: GameState.Hero in st.heroes.values():
+		HeroTechniques.tick(self, h, dt)
 		h.attack_cd = maxf(h.attack_cd - dt, 0.0)
 		h.shoot_cd = maxf(h.shoot_cd - dt, 0.0)
 		h.dodge_cd = maxf(h.dodge_cd - dt, 0.0)
@@ -2427,7 +2434,7 @@ func _sword_hit(h: GameState.Hero) -> void:
 			continue
 		if d > 0.7 and to.dot(dir) / d < Defs.SWORD_ARC:
 			continue
-		_damage_enemy(e, dmg, "sword", h.id)
+		HeroTechniques.sword_hit(self, h, e, dmg)
 	# Постройки вражеских баз ломаются мечом по тем же правилам дуги, что и враги.
 	for s: GameState.Struct in st.structs:
 		# Недострой ещё не breakable: в сумму прочности мира он не входит,
@@ -2478,6 +2485,7 @@ func _damage_hero(h: GameState.Hero, amount: float, by: String = "", tone: Strin
 	if h.hp > 0.0:
 		return
 	h.alive = false
+	HeroTechniques.cancel(h)
 	h.hp = 0.0
 	h.respawn = Defs.HERO_RESPAWN * (Defs.INFIRMARY_RESPAWN_MUL if st.has_building("infirmary") else 1.0)
 	h.moving = false

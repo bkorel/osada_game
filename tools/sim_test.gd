@@ -262,6 +262,7 @@ func _suite() -> bool:
 		var night := day + 1
 		ok = _run("night_flow(%d)" % night, _night_flow.bind(night)) and ok
 	ok = _run("late_nights", _late_nights) and ok
+	ok = _run("hero_techniques", _hero_techniques) and ok
 	ok = _run("hero_kill_fx", _hero_kill_fx) and ok
 	ok = _run("bark_pool", _bark_pool) and ok
 	ok = _run("voice_name", _voice_name) and ok
@@ -2616,6 +2617,10 @@ func _plant(sim: Sim, kind: String, at: Vector3) -> GameState.Enemy:
 	var e := sim.spawn_enemy(kind, at)
 	e.pos = Vector3(at.x, sim.st.ground(at.x, at.z), at.z)
 	return e
+
+
+func _hero_techniques() -> bool:
+	return preload("res://tools/techniques_test.gd").new().run()
 
 
 func _fly_shots(sim: Sim, seconds: float) -> void:

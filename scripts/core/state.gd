@@ -74,6 +74,19 @@ class Hero:
 	var dodge_left := 0.0
 	var swing := -1.0              # время до удара после замаха
 	var swing_dir := Vector3.ZERO
+	var combo := 0
+	var combo_left := 0.0
+	var ability_levels: Array[int] = [1, 0, 0]  # 0 — закрыт, 1 — открыт, 2 и 3 — улучшения
+	var ability_cd := PackedFloat64Array([0.0, 0.0, 0.0])
+	var ability_lock := 0.0
+	var ability_slot := 0
+	var spin_left := 0.0
+	var aura_left := 0.0
+	var rain_pos := Vector3.ZERO
+	var rain_left := 0.0
+	var rain_waves := 0             # сколько залпов уже упало, только у хоста
+	var warp_from := Vector3.ZERO
+	var warp_left := 0.0            # от старых пакетов move после переноса, только у хоста
 	var repair_until := 0.0
 	var repair_acc := 0.0
 	var revive_until := 0.0        # держит E у лежащего напарника; на хосте, в снимок не входит
@@ -2025,8 +2038,8 @@ func pack_dynamic() -> Array:
 	var hs := []
 	for id in heroes:
 		var h: Hero = heroes[id]
-		# Облик в конце списка героя. Во вражеские 12 байт его не кладём.
-		hs.append([h.id, h.slot, h.pos, h.yaw, h.moving, h.hp, h.alive, h.respawn, h.carry, h.mount, h.aim, h.act, h.act_seq, h.attack_cd, h.shoot_cd, h.dodge_cd, h.dodge_left, h.working, h.slow, h.slow_mul, h.look])
+		# Дополнения к записи героя идут в хвост, чтобы не сдвигать прежние поля.
+		hs.append([h.id, h.slot, h.pos, h.yaw, h.moving, h.hp, h.alive, h.respawn, h.carry, h.mount, h.aim, h.act, h.act_seq, h.attack_cd, h.shoot_cd, h.dodge_cd, h.dodge_left, h.working, h.slow, h.slow_mul, h.look, HeroTechniques.pack(h)])
 	var ss := []
 	for id in shots:
 		var s: Shot = shots[id]
@@ -2276,6 +2289,8 @@ func _unpack_heroes(list: Array, own_id: int) -> void:
 			h.slow_mul = a[19]
 		if a.size() > 20 and String(a[20]) != "":
 			h.look = String(a[20])
+		if a.size() > 21:
+			HeroTechniques.unpack(h, a[21])
 	for id in heroes.keys():
 		if not seen.has(id):
 			heroes.erase(id)
@@ -2314,7 +2329,7 @@ func pack_full() -> Dictionary:
 	var hero_rows := []
 	for id in heroes:
 		var h: Hero = heroes[id]
-		hero_rows.append([h.id, h.slot, h.pos, h.yaw, h.hp, h.alive, h.look])
+		hero_rows.append([h.id, h.slot, h.pos, h.yaw, h.hp, h.alive, h.look, HeroTechniques.pack(h)])
 	var bs := []
 	for id in bags:
 		var row := ["bag", id, bags[id].pos, bags[id].carry]
@@ -2372,5 +2387,7 @@ func unpack_full(data: Dictionary) -> void:
 		hero.hp = float(row[4])
 		hero.alive = bool(row[5])
 		hero.look = String(row[6])
+		if row.size() > 7:
+			HeroTechniques.unpack(hero, row[7])
 		hero.mark = hero.pos
 		heroes[hero.id] = hero
