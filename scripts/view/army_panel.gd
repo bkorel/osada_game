@@ -1,5 +1,5 @@
 extends ColorRect
-## Общий заказ гарнизона и два независимых выбора замка. Состояние меняется только по ответу хоста.
+## Гарнизон, полевой обед и развитие замка. Состояние меняется только по ответу хоста.
 
 signal requested(cmd: Array)
 signal closed
@@ -18,6 +18,13 @@ var _st: GameState
 var _my_id: int
 var _site: GameState.Struct
 var _main := PanelContainer.new()
+var _tabs := HBoxContainer.new()
+var _roster_tab: Button
+var _meal_tab: Button
+var _meals := VBoxContainer.new()
+var _dishes := {}
+var _stock: Label
+var _development := VBoxContainer.new()
 var _roster := VBoxContainer.new()
 var _summary: Label
 var _rows := {}
@@ -55,19 +62,25 @@ func _ready() -> void:
 	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	add_child(center)
 	var main := _box(center, _main)
-	main.add_child(_roster)
+	_tabs.add_theme_constant_override("separation", 12)
+	main.add_child(_tabs)
+	var group := ButtonGroup.new()
+	_roster_tab = _tab(main, group, _roster, "Состав войска")
+	_tab(main, group, _development, "Развитие казарм")
+	_meal_tab = _tab(main, group, _meals, "Полевой обед")
 	_build_roster()
-	_title = _label(main, "", 25, GOLD)
+	_build_meals()
+	_title = _label(_development, "", 25, GOLD)
 	var choices := HBoxContainer.new()
 	choices.add_theme_constant_override("separation", 14)
-	main.add_child(choices)
+	_development.add_child(choices)
 	for i in 2:
 		var button := _button(choices, "", 500, 128)
 		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		button.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		button.pressed.connect(func() -> void: _ask(_keys[i]))
 		_paths.append(button)
-	_notice = _label(main, "", 19, DIM)
+	_notice = _label(_development, "", 19, DIM)
 	_close = _button(main, "Закрыть   ·   Esc", 230, 42)
 	_close.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	_close.pressed.connect(closed.emit)
@@ -140,16 +153,30 @@ func _button(parent: Control, text: String, width: int, height: int) -> Button:
 	return button
 
 
+func _tab(main: VBoxContainer, group: ButtonGroup, page: VBoxContainer, text: String) -> Button:
+	var tab := _button(_tabs, text, 320, 44)
+	tab.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	tab.toggle_mode = true
+	tab.button_group = group
+	tab.add_theme_color_override("font_pressed_color", GOLD)
+	tab.pressed.connect(_show_page.bind(page))
+	page.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	page.alignment = BoxContainer.ALIGNMENT_CENTER
+	page.add_theme_constant_override("separation", 11)
+	main.add_child(page)
+	return tab
+
+
 func _build_roster() -> void:
 	_roster.add_theme_constant_override("separation", 8)
 	_summary = _label(_roster, "", 26, GOLD)
 	_label(_roster, "Места общие для всех открытых ролей. При снижении квоты живые бойцы сохраняют роль до гибели.", 19, DIM)
 	var grid := GridContainer.new()
 	grid.columns = 6
-	grid.add_theme_constant_override("h_separation", 16)
+	grid.add_theme_constant_override("h_separation", 12)
 	grid.add_theme_constant_override("v_separation", 5)
 	_roster.add_child(grid)
-	var widths := [130, 86, 154, 126, 238, 434]
+	var widths := [130, 86, 154, 126, 158, 434]
 	for title: String in ["Боец", "В строю", "Квота", "В очереди", "Цена за бойца", "Условия пополнения"]:
 		var label := _label(grid, title, 18, GOLD)
 		label.custom_minimum_size.x = widths[label.get_index()]
@@ -180,7 +207,37 @@ func _build_roster() -> void:
 			"queued": queued, "price": price, "reason": reason}
 	_upgrade = _button(_roster, "", 0, 44)
 	_upgrade.pressed.connect(_buy_upgrade)
-	_roster.add_child(HSeparator.new())
+
+
+func _build_meals() -> void:
+	_label(_meals, "Один обед на всё войско   ·   С заката до рассвета", 25, GOLD)
+	_label(_meals, "Бонус получат все бойцы, включая пополнение, расчёты и грифонов. На героев и работяг он не действует.", 18, DIM)
+	_stock = _label(_meals, "", 20, INK)
+	var choices := HBoxContainer.new()
+	choices.add_theme_constant_override("separation", 14)
+	_meals.add_child(choices)
+	for kind: String in ["hearty", "soup"]:
+		var panel := PanelContainer.new()
+		panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var card := _box(choices, panel)
+		var title := _label(card, "", 23, GOLD)
+		var effect := _label(card, "", 20, INK)
+		effect.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		effect.custom_minimum_size = Vector2(460, 82)
+		effect.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		effect.size_flags_vertical = Control.SIZE_EXPAND_FILL
+		var buy := _button(card, "", 0, 48)
+		buy.pressed.connect(_buy_meal.bind(kind))
+		var reason := _label(card, "", 18, WARN)
+		reason.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		reason.custom_minimum_size.y = 50
+		_dishes[kind] = {"title": title, "effect": effect, "buy": buy, "reason": reason}
+
+
+func _show_page(page: VBoxContainer) -> void:
+	_roster.visible = page == _roster
+	_development.visible = page == _development
+	_meals.visible = page == _meals
 
 
 func open(st: GameState, my_id: int, opts: Dictionary) -> void:
@@ -190,8 +247,13 @@ func open(st: GameState, my_id: int, opts: Dictionary) -> void:
 	_pending = ""
 	_main.show()
 	_dialog.hide()
-	_roster.visible = opts.has("army")
-	_title.text = "Развитие всех казарм" if _roster.visible else "Развитие мастерской"
+	_tabs.visible = opts.has("army")
+	# При смене вкладки кнопки остаются на месте. Мастерская сохраняет свой размер.
+	_main.custom_minimum_size = Vector2(1200, 650) if _tabs.visible else Vector2.ZERO
+	if _tabs.visible:
+		_roster_tab.button_pressed = true
+	_show_page(_roster if _tabs.visible else _development)
+	_title.text = "Развитие всех казарм" if _tabs.visible else "Развитие мастерской"
 	refresh(opts)
 	_close.grab_focus()
 	if _roster.visible:
@@ -199,7 +261,8 @@ func open(st: GameState, my_id: int, opts: Dictionary) -> void:
 			if not row.minus.disabled:
 				row.minus.grab_focus()
 				return
-	if not _paths[0].disabled:
+		_roster_tab.grab_focus()
+	elif not _paths[0].disabled:
 		_paths[0].grab_focus()
 
 
@@ -235,11 +298,37 @@ func _refresh_roster(opts: Dictionary) -> void:
 			_upgrade.text += "   ·   Не хватает " + _st.shortage_text(use.cost)
 
 
+func _refresh_meals() -> void:
+	var h: GameState.Hero = _st.heroes[_my_id]
+	_stock.text = "Еда на общем складе   ·   %d" % int(_st.stock["food"])
+	for kind: String in _dishes:
+		var dish: Dictionary = _dishes[kind]
+		var offer: Dictionary = _st.meal_offer(h, _site.id, kind)
+		var selected := _st.meal == kind
+		dish.title.text = offer.title
+		dish.effect.text = offer.text
+		dish.buy.disabled = not offer.ok
+		var action := "Купить" if offer.ok else "Цена"
+		dish.buy.text = "%s   ·   %s" % [action, Defs.cost_text(offer.cost)]
+		dish.reason.text = offer.reason
+		if selected:
+			dish.reason.text = "Действует до рассвета" if _st.is_night() else "Оплачено на ближайшую ночь"
+		dish.reason.add_theme_color_override("font_color", GREEN if selected else WARN)
+		dish.cmd = offer.cmd
+
+
 func refresh(opts: Dictionary) -> bool:
 	if site_for(opts) != _site:
 		return false
-	if _roster.visible:
-		_refresh_roster(opts)
+	if _tabs.visible:
+		var status := ""
+		if _st.meal != "":
+			status = "   ·   активен" if _st.is_night() else "   ·   оплачен"
+		_meal_tab.text = "Полевой обед" + status
+		if _roster.visible:
+			_refresh_roster(opts)
+		elif _meals.visible:
+			_refresh_meals()
 	var paths: Dictionary = opts.get("castle_paths", {})
 	if paths.is_empty() or paths.values()[0].s != _site:
 		return false
@@ -296,6 +385,15 @@ func _buy_upgrade() -> void:
 	var shown := _upgrade.text
 	if not _current().is_empty() and _upgrade.visible and not _upgrade.disabled and shown == _upgrade.text:
 		requested.emit(["use"])
+
+
+func _buy_meal(kind: String) -> void:
+	# _current обновляет предложение на случай заката или покупки напарника.
+	if not _meals.visible or _current().is_empty():
+		return
+	var dish: Dictionary = _dishes[kind]
+	if not dish.buy.disabled:
+		requested.emit(dish.cmd)
 
 
 func _ask(key: String) -> void:

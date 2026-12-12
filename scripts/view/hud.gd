@@ -443,7 +443,7 @@ func setup(p_state: GameState, p_fog: FogView, p_id: int) -> void:
 		_res_labels[key] = label
 		row.add_child(item)
 	_harvest = _label(15, Color(0.99, 0.82, 0.47))
-	_harvest.tooltip_text = "Еда идёт на пополнение гарнизона. Сгоревшее поле можно восстановить за дерево."
+	_harvest.mouse_filter = Control.MOUSE_FILTER_PASS
 	res_box.add_child(_harvest)
 	_carry = _label(15, DIM)
 	res_box.add_child(_carry)
@@ -861,11 +861,21 @@ func show_end(result: String) -> void:
 	_end_text.text = "Замок пал в ночь %d из %d." % [st.day, Defs.NIGHTS]
 
 
+func _food_tip() -> String:
+	var tip := "Еда идёт на пополнение гарнизона. Сгоревшее поле можно восстановить за дерево."
+	if st.meal == "":
+		return tip + "\nВ казарме можно заказать полевой обед для всего войска."
+	var bonus := "увеличенный запас здоровья" if st.meal == "hearty" else "восстановление здоровья"
+	var status := "Действует до рассвета" if st.is_night() else "Оплачен на ближайшую ночь"
+	return "%s\nПолевой обед  ·  %s у бойцов. %s." % [tip, bonus, status]
+
+
 func _process(dt: float) -> void:
 	if st == null:
 		return
 	for key in Defs.RES:
 		_res_labels[key].text = str(int(st.stock.get(key, 0)))
+	_harvest.tooltip_text = _food_tip()
 	var yield_now := st.food_yield()
 	var fields := (yield_now - Defs.GARDEN_FOOD) / Defs.FARM_FOOD
 	_harvest.text = "Еда  +%d за %d с   ·   Поля  %d/%d" % [yield_now, int(Defs.FOOD_EVERY), fields, st.farms.size()]
@@ -930,7 +940,7 @@ func _update_prompts(h: GameState.Hero) -> void:
 		var revive: Dictionary = opts["revive"]
 		lines.append(["E", String(revive["text"]), true])
 	elif offers_army(opts):
-		lines.append(["E", "Состав войска и развитие казарм" if opts.has("army") else "Развитие мастерской", true])
+		lines.append(["E", "Состав войска, развитие и полевой обед" if opts.has("army") else "Развитие мастерской", true])
 	elif opts.has("use"):
 		lines.append(["E", opts["use"]["text"], true if not opts["use"].has("cost") else Defs.can_pay(st.stock, opts["use"]["cost"])])
 	elif offers_gear(opts):
