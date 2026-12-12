@@ -1628,6 +1628,14 @@ func _sync_shots(dt: float) -> void:
 			node.position = s.pos
 			_shots[id] = node
 		node.position = node.position.lerp(s.pos, minf(dt * 40.0, 1.0)) if sim == null else s.pos
+		if s.kind == "cloud":
+			# На земле нельзя ни наклонять круг по последней касательной, ни догонять центр.
+			node.visible = fog.known(s.pos.x, s.pos.z)
+			if node.visible:
+				if s.arc == 0.0:
+					node.position = s.pos
+				(node as LichCloud).sync(s, st)
+			continue
 		if s.dir.length() > 0.01 and absf(s.dir.normalized().y) < 0.99:
 			node.look_at(node.position + s.dir, Vector3.UP)
 		if s.kind == "boulder":
@@ -1642,6 +1650,8 @@ func _sync_shots(dt: float) -> void:
 
 
 func _make_shot(kind: String) -> Node3D:
+	if kind == "cloud":
+		return LichCloud.new(fog.tex, terrain.noise_tex)
 	# У горящей стрелы и сгустков нет glb: собираются ниже. has() на пустое имя пишет «Нет модели».
 	if kind != "fire_arrow" and kind != "fireball" and kind != "blob" and Models.has(kind):
 		return Models.make(kind)
