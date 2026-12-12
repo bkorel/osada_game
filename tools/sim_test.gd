@@ -509,6 +509,7 @@ func _suite() -> bool:
 	ok = _run("wall2_pitch", _wall2_pitch) and ok
 	ok = _run("pitch_edge", _pitch_edge) and ok
 	ok = _run("pitch_side", _pitch_side) and ok
+	ok = _run("gate_crater_route", _gate_crater_route) and ok
 	ok = _run("crater_block", _crater_block) and ok
 	ok = _run("crater_fill", _crater_fill) and ok
 	ok = _run("necro_nights", _necro_nights) and ok
@@ -13723,6 +13724,30 @@ func _crater_spot(st: GameState) -> int:
 				continue
 			return c
 	return -1
+
+
+## После разрушения ворот воронка перекрыла одну клетку. Соседняя свободна.
+func _gate_crater_route() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var gate := _of_kind(st, "gate")
+	sim._damage_struct(gate, gate.hp, gate.pos)
+	for i in 5:
+		sim._emit(["crater", 1.0, Defs.WALL, 2.7, 0.85])
+	sim._rebuild_fields()
+	var e := sim.spawn_enemy("orc", Vector3(1, 0, Defs.WALL + 4))
+	var blocked := WorldMap.cell_of(1, Defs.WALL)
+	var free := WorldMap.cell_of(-1, Defs.WALL)
+	var crossed := false
+	for i in int(round(6.0 / Defs.TICK)):
+		_step_sim(sim)
+		var cell := WorldMap.cell_of(e.pos.x, e.pos.z)
+		if cell == blocked:
+			return false
+		if cell == free:
+			crossed = true
+	print("  воронка в створе: орк %.2f, %.2f" % [e.pos.x, e.pos.z])
+	return crossed and st.inside_walls(e.pos) and sim._field[blocked] >= Sim.INF and sim._field_climb[blocked] >= Sim.INF
 
 
 ## Глубокая воронка — преграда: враг и герой не зайдут, поле врагов её обходит. Мелкая проходима.

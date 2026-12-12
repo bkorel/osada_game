@@ -11661,7 +11661,9 @@ func _pen_fill(pen: PackedInt32Array, climb: bool, cx0: int, cx1: int, cz0: int,
 						p = 40
 					else:
 						p = _penalty(s)
-			if nb != 0:
+			# В клетке руин тоже может быть воронка. Как и в _enemy_can_enter,
+			# глубина закрывает проход независимо от состояния постройки.
+			if nb != 0 or (craters and map.crater_blocks(c)):
 				p = -1
 			pen[c] = p
 			cx += 1
