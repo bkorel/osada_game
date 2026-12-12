@@ -174,6 +174,7 @@ var fell_bolt := 0
 var fell_boulder := 0
 var fell_sword := 0
 var _path_overlap := 0           # сколько раз путь своих шёл в тик поля врагов
+var _first_bow_post: GameState.Struct
 var _post_seq := 1               # порядок постов: несколько пустых занимаются по нему
 
 
@@ -278,6 +279,10 @@ func _say(hero_id: int, text: String) -> void:
 
 
 func _struct_changed(s: GameState.Struct) -> void:
+	# Приказ остаётся даже в руинах. Обновляем голову очереди при смене
+	# поста или починке, чтобы в обычном тике не обходить все строения.
+	if s == _first_bow_post or (s.post > 0 and s.crew < 0 and s.post_kind == "archer"):
+		_first_bow_post = _waiting_post_for("archer")
 	_sent_hp[s.id] = s.hp
 	_emit(st.struct_event(s))
 
@@ -1169,6 +1174,9 @@ func _crew(h: GameState.Hero) -> void:
 
 
 func _assign_post(tower: GameState.Struct) -> void:
+	_prepare_bands()
+	# Второй игрок может дать приказ в том же тике, в котором освободился боец.
+	_fill_bow_posts()
 	if tower.post <= 0:
 		tower.post = _post_seq
 		_post_seq += 1
@@ -1239,16 +1247,23 @@ func _free_watcher(near: Vector3) -> GameState.Soldier:
 	return _free_crew_kind(near, "mage")
 
 
+## После отзыва с вышки отряд уже дома, но сам дозорный ещё идёт через ворота.
+## Путь к орудию начинается во дворе, снаружи он не сделает ни шага.
+func _can_serve(u: GameState.Soldier) -> bool:
+	if not u.alive or u.crew >= 0:
+		return false
+	if u.kind == "archer" and (not st.inside_walls(u.pos) or _feet_up(u)):
+		return false
+	var band: Band = _bands.get(u.squad)
+	return band == null or band.mode == "yard"
+
+
+## Отряды уже разобраны перед приказом, выпуском или общим шагом солдат.
 func _free_crew_kind(near: Vector3, kind: String) -> GameState.Soldier:
-	_prepare_bands()
 	var best: GameState.Soldier = null
 	var best_d := 1.0e9
 	for u: GameState.Soldier in st.soldiers.values():
-		if not u.alive or u.kind != kind or u.crew >= 0:
-			continue
-		# С вылазки не снимаем: отряд уже у стены или за воротами.
-		var band: Band = _bands.get(u.squad) as Band
-		if band != null and band.mode != "yard":
+		if u.kind != kind or not _can_serve(u):
 			continue
 		var dist := _xz(u.pos, near)
 		if dist < best_d:
@@ -1280,6 +1295,14 @@ func _waiting_post_for(kind: String) -> GameState.Struct:
 		if best == null or s.post < best.post:
 			best = s
 	return best
+
+
+func _fill_bow_posts() -> void:
+	while _first_bow_post != null:
+		var man := _free_crew_kind(_first_bow_post.pos, "archer")
+		if man == null:
+			return
+		_bind_crew(_first_bow_post, man)
 
 
 func _release_crew(u: GameState.Soldier) -> void:
@@ -7032,6 +7055,10 @@ func _tick_soldiers(dt: float) -> void:
 			if st.time - u.died > Defs.CORPSE_TIME:
 				gone.append(u.id)
 			continue
+		# Заодно замечаем вернувшихся. Повторно ищем ближайшего только при наличии
+		# и пустого поста, и подходящего бойца, в том числе после гибели расчёта.
+		if _first_bow_post != null and u.kind == "archer" and _can_serve(u):
+			_fill_bow_posts()
 		if u.slow > 0.0:
 			u.slow = maxf(u.slow - dt, 0.0)
 		if mend and _on_yard(u):
@@ -7107,6 +7134,11 @@ func _spawn_soldier(s: GameState.Struct, kind: String) -> GameState.Soldier:
 	u.hp = u.max_hp
 	var forward := GameState.struct_forward(s)
 	u.yaw = atan2(-forward.x, -forward.z)
+	# Казармы шагают раньше солдат. Если на этом тике уже есть свободный
+	# ветеран, отдаём пост ему, а новичок пополнит строй на общих основаниях.
+	if kind == "archer" and _first_bow_post != null:
+		_prepare_bands()
+		_fill_bow_posts()
 	st.soldiers[u.id] = u
 	if kind == "archer" or kind == "mage":
 		var tower := _waiting_post_for(kind)

@@ -927,30 +927,63 @@ func crew_prompt(s: Struct) -> Dictionary:
 		return _watch_crew_prompt(s)
 	if s.kind == "mage_tower":
 		return _spire_crew_prompt(s)
-	if not has_building("barracks_bow"):
-		return {"what": "need", "s": s, "text": "Для расчёта нужна казарма лучников", "key": ""}
 	if s.post > 0:
 		if crew_man(s) != null:
 			return {"what": "recall", "s": s, "text": "Отозвать расчёт", "key": "C"}
-		# Клавиша показана: команда crew такой пост снимает, и игрок должен это знать.
-		return {"what": "wait", "s": s, "text": "Расчёт ждёт лучника из казармы — отозвать", "key": "C"}
+		return _waiting_archer_prompt(s)
+	if not has_building("barracks_bow"):
+		return {"what": "need", "s": s, "text": "Для расчёта нужна казарма лучников", "key": ""}
 	return {"what": "assign", "s": s, "text": "Поставить расчёт: лучник из казармы", "key": "C"}
 
 
+## Даже при разрушенной казарме игрок может снять прежний заказ по C.
+func _waiting_archer_prompt(s: Struct) -> Dictionary:
+	var text := "Отозвать заказ · ждём лучника · " + _archer_wait_reason()
+	return {"what": "wait", "s": s, "text": text, "key": "C"}
+
+
+func _archer_wait_reason() -> String:
+	var need := _army_requirement("archer")
+	if need != "":
+		return need
+	var yard: Struct = _army_home["archer"]
+	var ring := train_ring(yard)
+	if ring.get("kind") == "archer":
+		if ring["short"] != "":
+			var cost: Dictionary = ring["cost"]
+			var missing := int(cost["food"]) - int(stock.get("food", 0))
+			if missing > 0:
+				return "дождитесь урожая, нужно ещё %d еды" % missing
+			return "не хватает " + String(ring["short"])
+		return "идёт наём, дождитесь бойца"
+	var alive := 0
+	var away := false
+	for u: Soldier in soldiers.values():
+		if u.alive and u.kind == "archer":
+			alive += 1
+			if u.crew < 0:
+				away = true
+	if alive >= _army_quota("archer"):
+		if away:
+			return "ждите возвращения во двор или повысьте квоту"
+		if army_available() == 0:
+			return "освободите место и повысьте квоту в казарме"
+		return "повысьте квоту в казарме до %d" % (alive + 1)
+	if not _army_has_room(false):
+		return "места заняты, дождитесь свободного"
+	return "ждите очереди на наём"
+
+
 func _watch_crew_prompt(s: Struct) -> Dictionary:
-	var bow := has_building("barracks_bow")
-	var mage := has_building("mage_tower")
-	if not bow and not mage:
-		return {"what": "need", "s": s, "text": "Для дозора нужна казарма лучников или башня магов", "key": ""}
 	if s.post > 0:
 		if crew_man(s) != null:
 			return {"what": "recall", "s": s, "text": "Отозвать дозор", "key": "C"}
-		var who := "бойца"
 		if s.post_kind == "archer":
-			who = "лучника из казармы"
-		elif s.post_kind == "mage":
-			who = "мага из башни магов"
+			return _waiting_archer_prompt(s)
+		var who := "мага из башни магов" if s.post_kind == "mage" else "бойца"
 		return {"what": "wait", "s": s, "text": "Дозор ждёт %s — отозвать" % who, "key": "C"}
+	if not has_building("barracks_bow") and not has_building("mage_tower"):
+		return {"what": "need", "s": s, "text": "Для дозора нужна казарма лучников или башня магов", "key": ""}
 	return {"what": "assign", "s": s, "text": "Поставить дозор: лучник или маг", "key": "C"}
 
 

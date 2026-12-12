@@ -495,6 +495,7 @@ func _suite() -> bool:
 	ok = _run("crew_return", _crew_return) and ok
 	ok = _run("crew_swap", _crew_swap) and ok
 	ok = _run("crew_death", _crew_death) and ok
+	ok = _run("crew_queue", _crew_queue) and ok
 	ok = _run("crew_replace", _crew_replace) and ok
 	ok = _run("crew_net", _crew_net) and ok
 	ok = _run("watch_assign", _watch_assign) and ok
@@ -7783,7 +7784,170 @@ func _crew_death() -> bool:
 	return foot_hurt == 0.0 and alive == 0 and man.hp <= 0.0
 
 
+func _crew_waits(st: GameState, tower: GameState.Struct, reason: String) -> bool:
+	var opt := st.crew_prompt(tower)
+	var line := String(opt["text"]).to_lower()
+	return opt["what"] == "wait" and opt["key"] == "C" and line.contains(reason) and line.contains("отозвать")
+
+
+## Два заказа после занятого поста. Отзыв и гибель не должны терять номер очереди.
+func _crew_queue() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	var yard := _bow_arm(st)
+	var left := _crew_gate(st, "ballista")
+	var right := _crew_gate(st, "catapult")
+	var watch := _watch_build(st)
+	var veteran := sim._spawn_soldier(yard, "archer")
+	veteran.xp = 12
+	_stand_hero(st, h, yard)
+	for i in st.train_cap(yard):
+		sim.command(1, ["army_quota", yard.id, "archer", -1])
+	st.stock["food"] = 0
+	_crew_hero_at(st, h, left)
+	sim.command(1, ["crew"])
+	if st.crew_man(left) != veteran or st._army_quota("archer") != 0:
+		return false
+	_watch_hero_at(st, h, watch)
+	sim.command(1, ["crew"])
+	_crew_hero_at(st, h, right)
+	sim.command(1, ["crew"])
+	var first := watch.post
+	var second := right.post
+	var quota := _crew_waits(st, watch, "квот") and _crew_waits(st, right, "квот")
+	_crew_hero_at(st, h, left)
+	sim.command(1, ["crew"])
+	_army_ticks(sim, 1.0)
+	var recalled := first > 0 and first < second and st.crew_man(watch) == veteran and st.crew_man(right) == null and veteran.xp == 12
+	print("  очередь: подсказка квоты %s, отзыв на старший пост %s" % [quota, recalled])
+	if not recalled or not quota:
+		return false
+	_army_ticks(sim, 16.0)
+	if not _aloft(veteran, watch):
+		return false
+	_watch_hero_at(st, h, watch)
+	sim.command(1, ["crew"])
+	_army_ticks(sim, 2.0)
+	if st.inside_walls(veteran.pos) or veteran.crew >= 0:
+		return false
+	_army_ticks(sim, 24.0)
+	if right.post != second or not _aloft(veteran, right) or st.crew_man(right) != veteran:
+		return false
+	var spare := sim._spawn_soldier(yard, "archer")
+	spare.xp = 17
+	var stock := st.stock.duplicate()
+	sim._damage_soldier(veteran, veteran.hp)
+	_army_ticks(sim, 1.0)
+	if right.post != second or st.crew_man(right) != spare or spare.xp != 17 or st.stock != stock or yard.train != 0.0:
+		return false
+	sim._damage_soldier(spare, spare.hp)
+	if not _crew_waits(st, right, "квот"):
+		return false
+	_stand_hero(st, h, yard)
+	sim.command(1, ["army_quota", yard.id, "archer", 1])
+	st.stock["food"] = 0
+	var every := float(Defs.STRUCT[yard.kind]["every"])
+	sim._tick_barracks(every)
+	if not _crew_waits(st, right, "4 еды") or yard.train != 0.0 or st.crew_man(right) != null:
+		return false
+	st.stock = st.recruit_cost("archer").duplicate()
+	if not _crew_waits(st, right, "наём"):
+		return false
+	sim._tick_barracks(every)
+	var fresh := st.crew_man(right)
+	if fresh == null or fresh.xp != 0 or fresh.kind != "archer" or right.post != second or st.stock["food"] != 0:
+		return false
+	_army_ticks(sim, 9.0)
+	print("  вышка → двор → башня, запасной с опытом, затем платная замена")
+	return _aloft(fresh, right) and _crew_queue_room() and _crew_queue_sortie() and _crew_queue_mage()
+
+
+func _crew_queue_room() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	var sword := _army_arm(st)
+	var bow := _bow_arm(st)
+	var watch := _watch_build(st)
+	_stand_hero(st, h, bow)
+	_army_shift(sim, bow, "archer", "swordsman", st.train_cap(bow))
+	_fill_home(sim, sword)
+	_army_shift(sim, bow, "swordsman", "archer", 1)
+	_watch_hero_at(st, h, watch)
+	sim.command(1, ["crew"])
+	var every := float(Defs.STRUCT[bow.kind]["every"])
+	st.stock = st.recruit_cost("archer").duplicate()
+	sim._tick_barracks(every)
+	if not _crew_waits(st, watch, "мест") or st.crew_man(watch) != null or bow.train != 0.0:
+		return false
+	var u: GameState.Soldier = _living_kind(st, "swordsman")[0]
+	sim._damage_soldier(u, u.hp)
+	sim._tick_barracks(every)
+	var man := st.crew_man(watch)
+	print("  при полном дворе дозор дождался места и найма")
+	return man != null and man.kind == "archer" and st.stock["food"] == 0
+
+
+func _crew_queue_sortie() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	var bow := _bow_arm(st)
+	var u := sim._spawn_soldier(bow, "archer")
+	_stand_hero(st, h, bow)
+	for i in st.train_cap(bow) - 1:
+		sim.command(1, ["army_quota", bow.id, "archer", -1])
+	_fill_home(sim, _army_arm(st))
+	st.phase = "night"
+	st.night_time = 1.0
+	st.wave_dirs = [0]
+	_queue_lane(sim, "orc", 0, 1)
+	if not _wait_south(sim, st, 40.0):
+		return false
+	var tower := _crew_gate(st, "ballista")
+	_crew_hero_at(st, h, tower)
+	sim.command(1, ["crew"])
+	_army_ticks(sim, 2.0)
+	if tower.post <= 0 or u.crew >= 0 or st.crew_man(tower) != null:
+		return false
+	sim._queue.clear()
+	st.night_time = Defs.NIGHT_MIN
+	_army_ticks(sim, 32.0)
+	print("  после вылазки лучник на башне %s" % _aloft(u, tower))
+	return st.phase == "day" and st.crew_man(tower) == u and _aloft(u, tower)
+
+
+func _crew_queue_mage() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	var spire := _mage_arm(st)
+	spire.tier = 2
+	var watch := _watch_build(st)
+	var mage := sim._spawn_soldier(spire, "mage")
+	_watch_hero_at(st, h, watch)
+	sim.command(1, ["crew"])
+	if st.crew_man(watch) != mage:
+		return false
+	sim._assign_post(spire)
+	var bow := _bow_arm(st)
+	var archer := sim._spawn_soldier(bow, "archer")
+	sim._damage_soldier(mage, mage.hp)
+	_army_ticks(sim, 1.0)
+	if not _crew_waits(st, watch, "маг") or st.crew_man(spire) != null or archer.crew >= 0:
+		return false
+	sim.command(1, ["crew"])
+	var other := sim._spawn_soldier(spire, "mage")
+	print("  дозор ждал мага, после отмены маг занял шпиль")
+	return watch.post == 0 and st.crew_man(spire) == other and archer.crew < 0
+
+
 func _crew_replace() -> bool:
+	return _crew_replace_one(true) and _crew_replace_one(false)
+
+
+func _crew_replace_one(reserve: bool) -> bool:
 	var st := GameState.new(WorldMap.new(7))
 	var sim := Sim.new(st, 7)
 	var pack := _crew_man(sim, st, "ballista", false)
@@ -7799,6 +7963,19 @@ func _crew_replace() -> bool:
 		st.phase = "day"
 		st.phase_left = 100000.0
 		_step_sim(sim)
+	# Если все пятеро уже на вышках, пост должен дождаться именно новичка.
+	if not reserve:
+		for s: GameState.Struct in st.structs:
+			if s.kind != "watchtower":
+				continue
+			s.built = true
+			s.blocks = true
+			s.hp = s.max_hp
+			sim._assign_post(s)
+			var assigned := st.crew_man(s)
+			if assigned == null:
+				return false
+			_watch_put(sim, s, assigned)
 	var slots := {}
 	var places := {}
 	for u in _bow_archers(st):
@@ -7811,7 +7988,7 @@ func _crew_replace() -> bool:
 	var post := _crew_ord(st, tower)
 	_crew_hero_at(st, h, tower)
 	var wait := _crew_opt(st, h)
-	var wait_ok := 1 if String(wait.get("text", "")) == "Расчёт ждёт лучника из казармы — отозвать" and String(wait.get("key", "x")) == "C" else 0
+	var wait_ok := 1 if wait.get("s") == tower and _crew_waits(st, tower, "наём") else 0
 	var yard := _bow_arm(st)
 	var cost: Dictionary = Defs.SOLDIERS["archer"]["cost"]
 	st.stock["wood"] = 40
@@ -7819,6 +7996,15 @@ func _crew_replace() -> bool:
 	var wood0 := int(st.stock["wood"])
 	var stone0 := int(st.stock["stone"])
 	yard.train = float(Defs.STRUCT["barracks_bow"]["every"]) - 0.05
+	# Считаем плату сразу после выпуска. За время пути на склад может прийти урожай.
+	var food0 := int(st.stock["food"])
+	_step_sim(sim)
+	if st.soldiers_alive(yard.id) != slots.size() or int(st.stock["food"]) != food0:
+		return false
+	_step_sim(sim)
+	var food := food0 - int(st.stock["food"])
+	if st.soldiers_alive(yard.id) != slots.size() + 1 or food != int(cost["food"]):
+		return false
 	var born: GameState.Soldier = null
 	for _i in int(round(20.0 / Defs.TICK)):
 		st.phase = "day"
@@ -7826,25 +8012,33 @@ func _crew_replace() -> bool:
 		_step_sim(sim)
 		for u in _bow_archers(st):
 			var a: GameState.Soldier = u
-			if slots.has(a.id) or a == man:
-				continue
-			if _aloft(a, tower):
+			if not slots.has(a.id) and a != man:
 				born = a
-		if born != null:
+		if born != null and _aloft(st.crew_man(tower), tower):
 			break
+	var replacement := st.crew_man(tower)
+	if replacement == null or born == null or slots.size() != 5 or born.slot_i != man.slot_i:
+		return false
+	if reserve:
+		if not slots.has(replacement.id) or born.crew >= 0 or _xy(born.pos, born.slot) > 3.0:
+			return false
+	elif replacement != born:
+		return false
 	var same := 0
 	for id in slots.keys():
 		var u: GameState.Soldier = st.soldiers.get(id)
 		if u == null or not u.alive:
 			continue
 		var was: Vector3 = places[id]
-		if int(u.slot_i) == int(slots[id]) and _xy(u.pos, was) < 3.0 and not _aloft(u, tower):
+		if u.slot_i != int(slots[id]):
+			return false
+		if u != replacement and _xy(u.pos, was) < 3.0 and not _aloft(u, tower):
 			same += 1
 	var wood := wood0 - int(st.stock["wood"])
 	var stone := stone0 - int(st.stock["stone"])
-	var up := 1 if born != null else 0
-	print("  замена: пост %d, дерево −%d, камень −%d, на башне %d, места %d, ждёт %d" % [post, wood, stone, up, same, wait_ok])
-	return post > 0 and wood == int(cost["wood"]) and stone == int(cost["stone"]) and up == 1 and same == slots.size() and wait_ok == 1
+	var up := _aloft(replacement, tower)
+	print("  замена: резерв %s, пост %d, еда −%d, наверху %s, остались %d, ждёт %d" % [reserve, post, food, up, same, wait_ok])
+	return post > 0 and tower.post == post and wood == int(cost["wood"]) and stone == int(cost["stone"]) and up and same == (4 if reserve else 5) and wait_ok == 1
 
 
 func _crew_net() -> bool:
@@ -8098,6 +8292,7 @@ func _watch_replace() -> bool:
 		print("  замена дозора: пост 0, вид —, наверху 0, ждёт 0")
 		return false
 	_watch_put(sim, tower, man)
+	var original := _bow_archers(st)
 	var kind := man.kind
 	st.phase = "day"
 	st.phase_left = 100000.0
@@ -8119,16 +8314,14 @@ func _watch_replace() -> bool:
 			var a: GameState.Soldier = u
 			if a == man or not a.alive:
 				continue
-			if a.crew == tower.id:
-				_watch_put(sim, tower, a)
-				if _aloft(a, tower):
-					born = a
+			if a.crew == tower.id and _aloft(a, tower):
+				born = a
 		if born != null:
 			break
 	var same := 1 if born != null and born.kind == kind else 0
 	var up := 1 if born != null else 0
 	print("  замена дозора: пост %d, вид %s, наверху %d, ждёт %d, тот же %d" % [post, kind, up, 1 if wait_ok else 0, same])
-	return post > 0 and wait_ok and up == 1 and same == 1 and tower.post_kind == kind
+	return post > 0 and wait_ok and up == 1 and same == 1 and tower.post_kind == kind and original.has(born)
 
 
 ## Радиус источника обзора ровно в этой точке. Солдат на площадке сюда не попадает, если его ещё нет.
@@ -11920,14 +12113,18 @@ func _army_quota_post() -> bool:
 	if st.soldiers_alive(bow.id) != cap - 1 or st.stock != cost or tower.post <= 0 or st.crew_man(tower) != null:
 		print("  после снижения квоты казарма не должна заменять погибшего")
 		return false
+	_step_sim(sim)
+	var serving := st.crew_man(tower)
+	if serving == null or serving == man or st.stock != cost or st.soldiers_alive(bow.id) != cap - 1:
+		return false
 	sim.command(1, ["army_quota", bow.id, "archer", 1])
 	sim._tick_barracks(every)
 	var replacement := st.crew_man(tower)
 	for key in cost:
 		if int(st.stock[key]) != 0:
 			return false
-	print("  пост дождался замены после возврата квоты, цена %s" % Defs.cost_text(cost))
-	return replacement != null and replacement != man and replacement.kind == "archer" and st.soldiers_alive(bow.id) == cap
+	print("  запасной занял пост, после возврата квоты казарма пополнила строй за %s" % Defs.cost_text(cost))
+	return replacement == serving and replacement.kind == "archer" and st.soldiers_alive(bow.id) == cap
 
 
 ## Два шага по одному составу до следующего тика. Подключение с нуля и поток событий
