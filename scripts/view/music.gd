@@ -310,6 +310,14 @@ func _in_track(stream: AudioStream, pos: float) -> float:
 
 
 func _load_stream(file: String, pool: String) -> AudioStream:
+	# Личные дневные записи остаются у игрока и не входят в экспорт игры.
+	if pool == "day" and _file_in_pool(pool, file):
+		var local_path := "user://music/day/" + file
+		if FileAccess.file_exists(local_path):
+			var track := AudioStreamMP3.load_from_file(local_path)
+			if track != null and track.get_length() > 0.0:
+				track.loop = false
+				return track
 	var path := DIR + file
 	if not ResourceLoader.exists(path):
 		push_warning("Музыка: нет файла %s" % path)
