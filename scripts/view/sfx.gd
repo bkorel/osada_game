@@ -25,13 +25,17 @@ const COMBAT_GAIN := {
 	"ice_breath": 0.5, "dragon_fire": 0.5, "skel_rise": 0.55, "skarch_rise": 0.55,
 	"zom_rise": 0.55, "lich_rise": 0.55,
 }
-enum Priority { STEP, EFFECT, IMPORTANT }
+## Крики толпы берут только последние три канала. Предупреждения сохраняют свой резерв.
+const CROWD_VOICES := 3
+const CRY_PITCH := [1.0, 0.96, 1.04]
+enum Priority { STEP, CROWD, EFFECT, HERO, IMPORTANT }
 
 class Voice:
 	var player := AudioStreamPlayer.new()
 	var priority := Priority.STEP
 	var gain := 0.0
 
+const WAR_CRY := ["for_the_castle", "for_our_own", "hold_the_line"]
 const BARK_CHANCE := 0.25
 const BARK_PAUSE_MS := 8000
 ## Доля жребия, при которой берётся свой набор, а не обычный выкрик.
@@ -86,6 +90,10 @@ var combat_cue := ""
 var _hero_voice: AudioStreamPlayer
 var _next_bark_at := 0
 var _last_bark := ""
+var _cry_pitch := {}
+var _war_cry_waiting := false
+var _replaced_cue := ""
+var _combo_target := -1
 
 
 func _ready() -> void:
@@ -115,6 +123,8 @@ func _ready() -> void:
 
 
 func _process(_dt: float) -> void:
+	if _war_cry_waiting and not _hero_voice.playing:
+		_war_cry()
 	var now := Time.get_ticks_msec()
 	for name: String in _combat_pending.keys():
 		_flush_combat(name, now)
@@ -155,21 +165,24 @@ func has_cue(name: String) -> bool:
 	return not _clip_names(name).is_empty()
 
 
-func play(name: String, gain: float = 1.0) -> bool:
+func play(name: String, gain: float = 1.0, pitch: float = 1.0, priority: Priority = Priority.EFFECT) -> bool:
 	if gain <= MIN_GAIN:
 		return false
 	var choices := _clip_names(name)
 	if choices.is_empty():
 		return false
-	var priority := Priority.EFFECT
 	if IMPORTANT.has(name):
 		priority = Priority.IMPORTANT
-	elif name.begins_with("step_"):
+	elif priority == Priority.EFFECT and name.begins_with("step_"):
 		priority = Priority.STEP
 	var voice := _pick_voice(priority, gain)
 	if voice == null:
 		return false
 	var index := int(_next_variant.get(name, 0))
+	if priority == Priority.CROWD:
+		var tone := int(_cry_pitch.get(name, 0))
+		pitch = CRY_PITCH[tone]
+		_cry_pitch[name] = (tone + 1) % CRY_PITCH.size()
 	var clip := choices[index]
 	var stream: AudioStream = _streams[clip]
 	if choices.size() > 1:
@@ -177,17 +190,25 @@ func play(name: String, gain: float = 1.0) -> bool:
 	voice.priority = priority
 	voice.gain = gain
 	voice.player.stream = stream
+	# После тяжёлого удара тот же канал может достаться огру или рогу.
+	voice.player.pitch_scale = pitch
 	voice.player.volume_db = linear_to_db(gain)
 	voice.player.play()
 	return true
 
 
 func play_cue(name: String, gain: float = 1.0) -> bool:
-	return play(name, gain)
+	if name.begins_with("step_") or name.begins_with("wing_") or name.begins_with("hero_") or name.begins_with("ogre_"):
+		return play(name, gain)
+	# Смерть пачки или взмах сразу многих бойцов не должны забить весь пул.
+	var priority := Priority.IMPORTANT if IMPORTANT.has(name) else Priority.CROWD
+	return gain > MIN_GAIN and _queue_combat(name, gain, 1.0, priority)
 
 
 func _pick_voice(priority: Priority, gain: float) -> Voice:
 	var first := 0 if priority == Priority.IMPORTANT else RESERVED_VOICES
+	if priority == Priority.CROWD:
+		first = maxi(first, _voices.size() - CROWD_VOICES)
 	var weakest: Voice
 	for i in range(first, _voices.size()):
 		var voice := _voices[i]
@@ -208,7 +229,7 @@ func cue_length(name: String) -> float:
 
 
 ## Один клип на группу совпавших ударов или выстрелов, на громкости ближайшего.
-func _queue_combat(name: String, gain: float) -> bool:
+func _queue_combat(name: String, gain: float, pitch: float = 1.0, priority: Priority = Priority.EFFECT) -> bool:
 	if not has_cue(name):
 		return false
 	if gain > MIN_GAIN:
@@ -216,9 +237,16 @@ func _queue_combat(name: String, gain: float) -> bool:
 		_flush_combat(name, now)
 		if _combat_pending.has(name):
 			var pending: Dictionary = _combat_pending[name]
+			# Громкость берём у ближайшей цели, акцент третьего удара сохраняем на весь взмах.
+			var current := int(pending["priority"])
+			var louder := gain > float(pending["gain"])
 			pending["gain"] = maxf(float(pending["gain"]), gain)
+			if priority > current or (priority == current and louder):
+				pending["pitch"] = pitch
+				pending["priority"] = priority
 		else:
-			_combat_pending[name] = {"until": now + COMBAT_WINDOW_MS, "gain": gain}
+			_combat_pending[name] = {"until": now + COMBAT_WINDOW_MS, "gain": gain,
+				"pitch": pitch, "priority": priority}
 	return true
 
 
@@ -227,7 +255,7 @@ func _flush_combat(name: String, now: int) -> void:
 	if pending.is_empty() or now < int(pending["until"]):
 		return
 	_combat_pending.erase(name)
-	play(name, float(pending["gain"]) * float(COMBAT_GAIN.get(name, 1.0)))
+	play(name, float(pending["gain"]) * float(COMBAT_GAIN.get(name, 1.0)), pending["pitch"], pending["priority"])
 
 
 ## События fx с сервера. Рог, колокол, закат и фраза героя без дистанции.
@@ -237,6 +265,26 @@ func on_fx(kind: String, pos: Vector3, a: Variant, b: Variant) -> void:
 	SfxCombat.on_fx(self, kind, a, b)
 	var cue := combat_cue
 	combat_cue = ""
+	# В пакете за приёмом сразу идёт его обычный взмах или выстрел. Заменяем только этот звук.
+	var replaced := _replaced_cue
+	_replaced_cue = ""
+	if not replaced.is_empty() and cue == replaced:
+		return
+	if kind == "ability":
+		_ability(pos, a, b)
+		return
+	if kind == "rain":
+		_queue_combat("bow_loose", far * 0.45, 1.08, Priority.HERO)
+		return
+	if kind == "combo_hit":
+		# Между маркером и hit может прийти цифра урона. Снимка героя не ждём.
+		_combo_target = int(b)
+		return
+	if kind == "hit" and _combo_target >= 0:
+		var heavy: bool = a == _combo_target and b == "sword"
+		_combo_target = -1
+		if heavy and _queue_combat(cue, far, 0.78, Priority.HERO):
+			return
 	# Каталог играет сам. Меч, баллиста и катапульта не дублируют его своим старым файлом.
 	var has_combat := _queue_combat(cue, far)
 	match kind:
@@ -264,9 +312,38 @@ func on_fx(kind: String, pos: Vector3, a: Variant, b: Variant) -> void:
 		"die":
 			# Свой крик смерти уже сыграл SfxVoices. Нет файла — крупный враг как раньше.
 			if _big_enemy(String(b)) and not SfxVoices.has_death(String(b)):
-				play("die_big", far)
+				_queue_combat("die_big", far)
 		"hero_kill":
 			_bark(String(a), String(b))
+
+
+## Выбираем по облику, а не по номеру игрока. Рывок и отскок слышны там, где он приземлился.
+func _ability(origin: Vector3, id: Variant, data: Variant) -> void:
+	if st == null or not data is Array or data.size() < 2 or not data[1] is Vector3:
+		return
+	var h: GameState.Hero = st.heroes.get(id)
+	if h == null:
+		return
+	var slot := int(data[0])
+	var target: Vector3 = data[1]
+	if h.look == "hero_meshy":
+		match slot:
+			1:
+				if _queue_combat("sword_air", _hear_mul(origin) * 1.6, 0.76, Priority.HERO):
+					_replaced_cue = "sword_air"
+			2:
+				_queue_combat("step_armor", _hear_mul(target) * 0.72, 0.8, Priority.HERO)
+			3:
+				_war_cry()
+	elif h.look == "hero_red":
+		match slot:
+			1, 3:
+				var pitch := 1.16 if slot == 1 else 0.84
+				if _queue_combat("bow_loose", _hear_mul(origin), pitch, Priority.HERO):
+					_replaced_cue = "xbow_hero"
+			2:
+				# Сам выстрел уже приходит с места отскока.
+				_queue_combat("step_leather", _hear_mul(target) * 0.6, 0.9, Priority.HERO)
 
 
 ## 1, если героя этого игрока нет: сервер звук не крутит, а ранний fx не глушим в ноль.
@@ -283,7 +360,7 @@ func _hear_mul(pos: Vector3) -> float:
 
 func _bark(look: String, enemy: String) -> void:
 	var now := Time.get_ticks_msec()
-	if _hero_voice.playing or now < _next_bark_at or randf() >= BARK_CHANCE:
+	if _war_cry_waiting or _hero_voice.playing or now < _next_bark_at or randf() >= BARK_CHANCE:
 		return
 	var prefix: String = BARK_PREFIX.get(look, "")
 	if prefix.is_empty():
@@ -294,13 +371,25 @@ func _bark(look: String, enemy: String) -> void:
 	# Свой набор не вытесняет обычный выкрик: жребий делит их пополам.
 	var pool := bark_pool(enemy, randf(), not custom.is_empty(), not general.is_empty())
 	var choices := custom if pool == "custom" else general
+	_say(prefix, choices)
+
+
+func _war_cry() -> void:
+	# Клич — команда игрока. Если ещё звучит добивание, даём ему договорить.
+	_war_cry_waiting = _hero_voice.playing
+	if not _war_cry_waiting:
+		var prefix: String = BARK_PREFIX["hero_meshy"]
+		_say(prefix, _ready_lines(prefix, WAR_CRY))
+
+
+func _say(prefix: String, choices: Array[String]) -> void:
 	if choices.is_empty():
 		return
 	var line: String = choices.pick_random()
 	_hero_voice.stream = _streams[prefix + line]
 	_hero_voice.play()
 	_last_bark = line
-	_next_bark_at = now + BARK_PAUSE_MS
+	_next_bark_at = Time.get_ticks_msec() + BARK_PAUSE_MS
 
 
 ## «custom», если у врага есть загруженные свои реплики и выпал их жребий.

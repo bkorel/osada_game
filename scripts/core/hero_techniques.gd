@@ -208,13 +208,17 @@ static func _path_end(st: GameState, start: Vector3, delta: Vector3) -> Vector3:
 
 
 ## Направление и дальность обычного взмаха проверены в Sim вместе с добычей.
-static func sword_hit(sim: Sim, h: GameState.Hero, e: GameState.Enemy, damage: float) -> void:
+static func sword_hit(sim: Sim, h: GameState.Hero, e: GameState.Enemy, damage: float, first_hit: bool = true) -> bool:
 	if not _reachable(sim, h.pos, e):
-		return
+		return false
+	# Один маркер перед первым настоящим попаданием. Обычные hit остаются у всех целей.
+	if first_hit and h.combo == Defs.COMBO_DAMAGE.size():
+		sim._fx("combo_hit", e.pos, h.id, e.id)
 	var mul := float(Defs.COMBO_DAMAGE[h.combo - 1]) if h.combo > 0 else 1.0
 	sim._damage_enemy(e, damage * mul, "sword", h.id)
 	if h.combo == Defs.COMBO_DAMAGE.size():
 		_push(sim, e, h.swing_dir, Defs.COMBO_PUSH)
+	return true
 
 
 static func _reachable(sim: Sim, pos: Vector3, e: GameState.Enemy) -> bool:

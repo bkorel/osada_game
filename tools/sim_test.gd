@@ -269,6 +269,7 @@ func _suite() -> bool:
 	ok = _run("hero_growth_net", _hero_growth_net) and ok
 	ok = _run("hero_techniques", _hero_techniques) and ok
 	ok = _run("hero_kill_fx", _hero_kill_fx) and ok
+	ok = _run("combo_hit_fx", _combo_hit_fx) and ok
 	ok = _run("bark_pool", _bark_pool) and ok
 	ok = _run("voice_name", _voice_name) and ok
 	ok = _run("hit_cue", _hit_cue) and ok
@@ -3098,6 +3099,69 @@ func _veteran_net() -> bool:
 	var back = client.soldiers.get(recruit.id)
 	print("  ветеран у хоста и двух клиентов, максимум здоровья: ", man.max_hp, " / пополнение: ", recruit.max_hp)
 	return back != null and back.id != man.id and not back.veteran() and back.kills == 0 and back.xp == 0 and back.nights == 0 and back.max_hp == base and client.soldiers[man.id].xp == 215
+
+
+func _combo_hit_fx() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	h.pos = Vector3(0, st.ground(0, 50), 50)
+	h.swing_dir = Vector3.BACK
+	var high := _plant(sim, "orc", h.pos + Vector3.BACK)
+	high.pos.y += Defs.SWORD_LIFT + 1.0
+	h.combo = Defs.COMBO_DAMAGE.size()
+	sim.events.clear()
+	sim._sword_hit(h)
+	var ok := _pass("недосягаемая цель без акцента", not _fx_has(sim, "combo_hit") and not _fx_has(sim, "hit"))
+
+	var a := _plant(sim, "orc", h.pos + Vector3.BACK)
+	var b := _plant(sim, "orc", h.pos + Vector3.BACK * 1.5)
+	a.hp = 1000.0
+	b.hp = 1000.0
+	for step in range(1, Defs.COMBO_DAMAGE.size()):
+		sim.events.clear()
+		h.combo = step
+		sim._sword_hit(h)
+		ok = _pass("обычное попадание без акцента", _fx_has(sim, "hit") and not _fx_has(sim, "combo_hit")) and ok
+
+	# Рядом с промахнувшимся героем в тот же тик попал мечник.
+	sim.events.clear()
+	h.combo = Defs.COMBO_DAMAGE.size()
+	h.combo_left = Defs.COMBO_WINDOW - Defs.SWING_DELAY
+	h.swing_dir = Vector3.FORWARD
+	sim._sword_hit(h)
+	var u := GameState.Soldier.new()
+	u.kind = "swordsman"
+	u.pos = h.pos
+	u.target = a.id
+	sim._soldier_hit(u, Defs.SOLDIERS[u.kind])
+	var sfx := Sfx.new()
+	sfx.st = st
+	for ev: Array in sim.events:
+		if ev[0] == "fx":
+			sfx.on_fx(ev[1], ev[2], ev[3], ev[4])
+	var pending: Dictionary = sfx._combat_pending.get("sword_flesh", {})
+	var pitch := float(pending.get("pitch", 1.0))
+	print("  мечник рядом с промахом героя: ", pitch)
+	ok = _pass("мечник без акцента", not pending.is_empty() and is_equal_approx(pitch, 1.0) and not _fx_has(sim, "combo_hit")) and ok
+	sfx.free()
+
+	sim.events.clear()
+	h.swing_dir = Vector3.BACK
+	a.hp = 1.0
+	sim._sword_hit(h)
+	var hits: Array = []
+	var markers: Array = []
+	for ev: Array in sim.events:
+		if ev[0] != "fx":
+			continue
+		if ev[1] == "hit" and ev[4] == "sword":
+			hits.append(ev[3])
+		if ev[1] == "combo_hit":
+			markers.append([ev[3], ev[4]])
+	print("  третий удар: цели ", hits, ", маркеры ", markers)
+	ok = _pass("удар в толпе сохраняет попадания и добивание", hits == [a.id, b.id] and _fx_has(sim, "die") and _fx_has(sim, "hero_kill")) and ok
+	return _pass("один акцент на весь третий взмах", markers == [[h.id, a.id]]) and ok
 
 
 func _hero_kill_fx() -> bool:

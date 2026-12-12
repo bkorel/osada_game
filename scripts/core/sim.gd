@@ -2529,6 +2529,7 @@ func _sword_hit(h: GameState.Hero) -> void:
 	var dmg := Defs.SWORD_DMG * _forge()
 	if h.gear == "blade":
 		dmg *= 1.0 + Defs.BLADE_BONUS
+	var first_hit := true
 	for e: GameState.Enemy in st.enemies.values():
 		if not e.alive or e.lift > Defs.SWORD_LIFT:
 			continue
@@ -2538,7 +2539,8 @@ func _sword_hit(h: GameState.Hero) -> void:
 			continue
 		if d > 0.7 and to.dot(dir) / d < Defs.SWORD_ARC:
 			continue
-		HeroTechniques.sword_hit(self, h, e, dmg)
+		if HeroTechniques.sword_hit(self, h, e, dmg, first_hit):
+			first_hit = false
 	# Постройки вражеских баз ломаются мечом по тем же правилам дуги, что и враги.
 	for s: GameState.Struct in st.structs:
 		# Недострой ещё не breakable: в сумму прочности мира он не входит,
