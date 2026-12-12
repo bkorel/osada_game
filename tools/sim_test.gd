@@ -273,6 +273,7 @@ func _suite() -> bool:
 	ok = _run("hero_gear_buy", _hero_gear_buy) and ok
 	ok = _run("hero_gear_effects", _hero_gear_effects) and ok
 	ok = _run("hero_growth_net", _hero_growth_net) and ok
+	ok = _run("hero_snapshot", _hero_snapshot) and ok
 	ok = _run("hero_techniques", _hero_techniques) and ok
 	ok = _run("hero_kill_fx", _hero_kill_fx) and ok
 	ok = _run("combo_hit_fx", _combo_hit_fx) and ok
@@ -3164,6 +3165,85 @@ func _hero_growth_net() -> bool:
 		return false
 	var fresh := Sim.new(GameState.new(WorldMap.new(7)), 7).add_hero(18, "hero_red")
 	return fresh.get("xp") == 0 and fresh.get("level") == 1 and fresh.get("ability_points") == 0 and fresh.get("gear") == "" and fresh.ability_levels == [1, 0, 0]
+
+
+## Прежняя запись с мешком-словарём и приёмами в хвосте. Сверяем все передаваемые поля.
+func _old_hero_row(h: GameState.Hero) -> Array:
+	return [h.id, h.slot, h.pos, h.yaw, h.moving, h.hp, h.alive, h.respawn, h.carry, h.mount,
+		h.aim, h.act, h.act_seq, h.attack_cd, h.shoot_cd, h.dodge_cd, h.dodge_left, h.working,
+		h.slow, h.slow_mul, h.look, HeroTechniques.pack(h)]
+
+
+func _hero_snapshot() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var knight := sim.add_hero(1)
+	var ranger := sim.add_hero(123456789)
+	var start := var_to_bytes(st.pack_dynamic()[0]).size()
+	# На карте остаются обычные обитатели старта. Без волны и летящих снарядов.
+	var forge := _of_kind(st, "forge")
+	var store := _of_kind(st, "storehouse")
+	for building: GameState.Struct in [forge, store]:
+		building.built = true
+		building.hp = building.max_hp
+	st.stock.wood = 100
+	st.stock.iron = 100
+	for h: GameState.Hero in [knight, ranger]:
+		h.pos = forge.pos
+		h.xp = Defs.HERO_LEVEL_XP.back()
+		h.ability_points = (Defs.HERO_TRAINING_LIMIT - 1) * Defs.HERO_POINTS_PER_LEVEL
+		var gear := "shield" if h == knight else "power"
+		sim.command(h.id, ["hero_gear", gear])
+		for slot in [2, 3, 1, 3, 3, 2]:
+			sim.command(h.id, ["ability_up", slot, h.ability_levels[slot - 1]])
+		if h.gear != gear or h.ability_levels != [2, 2, 3] or h.ability_points != 2:
+			return false
+		h.pos = Vector3(3.125 + h.slot, 0, 40)
+		h.pos.y = st.ground(h.pos.x, h.pos.z)
+		h.aim = h.pos + Vector3(1.3, 0, -2.7)
+		h.carry = {"wood": 31 - h.slot, "stone": 15, "iron": 10 + h.slot, "crystal": 4, "food": 0}
+		sim.command(h.id, ["ability", 3, h.aim])
+		h.ability_cd[0] = 1.0 / 3.0
+		h.ability_cd[1] = PI + h.slot
+		h.hp -= 1.0 / (7 + h.slot)
+	sim._tick_heroes(Defs.TICK)
+	if knight.carried() != st.carry_cap() or ranger.carried() != st.carry_cap():
+		return false
+	if knight.aura_left <= 0.0 or ranger.rain_left <= 0.0 or not st.shots.is_empty():
+		return false
+	var packet: Array = st.pack_dynamic()[0]
+	var active := var_to_bytes(packet).size()
+	print("  снимок двоих: старт %d, полные мешки, экипировка и приёмы %d байт" % [start, active])
+	var client := GameState.new(WorldMap.new(7))
+	for legacy in [false, true]:
+		client.heroes.clear()
+		if legacy:
+			packet[6] = [_old_hero_row(knight), _old_hero_row(ranger)]
+		client.unpack_dynamic(bytes_to_var(var_to_bytes(packet)), -1)
+		for h: GameState.Hero in [knight, ranger]:
+			var copy: GameState.Hero = client.heroes.get(h.id)
+			if copy == null or var_to_bytes(_old_hero_row(copy)) != var_to_bytes(_old_hero_row(h)):
+				print("  потеря данных героя %d, прежняя запись %s" % [h.id, legacy])
+				return false
+	# Проверяем обе длины записи приёмов до применения правил конкретной версии игры.
+	var rows := [_old_hero_row(knight), _old_hero_row(ranger)]
+	var mastery: Array[int] = [9, 0, 7]
+	rows[0][21] = rows[0][21].slice(0, 14)
+	rows[1][21] = rows[1][21].slice(0, 14) + [9, mastery]
+	var encoded: Variant = GameState._encode_heroes(rows)
+	if var_to_bytes(GameState._decode_heroes(bytes_to_var(var_to_bytes(encoded)))) != var_to_bytes(rows):
+		return false
+	# Запас на расширение правил: новый ключ, другие пределы, счётчики за 32 бита.
+	knight.carry["salt"] = 300
+	knight.xp = (1 << 40) + 1
+	knight.gear = "new_gear"
+	knight.ability_points = 256
+	knight.ability_levels[0] = 4
+	client.unpack_dynamic(bytes_to_var(var_to_bytes(st.pack_dynamic()[0])), -1)
+	if var_to_bytes(_old_hero_row(client.heroes[knight.id])) != var_to_bytes(_old_hero_row(knight)):
+		return false
+	# Оставляем место под служебные поля при MTU 1392.
+	return maxi(start, active) <= 1280
 
 
 func _hero_techniques() -> bool:

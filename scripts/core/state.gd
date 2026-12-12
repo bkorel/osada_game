@@ -2377,6 +2377,34 @@ var _snap_got := {}                 # какие части текущего н�
 var _snap_cur := -1
 
 
+# Предел распаковки у клиента. Более длинные записи передаём прежним массивом целиком.
+const _HERO_ROWS_LIMIT := 16 * 1024
+
+
+## Сжимаем героев вместе: повторяются ключи мешков, типы полей и многие значения.
+## Сохраняем исходную точность и весь хвост HeroTechniques, в том числе новые поля.
+static func _encode_heroes(rows: Array) -> Variant:
+	if rows.is_empty():
+		return rows
+	var raw := var_to_bytes(rows)
+	if raw.size() > _HERO_ROWS_LIMIT:
+		return rows
+	var packed := raw.compress(FileAccess.COMPRESSION_DEFLATE)
+	if packed.is_empty() or packed.size() + 8 >= raw.size():
+		return rows
+	return packed
+
+
+static func _decode_heroes(data: Variant) -> Variant:
+	if data is Array:
+		return data
+	if data is PackedByteArray:
+		var raw: PackedByteArray = data.decompress_dynamic(_HERO_ROWS_LIMIT, FileAccess.COMPRESSION_DEFLATE)
+		if not raw.is_empty():
+			return bytes_to_var(raw)
+	return null
+
+
 ## Снимок подвижных сущностей: массив пакетов. Враги — 12 байт, свои солдаты — 18, с историей — 25.
 ## Солдат целиком в первом пакете: их мало, дробить незачем.
 func pack_dynamic() -> Array:
@@ -2411,7 +2439,7 @@ func pack_dynamic() -> Array:
 		var troops := _pack_soldiers() if part == 0 else PackedByteArray()
 		# Доля подготовки едет здесь, а не событием struct: таймер меняется каждый тик.
 		var trains := _pack_trains() if part == 0 else PackedByteArray()
-		out.append([_snap_seq, part, parts, time, phase_left, wave_left, hs if part == 0 else [], buf.data_array, ss if part == 0 else [], troops, trains])
+		out.append([_snap_seq, part, parts, time, phase_left, wave_left, _encode_heroes(hs) if part == 0 else [], buf.data_array, ss if part == 0 else [], troops, trains])
 	return out
 
 
@@ -2548,7 +2576,9 @@ func unpack_dynamic(data: Array, own_id: int) -> void:
 	phase_left = data[4]
 	wave_left = data[5]
 	if data[1] == 0:
-		_unpack_heroes(data[6], own_id)
+		var rows: Variant = _decode_heroes(data[6])
+		if rows is Array:
+			_unpack_heroes(rows, own_id)
 		_unpack_shots(data[8])
 		if data.size() > 9:
 			_unpack_soldiers(data[9])
