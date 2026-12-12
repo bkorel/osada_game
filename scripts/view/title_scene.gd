@@ -3,6 +3,7 @@ extends Node3D
 ## Главное меню. Четыре армии стоят у своих крепостей вокруг одного замка.
 ## У победы своя композиция, камера и свет. Земля, модели и огонь общие.
 const _PortraitPose := preload("res://scripts/view/hero_portrait_pose.gd")
+const _TitleSky := preload("res://scripts/view/title_sky.gd")
 const _TitleFlight := preload("res://scripts/view/title_flight.gd")
 
 var _CAM_AT := Vector3(0.0, 3.2, -13.2)
@@ -16,7 +17,6 @@ const _QUARTER := -TAU / _FRONT_COUNT
 const _FOE_PERIOD := 9.0
 const _TURN_SEC := 7.0
 const _SHADOW_CAP := 4
-const _TORCH_NIGHT := 0.32
 
 var _DUSK := 0.22
 var _NIGHT := 0.0
@@ -33,6 +33,8 @@ var _rng := RandomNumberGenerator.new()
 var _cam: Camera3D
 var _env: Environment
 var _sun: DirectionalLight3D
+var _sky: _TitleSky
+var _braziers: Array[CastleBrazier] = []
 var _time := 0.0
 var _shadows := 0
 var _figures: Array[UnitView] = []
@@ -76,7 +78,6 @@ func _prepare() -> void:
 	_rng.seed = _scene_seed()
 	_tone.seed = 11
 	_tone.frequency = 0.02
-	UnitView.night = _torch_night()
 
 
 func _scene_seed() -> int:
@@ -84,7 +85,7 @@ func _scene_seed() -> int:
 
 
 func _torch_night() -> float:
-	return _TORCH_NIGHT
+	return _NIGHT
 
 
 ## Положения в постановке заданы для первого фронта. Каждая следующая
@@ -98,10 +99,9 @@ func _compose() -> void:
 	_build_atmosphere()
 	_env.adjustment_saturation = 1.04
 	_env.adjustment_contrast = 1.02
-	_env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	_env.ambient_light_color = Color("#bccce9")
-	_env.ambient_light_sky_contribution = 0.55
 	_build_ground()
+	_sky = _TitleSky.new(_env, _sun, _noise_tex, _FOE_PERIOD + _TURN_SEC, _QUARTER)
+	_NIGHT = _sky.update(_time)
 	_build_castle()
 	_ours = Node3D.new()
 	_ours.name = "Defenders"
@@ -136,6 +136,14 @@ func _compose() -> void:
 
 func _process(dt: float) -> void:
 	_time += dt
+	if _sky != null:
+		_NIGHT = _sky.update(_time)
+		for brazier in _braziers:
+			brazier.update(_time, _NIGHT)
+	# UnitView читает общую долю ночи в follow. Меню уходит через queue_free,
+	# и до его удаления в дереве уже может жить другая сцена.
+	var previous_night := UnitView.night
+	UnitView.night = _torch_night()
 	if _ours != null:
 		var period := _FOE_PERIOD + _TURN_SEC
 		var clock := fposmod(_time, period * _FRONT_COUNT)
@@ -162,6 +170,7 @@ func _process(dt: float) -> void:
 	_tick_air(dt)
 	_tick_lamps(dt)
 	_tick_extra(dt)
+	UnitView.night = previous_night
 
 
 ## Даже в середине облёта видимость определяется настоящим положением фигур.
@@ -434,6 +443,12 @@ func _build_castle() -> void:
 		var side := Node3D.new()
 		castle.add_child(side)
 		side.rotation.y = i * _QUARTER
+		# У ворот башни выступают на 2,5 м, у стены — только лицевая кладка.
+		for j in 2:
+			var bowl := CastleBrazier.new(i * 2 + j)
+			bowl.position = Vector3(-4.2 if j == 0 else 4.2, 0.0, -15.1 if i == 0 else -13.4)
+			side.add_child(bowl)
+			_braziers.append(bowl)
 		if i == 0:
 			_prop("gatehouse", Vector3(0, 0, -11), 0.0, side)
 		else:
@@ -778,10 +793,13 @@ func _build_camera() -> void:
 
 
 func _warm() -> void:
+	var previous_night := UnitView.night
+	UnitView.night = _torch_night()
 	for v in _figures:
 		if bool(v.get_meta("air", false)):
 			continue
 		v.follow(v.position, v.rotation.y, false, 0.016)
+	UnitView.night = previous_night
 	if _knight != null:
 		_PortraitPose.stand(_knight)
 	_tick_air(0.016)
@@ -915,6 +933,50 @@ func _no_shadow(node: Node) -> void:
 	for sub in node.find_children("*", "GeometryInstance3D", true, false):
 		var geom: GeometryInstance3D = sub
 		geom.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+
+
+## В модели жаровни уже есть пламя. Как в партии, днём убираем и саму чашу.
+## Порядок розжига и фаза мерцания не расходуют случайные числа постановки.
+class CastleBrazier:
+	extends Node3D
+
+	var _light := OmniLight3D.new()
+	var _flames: Array[CPUParticles3D] = []
+	var _index: int
+
+	func _init(index: int) -> void:
+		_index = index
+		visible = false
+		add_child(Models.make("brazier"))
+		for flame: CPUParticles3D in UnitView.make_flames():
+			flame.position.y = 1.18
+			flame.scale = Vector3.ONE * 0.85
+			flame.emitting = false
+			add_child(flame)
+			_flames.append(flame)
+		_light.position.y = 1.55
+		_light.light_color = Defs.TORCH_COLOR
+		# Замок уменьшен до 60%, радиус OmniLight3D задаётся в метрах мира.
+		_light.omni_range = Defs.CASTLE_TORCH_RANGE * 0.60
+		_light.omni_attenuation = 1.3
+		_light.shadow_enabled = false
+		add_child(_light)
+
+	func update(time: float, night: float) -> void:
+		var start := 0.36 + _index * 0.045
+		var strength := smoothstep(start, start + 0.20, night)
+		var lit := strength > 0.0
+		if lit != visible:
+			visible = lit
+			for flame in _flames:
+				flame.emitting = lit
+				if lit:
+					flame.restart()
+		if lit:
+			var flick: Dictionary = Defs.CASTLE_TORCH_FLICK
+			var phase := time * float(flick["hz"]) + _index * 1.7
+			var wave := float(flick["base"]) + float(flick["a"]) * sin(phase) + float(flick["b"]) * sin(phase * float(flick["k"]))
+			_light.light_energy = Defs.CASTLE_TORCH_ENERGY * strength * maxf(wave, 0.0)
 
 
 func _brazier(at: Vector3, parent: Node = null, energy: float = 1.9) -> void:
@@ -1203,4 +1265,6 @@ func _tick_lamps(dt: float) -> void:
 			var wave := base + amp * sin(ph) + amp2 * sin(ph * k)
 			_lamps[i].light_energy = _lamp_energy[i] * maxf(wave, 0.0)
 		else:
-			_lamps[i].light_energy = _lamp_energy[i] * (1.0 + 0.05 * sin(_time * 0.6 + _lamp_phase[i]))
+			# Мягкое заполнение перед строем сохраняет лица под затемнением меню.
+			var fill := 1.0 + 0.65 * _NIGHT
+			_lamps[i].light_energy = _lamp_energy[i] * fill * (1.0 + 0.05 * sin(_time * 0.6 + _lamp_phase[i]))
