@@ -1246,6 +1246,8 @@ func _sync_heroes(dt: float) -> void:
 			view = UnitView.new()
 			add_child(view)
 			view.setup(model_name, Color(0.3, 0.5, 0.9), Color(0.3, 0.8, 0.35), 1.9, Color(0.35, 0.65, 1.0, 0.7) if knight else Color(1.0, 0.45, 0.35, 0.7))
+			if knight or model_name == "hero_red":
+				HeroTools.new().setup(view, knight)
 			view.run_on_move = knight
 			view.walk_speed = 1.0 if knight else 2.0
 			view.set_meta("seq", h.act_seq)
@@ -1265,8 +1267,8 @@ func _sync_heroes(dt: float) -> void:
 			view.place(pos, yaw)
 		# В кадре и на разведанной клетке фигура играет. Иначе стоит где сказано, без анимации.
 		var shown := fog.known(pos.x, pos.z) and _unit_in_frame(view, pos)
-		if knight and not h.alive and not view.is_dead():
-			_set_hero_gear(view, "sword")
+		if not h.alive and not view.is_dead():
+			_set_hero_gear(view, "sword" if knight else "stow")
 		if not h.alive and not view.is_dead() and not shown:
 			view.visible = false
 			view.place(pos, yaw)
@@ -1296,7 +1298,8 @@ func _sync_heroes(dt: float) -> void:
 							else:
 								view.act("attack", 0.36)
 						elif h.act == "shoot":
-							view.act("shoot", 0.4)
+							var shot: String = HeroTools.SHOTS[h.ability_slot] if h.look == "hero_red" else "shoot"
+							view.act(shot + "_move" if h.moving and (knight or model_name == "hero_red") else shot, 0.4)
 						elif h.act == "work":
 							# Удар кирки — кадр 17 из 32. Рубка через 0.14 с, весь клип подогнан под эту долю.
 							view.act("work", 0.14 * 32.0 / 17.0)
@@ -1309,7 +1312,7 @@ func _sync_heroes(dt: float) -> void:
 					var anim := view.player.current_animation
 					if anim.begins_with("attack") or anim in ["spin", "charge", "shout"]:
 						gear = "sword"
-					elif anim == "shoot":
+					elif anim.begins_with("shoot"):
 						gear = "crossbow"
 					elif anim.begins_with("work"):
 						gear = "pick"

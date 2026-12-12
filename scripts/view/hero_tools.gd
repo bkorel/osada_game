@@ -1,0 +1,178 @@
+class_name HeroTools
+extends RefCounted
+## Реквизит и клипы только для фигур в партии. Модели и библиотека меню остаются общими.
+
+const SHOTS := ["shoot", "shoot_fan", "shoot_jump", "shoot_rain"]
+const FRAMES := 20
+const RIGHT := Basis(Vector3.FORWARD, Vector3.RIGHT, Vector3.DOWN)
+const LEFT := Basis(Vector3.BACK, Vector3.LEFT, Vector3.DOWN)
+static var _clips := {}
+
+var _rig: Skeleton3D
+var _bind := {}
+var _frame: Basis
+var _knight: bool
+var _right: Transform3D
+var _left: Transform3D
+
+
+func setup(view: UnitView, knight: bool) -> void:
+	var body := view.model.find_child("shield_back", true, false) as MeshInstance3D
+	if body == null or body.skin == null or view.player == null:
+		return
+	_knight = knight
+	_rig = body.get_node(body.skeleton) as Skeleton3D
+	for i in body.skin.get_bind_count():
+		_bind[body.skin.get_bind_name(i)] = body.skin.get_bind_pose(i)
+	# У следопытки оси скелета развёрнуты относительно направления фигуры.
+	_frame = (_rig.global_basis.inverse() * view.global_basis).orthonormalized()
+	# Ладони в исходной позе меша.
+	var palm := Vector3(.938, 1.493, .009) if knight else Vector3(.759, 1.585, .019)
+	_right = _bind["hand_r"] * Transform3D(RIGHT.inverse(), palm)
+	var pick: Transform3D = _bind["hand_r"] * Transform3D(Basis.IDENTITY, palm)
+	palm.x = -.914 if knight else -.75
+	_left = _bind["hand_l"] * Transform3D(LEFT.inverse(), palm)
+	var hold := BoneAttachment3D.new()
+	_rig.add_child(hold)
+	hold.bone_name = "hand_r"
+	var tools := Models.make("hero_tools")
+	for part: MeshInstance3D in tools.find_children("*", "MeshInstance3D", true, false):
+		if part.name == "pick_hand" and not knight:
+			continue
+		part.owner = null
+		part.reparent(hold, false)
+		part.hide()
+		part.transform = pick if part.name == "pick_hand" else _right
+		view._meshes.append(part)
+	tools.free()
+	view._bind_shell()
+	_install(view.player)
+
+
+func _install(player: AnimationPlayer) -> void:
+	# У экземпляров PackedScene библиотека исходных клипов общая.
+	var lib := AnimationLibrary.new()
+	for clip in player.get_animation_list():
+		if clip != "shoot":
+			lib.add_animation(clip, player.get_animation(clip))
+	for slot in (1 if _knight else SHOTS.size()):
+		var key: String = "knight" if _knight else SHOTS[slot]
+		if not _clips.has(key):
+			_clips[key] = _bake(player, slot)
+			_clips[key + "_move"] = _moving(player, _clips[key])
+		lib.add_animation(SHOTS[slot], _clips[key])
+		lib.add_animation(SHOTS[slot] + "_move", _clips[key + "_move"])
+	player.stop()
+	player.remove_animation_library("")
+	player.add_animation_library("", lib)
+	player.play("idle")
+	player.advance(0.0)
+
+
+## Страж сохраняет родные шаг, плащ и наклон shoot. У следопытки опора и
+## положение таза берутся из её idle, без переноса чужих длин костей.
+func _bake(player: AnimationPlayer, slot: int) -> Animation:
+	var clip := Animation.new()
+	clip.length = .4
+	var path := player.get_node(player.root_node).get_path_to(_rig)
+	var count := _rig.get_bone_count()
+	for i in count:
+		var bone_path := NodePath("%s:%s" % [path, _rig.get_bone_name(i)])
+		clip.track_set_path(clip.add_track(Animation.TYPE_ROTATION_3D), bone_path)
+	var root := _rig.find_bone("pelvis" if _knight else "Hips")
+	clip.track_set_path(clip.add_track(Animation.TYPE_POSITION_3D), clip.track_get_path(root))
+	player.play("shoot" if _knight else "idle", 0.0)
+	for frame in FRAMES + 1:
+		var t := float(frame) / FRAMES
+		var time := t * clip.length
+		player.seek(time, true)
+		_pose(t, slot)
+		for i in count:
+			clip.rotation_track_insert_key(i, time, _rig.get_bone_pose_rotation(i))
+		clip.position_track_insert_key(count, time, _rig.get_bone_pose_position(root))
+	return clip
+
+
+## На бегу берём шаг с родной скоростью. Поворот таза компенсируем
+## первым позвонком, иначе раскачка ног сбивает обе кисти с траектории.
+func _moving(player: AnimationPlayer, source: Animation) -> Animation:
+	var clip := source.duplicate() as Animation
+	var root := _rig.find_bone("pelvis" if _knight else "Hips")
+	var spine := _rig.find_bone("spine_01" if _knight else "Spine02")
+	var legs := PackedInt32Array([root])
+	var index := 0
+	while index < legs.size():
+		for child in _rig.get_bone_children(legs[index]):
+			if child != spine:
+				legs.append(child)
+		index += 1
+	player.play("run" if _knight else "walk", 0.0)
+	for frame in FRAMES + 1:
+		var time := frame * clip.length / FRAMES
+		player.seek(time * (1.0 if _knight else 2.0), true)
+		var torso: Quaternion = source.track_get_key_value(root, frame) * source.track_get_key_value(spine, frame)
+		clip.track_set_key_value(spine, frame, _rig.get_bone_pose_rotation(root).inverse() * torso)
+		for i in legs:
+			clip.track_set_key_value(i, frame, _rig.get_bone_pose_rotation(i))
+		clip.track_set_key_value(_rig.get_bone_count(), frame, _rig.get_bone_pose_position(root))
+	return clip
+
+
+func _pose(t: float, slot: int) -> void:
+	var lift := smoothstep(0.0, .29, t) * (1.0 - smoothstep(.63, 1.0, t))
+	var kick := smoothstep(.35, .46, t) * (1.0 - smoothstep(.46, .71, t))
+	var arc := 33.0 * lift if slot == 3 else 0.0
+	var sweep := 11.0 * sin(TAU * t) * lift if slot == 1 else 0.0
+	if not _knight:
+		var lean := -24.0 + 13.0 * lift + kick * 5.0 + arc * .35
+		if slot == 2:
+			lean += lift * 12.0
+		var twist := -43.0 + 13.0 * lift + sweep * .45
+		_turn("Spine02", twist - 4.0, lean * .87)
+		_turn("Spine01", twist, lean)
+		_turn("Spine", twist, lean)
+		_turn("neck", twist * .5, lean * .55 + arc * .32)
+		_turn("head", twist * .15, lean * .3 + arc * .68)
+	var chest := _rig.get_bone_global_pose(_rig.find_bone("spine_03" if _knight else "Spine"))
+	var pitch := deg_to_rad(-25.0 * (1.0 - lift) + 7.0 * kick + arc)
+	var axis := _frame * Basis(Vector3.UP, deg_to_rad(sweep)) * Basis(Vector3.RIGHT, pitch)
+	var grip := chest.origin + _frame * Vector3(.096, -.248 + .129 * lift + .03 * kick + arc * .002, -.342 - .033 * lift + .058 * kick)
+	if _knight:
+		# В начале и конце клипа левое плечо уходит назад за щит.
+		grip += Vector3(-.018, .046, .022) * (1.0 - lift)
+	_arm(true, Transform3D(axis, grip) * _right.affine_inverse())
+	var support := grip + axis * Vector3(-.052, -.014, -.229)
+	_arm(false, Transform3D(axis, support) * _left.affine_inverse())
+
+
+func _turn(bone: String, yaw: float, pitch: float) -> void:
+	var basis := Basis(Vector3.UP, deg_to_rad(yaw)) * Basis(Vector3.RIGHT, deg_to_rad(pitch))
+	var bind: Transform3D = _bind[bone]
+	_rotate(_rig.find_bone(bone), _frame * basis * bind.basis.inverse())
+
+
+func _rotate(i: int, basis: Basis) -> void:
+	var parent := _rig.get_bone_global_pose(_rig.get_bone_parent(i))
+	_rig.set_bone_pose_rotation(i, (parent.basis.inverse() * basis).orthonormalized().get_rotation_quaternion())
+
+
+## Две жёсткие кости. Локоть описывает дугу снаружи, кисть не растягивается.
+func _arm(right: bool, wrist: Transform3D) -> void:
+	var hand := _rig.find_bone("hand_r" if right else "hand_l")
+	var lower := _rig.get_bone_parent(hand)
+	var upper := _rig.get_bone_parent(lower)
+	var start := _rig.get_bone_global_pose(upper)
+	var a := _rig.get_bone_pose_position(lower)
+	var b := _rig.get_bone_pose_position(hand)
+	var delta := wrist.origin - start.origin
+	var axis := delta.normalized()
+	var d := clampf(delta.length(), absf(a.length() - b.length()) + .001, a.length() + b.length() - .001)
+	var along := (d*d + a.length_squared() - b.length_squared()) / (2.0*d)
+	var pole := _frame * Vector3(.68 if right else -.68, -1.0, .38)
+	var elbow := axis * along + pole.slide(axis).normalized() * sqrt(maxf(0.0, a.length_squared() - along*along))
+	var swing := Basis(Quaternion((start.basis * a).normalized(), elbow.normalized()))
+	_rotate(upper, swing * start.basis)
+	var forearm := _rig.get_bone_global_pose(lower)
+	var bend := Basis(Quaternion((forearm.basis * b).normalized(), (axis*d - elbow).normalized()))
+	_rotate(lower, bend * forearm.basis)
+	_rotate(hand, wrist.basis)
