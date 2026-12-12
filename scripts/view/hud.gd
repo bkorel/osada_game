@@ -876,8 +876,8 @@ func _process(dt: float) -> void:
 			if int(h.carry[key]) > 0:
 				parts.append("%s %d" % [String(Defs.RES_NAME[key]).to_lower(), int(h.carry[key])])
 		_carry.text = "Мешок %d/%d%s" % [h.carried(), st.carry_cap(), (": " + ", ".join(parts)) if not parts.is_empty() else " — пусто"]
-		_hp_text.text = "Здоровье %d" % int(ceil(h.hp))
-		_set_bar(_hp_fill, h.hp / Defs.HERO_HP)
+		_hp_text.text = "Здоровье %d / %d" % [ceili(h.hp), ceili(h.max_hp)]
+		_set_bar(_hp_fill, h.hp / h.max_hp)
 		_set_bar(_cds["attack"], 1.0 - h.attack_cd / Defs.SWORD_CD)
 		_set_bar(_cds["shoot"], 1.0 - h.shoot_cd / h.shoot_interval())
 		_set_bar(_cds["dodge"], 1.0 - h.dodge_cd / Defs.DODGE_CD)

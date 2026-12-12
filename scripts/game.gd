@@ -541,7 +541,7 @@ func _auto() -> void:
 	elif what == "fight":
 		h.pos = Vector3(0, 0, 31.0)
 		sim.command(my_id, ["atk", Vector3(0, 0, 1)])
-		h.hp = Defs.HERO_HP
+		h.hp = h.max_hp
 	elif what == "horn":
 		# Один раз через две секунды — для снимка перехода от рога.
 		if _clock >= 2.0 and not has_meta("horn_done"):
@@ -851,7 +851,11 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo:
 		match event.physical_keycode:
 			KEY_1, KEY_2, KEY_3:
-				_cast_ability(event.physical_keycode - KEY_1 + 1, _ability_mouse, false)
+				var slot: int = event.physical_keycode - KEY_1 + 1
+				if event.shift_pressed:
+					hud.abilities.upgrade_mastery(slot - 1)
+				else:
+					_cast_ability(slot, _ability_mouse, false)
 			KEY_X:
 				# Поворот обзора на 45° влево; живёт только при зажатой Z.
 				# Крутится не сразу: текущий угол догоняет цель в _update_camera.
@@ -1289,7 +1293,7 @@ func _sync_heroes(dt: float) -> void:
 			else:
 				view.place(pos, yaw)
 			if h.alive:
-				view.set_hp(h.hp / Defs.HERO_HP if id != my_id else 1.0)
+				view.set_hp(h.hp / h.max_hp if id != my_id else 1.0)
 				if h.act_seq != int(view.get_meta("seq")):
 					view.set_meta("seq", h.act_seq)
 					if shown:

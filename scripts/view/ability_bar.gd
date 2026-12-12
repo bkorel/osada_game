@@ -3,6 +3,13 @@ extends VBoxContainer
 
 signal upgrade_requested(cmd: Array)
 
+const MASTERY_KEYS := ["health", "damage", "recovery"]
+const MASTERY_EFFECTS := [
+	"Увеличивает максимальное здоровье героя",
+	"Увеличивает урон, который наносит герой",
+	"Ускоряет восстановление всех трёх приёмов",
+]
+
 var selected := 0
 var _buttons: Array[Button] = []
 var _titles: Array[Label] = []
@@ -12,6 +19,10 @@ var _offers: Array[Dictionary] = []
 var _level := Label.new()
 var _xp := ProgressBar.new()
 var _points := Label.new()
+var _mastery_points := Label.new()
+var _mastery_row := HBoxContainer.new()
+var _mastery_buttons: Array[Button] = []
+var _mastery_offers: Dictionary[String, Dictionary] = {}
 
 
 func _ready() -> void:
@@ -23,6 +34,7 @@ func _ready() -> void:
 	var dim := _style("171513e8", "6d6151")
 	var gold := _style("e3b65e", "ffe29a")
 	_setup_progress(dim)
+	_setup_mastery(hover, active, dim)
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 10)
 	add_child(row)
@@ -87,13 +99,45 @@ func _setup_progress(dim: StyleBoxFlat) -> void:
 	_xp.add_theme_stylebox_override("fill", _style("74d7be", "74d7be"))
 	progress.add_child(_xp)
 	progress.add_child(_points)
-	for label: Label in [_level, _points]:
+	progress.add_child(_mastery_points)
+	_mastery_points.hide()
+	for label: Label in [_level, _points, _mastery_points]:
 		label.add_theme_font_size_override("font_size", 18)
 
 
+func _setup_mastery(hover: StyleBoxFlat, active: StyleBoxFlat, dim: StyleBoxFlat) -> void:
+	_mastery_row.add_theme_constant_override("separation", 10)
+	_mastery_row.hide()
+	add_child(_mastery_row)
+	var normal := _style("23332ef5", "74d7be")
+	for i in MASTERY_KEYS.size():
+		var button := Button.new()
+		button.custom_minimum_size.y = 56
+		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		button.focus_mode = Control.FOCUS_NONE
+		button.add_theme_font_size_override("font_size", 17)
+		button.add_theme_color_override("font_color", Color("c1ffed"))
+		button.add_theme_color_override("font_disabled_color", Color("d7c6a9"))
+		button.add_theme_stylebox_override("normal", normal)
+		button.add_theme_stylebox_override("hover", hover)
+		button.add_theme_stylebox_override("pressed", active)
+		button.add_theme_stylebox_override("disabled", dim)
+		button.pressed.connect(upgrade_mastery.bind(i))
+		_mastery_row.add_child(button)
+		_mastery_buttons.append(button)
+
+
+func upgrade_mastery(i: int) -> void:
+	if _mastery_row.visible:
+		_request_upgrade(_mastery_offers[MASTERY_KEYS[i]])
+
+
 func _upgrade(i: int) -> void:
-	var offer := _offers[i]
-	if visible and offer.get("ok", false):
+	_request_upgrade(_offers[i])
+
+
+func _request_upgrade(offer: Dictionary) -> void:
+	if is_visible_in_tree() and offer.get("ok", false):
 		selected = 0
 		upgrade_requested.emit(offer.cmd)
 
@@ -117,6 +161,25 @@ func _label(button: Button, at: Vector2, font_size: int, color: Color) -> Label:
 	return label
 
 
+func _refresh_mastery(st: GameState, h: GameState.Hero, points: int) -> void:
+	# После последней траты игрок по-прежнему видит действующие бонусы.
+	_mastery_row.visible = points > 0 or h.mastery.max() > 0
+	_mastery_points.visible = _mastery_row.visible
+	if not _mastery_row.visible:
+		return
+	_mastery_points.text = "Очки мастерства  %d" % points
+	_mastery_points.modulate = Color("74d7be") if points > 0 else Color("c9beab")
+	for i in MASTERY_KEYS.size():
+		var offer := st.mastery_offer(h, MASTERY_KEYS[i])
+		_mastery_offers[MASTERY_KEYS[i]] = offer
+		var button := _mastery_buttons[i]
+		button.disabled = not offer.ok
+		var detail := "Вложено очков  %d" % offer.rank
+		if offer.ok:
+			detail = "Вложено %d   ·   Shift+%d  (+%d%%)" % [offer.rank, i + 1, offer.step]
+		button.text = "%s  +%d%%\n%s" % [offer.title, offer.bonus, detail]
+
+
 func refresh(st: GameState, h: GameState.Hero, blocked: bool) -> void:
 	visible = not blocked and h != null and h.alive and h.mount < 0
 	if not visible:
@@ -128,6 +191,7 @@ func refresh(st: GameState, h: GameState.Hero, blocked: bool) -> void:
 	_xp.value = 100.0 if p.max else 100.0 * (p.xp - p.floor) / (p.next - p.floor)
 	_points.text = "Очки приёмов  %d" % p.points
 	_points.modulate = Color("ffda83") if p.points > 0 else Color("c9beab")
+	_refresh_mastery(st, h, p.mastery_points)
 	if selected != 0 and not HeroTechniques.ready(h, selected):
 		selected = 0
 	for i in _buttons.size():
@@ -156,14 +220,26 @@ func refresh(st: GameState, h: GameState.Hero, blocked: bool) -> void:
 func tip_at(h: GameState.Hero, at: Vector2) -> PackedStringArray:
 	if not visible or h == null or not get_global_rect().has_point(at):
 		return []
+	if _mastery_row.visible:
+		for i in _mastery_buttons.size():
+			if _mastery_buttons[i].get_global_rect().has_point(at):
+				var mastery := _mastery_offers[MASTERY_KEYS[i]]
+				var lines := PackedStringArray([mastery.title, MASTERY_EFFECTS[i],
+					"Сейчас  +%d%%   ·   За очко мастерства  +%d%%" % [mastery.bonus, mastery.step]])
+				if not mastery.ok:
+					lines.append(mastery.reason)
+				return lines
 	for i in _buttons.size():
 		if not _buttons[i].get_global_rect().has_point(at) and not _plus[i].get_global_rect().has_point(at):
 			continue
 		var offer := _offers[i]
 		if offer.is_empty():
 			return []
-		var lines := PackedStringArray([offer.title, _effect(h.look, i + 1, offer),
-			"Восстановление %s с" % _number(HeroTechniques.cooldown(h.look, i + 1))])
+		var seconds := _number(HeroTechniques.cooldown_for(h, i + 1))
+		var cooldown := "Восстановление %s с" % seconds
+		if _mastery_row.visible and _mastery_offers["recovery"].bonus > 0:
+			cooldown += "   ·   Скорость +%d%%" % _mastery_offers["recovery"].bonus
+		var lines := PackedStringArray([offer.title, _effect(h.look, i + 1, offer), cooldown])
 		lines.append(offer.text if offer.max else "[+]  " + offer.text)
 		if not offer.max and not offer.ok:
 			lines.append(offer.reason)
