@@ -74,109 +74,122 @@ def notes(sha: str, players: list[str] | None = None) -> str:
 	return "\n".join(lines) + "\n"
 
 
-def _already(build: dict, version: str, sha: str) -> bool:
-	body = build.get("body") or ""
-	return build.get("name") == version and ("Собрано из %s." % sha) in body
+def _marker(rel: dict) -> str:
+	# После неудачной сборки before может указывать на неё, а не на опубликованную игру.
+	match = re.match(r"^Собрано из ([0-9a-fA-F]{40})[.]", rel.get("body") or "")
+	return match[1].lower() if match and _sha_ok(match[1]) else ""
+
+
+def _target(rel: dict) -> str:
+	value = rel.get("targetCommitish") or ""
+	return value.lower() if _sha_ok(value) else ""
 
 
 def plan(releases: list, version: str, sha: str, before: str, build_body: dict | None) -> dict:
 	rels = [r for r in releases if not r.get("isDraft")]
-	by_tag = {}
-	for rel in rels:
-		by_tag[rel["tagName"]] = rel
-	build = by_tag.get("build")
+	build = next((r for r in rels if r["tagName"] == "build"), None)
 	if build_body and build_body.get("tagName") == "build":
 		if build:
 			build = {**build, **build_body}
 		else:
 			build = build_body
 			rels.append(build)
-			by_tag["build"] = build
 
 	demote = None
-	free: list[str] = []
-	if build and _already(build, version, sha):
+	mode = "create"
+	name = (build.get("name") or "").strip() if build else ""
+	# before бывает SHA неудавшегося запуска. Для повтора нужен коммит самого релиза.
+	if build and name == version:
+		source = _marker(build) or _target(build)
+		if source != sha.lower():
+			raise SystemExit("номер %s уже опубликован (коммит %s), для новой сборки увеличьте Defs.VERSION"
+				% (version, source or "неизвестен"))
 		mode = "replace"
 	elif build:
-		mode = "create"
-		name = (build.get("name") or "").strip()
 		if not tag_ok(name):
 			raise SystemExit("имя предыдущего релиза нельзя сделать тегом: %s" % (name or "пусто"))
 		if "databaseId" not in build:
 			raise SystemExit("у релиза build нет databaseId")
-		# После неудачной сборки before указывает на неё, а не на опубликованную игру.
-		marker = re.match(r"^Собрано из ([0-9a-fA-F]{40})[.]", build.get("body") or "")
-		target = marker[1] if marker and _sha_ok(marker[1]) else ""
-		if not target and _sha_ok(before):
-			target = before
-		if not target:
-			prev = str(build.get("targetCommitish") or "")
-			if _sha_ok(prev):
-				target = prev.lower()
+		target = _marker(build) or (before.lower() if _sha_ok(before) else _target(build))
 		if not target:
 			raise SystemExit("нет коммита предыдущей сборки, релиз build некуда оставить")
 		demote = {
 			"id": build["databaseId"],
 			"name": build.get("name") or name,
 			"to_tag": name,
-			"target_sha": target.lower(),
+			"target_sha": target,
 		}
-		blocker = by_tag.get(name)
-		if blocker is not None and blocker.get("tagName") != "build":
-			free.append(name)
-	else:
-		mode = "create"
 
-	if build and mode == "create":
+	# Тег номера готовит отправитель. Чужой релиз на этом теге удалять нельзя.
+	for rel in releases:
+		tag = rel["tagName"]
+		if tag == version or (demote and tag == name):
+			raise SystemExit("тег %s уже занят другим релизом, проверьте историю выкладок" % tag)
+
+	patch_from = None
+	previous_sha = ""
+	if demote:
 		patch_from = "build"
-	elif mode == "create" and rels:
+		previous_sha = demote["target_sha"]
+	elif not build and rels:
+		# Перенос уже прошёл, а создание нового build могло оборваться.
 		newest = max(rels, key=lambda r: r.get("createdAt") or "")
 		patch_from = newest["tagName"]
-	else:
-		patch_from = None
+		previous_sha = _marker(newest) or _target(newest)
 
-	drop = _drop(rels, free, demote, mode)
-	for tag in free + drop:
+	drop = _drop(rels, demote)
+	for tag in drop:
 		if tag == "build":
 			raise SystemExit("план собрался удалить тег build")
-	if patch_from and (patch_from in free or patch_from in drop):
+	if patch_from and patch_from in drop:
 		raise SystemExit("план удаляет релиз, от которого считается патч: %s" % patch_from)
 	return {
 		"mode": mode,
 		"demote": demote,
-		"free": free,
 		"drop": drop,
 		"patch_from": patch_from,
+		"previous_sha": previous_sha,
 	}
 
 
-def _drop(rels: list, free: list, demote: dict | None, mode: str) -> list[str]:
-	free_set = set(free)
-	entries = []
-	for rel in rels:
-		tag = rel["tagName"]
-		if tag in free_set:
-			continue
-		if demote and tag == "build":
-			tag = demote["to_tag"]
-		entries.append((rel.get("createdAt") or "", tag))
-	if mode == "create":
-		# «~» больше любой даты ISO, поэтому новая сборка первая в списке.
-		entries.append(("~", "build"))
-	tags = [tag for _, tag in entries]
-	if len(tags) != len(set(tags)):
-		raise SystemExit("план собрал два релиза с одним тегом: %s" % tags)
-	entries.sort(key=lambda item: item[0], reverse=True)
-	keep = {tag for _, tag in entries[:3]}
-	keep.add("build")
-	drop = []
-	seen = set()
-	for _, tag in entries:
-		if tag in keep or tag in seen:
-			continue
-		seen.add(tag)
-		drop.append(tag)
-	return drop
+def _drop(rels: list, demote: dict | None) -> list[str]:
+	# Одно место всегда у build. При переносе второе — у источника патча,
+	# даже если дата создания его коммита старше остальных.
+	history = [r for r in rels if r["tagName"] != "build"]
+	if len({r["tagName"] for r in rels}) != len(rels):
+		raise SystemExit("план собрал два релиза с одним тегом")
+	history.sort(key=lambda r: r.get("createdAt") or "", reverse=True)
+	keep = 1 if demote else 2
+	return [r["tagName"] for r in history[keep:]]
+
+
+def check_tags(data: dict, releases: list, tags: dict, version: str, sha: str) -> None:
+	def require(tag: str, expected: str) -> None:
+		actual = tags.get(tag)
+		if not actual:
+			raise SystemExit("на GitHub нет тега %s. Отправьте тег %s на коммите %s и повторите запуск с build."
+				% (tag, tag, expected))
+		if actual != expected:
+			raise SystemExit("отказ: тег %s указывает на %s, ожидался %s" % (tag, actual, expected))
+
+	require("build", sha)
+	if version in tags:
+		require(version, sha)
+	if data["demote"]:
+		item = data["demote"]
+		require(item["to_tag"], item["target_sha"])
+	elif data["patch_from"]:
+		if not data["previous_sha"]:
+			raise SystemExit("нет коммита предыдущей сборки для тега %s" % data["patch_from"])
+		require(data["patch_from"], data["previous_sha"])
+	# --cleanup-tag удаляет сам тег. Сначала сверяем всю очередь очистки.
+	by_tag = {r["tagName"]: r for r in releases if not r.get("isDraft")}
+	for tag in data["drop"]:
+		rel = by_tag[tag]
+		source = _marker(rel) or _target(rel)
+		if not tag_ok(tag) or not source or tag != rel["name"]:
+			raise SystemExit("нельзя подтвердить тег %s для удаления, проверьте релиз" % tag)
+		require(tag, source)
 
 
 def summary(data: dict) -> str:
@@ -187,9 +200,7 @@ def summary(data: dict) -> str:
 		item = data["demote"]
 		lines.append("предыдущий релиз «%s» остаётся тегом %s" % (item["name"], item["to_tag"]))
 	else:
-		lines.append("релиза build ещё нет, создаю первый")
-	if data["free"]:
-		lines.append("тег номера уже занят, снимаю старый: %s" % ", ".join(data["free"]))
+		lines.append("релиза build нет, создаю его")
 	if data["patch_from"]:
 		lines.append("патч от релиза %s" % data["patch_from"])
 	else:
@@ -204,19 +215,18 @@ def summary(data: dict) -> str:
 def _field(data: dict, field: str) -> None:
 	if field == "mode":
 		print(data["mode"])
-	elif field == "free":
-		for tag in data["free"]:
-			print(tag)
 	elif field == "drop":
 		for tag in data["drop"]:
 			print(tag)
 	elif field == "patch_from":
 		if data["patch_from"]:
 			print(data["patch_from"])
+	elif field == "previous_sha":
+		print(data["previous_sha"])
 	elif field == "demote":
 		item = data["demote"]
 		if item:
-			print("%s\t%s\t%s\t%s" % (item["id"], item["to_tag"], item["target_sha"], item["name"]))
+			print("%s\t%s\t%s" % (item["id"], item["to_tag"], item["name"]))
 	elif field == "summary":
 		sys.stdout.write(summary(data))
 	else:
@@ -319,6 +329,15 @@ def main(argv: list[str]) -> int:
 		json.dump(data, sys.stdout, ensure_ascii=False)
 		sys.stdout.write("\n")
 		return 0
+	if argv[0] == "check-tags":
+		with open(argv[1], encoding="utf-8") as f:
+			data = json.load(f)
+		with open(argv[2], encoding="utf-8") as f:
+			releases = json.load(f)
+		with open(argv[3], encoding="utf-8") as f:
+			tags = dict(line.rstrip("\n").split("\t") for line in f)
+		check_tags(data, releases, tags, argv[4], argv[5])
+		return 0
 	if argv[0] == "field":
 		with open(argv[1], encoding="utf-8") as f:
 			data = json.load(f)
@@ -364,22 +383,27 @@ def _self_test() -> int:
 	data = plan(rels, "0.4", new, old, None)
 	if data["mode"] != "create" or data["demote"]["to_tag"] != "0.3" or data["demote"]["target_sha"] != old:
 		raise SystemExit("не перенёс предыдущий релиз на его номер: %s" % data)
-	if data["free"] or set(data["drop"]) != {"0.0", "0.1"} or data["patch_from"] != "build":
+	if set(data["drop"]) != {"0.0", "0.1"} or data["patch_from"] != "build":
 		raise SystemExit("не та тройка или патч: %s" % data)
-	if "build" in data["drop"] or "build" in data["free"]:
+	if "build" in data["drop"]:
 		raise SystemExit("план удаляет build")
 	print("четыре релиза: build остаётся, 0.1 и 0.0 удаляются, патч от build")
 
-	# Тот же номер уже висит отдельным тегом — его снимаем, иначе тег не перенести.
+	# На теге прошлого номера уже есть релиз — сохраняем оба и прерываем выкладку.
 	rels = [
 		_rel("build", "0.2", "2026-04-01T00:00:00Z", old, 5),
 		_rel("0.2", "0.2", "2026-03-01T00:00:00Z", "c" * 40, 4),
 		_rel("0.1", "0.1", "2026-02-01T00:00:00Z", "d" * 40, 3),
 	]
-	data = plan(rels, "0.3", new, old, None)
-	if data["free"] != ["0.2"] or "0.2" in data["drop"] or data["patch_from"] != "build":
-		raise SystemExit("занятый номер не освободился: %s" % data)
-	print("занятый номер 0.2 снимается, патч всё ещё от build")
+	for version, expected in (("0.3", "занят"), ("0.2", "Defs.VERSION")):
+		try:
+			plan(rels, version, new, old, None)
+		except SystemExit as error:
+			if expected not in str(error):
+				raise
+		else:
+			raise SystemExit("план не отклонил конфликт номера %s" % version)
+	print("чужой релиз или другой коммит с тем же номером останавливает план")
 
 	body = notes(new)
 	rels = [
@@ -419,7 +443,7 @@ def _self_test() -> int:
 		_rel("build", "0.1", "2026-01-01T00:00:00Z", new, 4, notes(new)),
 	]
 	data = plan(rels, "0.1", new, old, rels[-1])
-	if "build" in data["drop"] or data["mode"] != "replace":
+	if data["drop"] != ["0.7"] or data["mode"] != "replace":
 		raise SystemExit("старый build нельзя удалять: %s" % data)
 	print("тег build не удаляется, даже если релиз старый")
 
@@ -452,7 +476,7 @@ def _self_test() -> int:
 	]]
 	norm = from_api(pages)
 	data = plan(norm, "0.1", new, old, None)
-	if data["demote"]["id"] != 7 or data["demote"]["to_tag"] != "Сборка" or data["drop"] or data["free"]:
+	if data["demote"]["id"] != 7 or data["demote"]["to_tag"] != "Сборка" or data["drop"]:
 		raise SystemExit("страница API не разобралась: %s" % data)
 	print("страница API: id, имя и черновик")
 

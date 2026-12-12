@@ -8,7 +8,8 @@ cd "$(dirname "$0")/.."
 : "${GH_TOKEN:?нужен GH_TOKEN}"
 : "${GH_REPO:?нужен GH_REPO}"
 : "${GITHUB_SHA:?нужен GITHUB_SHA}"
-: "${GITHUB_EVENT_BEFORE:?нужен GITHUB_EVENT_BEFORE}"
+# В workflow_dispatch нет before. План берёт SHA из заметок прошлой выкладки.
+: "${GITHUB_EVENT_BEFORE:=0000000000000000000000000000000000000000}"
 
 test -f dist/osada-Windows/Osada-Setup.exe
 test -f dist/osada-Windows/Osada.exe
@@ -21,13 +22,6 @@ echo "версия $VER"
 rm -rf out work
 mkdir -p out work/mac
 
-python3 tools/make_patch.py zip --from dist/osada-Windows --out out/Osada-windows.zip --only Osada.exe
-COPYFILE_DISABLE=1 tar -xf dist/osada-macOS/Osada-app.tar -C work/mac
-test -d work/mac/Osada.app/Contents
-python3 tools/make_patch.py zip --from work/mac/Osada.app --out out/Osada-macos.zip --contents
-cp dist/osada-Windows/Osada-Setup.exe out/Osada-Setup.exe
-cp dist/osada-macOS/Osada-macOS.dmg out/Osada-macOS.dmg
-
 gh api --paginate --slurp "repos/${GH_REPO}/releases?per_page=100" > out/releases_api.json
 python3 tools/release_plan.py from-api out/releases_api.json > out/releases.json
 
@@ -39,18 +33,20 @@ python3 tools/release_plan.py plan \
 	> out/plan.json
 python3 tools/release_plan.py field out/plan.json summary
 
+python3 tools/make_patch.py zip --from dist/osada-Windows --out out/Osada-windows.zip --only Osada.exe
+COPYFILE_DISABLE=1 tar -xf dist/osada-macOS/Osada-app.tar -C work/mac
+test -d work/mac/Osada.app/Contents
+python3 tools/make_patch.py zip --from work/mac/Osada.app --out out/Osada-macos.zip --contents
+cp dist/osada-Windows/Osada-Setup.exe out/Osada-Setup.exe
+cp dist/osada-macOS/Osada-macOS.dmg out/Osada-macOS.dmg
+
 # Описание: маркер коммита и строки «Игроку:» из коммитов после прошлой сборки.
 # Повтор того же коммита описание не переписывает — его уже записали в первый раз.
 : > out/players.txt
-demote_line=$(python3 tools/release_plan.py field out/plan.json demote || true)
-if [ -n "$demote_line" ]; then
-	rest=${demote_line#*	}
-	rest=${rest#*	}
-	prev=${rest%%	*}
-	if git cat-file -e "${prev}^{commit}" 2>/dev/null; then
-		git log --reverse --format=%B "${prev}..${GITHUB_SHA}" > out/commit-log.txt || true
-		python3 tools/release_plan.py player-lines out/commit-log.txt > out/players.txt
-	fi
+prev=$(python3 tools/release_plan.py field out/plan.json previous_sha)
+if [ -n "$prev" ] && git cat-file -e "${prev}^{commit}" 2>/dev/null; then
+	git log --reverse --format=%B "${prev}..${GITHUB_SHA}" > out/commit-log.txt || true
+	python3 tools/release_plan.py player-lines out/commit-log.txt > out/players.txt
 fi
 python3 tools/release_plan.py notes "$GITHUB_SHA" out/players.txt > out/notes.txt
 
@@ -71,38 +67,32 @@ try_patch() {
 	return "$rc"
 }
 
-# Патч от предыдущей выкладки снимаем до переименования тегов.
+# Архивы прежней выкладки ещё доступны по build до переноса релиза.
 PATCH_FROM=$(python3 tools/release_plan.py field out/plan.json patch_from)
-mkdir -p prev
+mkdir -p work/prev
 if [ -n "$PATCH_FROM" ]; then
-	gh release download "$PATCH_FROM" --dir prev --pattern 'Osada-windows.zip' --clobber || true
-	gh release download "$PATCH_FROM" --dir prev --pattern 'Osada-macos.zip' --clobber || true
-	try_patch prev/Osada-windows.zip out/Osada-windows.zip out/Osada-windows.patch
-	try_patch prev/Osada-macos.zip out/Osada-macos.zip out/Osada-macos.patch
+	gh release download "$PATCH_FROM" --dir work/prev --pattern 'Osada-windows.zip' --clobber || true
+	gh release download "$PATCH_FROM" --dir work/prev --pattern 'Osada-macos.zip' --clobber || true
+	try_patch work/prev/Osada-windows.zip out/Osada-windows.zip out/Osada-windows.patch
+	try_patch work/prev/Osada-macos.zip out/Osada-macos.zip out/Osada-macos.patch
 fi
 
-# Сначала освобождаем имя, потом уводим старый релиз с тега build.
-while IFS= read -r tag; do
-	[ -z "$tag" ] && continue
-	if [ "$tag" = "build" ]; then
-		echo "отказ: план удаляет тег build" >&2
-		exit 1
-	fi
-	echo "освобождаю тег $tag"
-	gh release delete "$tag" --yes --cleanup-tag
-done < <(python3 tools/release_plan.py field out/plan.json free)
+# В /tags у аннотированного тега тоже указан коммит, а не SHA самого объекта тега.
+check_tags() {
+	gh api "repos/${GH_REPO}/tags?per_page=100" --paginate --jq '.[] | [.name,.commit.sha] | @tsv' > out/tags.tsv
+	python3 tools/release_plan.py check-tags out/plan.json out/releases.json out/tags.tsv "$VER" "$GITHUB_SHA"
+}
 
+mode=$(python3 tools/release_plan.py field out/plan.json mode)
+drop=$(python3 tools/release_plan.py field out/plan.json drop)
 demote_line=$(python3 tools/release_plan.py field out/plan.json demote)
+check_tags
 if [ -n "$demote_line" ]; then
-	rest=${demote_line#*	}
-	to=${rest%%	*}
-	rest=${rest#*	}
-	sha=${rest%%	*}
-	name=${rest#*	}
-	# Git refs API из токена Actions отвечает 403. Релизы API тег создаёт сам,
-	# как прежняя выкладка. Тег build при этом не двигаем: он уже на этом коммите.
-	echo "прошлый релиз «$name» уходит на тег $to"
-	gh release edit build --tag "$to" --target "$sha" --title "$name" --verify-tag=false
+	IFS=$'\t' read -r id to name <<< "$demote_line"
+	# После смены workflow указание старого target_commitish требует прав,
+	# которых нет у GITHUB_TOKEN. Для готового тега достаточно сменить tag_name.
+	echo "прошлый релиз «${name}» уходит на тег $to"
+	gh api --method PATCH "repos/${GH_REPO}/releases/$id" -f tag_name="$to" >/dev/null
 fi
 
 files=(
@@ -118,17 +108,20 @@ if [ -f out/Osada-macos.patch ]; then
 	files+=(out/Osada-macos.patch)
 fi
 
-mode=$(python3 tools/release_plan.py field out/plan.json mode)
 if [ "$mode" = "replace" ]; then
 	gh release upload build --clobber "${files[@]}"
-	gh release edit build --target "$GITHUB_SHA" --latest --title "$VER"
+	gh release edit build --latest --title "$VER"
 elif [ "$mode" = "create" ]; then
-	gh release create build --target "$GITHUB_SHA" --latest --title "$VER" --notes-file out/notes.txt "${files[@]}"
+	gh release create build --verify-tag --latest --title "$VER" --notes-file out/notes.txt "${files[@]}"
 else
 	echo "неизвестный режим $mode" >&2
 	exit 1
 fi
 
+# Загрузка занимает минуты. Не удаляем теги, если за это время они переместились.
+if [ -n "$drop" ]; then
+	check_tags
+fi
 while IFS= read -r tag; do
 	[ -z "$tag" ] && continue
 	if [ "$tag" = "build" ]; then
@@ -137,6 +130,6 @@ while IFS= read -r tag; do
 	fi
 	echo "удаляю старый релиз $tag"
 	gh release delete "$tag" --yes --cleanup-tag
-done < <(python3 tools/release_plan.py field out/plan.json drop)
+done <<< "$drop"
 
 echo "релиз build называется $VER"
