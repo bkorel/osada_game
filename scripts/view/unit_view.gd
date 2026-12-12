@@ -1181,12 +1181,12 @@ func busy() -> bool:
 	return _busy != ""
 
 
-func hit_flash() -> void:
+func hit_flash(strength: float = 0.7) -> void:
 	if _dead or not _marks:
 		return
 	_flash = 0.09
 	for mi: MeshInstance3D in _meshes:
-		mi.set_instance_shader_parameter("flash", 0.7)
+		mi.set_instance_shader_parameter("flash", strength)
 
 
 func _play(name: String, speed: float) -> void:

@@ -27,6 +27,8 @@ var critters: CrittersView
 var castle_torches: CastleTorchesView
 var fx: Fx
 var _hero_effects: HeroEffects
+var _numbers: CombatNumbers
+var _impacts: Array[Array] = []
 var sfx: Sfx
 var ambient: Ambient
 var fog: FogView
@@ -254,6 +256,8 @@ func _build_view() -> void:
 	add_child(fx)
 	_hero_effects = HeroEffects.new()
 	add_child(_hero_effects)
+	_numbers = CombatNumbers.new()
+	add_child(_numbers)
 	nature = NatureView.new()
 	add_child(nature)
 	nature.build(st, fx)
@@ -456,6 +460,7 @@ func _process(dt: float) -> void:
 		_perf_sim += (Time.get_ticks_usec() - sim_t0) / 1000.0
 		_perf_sim_max = maxf(_perf_sim_max, (Time.get_ticks_usec() - sim_t0) / 1000.0)
 		_perf_path = maxf(_perf_path, sim._us_path / 1000.0)
+	_finish_impacts()
 	_sync_heroes(dt)
 	_sync_enemies(dt)
 	_sync_soldiers(dt)
@@ -467,6 +472,7 @@ func _process(dt: float) -> void:
 	_update_camera(dt)
 	_update_fog(dt)
 	_hero_effects.sync(st, fog, dt)
+	_numbers.advance(dt, cam, _heroes, fog)
 	_sync_burn()
 	_update_light(dt)
 	_update_enemy_shadows(dt)
@@ -591,8 +597,7 @@ func _tick_sim(dt: float) -> void:
 			if net != null:
 				net.send_events(evs)
 			if mode != "server":
-				for ev in evs:
-					_on_event(ev)
+				_show_events(evs, false)
 	if net != null:
 		_snap -= dt
 		if _snap <= 0.0:
@@ -602,9 +607,16 @@ func _tick_sim(dt: float) -> void:
 
 
 func net_events(evs: Array) -> void:
-	for ev in evs:
-		st.apply(ev)
-		_on_event(ev)
+	_show_events(evs, true)
+
+
+func _show_events(evs: Array, remote: bool) -> void:
+	for i in evs.size():
+		var ev: Array = evs[i]
+		if remote:
+			st.apply(ev)
+		var following: Array = evs[i + 1] if i + 1 < evs.size() else []
+		_on_event(ev, following)
 
 
 func net_snapshot(data: Array) -> void:
@@ -891,7 +903,7 @@ func _slide(pos: Vector3, step: Vector3) -> Vector3:
 
 # ---------- события ----------
 
-func _on_event(ev: Array) -> void:
+func _on_event(ev: Array, following: Array) -> void:
 	match ev[0]:
 		"struct":
 			var view := _structs[ev[1]]
@@ -947,7 +959,7 @@ func _on_event(ev: Array) -> void:
 		"rise":
 			_queue_rise(int(ev[1]))
 		"fx":
-			_on_fx(ev[1], ev[2], ev[3], ev[4])
+			_on_fx(ev[1], ev[2], ev[3], ev[4], following)
 		"forge_arms":
 			# Уровни уже в состоянии через apply; вид кузницы включает вымпелы.
 			for view: StructView in _structs:
@@ -957,32 +969,29 @@ func _on_event(ev: Array) -> void:
 		music.on_event(ev)
 
 
-## Плюс и цвет — здесь. В событии только целое и вид: ours, foe, magic, heal.
-func _fx_num(pos: Vector3, a: Variant, b: Variant) -> void:
-	if fx == null or fog == null or not fog.seen(pos.x, pos.z):
-		return
-	var n := int(a)
-	if n <= 0:
-		return
-	var tone := String(b)
-	var col := Color(0.9, 0.18, 0.14)
-	var label := str(n)
-	if tone == "foe":
-		col = Color(1.0, 0.84, 0.42)
-	elif tone == "magic":
-		col = Color(0.7, 0.42, 1.0)
-	elif tone == "heal":
-		col = Color(0.32, 0.9, 0.4)
-		label = "+%d" % n
-	fx.num(pos, label, col)
+## К концу кадра уже известна главная цель каждого залпа. Остальным
+## оставляем лёгкую подсветку, чтобы строй не превращался в белую полосу.
+func _finish_impacts() -> void:
+	for impact in _impacts:
+		var pos: Vector3 = impact[0]
+		var id: int = impact[1]
+		var main := _numbers.primary(id)
+		if fog.seen(pos.x, pos.z) and is_instance_valid(_enemies.get(id)):
+			_enemies[id].hit_flash(0.38 if main else 0.055)
+			if main and impact[2] == "sword":
+				fx.burst(pos, HeroEffects.GOLD, 5, 3.5, 0.075, 0.22, -9.0, 75.0, false, 1.3)
+		if main and fog.known(pos.x, pos.z):
+			fx.burst(pos, Color(0.55, 0.08, 0.06), 7, 5.0, 0.16, 0.45, -14.0, 80.0)
+	_impacts.clear()
 
 
-func _on_fx(kind: String, pos: Vector3, a: Variant, b: Variant) -> void:
+func _on_fx(kind: String, pos: Vector3, a: Variant, b: Variant, following: Array = []) -> void:
 	if sfx != null:
 		sfx.on_fx(kind, pos, a, b)
 	# У выделенного сервера вида нет: туман и вспышки не трогаем, иначе упадёт.
 	if kind == "num":
-		_fx_num(pos, a, b)
+		if _numbers != null and fog.seen(pos.x, pos.z):
+			_numbers.number(pos, int(a), String(b), following, _aim)
 		if music != null:
 			music.on_fx(kind)
 		return
@@ -997,13 +1006,8 @@ func _on_fx(kind: String, pos: Vector3, a: Variant, b: Variant) -> void:
 			if seen:
 				fx.burst(pos + Vector3.UP * 0.25, HeroEffects.FIRE, 6, 3.2, 0.07, 0.3, -9.0, 65.0, false, 1.2)
 		"hit":
-			# Вспышка на фигуре яркая и рисуется поверх тумана — только в зоне обзора.
-			if seen and _enemies.has(a) and is_instance_valid(_enemies[a]):
-				_enemies[a].hit_flash()
-				if b == "sword":
-					fx.burst(pos, HeroEffects.GOLD, 4, 3.5, 0.075, 0.22, -9.0, 75.0, false, 1.3)
 			if known:
-				fx.burst(pos, Color(0.55, 0.08, 0.06), 7, 5.0, 0.16, 0.45, -14.0, 80.0)
+				_impacts.append([pos, a, b])
 		"die":
 			if known:
 				var machine: bool = Defs.ENEMIES[b].get("machine", false)
@@ -1068,13 +1072,13 @@ func _on_fx(kind: String, pos: Vector3, a: Variant, b: Variant) -> void:
 				hud.hurt()
 				fx.shake = maxf(fx.shake, 0.18)
 			if _heroes.has(a) and is_instance_valid(_heroes[a]):
-				_heroes[a].hit_flash()
+				_heroes[a].hit_flash(0.30)
 			fx.burst(pos, Color(0.7, 0.1, 0.08), 6, 4.5, 0.15, 0.45, -14.0, 80.0)
 		"hero_down":
 			fx.puff(pos + Vector3(0, 0.8, 0), Color(0.5, 0.2, 0.2), 10, 1.6, 0.9)
 		"soldier_hit":
 			if _soldiers.has(a) and is_instance_valid(_soldiers[a]):
-				_soldiers[a].hit_flash()
+				_soldiers[a].hit_flash(0.18)
 			fx.burst(pos, Color(0.45, 0.55, 0.85), 5, 4.0, 0.12, 0.4, -12.0, 80.0)
 		"soldier_down":
 			fx.puff(pos + Vector3(0, 0.7, 0), Color(0.35, 0.45, 0.7), 8, 1.4, 0.8)

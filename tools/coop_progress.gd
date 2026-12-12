@@ -11,14 +11,14 @@ class HeadlessGame extends Game:
 	var refused := {}
 
 	# Оставляем штатные Game.net_events и net_snapshot, отключаем только показ.
-	func _on_event(ev: Array) -> void:
+	func _on_event(ev: Array, following: Array) -> void:
 		received += 1
 		if ev[0] == "fx" and ev[1] == "ability":
 			casts[ev[3]] = ev[4][0]
 		elif ev[0] == "say":
 			refused[ev[1]] = ev[2]
 		elif ev[0] == "warp":
-			super._on_event(ev)
+			super._on_event(ev, following)
 
 
 var host: HeadlessGame
