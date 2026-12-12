@@ -316,6 +316,8 @@ func _suite() -> bool:
 	ok = _run("flank_wave", _flank_wave) and ok
 	ok = _run("flank_sync", _flank_sync) and ok
 	ok = _run("flank_end", _flank_end) and ok
+	ok = _run("flank_return", _flank_return) and ok
+	ok = _run("flank_routes", _flank_routes) and ok
 	ok = _run("artillery_roles", _artillery_roles) and ok
 	ok = _run("wave_pressure", _wave_pressure) and ok
 	ok = _run("tower_pose", _tower_pose) and ok
@@ -2284,6 +2286,100 @@ func _wave_groups() -> bool:
 			if groups < 2 or not is_equal_approx(spent, budget) or (party == 2 and extra >= int(solo[day])):
 				ok = false
 	return ok
+
+
+## Первыми на следующую ночь выходят успевшие вернуться за ворота.
+## Проверяем и переполненную очередь, где возврат ограничен общим потолком.
+func _flank_return() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	st.day = 8
+	for i in 3:
+		sim._retreated.append("orc")
+	sim._start_night()
+	var first := 0
+	for i in 3:
+		if sim._queue[i]["kind"] == "orc" and sim._queue[i]["t"] == 3.0:
+			first += 1
+	st.night_time = 60.0
+	sim._tick_spawns(0.0)
+	var melee := 0
+	for item: Dictionary in sim._queue:
+		if Defs.ENEMIES[item["kind"]]["role"] == "melee":
+			melee += 1
+	print("  ночь 8, отступивших впереди %d/3, ближний бой в обходе %d/%d" % [first, melee, sim._queue.size()])
+	if first != 3 or melee * 2 <= sim._queue.size():
+		return false
+	var before := sim.rng.state
+	sim._start_night()
+	var room := Defs.WAVE_CAP - sim._queue.size()
+	sim.rng.state = before
+	for i in Defs.WAVE_CAP:
+		sim._retreated.append("orc")
+	sim._start_night()
+	var returned := 0
+	for item: Dictionary in sim._queue:
+		if item["kind"] != "orc":
+			break
+		if item["t"] != 3.0:
+			return false
+		returned += 1
+	print("  полная очередь %d, отступивших впереди %d" % [sim._queue.size(), returned])
+	return sim._queue.size() == Defs.WAVE_CAP and returned == room and room > 0
+
+
+## По одному естественному обходу с каждой стороны. Отсчёт пути у каждого
+## от собственного выхода: последний боец ещё за воротами, когда первый уже идёт.
+func _flank_routes() -> bool:
+	var ok := true
+	for sample: Array in [[7, 8, 0], [7, 11, 2], [7, 13, 1], [19, 20, 3]]:
+		ok = _flank_route(sample[0], sample[1], sample[2]) and ok
+	return ok
+
+
+func _flank_route(map_seed: int, day: int, lane: int) -> bool:
+	var st := GameState.new(WorldMap.new(map_seed))
+	var sim := Sim.new(st, map_seed)
+	st.day = day
+	if day == 8:
+		for i in 3:
+			sim._retreated.append("orc")
+	sim._start_night()
+	st.night_time = 60.0
+	sim._tick_spawns(0.0)
+	if st.flank_dir != lane or sim._queue.is_empty():
+		return false
+	# Первую колонну снимаем, чтобы она не пробила стену за резерв и не закончила партию.
+	for e: GameState.Enemy in st.enemies.values():
+		if e.camp < 0:
+			st.remove_enemy(e)
+	var count := sim._queue.size()
+	st.night_time += st.flank_left
+	var born := {}
+	var moved := {}
+	var reached := {}
+	var slowest := 0.0
+	for i in roundi(150.0 / Defs.TICK):
+		sim.tick(Defs.TICK)
+		sim.events.clear()
+		for e: GameState.Enemy in st.enemies.values():
+			if e.camp >= 0 or reached.has(e.id):
+				continue
+			if e.lane != lane or _xy(e.home, sim._base_gate(lane)) > 12.0:
+				return false
+			var age := st.time - float(born.get_or_add(e.id, st.time))
+			if not moved.has(e.id) and _xy(e.pos, e.home) > 1.0:
+				moved[e.id] = true
+				slowest = maxf(slowest, age)
+			if sim._ring_at(e.pos) <= 4.0 or e.act_seq > 0:
+				reached[e.id] = true
+		if reached.size() == count or st.over != "":
+			break
+	print("  обход %d/%d, сторона %d, отошли %d/%d за %.2f с, стена или бой %d/%d за %.2f с" % [map_seed, day, lane, moved.size(), count, slowest, reached.size(), count, st.time])
+	for e: GameState.Enemy in st.enemies.values():
+		if e.camp < 0 and not reached.has(e.id):
+			print("    %s #%d, выход %s, остался %s" % [e.kind, e.id, e.home, e.pos])
+	return born.size() == count and moved.size() == count and slowest <= 8.0 and reached.size() == count
 
 
 ## По одному зерну расписание не зависит от того, началась партия с первого дня

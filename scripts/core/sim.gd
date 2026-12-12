@@ -1802,19 +1802,21 @@ func _move_column(item: Dictionary, lane: int) -> void:
 
 ## Резерв остаётся в той же очереди: он входит в остаток волны и отступает
 ## по пределу ночи наравне со всеми. Распределяем уже после прибавок лагерей.
-func _reserve_flank(dirs: Array) -> void:
+func _reserve_flank(dirs: Array, returned: int) -> void:
 	if not _flank_days.has(st.day):
 		return
 	var lane := int(_flank_days[st.day])
 	var count := roundi(_queue.size() * Defs.FLANK_SHARE)
 	if count <= 0:
 		return
+	var melee := []
 	var foot := []
 	var other := []
 	var rear := []
 	var lit := {}
 	var reserve := []
-	for item: Dictionary in _queue:
+	# В начале очереди стоят вернувшиеся с прошлой ночи. Их выпуск не задерживаем.
+	for item: Dictionary in _queue.slice(returned):
 		var info: Dictionary = Defs.ENEMIES[item["kind"]]
 		# У каждой основной колонны оставляем её первого факелоносца.
 		if info.get("per_dir", false) and not lit.has(item["lane"]):
@@ -1822,12 +1824,16 @@ func _reserve_flank(dirs: Array) -> void:
 			if item["lane"] == lane:
 				reserve.append(item)
 		elif _wave_foot(info) and not info.get("big", false):
-			foot.append(item)
+			# Очередь отсортирована по скорости, стрелки часто идут раньше мечников.
+			if info["role"] == "melee":
+				melee.append(item)
+			else:
+				foot.append(item)
 		elif info.has("rear") or info.get("machine", false):
 			rear.append(item)
 		else:
 			other.append(item)
-	for item: Dictionary in foot + other + rear:
+	for item: Dictionary in melee + foot + other + rear:
 		if reserve.size() >= count:
 			break
 		reserve.append(item)
@@ -1971,6 +1977,7 @@ func _start_night() -> void:
 	_queue_light_groups(dirs)
 	# Отступившие выходят первыми, если в волне ещё есть место.
 	# Щиты и знамёна набираются только по плану, иначе обе роли встретятся на шестую ночь.
+	var fresh := _queue.size()
 	for kind in _retreated:
 		if _queue.size() >= Defs.WAVE_CAP:
 			break
@@ -1980,7 +1987,7 @@ func _start_night() -> void:
 		_queue.push_front({"t": 3.0, "kind": String(kind), "pos": _base_gate(lane_i) + Vector3(rng.randf_range(-5, 5), 0, rng.randf_range(-5, 5)), "lane": lane_i})
 	_retreated.clear()
 	dirs = _main_dirs(dirs)
-	_reserve_flank(dirs)
+	_reserve_flank(dirs, _queue.size() - fresh)
 	for u: GameState.Soldier in st.soldiers.values():
 		u.at_dusk = u.alive and u.kind != "worker"
 	_emit(["phase", "night", st.day, 0.0])
