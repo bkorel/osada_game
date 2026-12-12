@@ -533,6 +533,7 @@ func _suite() -> bool:
 	ok = _run("lead_bolt_move", _lead_bolt_move) and ok
 	ok = _run("lead_wall", _lead_wall) and ok
 	ok = _run("sword_flyer", _sword_flyer) and ok
+	ok = _run("dragon_hp", _dragon_hp) and ok
 	ok = _run("dragon_breath", _dragon_breath) and ok
 	ok = _run("flyer_wall", _flyer_wall) and ok
 	ok = _run("lead_night3", _lead_night3) and ok
@@ -15015,6 +15016,14 @@ func _sword_flyer() -> bool:
 	var low := before - wy.hp
 	print("  меч и летун: на 7 м −%.0f, отошёл %.1f, снизился −%.0f" % [high, stayed, low])
 	return high <= 0.05 and stayed < 1.2 and low > 0.0
+
+
+func _dragon_hp() -> bool:
+	var sim := Sim.new(GameState.new(WorldMap.new(7)), 7)
+	var fire := sim.spawn_enemy("dragon", Vector3(0, 0, 65))
+	var ice := sim.spawn_enemy("ice_dragon", Vector3(0, 0, -65))
+	print("  здоровье драконов при появлении: огненный %.0f/%.0f, ледяной %.0f/%.0f" % [fire.hp, fire.max_hp, ice.hp, ice.max_hp])
+	return fire.hp == 2400.0 and fire.max_hp == 2400.0 and ice.hp == 2200.0 and ice.max_hp == 2200.0
 
 
 ## В воздухе дракон жжёт дерево и людей, меч в упор не берёт. Сел — берут меч и мечник.
