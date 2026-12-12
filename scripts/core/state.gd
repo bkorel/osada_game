@@ -55,6 +55,12 @@ class ResNode:
 	var left := 0
 	var due := 0                  # утро этого дня саженец станет деревом; 0 — не саженец
 
+	## Добыча следующего удара для героя, подсказки и работяги.
+	func hit_gain() -> int:
+		if left <= 0 or (kind == "tree_thin" and left > 1):
+			return 0
+		return int(Defs.NODES[kind]["gain"])
+
 
 class Hero:
 	var id := 1
@@ -717,7 +723,7 @@ func _hits_node(x: float, z: float) -> bool:
 				continue
 			var bin: Array = _node_bin.get(nz * g + nx, [])
 			for n: ResNode in bin:
-				if n.left <= 0 or n.kind == "sapling":
+				if n.left <= 0:
 					continue
 				var rad := node_radius(n)
 				var ddx := n.pos.x - x
@@ -733,6 +739,9 @@ func _index_nodes() -> void:
 	node_block.resize(Defs.GRID * Defs.GRID)
 	node_fit.resize(Defs.GRID * Defs.GRID)
 	for n in nodes:
+		# В индекс преград не попадают ни пролесок, ни саженцы. При росте индекс строится заново.
+		if node_radius(n) <= 0.0:
+			continue
 		var c := WorldMap.cell_of(n.pos.x, n.pos.z)
 		var bin: Array = _node_bin.get(c, [])
 		bin.append(n)
@@ -793,7 +802,8 @@ func _reblock_near(n: ResNode) -> void:
 
 ## Отметка одной залежи, только в клетках area.
 func _mark_node(n: ResNode, area: Rect2i) -> void:
-	if n.left <= 0 or n.kind == "sapling":
+	var rad := node_radius(n)
+	if n.left <= 0 or rad <= 0.0:
 		return
 	var g := Defs.GRID
 	var home := WorldMap.cell_of(n.pos.x, n.pos.z)
@@ -801,7 +811,6 @@ func _mark_node(n: ResNode, area: Rect2i) -> void:
 	var cz := int(home / g)
 	if area.has_point(Vector2i(cx, cz)):
 		node_block[home] = 1
-	var rad := node_radius(n)
 	if rad <= 1.0:
 		return
 	for dz in [-1, 0, 1]:
@@ -857,7 +866,7 @@ func gather_target(h: Hero, dir: Vector3) -> Dictionary:
 	if node == null:
 		return {}
 	var info: Dictionary = Defs.NODES[node.kind]
-	var got := {"what": "node", "node": node, "res": String(info["res"]), "gain": int(info["gain"]), "pos": node.pos}
+	var got := {"what": "node", "node": node, "res": String(info["res"]), "gain": node.hit_gain(), "pos": node.pos}
 	# Второй ресурс залежи (домики хутора дают и дерево, и камень) — необязательные ключи Defs.NODES.
 	if info.has("res2"):
 		got["res2"] = String(info["res2"])
@@ -2726,7 +2735,8 @@ func apply(ev: Array) -> void:
 			if (nodes[ev[1]].left > 0) != (int(ev[2]) > 0):
 				depots.paths = null
 			nodes[ev[1]].left = ev[2]
-			_reblock_near(nodes[ev[1]])
+			if node_radius(nodes[ev[1]]) > 0.0:
+				_reblock_near(nodes[ev[1]])
 		"sprout":
 			# Карта из зерна саженцев не знает: и хост, и клиент заводят их только отсюда.
 			var id := int(ev[1])

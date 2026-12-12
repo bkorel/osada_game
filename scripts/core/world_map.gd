@@ -143,6 +143,10 @@ func _init(p_seed: int = 1) -> void:
 	for p: Vector2 in Defs.FARM_CENTERS:
 		_add("farm", Vector3(p.x, height(p.x, p.y), p.y), 0.0, PackedInt32Array(), {"blocks": false})
 
+	_build_thin_trees()
+	_belt_on = false
+	_belt_grid.clear()
+
 
 # ---------- рельеф ----------
 
@@ -803,6 +807,62 @@ func _deco(model: String, x: float, z: float, yaw: float, scale: float, radius: 
 			_belt_take(_taken[-1])
 
 
+## Группа у живого дерева рощи. Пишем её целиком, чтобы после отбраковки у дороги
+## или на занятом месте не оставалось одиночных стволов.
+func _build_thin_trees() -> void:
+	var saved := _rng.state
+	# Сетка пояса ещё хранит занятые круги. Дополняем её площадками построек и полей.
+	for s: Dictionary in structs:
+		for c in s.cells:
+			var at := cell_center(c)
+			_belt_take(Vector3(at.x, at.z, Defs.CELL))
+		if s.kind == "farm":
+			var p: Vector3 = s.pos
+			var margin := Defs.FARM_HALF + Vector2.ONE * (Defs.CELL + Defs.GATHER_REACH)
+			_belt_take(Vector3(p.x, p.z, margin.length()))
+	for grove: Dictionary in FORESTS + BELT_FORESTS:
+		var center: Vector2 = grove.at
+		var anchors: Array[Vector2] = []
+		for n: Dictionary in nodes:
+			if n.kind != "tree":
+				continue
+			var p: Vector3 = n.pos
+			var at := Vector2(p.x, p.z)
+			if at.distance_to(center) <= float(grove.r):
+				anchors.append(at)
+		if anchors.is_empty():
+			continue
+		var groups := 0
+		for attempt in 32:
+			var anchor := anchors[_rng.randi() % anchors.size()]
+			var angle := _rng.randf() * TAU
+			var mid := anchor + Vector2.from_angle(angle) * _rng.randf_range(4.0, 6.0)
+			var spots: Array[Vector2] = []
+			for i in Defs.THIN_GROUP_SIZE:
+				var a := angle + TAU * i / Defs.THIN_GROUP_SIZE + _rng.randf_range(-0.2, 0.2)
+				var spot := mid + Vector2.from_angle(a) * _rng.randf_range(1.3, 1.8)
+				if _thin_spot(spot.x, spot.y):
+					spots.append(spot)
+			if spots.size() < 2:
+				continue
+			for spot in spots:
+				var model := "tree_thin_a" if _rng.randi() % 2 == 0 else "tree_thin_b"
+				_node("tree_thin", model, spot.x, spot.y, _rng.randf_range(0.9, 1.1))
+			groups += 1
+			if groups >= Defs.THIN_GROUPS:
+				break
+	_rng.state = saved
+
+
+func _thin_spot(x: float, z: float) -> bool:
+	# У стен оставляем прежние места и порядок посадок лесника.
+	if maxf(absf(x), absf(z)) <= Defs.PLANT_FAR + Defs.PLANT_GAP:
+		return false
+	if cells[cell_of(x, z)] != OPEN or _on_enemy_lane(x, z):
+		return false
+	return _wild_spot(x, z, 1.5, true, 0.0)
+
+
 func _build_decor() -> void:
 	# лагеря врага у точек входа
 	for s in Defs.SPAWNS:
@@ -1406,8 +1466,6 @@ func _build_belt() -> void:
 	# Хутора последними в поясе: новые вызовы генератора ничего уже стоящее не сдвигают,
 	# а место домикам и утвари резервирует та же сетка занятых кругов.
 	_build_homesteads()
-	_belt_on = false
-	_belt_grid.clear()
 
 
 ## Хутор: двор с двумя-тремя домиками и утварью вокруг. Домики — залежи-укрытия
@@ -1481,12 +1539,17 @@ func _belt_anchor(want: Vector2, radius: float) -> Vector2:
 
 
 func _belt_spot(x: float, z: float, radius: float, off_trail := false) -> bool:
-	var far := maxf(absf(x), absf(z))
-	if far <= BELT_FROM or far > Defs.HALF - BELT_EDGE:
+	if maxf(absf(x), absf(z)) <= BELT_FROM:
 		return false
-	# Тропинки в расчёт берут только хутора: выбраковка диких деревьев и камней
+	return _wild_spot(x, z, radius, off_trail, 0.05)
+
+
+func _wild_spot(x: float, z: float, radius: float, off_trail: bool, mask_limit: float) -> bool:
+	if maxf(absf(x), absf(z)) > Defs.HALF - BELT_EDGE:
+		return false
+	# Тропинки в расчёт берут хутора и пролесок: выбраковка диких деревьев и камней
 	# меняет преграды пояса, а с ними траектории волн (поймано на night_flow(5)).
-	if absf(z - river_z(x)) < 9.0 or road_mask(x, z) > 0.05 or (off_trail and trail_mask(x, z) > 0.05) or on_base_lane(x, z, BELT_LANE):
+	if absf(z - river_z(x)) < 9.0 or road_mask(x, z) > mask_limit or (off_trail and trail_mask(x, z) > mask_limit) or on_base_lane(x, z, BELT_LANE):
 		return false
 	var p := Vector2(x, z)
 	for raw in Defs.BASES:

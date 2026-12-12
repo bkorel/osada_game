@@ -216,7 +216,7 @@ func _emit(ev: Array) -> void:
 		_nodes_dirty = true
 	# Остаток нуля снимает преграду сразу (маска в apply). Поле путей — не чаще раза в секунду:
 	# один выстрел катапульты валит несколько деревьев.
-	if ev[0] == "node" and int(ev[2]) <= 0:
+	if ev[0] == "node" and int(ev[2]) <= 0 and st.node_radius(st.nodes[ev[1]]) > 0.0:
 		# Срубленная залежь клетку только открывает: готовые пути своих от этого не ломаются,
 		# их поколение не трогаем — иначе каждая срубка гоняла бы пересчёт у всех работяг.
 		_nodes_dirty = true
@@ -7959,7 +7959,7 @@ func _worker_hit(u: GameState.Soldier, n: GameState.ResNode) -> void:
 	var res := String(info["res"])
 	if u.carry_n > 0 and u.carry_res != "" and u.carry_res != res:
 		return
-	var gain := mini(int(info["gain"]), room)
+	var gain := mini(n.hit_gain(), room)
 	u.carry_res = res
 	u.carry_n += gain
 	u.cd = Defs.WORKER_STRIKE
@@ -8044,7 +8044,7 @@ func _worker_wants(n: GameState.ResNode, res: String) -> bool:
 	if String(info["res"]) != res:
 		return false
 	if res == "wood":
-		return n.kind == "tree"
+		return n.kind == "tree" or n.kind == "tree_thin"
 	return n.kind == "stone" or n.kind == "rock"
 
 
@@ -8067,6 +8067,15 @@ func _pit_of_node(node_id: int) -> String:
 
 func _pit_node(kind: String) -> int:
 	return MINE_NODE if kind == "mine" else QUARRY_NODE
+
+
+## Для пролеска продолжаем поиск взрослого дерева, даже если
+## работяга выбирает только из залежей около мини-складов.
+func _mark_gather_spot(marks: PackedByteArray, cell: int, node: GameState.ResNode) -> void:
+	if node.kind != "tree_thin":
+		marks[cell] = 1
+	elif marks[cell] == 0:
+		marks[cell] = 1 + Defs.WORKER_TREE_STEPS
 
 
 ## Клетки для сравнения за один проход по залежам, включая жилы у мини-складов.
@@ -8094,7 +8103,7 @@ func _claim_marks(u: GameState.Soldier, res: String, offers: Variant = null) -> 
 			if not _friend_open_cell(cell):
 				# Проходимой клетки рядом нет: метить нечего, залежь останется недосягаемой.
 				continue
-			marks[cell] = 1
+			_mark_gather_spot(marks, cell, node)
 			found.append([node, stand, cell])
 	var sink: Array = offers if offers is Array else []
 	for item: Array in found:
@@ -8173,7 +8182,7 @@ func _worker_claim(u: GameState.Soldier) -> void:
 		if not nearby.is_empty():
 			marks.fill(0)
 			for offer: Array in nearby:
-				marks[offer[2]] = 1
+				_mark_gather_spot(marks, offer[2], offer[0])
 	if res == "iron" and offers.is_empty() and st.built_pit("mine") == null:
 		u.job = "wait"
 		u.node_id = -1
@@ -8199,6 +8208,9 @@ func _worker_claim(u: GameState.Soldier) -> void:
 		var d := int(reach[int(offer[2])])
 		if d >= INF:
 			continue
+		# Весь слой до границы поиска включительно выигрывает у пролеска.
+		if n.kind == "tree_thin":
+			d += Defs.WORKER_TREE_STEPS + 1
 		var stand: Vector3 = offer[1]
 		if reserved.has(n.id):
 			if d < best_taken_d:
@@ -11894,7 +11906,7 @@ func _friend_goal_cell(p: Vector3) -> int:
 
 
 ## Шаги до цели. Диагональ не срезает угол преграды. Обход кончаем, когда все свои досчитаны.
-## marks — клетки, среди которых ищем ближайшую: дальше неё карта не нужна.
+## marks — цели. 1 останавливает обход на этом слое, больше 1 даёт ещё (метка − 1) шагов.
 ## span — потолок шагов (кристаллы). Меньше нуля — без потолка.
 func _dial_friend(goal: int, need: PackedInt32Array, marks: PackedByteArray = PackedByteArray(), span: int = -1) -> PackedInt32Array:
 	var g := Defs.GRID
@@ -11930,8 +11942,8 @@ func _dial_friend(goal: int, need: PackedInt32Array, marks: PackedByteArray = Pa
 	var limit := INF
 	var best := INF
 	var has_marks := not marks.is_empty()
-	if has_marks and goal < marks.size() and marks[goal] == 1:
-		best = 0
+	if has_marks and goal < marks.size() and marks[goal] > 0:
+		best = marks[goal] - 1
 	var full := true
 	while qh < qt:
 		var c := q[qh]
@@ -11965,8 +11977,8 @@ func _dial_friend(goal: int, need: PackedInt32Array, marks: PackedByteArray = Pa
 				if open[cz * g + nx] != 1 or open[nz * g + cx] != 1:
 					continue
 			dist[nc] = base
-			if has_marks and nc < marks.size() and marks[nc] == 1 and base < best and (span < 0 or base <= span):
-				best = base
+			if has_marks and nc < marks.size() and marks[nc] > 0 and base < best and (span < 0 or base <= span):
+				best = mini(best, base + marks[nc] - 1)
 			if qt >= q.size():
 				full = false
 				break

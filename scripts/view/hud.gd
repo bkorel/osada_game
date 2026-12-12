@@ -1249,6 +1249,11 @@ func _update_prompts(h: GameState.Hero) -> void:
 			if got["what"] == "berry":
 				var hint := "Мешок полон" if room <= 0 else "%s (+%d еды)" % [what, mini(room, int(got["gain"]))]
 				lines.append(["ЛКМ / P", hint, room > 0])
+			elif got["what"] == "node" and got["node"].kind == "tree_thin":
+				var thin: GameState.ResNode = got["node"]
+				var wood := mini(room, int(Defs.NODES.tree_thin.gain))
+				var hint := "Мешок полон" if room <= 0 else "Тонкое дерево · осталось ударов %d · +%d при рубке" % [thin.left, wood]
+				lines.append(["ЛКМ / P", hint, room > 0])
 			else:
 				lines.append(["ЛКМ / P", "%s (+%d за удар)" % [what, int(got["gain"])], room > 0])
 	if opts.has("repair"):

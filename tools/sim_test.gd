@@ -606,6 +606,9 @@ func _suite() -> bool:
 	ok = _run("camp_growth", _camp_growth) and ok
 	ok = _run("camp_tempo", _camp_tempo) and ok
 	ok = _run("map_belt", _map_belt) and ok
+	ok = _run("thin_map", _thin_map) and ok
+	ok = _run("thin_chop", _thin_chop) and ok
+	ok = _run("thin_worker", _thin_worker) and ok
 	ok = _run("map_mills", _map_mills) and ok
 	ok = _run("node_block_local", _node_block_local) and ok
 	ok = _run("map_homesteads", _map_homesteads) and ok
@@ -727,6 +730,153 @@ func _castle_heal(sim: Sim, h: GameState.Hero) -> float:
 	for i in 30:
 		sim.tick(Defs.TICK)
 	return h.hp - before
+
+
+## Сравниваем с той же картой без последнего посева, чтобы смена пород
+## обычного леса не требовала обновлять контрольные суммы в проверке.
+class _MapWithoutThin extends WorldMap:
+	func _build_thin_trees() -> void:
+		pass
+
+
+func _thin_map() -> bool:
+	var ok := true
+	for seed in [7, 11]:
+		var map := WorldMap.new(seed)
+		var thin: Array[Vector3] = []
+		var trees: Array[Vector3] = []
+		var models := {}
+		var inner := 0
+		var margin := Defs.FARM_HALF + Vector2.ONE * (Defs.CELL + Defs.GATHER_REACH)
+		for n: Dictionary in map.nodes:
+			var p: Vector3 = n.pos
+			if n.kind != "tree_thin":
+				if not thin.is_empty():
+					return false
+				if n.kind == "tree":
+					trees.append(p)
+				continue
+			thin.append(p)
+			models[n.model] = true
+			if maxf(absf(p.x), absf(p.z)) <= WorldMap.BELT_FROM:
+				inner += 1
+			if n.left != 3 or map.cells[WorldMap.cell_of(p.x, p.z)] != WorldMap.OPEN:
+				return false
+			if WorldMap.road_mask(p.x, p.z) > 0.0 or WorldMap.trail_mask(p.x, p.z) > 0.0 or _near_base_lane(p, WorldMap.BELT_LANE):
+				return false
+			for farm: Vector2 in Defs.FARM_CENTERS:
+				if absf(p.x - farm.x) < margin.x and absf(p.z - farm.y) < margin.y:
+					return false
+		var before := _MapWithoutThin.new(seed)
+		if before.nodes != map.nodes.slice(0, map.nodes.size() - thin.size()) or before._rng.state != map._rng.state:
+			return false
+		if before.decor != map.decor or before.structs != map.structs:
+			return false
+		for p in thin:
+			var grouped := false
+			for q in thin:
+				if p != q and _xy(p, q) <= 5.0:
+					grouped = true
+					break
+			var near := false
+			for q in trees:
+				if _xy(p, q) <= 9.0:
+					near = true
+					break
+			if not grouped or not near:
+				return false
+		print("  пролесок, зерно %d: ближний %d, дальний %d" % [seed, inner, thin.size() - inner])
+		ok = ok and inner > 0 and thin.size() > inner and models.size() == 2 and models.has("tree_thin_a") and models.has("tree_thin_b")
+	return ok
+
+
+func _thin_chop() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	var n := _work_face(st, h, "tree_thin")
+	if n == null:
+		return false
+	var mirror := GameState.new(WorldMap.new(7))
+	if mirror.map.nodes != st.map.nodes:
+		return false
+	var c := WorldMap.cell_of(n.pos.x, n.pos.z)
+	if not st.hero_fits(n.pos.x, n.pos.z) or not sim._friend_open_cell(c) or not sim._enemy_can_enter(c, false) or not sim._enemy_can_enter(c, true):
+		return false
+	for hit in 3:
+		var gain := 2 if hit == 2 else 0
+		if st.gather_target(h, Vector3.LEFT).get("gain", -1) != gain:
+			return false
+		sim.events.clear()
+		h.attack_cd = 0.0
+		sim.command(h.id, ["atk", Vector3.LEFT])
+		if h.act != "work":
+			return false
+		sim._tick_heroes(Defs.SWING_DELAY + Defs.TICK)
+		for ev: Array in sim.events:
+			if ev[0] == "node":
+				mirror.apply(ev)
+		for part: Array in st.pack_dynamic():
+			mirror.unpack_dynamic(part, h.id)
+		if n.left != 2 - hit or mirror.nodes[n.id].left != n.left or mirror.node_blocks(c) or sim._nodes_dirty:
+			return false
+		if h.carry.wood != gain or mirror.heroes[h.id].carry.wood != gain or ["fx", "chop", n.pos, n.id, gain] not in sim.events:
+			return false
+		if hit == 1:
+			var late := GameState.new(WorldMap.new(7))
+			late.unpack_full(st.pack_full())
+			if late.nodes[n.id].left != 1 or late.node_blocks(c) or late.gather_target(h, Vector3.LEFT).get("gain") != 2:
+				return false
+	print("  пролесок, герой и клиент: остаток %d, древесины %d" % [n.left, h.carry.wood])
+	return st.node_in_reach(h, Vector3.LEFT) != n
+
+
+func _thin_worker() -> bool:
+	if not Defs.NODES.has("tree_thin"):
+		return false
+	var pack := _worker_world()
+	var st: GameState = pack.st
+	var sim: Sim = pack.sim
+	sim.fill_hut()
+	var u: GameState.Soldier = _worker_list(st)[0]
+	u.pos = Vector3(1, 0, 51)
+	# Расстановка склада не меняет приоритет взрослого дерева у того же места разгрузки.
+	var shed := Depots.make(st.structs.size(), u.pos + Vector3.RIGHT * 6.0)
+	st.structs.append(shed)
+	u.hidden = false
+	for n in st.nodes:
+		n.left = 0
+	var thin := st.nodes[0]
+	thin.kind = "tree_thin"
+	thin.left = 3
+	thin.pos = u.pos + Vector3.BACK * 2.0
+	var adult := st.nodes[1]
+	adult.kind = "tree"
+	adult.left = 5
+	adult.pos = u.pos + Vector3.BACK * 10.0
+	var sap := st.nodes[2]
+	sap.kind = "sapling"
+	sap.left = 1
+	sap.pos = u.pos
+	st._index_nodes()
+	sim._open_gen = -1
+	sim._worker_claim(u)
+	if u.node_id != adult.id:
+		return false
+	adult.pos += Vector3.BACK * 30.0
+	st._index_nodes()
+	sim._open_gen = -1
+	st.time += Defs.TICK
+	sim._worker_claim(u)
+	if u.node_id != thin.id:
+		return false
+	for hit in 3:
+		u.cd = 0.0
+		sim._worker_do_node(u, Defs.TICK)
+		if thin.left != 2 - hit or u.carry_n != (2 if hit == 2 else 0):
+			return false
+	print("  пролесок, работяга: %s %d, саженец цел" % [u.carry_res, u.carry_n])
+	return u.job == "haul" and u.carry_res == "wood" and sap.left == 1 and adult.left == 5
 
 
 ## Встать к востоку от залежи, если удар на запад попадает именно в неё, а не в соседнюю.
