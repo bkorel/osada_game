@@ -2471,6 +2471,12 @@ func _flank_wave() -> bool:
 	if lane < 0 or lane == 2 or st.flank_left != 18.0 or sim._queue.size() != reserve:
 		return false
 	sim._prepare_bands()
+	print("  дозор объявил обход со стороны %d, отряды %d и %d" % [lane, _band_dir(sim, 0), _band_dir(sim, 1)])
+	if _band_dir(sim, 0) != 2 or _band_dir(sim, 1) != lane:
+		return false
+	# На следующем тике старый фронт всё ещё на поле. Предупреждение
+	# не должно теряться после первого решения командира.
+	sim._prepare_bands()
 	if _band_dir(sim, 0) != 2 or _band_dir(sim, 1) != lane:
 		return false
 	for e: GameState.Enemy in st.enemies.values():

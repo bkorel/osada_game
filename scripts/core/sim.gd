@@ -11220,6 +11220,9 @@ func _drive_band(band: Band, units: Array[GameState.Soldier], pending: bool, squ
 			band.urgent = not fronts.is_empty()
 			if band.urgent:
 				nxt = _front_choice(fronts, band.dir, avoid)
+				# Пока первый держит единственный открытый фронт, второй встречает объявленный обход.
+				if nxt == avoid and st.flank_dir >= 0:
+					nxt = st.flank_dir
 				band.review = 0.0
 			elif band.dir < 0 or st.time >= band.review:
 				var weights := _dir_weights()
