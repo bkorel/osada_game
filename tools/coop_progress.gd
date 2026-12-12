@@ -433,4 +433,21 @@ func _reconnect(look: String) -> bool:
 			and client.casts.get(h.id) == 2 and own.ability_cd[1] > 0.0, "перенос своего героя"):
 		return false
 	print("Новый пир получил прогресс, потратил очко и применил второй приём")
+	# Оба приёма уже открыты и восстанавливаются. Два одинаковых запроса
+	# до следующего снимка должны купить ровно одну ступень.
+	for slot in [2, 3]:
+		var before := own.ability_points
+		var offer := client.st.ability_offer(own, slot)
+		if not _check(offer.ok and offer.level == 1, "ожидали первый ранг"):
+			return false
+		client._cmd(offer.cmd)
+		client._cmd(offer.cmd)
+		if not _wait(func(): return h.ability_levels[slot - 1] == 2, "повышение до второго ранга"):
+			return false
+		if not _sync("покупка при восстановлении") or not _sync("повторный снимок"):
+			return false
+		if not _check(own.ability_levels[slot - 1] == 2 and own.ability_points == before - 1,
+				"клиент потерял очко или новый ранг"):
+			return false
+	print("Оба приёма на втором уровне, повтор старой команды не списал очков")
 	return true

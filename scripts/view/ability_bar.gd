@@ -16,6 +16,8 @@ var _titles: Array[Label] = []
 var _states: Array[Label] = []
 var _plus: Array[Button] = []
 var _offers: Array[Dictionary] = []
+var _rank_until: Array[int] = []
+var _rank_frame := _style("684019", "ffda83")
 var _level := Label.new()
 var _xp := ProgressBar.new()
 var _points := Label.new()
@@ -53,12 +55,13 @@ func _ready() -> void:
 		button.add_theme_stylebox_override("hover_pressed", active)
 		button.add_theme_stylebox_override("disabled", dim)
 		button.pressed.connect(func() -> void: selected = slot)
+		button.draw.connect(_draw_rank.bind(slot - 1))
 		pair.add_child(button)
 		_buttons.append(button)
-		var key := _label(button, Vector2(13, 13), 26, Color("ffda83"))
+		var key := _label(button, Vector2(13, 8), 26, Color("ffda83"))
 		key.text = str(slot)
 		_titles.append(_label(button, Vector2(39, 5), 18, Color("f5ebd1")))
-		_states.append(_label(button, Vector2(39, 32), 16, Color("d7c6a9")))
+		_states.append(_label(button, Vector2(39, 32), 16, Color("ffeac2")))
 
 		# Отдельные кнопки: потратить очко можно только начав и закончив щелчок на плюсе.
 		var plus := Button.new()
@@ -67,6 +70,8 @@ func _ready() -> void:
 		plus.add_theme_font_size_override("font_size", 28)
 		plus.add_theme_color_override("font_color", Color("332211"))
 		plus.add_theme_color_override("font_hover_color", Color("fff0ba"))
+		plus.add_theme_color_override("font_pressed_color", Color("fff0ba"))
+		plus.add_theme_color_override("font_disabled_color", Color("bdae98"))
 		plus.add_theme_stylebox_override("normal", gold)
 		plus.add_theme_stylebox_override("hover", hover)
 		plus.add_theme_stylebox_override("pressed", active)
@@ -75,6 +80,30 @@ func _ready() -> void:
 		pair.add_child(plus)
 		_plus.append(plus)
 		_offers.append({})
+		_rank_until.append(0)
+
+
+func _draw_rank(i: int) -> void:
+	var level: int = _offers[i].get("level", 0)
+	if level == 0:
+		return
+	var button := _buttons[i]
+	for step in range(1, Defs.ABILITY_POWER.size()):
+		var color := Color("ffda83") if step <= level else Color("79684f")
+		button.draw_rect(Rect2(9 + (step - 1) * 8, 48, 6, 4), color)
+	if _rank_until[i] > 0:
+		button.draw_style_box(_rank_frame, Rect2(34, 30, 50, 27))
+
+
+func _refresh_rank(i: int, level: int, now: int) -> void:
+	# На первом показе задаём исходный ранг. Само нажатие «+» ещё не подтверждает покупку.
+	var previous: int = _offers[i].get("level", -1)
+	if previous != level:
+		_rank_until[i] = now + 1500 if previous >= 0 and level > previous else 0
+		_buttons[i].queue_redraw()
+	elif _rank_until[i] > 0 and now >= _rank_until[i]:
+		_rank_until[i] = 0
+		_buttons[i].queue_redraw()
 
 
 func _setup_progress(dim: StyleBoxFlat) -> void:
@@ -194,9 +223,11 @@ func refresh(st: GameState, h: GameState.Hero, blocked: bool) -> void:
 	_refresh_mastery(st, h, p.mastery_points)
 	if selected != 0 and not HeroTechniques.ready(h, selected):
 		selected = 0
+	var now := Time.get_ticks_msec()
 	for i in _buttons.size():
 		var slot := i + 1
 		var offer := st.ability_offer(h, slot)
+		_refresh_rank(i, offer.level, now)
 		_offers[i] = offer
 		_plus[i].disabled = not offer.ok
 		_plus[i].text = "✓" if offer.max else "+"
