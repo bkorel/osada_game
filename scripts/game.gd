@@ -667,7 +667,7 @@ func _movement_input() -> Vector3:
 		dir.x -= 1.0
 	if _key(KEY_D) or (arrows and _key(KEY_RIGHT)):
 		dir.x += 1.0
-	return dir.normalized()
+	return dir.normalized().rotated(Vector3.UP, _cam_yaw)
 
 
 func _shield_dash() -> void:
