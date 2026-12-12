@@ -613,6 +613,7 @@ func _suite() -> bool:
 	ok = _run("hero_look", _hero_look) and ok
 	ok = _run("hero_reconnect_cd", _hero_reconnect_cd) and ok
 	ok = _run("ring_moat", _ring_moat) and ok
+	ok = _run("ring_dry", _ring_dry) and ok
 	ok = _run("music_pool", _music_pool) and ok
 	ok = _run("amb_bed", _amb_bed) and ok
 	ok = _run("dmg_float", _dmg_float) and ok
@@ -19730,6 +19731,85 @@ func _release_patch_text(path: String) -> String:
 	return text
 
 
+## До покупки северных ворот проверяем и пятую лестницу. На второй карте сначала открываем ворота.
+func _ring_dry() -> bool:
+	var ok := true
+	for seed_id in [7, 42]:
+		var st := GameState.new(WorldMap.new(seed_id))
+		var sim := Sim.new(st, seed_id)
+		var h := sim.add_hero(1)
+		st.stock = {"wood": 1000, "stone": 1000, "iron": 100, "crystal": 0}
+		var north := _north_segment(st)
+		if seed_id == 42:
+			_north_place(st, h, north, 3.2)
+			sim.command(h.id, ["use"])
+		for s: GameState.Struct in st.structs:
+			if s.kind != "rwall":
+				continue
+			h.pos = s.pos - st._wall_inward(s) * 4.0
+			h.pos.y = st.ground(h.pos.x, h.pos.z)
+			sim.command(h.id, ["use"])
+			if not s.alive():
+				print("  не построена секция ", s.pos)
+				return false
+		var stairs := 0
+		for s: GameState.Struct in st.structs:
+			if st.is_stair_wall(s):
+				var foot := s.pos + st._wall_inward(s) * 4.0
+				if _ring_round_trip(st, foot, s.pos, Defs.WALL_TOP):
+					stairs += 1
+		var want := 5 if seed_id == 7 else 4
+		if seed_id == 7:
+			_north_place(st, h, north, 3.2)
+			sim.command(h.id, ["use"])
+		if not st.north_gate_open():
+			return false
+		sim._rebuild_fields()
+		var grid := sim._open_grid()
+		var passed := 0
+		var wet := 0
+		for gate: GameState.Struct in st.structs:
+			if gate.kind != "rgate" or not gate.alive():
+				continue
+			var out := -st._wall_inward(gate)
+			# На востоке и западе выход только из прохода между стеной и кольцом.
+			var start := Defs.WALL - 4.0 if out.z != 0.0 else Defs.RING - Defs.CELL
+			var end := Defs.RING + (Defs.RING_MOAT_DEPTH + 1) * Defs.CELL
+			for c: int in gate.cells:
+				var lane := WorldMap.cell_center(c) - gate.pos
+				if _ring_round_trip(st, lane + out * start, lane + out * end, 0.0):
+					passed += 1
+				for d in Defs.RING_MOAT_DEPTH + 1:
+					var cell := c + st.ring_out_step(st.ring_side(gate)) * d
+					var p := WorldMap.cell_center(cell)
+					if st.map.cells[cell] != WorldMap.OPEN or not st.hero_can_enter(cell) or grid[cell] != 1:
+						print("  проход закрыт ", p)
+						return false
+					if st.moat_at(cell) or st.moat_mul(p.x, p.z, false) != 1.0:
+						wet += 1
+						if wet == 1:
+							print("  ров перед воротами ", p, ", скорость ×", st.moat_mul(p.x, p.z, false))
+		print("  кольцо, зерно %d: туда и обратно, лестниц %d/%d, полос ворот %d/8, клеток рва в проходах %d" % [seed_id, stairs, want, passed, wet])
+		ok = stairs == want and passed == 8 and wet == 0 and ok
+	return ok
+
+
+func _ring_round_trip(st: GameState, start: Vector3, finish: Vector3, lift: float) -> bool:
+	var pos := Vector3(start.x, st.ground(start.x, start.z), start.z)
+	var steps := int(round(_xy(start, finish) / 0.25))
+	for goal: Vector3 in [finish, start]:
+		var step := Vector3(goal.x - pos.x, 0, goal.z - pos.z) / steps
+		for i in steps:
+			var prev := pos
+			pos = st.hero_try_step(pos, step)
+			pos.y = st.hero_surface_y(pos.x, pos.z, prev)
+		var y := st.ground(goal.x, goal.z) + (lift if goal == finish else 0.0)
+		if _xy(pos, goal) > 0.01 or not _near(pos.y, y):
+			print("  герой остановился в ", pos, ", цель ", goal)
+			return false
+	return true
+
+
 ## Внешнее кольцо: секция встаёт сразу и слабее стены, ров тормозит пешего, пустая сторона — дыра.
 func _ring_moat() -> bool:
 	var st := GameState.new(WorldMap.new(7))
@@ -19780,7 +19860,7 @@ func _ring_moat() -> bool:
 	var paid := int(st.stock["stone"]) == 200 - stone and int(st.stock["wood"]) == 200 - wood and stone > 30
 	var gate_ok := gate.built and gate.blocks and gate.hp == gate.max_hp and gate.max_hp < sec.max_hp
 	var gate_wood := String(Defs.STRUCT["rgate"]["repair"]) == "wood" and String(Defs.STRUCT["rwall"]["repair"]) == "stone"
-	var ditch := st.moat_at(moat_cell) and st.moat_at(gate_moat) and not st.moat_at(north_cell + st.ring_out_step(st.ring_side(north)))
+	var ditch := st.moat_at(moat_cell) and not st.moat_at(gate_moat) and not st.moat_at(north_cell + st.ring_out_step(st.ring_side(north)))
 	var walk := sim._enemy_can_enter(moat_cell, false) and st.hero_can_enter(gate_cell) and not sim._enemy_can_enter(gate_cell, false)
 	var hole := sim._enemy_can_enter(north_cell, false) and not sim._enemy_can_enter(mid, false) and not north.built
 	var grid := sim._open_grid()
@@ -19796,7 +19876,7 @@ func _ring_moat() -> bool:
 		var row: Array = ev
 		if String(row[0]) == "struct":
 			client.apply(row)
-	var mirrored := client.structs[sec.id].built and client.structs[gate.id].built and client.moat_at(moat_cell) and client.moat_at(gate_moat)
+	var mirrored := client.structs[sec.id].built and client.structs[gate.id].built and client.moat_at(moat_cell) and not client.moat_at(gate_moat)
 	h.pos = Defs.SANCTUARY
 	h.moving = false
 	sim._rebuild_fields()

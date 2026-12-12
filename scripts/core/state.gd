@@ -444,19 +444,14 @@ func moat_mul(x: float, z: float, flying: bool) -> float:
 
 
 ## Ров выводится из купленных секций, в событие отдельным полем не входит.
-## С первой секции стороны он закрывает и подход к воротам этой стороны.
+## Перед воротами оставляем сухой проход на всю ширину створа.
 func _fill_moat() -> void:
 	var n := Defs.GRID * Defs.GRID
 	if moat.size() != n:
 		moat.resize(n)
 	moat.fill(0)
-	var gate_side := [false, false, false, false]
 	for s: Struct in structs:
 		if s.kind == "rwall" and s.built:
-			_moat_stamp(s)
-			gate_side[ring_side(s)] = true
-	for s: Struct in structs:
-		if s.kind == "rgate" and gate_side[ring_side(s)]:
 			_moat_stamp(s)
 
 
