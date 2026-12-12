@@ -130,6 +130,7 @@ func _init(p_seed: int = 1) -> void:
 	_build_forests()
 	_build_decor()
 	_build_nest()
+	_reserve_fields()
 
 
 # ---------- рельеф ----------
@@ -511,6 +512,26 @@ func _node(kind: String, model: String, x: float, z: float, scale: float) -> voi
 	_taken.append(Vector3(x, z, 1.6 if kind == "tree" else 2.4))
 	if _belt_on:
 		_belt_take(_taken[-1])
+
+
+## Севернее будущего рва, по сторонам от прохода. Оставляем по клетке
+## с каждой стороны. Склон сглаживаем только в пределах участка с проходом.
+func _reserve_fields() -> void:
+	var outer := Defs.FARM_HALF + Vector2.ONE * Defs.CELL
+	for p: Vector2 in Defs.FARM_CENTERS:
+		# Расчищаем участок после посева. Новые попытки расставить деревья
+		# сдвинули бы генератор и могли оставить карту без шахты.
+		for objects: Array in [nodes, decor]:
+			for i in range(objects.size() - 1, -1, -1):
+				var at: Vector3 = objects[i]["pos"]
+				if absf(at.x - p.x) < outer.x + Defs.GATHER_REACH and absf(at.z - p.y) < outer.y + Defs.GATHER_REACH:
+					objects.remove_at(i)
+		var level := height(p.x, p.y)
+		for dz in range(-int(outer.y) + 1, int(outer.y)):
+			for dx in range(-int(outer.x) + 1, int(outer.x)):
+				var i := int(p.y + Defs.HALF + dz) * N + int(p.x + Defs.HALF + dx)
+				var edge := maxf(absf(dx) - Defs.FARM_HALF.x, absf(dz) - Defs.FARM_HALF.y)
+				heights[i] = lerpf(level, heights[i], smoothstep(0.0, Defs.CELL, edge))
 
 
 func _build_sites() -> void:

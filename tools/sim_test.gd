@@ -516,6 +516,7 @@ func _suite() -> bool:
 	ok = _run("lich_cloud", _lich_cloud) and ok
 	ok = _run("ice_breath", _ice_breath) and ok
 	ok = _run("faction_bases", _faction_bases) and ok
+	ok = _run("farm_land", _farm_land) and ok
 	ok = _run("map_wide", _map_wide) and ok
 	ok = _run("cliff_far", _cliff_far) and ok
 	ok = _run("haul_camps", _haul_camps) and ok
@@ -14434,6 +14435,36 @@ func _ice_breath() -> bool:
 		swung = true
 	print("  ледяной дракон: людям −%.0f горение %s шаг %.2f/%.2f холод %s, меч −%.0f высота %.1f, короткий шаг %s перенос %s" % [people, burning, best_walk, full, man.slow, probe, min_lift, clamp_ok, warp_ok])
 	return people > 0.0 and not burning and yard.burn == 0.0 and slow_step and swung and probe <= 0.05 and min_lift > Defs.SWORD_LIFT and clamp_ok and warp_ok
+
+
+## На месте грядок и вокруг них не должно быть стволов, воды, дорог или других строек.
+func _farm_land() -> bool:
+	if Defs.FARM_CENTERS.size() != 2 or Defs.FARM_HALF != Vector2(4, 3):
+		return false
+	for seed_i in [1, 5, 7, 11, 24]:
+		var map := WorldMap.new(seed_i)
+		var st := GameState.new(map)
+		for p: Vector2 in Defs.FARM_CENTERS:
+			var pad := Rect2(p - Defs.FARM_HALF, Defs.FARM_HALF * 2.0)
+			var area := pad.grow(Defs.CELL)
+			for node in st.nodes:
+				if area.grow(st.node_radius(node)).has_point(Vector2(node.pos.x, node.pos.z)):
+					print("  поле %s, зерно %d, занято %s" % [p, seed_i, node.pos])
+					return false
+			var cells := map._cells_rect(area.position.x, area.end.x, area.position.y, area.end.y)
+			if cells.size() != 30:
+				return false
+			for c in cells:
+				var pos := WorldMap.cell_center(c)
+				if st.block[c] != 0 or map.cells[c] != WorldMap.OPEN or not st.hero_can_enter(c):
+					return false
+				if WorldMap.road_mask(pos.x, pos.z) > 0.0 or absf(pos.z) <= Defs.RING + Defs.RING_MOAT_DEPTH * Defs.CELL:
+					return false
+				if pad.has_point(Vector2(pos.x, pos.z)) and absf(map.height(pos.x, pos.z) - map.height(p.x, p.y)) > 0.05:
+					print("  поле %s, зерно %d, склон у %s" % [p, seed_i, pos])
+					return false
+	print("  две площадки 8 × 6 м, свободный обход 2 м, пять карт")
+	return true
 
 
 ## Сторона 384 м: замок и входы на старых метрах, новый пояс проходим, рощи не уехали.
