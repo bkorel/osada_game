@@ -1,12 +1,9 @@
-"""Огр afk: цвет вершин и бревно в правой руке.
+"""Огр AFK с дубиной в правой руке. Сборка через tools/blender.sh adapt_ogre_afk.py.
 
-Исходник — риг afk после починки растяжения (меш тот же, дубины в нём не было:
-картинка заказывалась с пустыми руками). Бревно старого огра висит на правой
-кисти толстым концом вниз и чуть назад: одной руки довольно, тяжесть читается
-тем, что комель почти достаёт до земли.
-
-tools/blender.sh adapt_ogre_afk.py
+Исходник без оружия. Сохраняем рисунок шага и направления падений, задаём хват, опору,
+встречное движение плеч и четыре замаха с ударом на середине клипа.
 """
+
 import math
 import os
 import sys
@@ -16,8 +13,8 @@ import numpy as np
 from mathutils import Matrix, Quaternion, Vector
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from foes_ogre import ogre_log  # noqa: E402
-from kit import MAT, export, reset, tris  # noqa: E402
+from foes_ogre import ogre_log
+from kit import MAT, export, reset
 
 SRC = os.path.abspath("meshy_output/ogre_longarms.afk-v2.glb")
 NAME = "ogre_afk"
@@ -50,7 +47,12 @@ def bake_colors(body):
 			u, v = uv.data[li].uv
 			x = min(int((u % 1.0) * w), w - 1)
 			y = min(int((v % 1.0) * h), h - 1)
-			col_attr.data[li].color = (_lin(float(arr[y, x, 0])), _lin(float(arr[y, x, 1])), _lin(float(arr[y, x, 2])), 1.0)
+			col_attr.data[li].color = (
+				_lin(float(arr[y, x, 0])),
+				_lin(float(arr[y, x, 1])),
+				_lin(float(arr[y, x, 2])),
+				1.0,
+			)
 	me.materials.clear()
 	me.materials.append(MAT())
 
@@ -69,376 +71,434 @@ def rest_pose(arm):
 	bpy.context.view_layer.update()
 
 
-def hang_log(arm):
-	"""Толстый конец вниз и чуть за спину. Хват — тонкий конец, в кулаке."""
-	log = ogre_log()
-	log.name = "log"
-	hb = arm.data.bones["hand_r"]
-	# В покое кисть смотрит вбок. Мир: Z вверх, спина в +Y.
-	heavy = Vector((0.0, 0.28, -1.0)).normalized()
-	bone = hb.matrix_local.to_3x3()
-	shaft = (bone.inverted() @ heavy).normalized()
-	fingers = Vector((0.0, 1.0, 0.0))
-	side = shaft.cross(fingers)
-	if side.length < 1e-4:
-		side = shaft.cross(Vector((1.0, 0.0, 0.0)))
-	side.normalize()
-	up = side.cross(shaft).normalized()
-	# Ствол бревна вдоль +Y объекта. Несколько сантиметров в ладонь, не в запястье.
-	rot = Matrix((side, shaft, up)).transposed().to_4x4()
-	corr = Matrix.Translation(Vector((0.0, 0.06, 0.0))) @ rot
-	vg = log.vertex_groups.new(name="hand_r")
-	vg.add(list(range(len(log.data.vertices))), 1.0, "REPLACE")
-	log.parent = arm
-	log.matrix_basis = hb.matrix_local @ corr
-	mod = log.modifiers.new("Armature", "ARMATURE")
-	mod.object = arm
-	return log, shaft
-
-
-# Длина до тяжёлого конца. Мир Blender: Z вверх, спина +Y, право модели −X.
-LOG_LEN = 2.05
-DRAGS = ("GS_Idle", "GS_Walk", "Mutant_Walk", "Walk_Carry", "Walk_Large")
-OVERHEAD = ("Club_Combo", "Axe_Downward", "GS_Downward")
-LEFT_ARM = ("clavicle_l", "upperarm_l", "lowerarm_l", "hand_l")
-
-
-def drag_for(hand):
-	"""Комель у земли справа и чуть сзади, не в пузе и не в полу."""
-	drop = min(max(hand.z - 0.12, 0.35), LOG_LEN * 0.92)
-	side = math.sqrt(max(LOG_LEN * LOG_LEN - drop * drop, 0.04))
-	# Кисть перед животом — уводим комель далеко вправо. Уже сбоку — только чуть наружу.
-	reach = 0.55 if hand.x > -0.75 else 0.28
-	out = Vector((min(hand.x, -0.9) - reach - hand.x, 0.42, 0.0))
-	if out.length < 1e-4:
-		out = Vector((-1.0, 0.3, 0.0))
-	return (out.normalized() * side + Vector((0.0, 0.0, -drop))).normalized()
-
-
-def _away(hand, desired):
-	"""Не целиться древком в собственный хребет."""
-	to_body = Vector((-hand.x, -hand.y, 0.0))
-	if to_body.length < 0.25:
-		return desired
-	to_body.normalize()
-	into = desired.dot(to_body)
-	if into <= 0.05:
-		return desired
-	out = desired - to_body * (into - 0.05)
-	if out.length < 1e-4:
-		return drag_for(hand)
-	return out.normalized()
-
-
-def _aim(pb, shaft, desired, prev_q):
-	"""Довернуть кисть, чтобы ствол бревна смотрел в desired. Хват остаётся на месте."""
-	current = (pb.matrix.to_3x3() @ shaft).normalized()
-	turn = current.rotation_difference(desired.normalized())
-	M = pb.matrix.copy()
-	rot = turn.to_matrix() @ M.to_3x3()
-	pb.matrix = Matrix.LocRotScale(M.translation, rot.to_quaternion(), M.to_scale())
-	bpy.context.view_layer.update()
-	if prev_q is not None and pb.rotation_quaternion.dot(prev_q) < 0.0:
-		pb.rotation_quaternion = -pb.rotation_quaternion
-	return pb.rotation_quaternion.copy()
-
-
-def _widen_shoulders(arm, frame, bases):
-	"""GS_Idle сжимает и роняет правое плечо. Разводим плечи и поднимаем правое."""
-	ul = arm.pose.bones["upperarm_l"]
-	ur = arm.pose.bones["upperarm_r"]
-	cr = arm.pose.bones["clavicle_r"]
-	loc_l, loc_r, quat_r = bases[frame]
-	ul.location = loc_l
-	ur.location = loc_r
-	ul.location.y += 0.16
-	ur.location.y += 0.16
-	lift = Quaternion((1.0, 0.0, 0.0), math.radians(42.0))
-	back = Quaternion((0.0, 0.0, 1.0), math.radians(-16.0))
-	cr.rotation_quaternion = quat_r @ lift @ back
-	ul.keyframe_insert("location", frame=frame)
-	ur.keyframe_insert("location", frame=frame)
-	cr.keyframe_insert("rotation_quaternion", frame=frame)
-
-
-def _remember_shoulders(arm, start, end):
-	scene = bpy.context.scene
-	bases = {}
-	for frame in range(start, end + 1):
-		scene.frame_set(frame)
-		bases[frame] = (
-			arm.pose.bones["upperarm_l"].location.copy(),
-			arm.pose.bones["upperarm_r"].location.copy(),
-			arm.pose.bones["clavicle_r"].rotation_quaternion.copy(),
-		)
-	return bases
-
-
-def _overhead(hand, _vel):
-	"""Пока кисть сзади или над головой — комель за затылком. Когда кисть вышла вперёд — удар вниз."""
-	if hand.y < -0.2:
-		return Vector((-0.1, -0.78, -0.72)).normalized()
-	if hand.y > 0.05 or hand.z > 2.55:
-		return Vector((-0.18, 0.7, 0.78)).normalized()
-	return Vector((-0.15, -0.25, -0.95)).normalized()
-
-
-def _flop(hand):
-	"""Падение: бревно к земле, без проворота вокруг кисти."""
-	if hand.z < 0.55:
-		side = 1.0 if hand.x >= 0.0 else -1.0
-		return Vector((side * 0.9, 0.15, -0.25)).normalized()
-	side = 0.2 if hand.x > 0.0 else -0.2
-	return Vector((side, 0.0, -1.0)).normalized()
-
-
-def _snap_quats(arm, bones, start, end):
-	scene = bpy.context.scene
-	out = {}
-	for frame in range(start, end + 1):
-		scene.frame_set(frame)
-		out[frame] = tuple(arm.pose.bones[b].rotation_quaternion.copy() for b in bones)
-	return out
-
-
-def _level_bone(pb, snap_quat, frame, back_limit, lift):
-	pb.rotation_quaternion = snap_quat
-	bpy.context.view_layer.update()
-	M = pb.matrix.copy()
-	up = (M.to_3x3() @ Vector((0.0, 1.0, 0.0))).normalized()
-	if up.y > back_limit:
-		target = Vector((up.x * 0.3, back_limit, max(up.z, lift))).normalized()
-		turn = up.rotation_difference(target)
-		rot = turn.to_matrix() @ M.to_3x3()
-		pb.matrix = Matrix.LocRotScale(M.translation, rot.to_quaternion(), M.to_scale())
-		bpy.context.view_layer.update()
-	pb.keyframe_insert("rotation_quaternion", frame=frame)
-
-
-def _level_head(arm, snaps, frame):
-	"""Сначала шея, потом голова: GS_Walk запрокидывает лицо назад."""
-	_level_bone(arm.pose.bones["neck_01"], snaps[frame][1], frame, 0.05, 0.45)
-	_level_bone(arm.pose.bones["head"], snaps[frame][0], frame, -0.12, 0.5)
-
-
-def _calm_left_arm(arm, snaps, ref, frame):
-	"""Левая рука двуручного захвата уходит через грудь и выворачивает локоть."""
-	bones = [arm.pose.bones[b] for b in LEFT_ARM]
-	for pb, quat in zip(bones, snaps[frame]):
-		pb.rotation_quaternion = quat
-	bpy.context.view_layer.update()
-	hx = (arm.matrix_world @ arm.pose.bones["hand_l"].head).x
-	fore = arm.matrix_world @ arm.pose.bones["hand_l"].head - (arm.matrix_world @ arm.pose.bones["lowerarm_l"].head)
-	fore_z = fore.normalized().z if fore.length > 1e-4 else 0.0
-	t = 0.0
-	if hx < 0.16:
-		t = max(t, min(1.0, (0.16 - hx) / 0.4))
-	if fore_z > 0.05:
-		t = max(t, min(1.0, (fore_z - 0.05) / 0.45))
-	blend = 1.0 if t > 0.82 else t
-	for pb, quat, calm in zip(bones, snaps[frame], snaps[ref]):
-		pb.rotation_quaternion = quat.slerp(calm, blend)
-		pb.keyframe_insert("rotation_quaternion", frame=frame)
-
-
-def _walk_reference(arm, snaps, start, end):
-	"""Кадр, где левая кисть ещё слева и предплечье не торчит вверх."""
-	scene = bpy.context.scene
-	best = start
-	best_x = -99.0
-	for frame in range(start, end + 1):
-		scene.frame_set(frame)
-		for pb, quat in zip((arm.pose.bones[b] for b in LEFT_ARM), snaps[frame]):
-			pb.rotation_quaternion = quat
-		bpy.context.view_layer.update()
-		hand = arm.matrix_world @ arm.pose.bones["hand_l"].head
-		elbow = arm.matrix_world @ arm.pose.bones["lowerarm_l"].head
-		fore = hand - elbow
-		if fore.length > 1e-4 and fore.normalized().z < 0.05 and hand.x > best_x:
-			best_x = hand.x
-			best = frame
-	return best
-
-
-def _drop_clip(arm, name):
-	ad = arm.animation_data
-	for track in list(ad.nla_tracks):
-		acts = [s.action for s in track.strips if s.action]
-		if track.name == name or any(a.name == name for a in acts):
-			ad.nla_tracks.remove(track)
-	act = bpy.data.actions.get(name)
-	if act is not None:
-		bpy.data.actions.remove(act)
-	print("УБРАН КЛИП", name)
-
-
-def _drive(arm, name, shaft, desired_fn, head=None, left=None, left_ref=None, shoulders=None):
-	ad = arm.animation_data
-	ad.action = bpy.data.actions[name]
-	scene = bpy.context.scene
-	act = ad.action
-	start = int(round(act.frame_range[0]))
-	end = int(round(act.frame_range[1]))
-	hand = arm.pose.bones["hand_r"]
-	prev_h = None
-	prev_q = None
-	smooth = None
-	for frame in range(start, end + 1):
-		scene.frame_set(frame)
-		if shoulders is not None:
-			_widen_shoulders(arm, frame, shoulders)
-			bpy.context.view_layer.update()
-		h = arm.matrix_world @ hand.head
-		vel = (h - prev_h) if prev_h is not None else Vector((0.0, 0.0, 0.0))
-		desired = desired_fn(h, vel)
-		if name not in OVERHEAD:
-			desired = _away(h, desired)
-		if smooth is None:
-			smooth = desired
-		else:
-			keep = 0.18 if name in OVERHEAD else 0.3
-			smooth = (smooth * keep + desired * (1.0 - keep)).normalized()
-		prev_q = _aim(hand, shaft, smooth, prev_q)
-		hand.keyframe_insert("rotation_quaternion", frame=frame)
-		if head is not None:
-			_level_head(arm, head, frame)
-		if left is not None:
-			_calm_left_arm(arm, left, left_ref, frame)
-		prev_h = h.copy()
-	print("ПОЗА %s кадры %d..%d" % (name, start, end))
-
-
-def correct_poses(arm, shaft):
-	"""Походки волокут бревно. Удары идут дугой сверху, а не апперкотом."""
-	ad = arm.animation_data
-	for track in ad.nla_tracks:
-		track.mute = True
-	for name in DRAGS:
-		ad.action = bpy.data.actions[name]
-		act = ad.action
-		start = int(round(act.frame_range[0]))
-		end = int(round(act.frame_range[1]))
-		shoulders = _remember_shoulders(arm, start, end) if name == "GS_Idle" else None
-		head = left = left_ref = None
-		if name == "GS_Walk":
-			head = _snap_quats(arm, ("head", "neck_01"), start, end)
-			left = _snap_quats(arm, LEFT_ARM, start, end)
-			left_ref = _walk_reference(arm, left, start, end)
-			print("GS_Walk левая рука держится кадра %d" % left_ref)
-		_drive(arm, name, shaft, lambda h, _v: drag_for(h), head, left, left_ref, shoulders)
-	for name in OVERHEAD:
-		_drive(arm, name, shaft, _overhead)
-	_drive(arm, "Death_Left", shaft, lambda h, _v: _flop(h))
-	_drop_clip(arm, "Shoulder_Throw")
-
-
-reset()
-scene = bpy.context.scene
-bpy.ops.import_scene.gltf(filepath=SRC)
-arm = next(o for o in scene.objects if o.type == "ARMATURE")
-body = next(o for o in scene.objects if o.type == "MESH" and o.parent == arm)
-rest_pose(arm)
-bake_colors(body)
-log, shaft = hang_log(arm)
-correct_poses(arm, shaft)
-bpy.context.view_layer.update()
-print("ТРЕУГОЛЬНИКИ тело %d, бревно %d" % (tris(body), tris(log)))
-
-# Игра ищет idle/walk/attack/death. Лишние номера она берёт сама: walk2, attack2, death2.
-# Удар режется вокруг опускания дубины, чтобы середина клипа совпала с hit = 0.5.
-STRIKES = ("Club_Combo", "Axe_Downward", "GS_Downward", "Heavy_Swing")
-RENAMES = (
-	("GS_Idle", "idle"),
-	("Mutant_Walk", "walk"),
-	("Walk_Large", "walk2"),
-	("Orc_Walk", "walk3"),
-	("GS_Walk", "walk4"),
-	("Walk_Carry", "walk5"),
-	("Death_Forward", "death"),
-	("Death_Backward", "death2"),
-	("Death_Left", "death3"),
-	("OverhandThrow", "throw"),
+# Векторы позы задаются в игровых метрах после разворота огра лицом в +Y.
+X = Vector((1, 0, 0))
+Y = Vector((0, 1, 0))
+Z = Vector((0, 0, 1))
+# Костяшки модели стоят по диагонали от указательного к мизинцу.
+SHAFT = Vector((0, -0.66, 0.75)).normalized()
+PALM = SHAFT.cross(X)
+GRIP = X * 0.158 + PALM * 0.133
+SLANT = Quaternion(PALM, math.radians(20))
+WALKS = ("Mutant_Walk", "Walk_Large", "Orc_Walk", "GS_Walk", "Walk_Carry")
+FALLS = ("Death_Forward", "Death_Backward", "Death_Left")
+# Плоскость взмаха, отвод локтя, угол замаха, наклон корпуса, доля до вершины, присед.
+BLOWS = (
+	(0, 0.05, 113, 19, 0.28, 0.07),
+	(16, 0.14, 142, 30, 0.27, 0.21),
+	(-17, 0.11, 126, 25, 0.265, 0.14),
+	(35, 0.37, 105, 33, 0.27, 0.24),
 )
 
 
-def _rename(old, new):
-	act = bpy.data.actions.get(old)
-	if act is None:
-		print("НЕТ КЛИПА", old)
-		return
-	act.name = new
+def turn(axis, degrees):
+	return Quaternion(axis, math.radians(degrees))
 
 
-def _fit_strike(arm, src, dst):
-	"""Окно вокруг удара: замах и добивание одной длины, опускание ровно посередине."""
+def smooth(t):
+	t = min(max(t, 0.0), 1.0)
+	return t * t * (3.0 - 2.0 * t)
+
+
+def basis(x, y, z):
+	return Matrix((x, y, z)).transposed()
+
+
+def hang_log(arm):
+	log = ogre_log()
+	log.name = "log"
+	# Сужаем только хват старой двуручной дубины, сохраняя обручи и шипы.
+	for vertex in log.data.vertices:
+		if vertex.co.y < 0:
+			vertex.co.y *= 0.34
+		k = 0.38 + 0.62 * smooth((vertex.co.y - 0.24) / 0.58)
+		vertex.co.x *= k
+		vertex.co.z *= k
+	# Вершины жёстко привязаны к одной кости. Общий хват не меняется от клипа к клипу.
+	rest = arm.matrix_world @ arm.data.bones["hand_r"].head_local
+	rot = SLANT.to_matrix() @ basis(X, SHAFT, -PALM)
+	log.data.transform(
+		arm.matrix_world.inverted()
+		@ Matrix.Translation(rest + GRIP)
+		@ rot.to_4x4()
+		@ Matrix.Scale(arm.scale.x, 4)
+		@ log.matrix_world
+	)
+	log.parent = arm
+	log.matrix_basis = Matrix.Identity(4)
+	log.vertex_groups.new(name="hand_r").add(list(range(len(log.data.vertices))), 1.0, "REPLACE")
+	log.modifiers.new("Armature", "ARMATURE").object = arm
+	return log
+
+
+def snapshot(arm, frame):
+	bpy.context.scene.frame_set(frame)
+	return {b.name: (b.location.copy(), b.rotation_quaternion.copy()) for b in arm.pose.bones}
+
+
+def mix(a, b, t):
+	return {k: (p.lerp(b[k][0], t), q.slerp(b[k][1], t)) for k, (p, q) in a.items()}
+
+
+def source_poses(arm, name):
+	rest_pose(arm)
+	act = bpy.data.actions[name]
+	arm.animation_data.action = act
+	n = round(act.frame_range[1])
+	poses = [snapshot(arm, i) for i in range(n + 1)]
+	if name == "Walk_Large":
+		# У Walk_Large разные крайние ключи. Сводим оба края к общей позе.
+		seam = mix(poses[0], poses[-1], 0.5)
+		for i in range(6):
+			for j in (i, n - i):
+				poses[j] = mix(poses[j], seam, 1.0 - smooth(i / 6))
+	return poses
+
+
+class Pose:
+	"""Повороты в мировых осях относительно Т-позы. Ключи остаются локальными."""
+
+	def __init__(self, arm):
+		self.arm = arm
+		self.rest = {b.name: (arm.matrix_world @ b.matrix_local).to_quaternion() for b in arm.data.bones}
+		self.origin = {b.name: arm.matrix_world @ b.head_local for b in arm.data.bones}
+		self.bones = arm.pose.bones
+
+	def set(self, name, q):
+		b = self.bones[name]
+		parent = b.parent
+		self.delta[name] = q
+		prev = self.delta[parent.name] if parent else Quaternion()
+		rest = self.rest[name]
+		b.rotation_quaternion = rest.inverted() @ prev.inverted() @ q @ rest
+
+	def joint(self, name):
+		parent = self.bones[name].parent
+		if not parent:
+			return self.origin[name].copy()
+		return self.pos[parent.name] + self.delta[parent.name] @ (self.origin[name] - self.origin[parent.name])
+
+	def apply(self, src):
+		self.delta = {}
+		self.pos = {}
+		for b in self.bones:
+			loc, q = src[b.name]
+			b.location = loc
+			b.rotation_quaternion = q
+			prev = self.delta[b.parent.name] if b.parent else Quaternion()
+			rest = self.rest[b.name]
+			self.delta[b.name] = prev @ rest @ q @ rest.inverted()
+			self.pos[b.name] = self.joint(b.name) + prev @ rest @ (loc * self.arm.scale.x)
+
+	def shift(self, offset):
+		# Сдвиг в метрах, хотя дорожка таза записана в осях родительской кости.
+		base = self.delta["root"] @ self.rest["pelvis"]
+		self.bones["pelvis"].location += base.inverted() @ offset / self.arm.scale.x
+
+	def plant(self, shift):
+		# Подать вес тела за ударом и согнуть колени, не сдвигая подошвы.
+		self.shift(shift)
+		for side in ("l", "r"):
+			thigh, calf, foot = (p + side for p in ("thigh_", "calf_", "foot_"))
+			upper = self.pos[calf] - self.pos[thigh]
+			lower = self.pos[foot] - self.pos[calf]
+			reach = upper + lower - shift
+			d = reach.length
+			axis = reach.normalized()
+			pole = (upper - axis * upper.dot(axis)).normalized()
+			proj = (upper.length_squared + d * d - lower.length_squared) / (2 * d)
+			knee = axis * proj + pole * math.sqrt(max(0, upper.length_squared - proj * proj))
+			self.set(thigh, upper.rotation_difference(knee) @ self.delta[thigh])
+			self.set(calf, lower.rotation_difference(reach - knee) @ self.delta[calf])
+			self.set(foot, self.delta[foot])
+
+	def clear_floor(self, log):
+		# Край обруча и шипы меняют нижнюю точку при вращении. Упираем в землю
+		# именно их, поворачивая кисть без переноса плеча и без отрыва стоп.
+		for _ in range(3):
+			z = lowest(log)
+			if z >= 0.012:
+				return
+			q = self.delta["hand_r"]
+			direction = q @ (SLANT @ SHAFT)
+			axis = direction.cross(Z).normalized()
+			self.set("hand_r", Quaternion(axis, (0.023 - z) / 2.5) @ q)
+			bpy.context.view_layer.update()
+		if lowest(log) < -0.005:
+			raise ValueError("Дубина ниже уровня земли")
+
+	def torso(self, lean, twist, roll, gaze):
+		# Пояс и ступни сохраняют опору, грудь опережает бросок руки.
+		chest = turn(Z, twist) @ turn(Y, roll) @ turn(X, -lean)
+		for name, frac in (
+			("spine_01", 0.35),
+			("spine_02", 0.7),
+			("spine_03", 1.0),
+		):
+			self.pos[name] = self.joint(name)
+			self.set(name, self.delta["pelvis"].slerp(chest, frac))
+		head = turn(Z, twist * 0.25) @ turn(X, -gaze)
+		self.set("neck_01", chest.slerp(head, 0.5))
+		self.set("head", head)
+
+	def shoulder(self, side, lift, forward):
+		# Подъём руки начинается с ключицы. Вращение самого плеча отсчитываем
+		# от грудной клетки и при падении поворачиваем его вместе с ней.
+		sign = 1 if side == "r" else -1
+		q = self.delta["spine_03"] @ turn(Z, sign * forward) @ turn(Y, -sign * lift)
+		self.set("clavicle_" + side, q)
+
+	def arm_to(self, side, offset, pole, hand=None):
+		# Решение треугольника плечо–локоть–кисть без удлинения костей.
+		u, f, h = (prefix + side for prefix in ("upperarm_", "lowerarm_", "hand_"))
+		upper = self.origin[f] - self.origin[u]
+		fore = self.origin[h] - self.origin[f]
+		d = min(offset.length, upper.length + fore.length - 0.018)
+		axis = offset.normalized()
+		out = (pole - axis * pole.dot(axis)).normalized()
+		dist = (upper.length_squared + d * d - fore.length_squared) / (2 * d)
+		elbow = axis * dist + out * math.sqrt(max(0, upper.length_squared - dist * dist))
+		base = self.delta["clavicle_" + side]
+		self.set(u, (base @ upper).rotation_difference(elbow) @ base)
+		q = self.delta[u]
+		flex = (q @ fore).rotation_difference(axis * d - elbow) @ q
+		if hand is not None:
+			# Пронация распределена по предплечью, запястье не выкручиваем.
+			axis = (axis * d - elbow).normalized()
+			twist = hand @ flex.inverted()
+			if twist.w < 0:
+				twist.negate()
+			angle = 2 * math.atan2(Vector(twist[1:]).dot(axis), twist.w)
+			flex = Quaternion(axis, angle * 0.55) @ flex
+		self.set(f, flex)
+		self.set(h, self.delta[f] if hand is None else hand)
+
+	def fist(self):
+		# Кисть четырёхпалая, а риг пятипалый. Две группы весов ведут один палец.
+		for finger, angles in (
+			("index", (27, 37, 58)),
+			("middle", (18, 28, 52)),
+			("ring", (71, 20, 38)),
+			("pinky", (88, 20, 40)),
+			("thumb", (30, 5, 25)),
+		):
+			for i, angle in enumerate(angles, 1):
+				name = f"{finger}_{i:02d}_r"
+				axis = X if finger == "thumb" else SHAFT
+				rest = self.rest[name]
+				self.bones[name].rotation_quaternion = rest.inverted() @ turn(axis, angle) @ rest
+
+	def weapon(self, offset, yaw, pitch, elbow):
+		# Непрерывная дуга вместо переключения направления по координате кисти.
+		rot = turn(Z, -yaw) @ turn(X, pitch) @ turn(Y, -15)
+		hand = rot @ basis(-Z, -X, Y).to_quaternion() @ basis(X, PALM, SHAFT).to_quaternion().inverted()
+		self.arm_to("r", Vector(offset), Vector(elbow), hand @ SLANT.inverted())
+		self.fist()
+
+	def walk(self, name, t):
+		breath = math.sin(t * math.tau)
+		swing = self.pos["foot_l"].y - self.pos["foot_r"].y
+		if name == "idle":
+			swing = 0.10 * breath
+			lean, spread, lift, yaw = 9 + 2 * breath, 0.0, 0.06 * breath, 52
+		else:
+			lean, spread, lift, yaw = (
+				(22, 0.06, 0.00, 65),
+				(14, 0.05, 0.03, 54),
+				(18, 0.11, 0.13, 72),
+				(11, 0.0, 0.19, 46),
+				(12, 0.12, 0.06, 57),
+			)[WALKS.index(name)]
+		self.torso(lean + 2 * abs(swing), 10 * swing, 4 * swing, 6 + lean * 0.25)
+		self.shoulder("r", -4, 5 * swing)
+		self.shoulder("l", 0, -8 * swing)
+		self.weapon(
+			(1.00 + spread, 0.30 + 0.35 * swing, -0.98 + lift + 0.09 * swing),
+			yaw - 7 * swing,
+			-27 + swing - lift * 7,
+			(1, -1, 0.33),
+		)
+		self.arm_to("l", Vector((-0.81, 0.38 - 0.65 * swing, -1.03)), Vector((-1, -1, 0)))
+
+	def strike(self, variant, t):
+		slant, width, peak, lean, apex, depth = BLOWS[variant]
+		up = smooth(t / apex)
+		down = smooth((t - apex) / (0.5 - apex))
+		back = smooth((t - 0.56) / 0.44)
+		load = up - down
+		hit = down - back
+		drive = smooth((t - apex + 0.065) / (0.54 - apex)) - back
+		self.plant(
+			Vector((0.07 * load - 0.06 * hit, -0.075 * load + depth * hit, -depth * drive - 0.025 * load))
+		)
+		self.torso(
+			9 - 14 * (up - back) + (lean + 5) * drive,
+			-(21 + slant / 3) * (up - back) + (46 + slant / 3) * drive,
+			-6 * load + 4 * hit,
+			8.25 + 7 * hit,
+		)
+		# На развороте локоть ведёт, тяжёлый конец отстаёт и приходит к цели на доле hit=0,5.
+		raise_arm = smooth(t / (apex - 0.02))
+		slam = smooth((t - apex + 0.03) / (0.53 - apex))
+		high = raise_arm - slam
+		low = slam - back
+		offset = (
+			1.0 + (width - 0.19) * high - 0.68 * low + 0.24 * math.sin(math.pi * back),
+			0.30 - 0.51 * high + 0.90 * low + 0.63 * math.sin(math.pi * slam),
+			-0.98 + 2.11 * high + (0.22 + 0.07 * math.cos(variant * 2)) * low + 0.38 * math.sin(math.pi * slam),
+		)
+		self.shoulder("r", -4 + 21 * high + 4 * low, -6 * high + 14 * low)
+		self.shoulder("l", 6 * load, 11 * load - 4 * hit)
+		self.weapon(
+			offset,
+			52 * (1 - up + back) + slant * load - (12 + slant * 0.43) * hit,
+			-27 + (peak + 27) * load - 4 * hit + 3 * math.sin(math.pi * back),
+			(1 - 0.35 * (up - back), -1, 0.33 + 0.72 * hit),
+		)
+		self.arm_to(
+			"l",
+			Vector(
+				(
+					-0.81 - 0.12 * hit,
+					0.38 + (0.46 + width * 0.6) * load - 0.91 * hit,
+					-1.03 + 0.7 * load + 0.16 * hit,
+				)
+			),
+			Vector((-1, -1, 0)),
+		)
+
+	def fall(self, variant, t):
+		# После удара о землю даём тяжёлому животу и ногам лечь. У исходных
+		# падений на этом теле опорой оставались один шлем или пятка.
+		land = smooth((t - 0.05) / (0.33 if variant == 1 else 0.42))
+		settle = smooth((t - 0.30) / (0.36 if variant != 1 else 0.30))
+		for name, angles in LANDING.items():
+			x, y, z = angles[variant]
+			rot = turn(Z, z) @ turn(Y, y) @ turn(X, x)
+			self.set(name, self.delta[name].slerp(rot, settle))
+		self.shoulder("r", -4, 6 * land)
+		self.shoulder("l", 0, 8 * land)
+		free = ((-1.19, 0.58, -0.44), (-1.27, 0.60, -0.34), (-0.24, 1.32, -0.28))[variant]
+		left = Vector((-0.81, 0.38, -1.03)).lerp(Vector(free), land)
+		pole = Vector((-1, -1, 0)).lerp(
+			Vector(((-0.5, -1, -0.15), (-0.4, -1, -0.12), (1, 0, 0.15))[variant]), land
+		)
+		if variant == 2:
+			# На боку ведём локоть под кистью, не пересекая ось вытянутой руки.
+			pole.z -= 0.70 * math.sin(math.pi * land)
+		self.arm_to("l", left, pole)
+		offset = Vector((1.0, 0.30, -0.98)).lerp(
+			Vector(((1.32, -0.23, -0.40), (1.31, 0.42, -0.21), (0.30, -1.33, -0.34))[variant]), land
+		)
+		if variant == 2:
+			offset.x += 0.19 * math.sin(math.pi * min(t / 0.23, 1.0)) + 0.44 * math.sin(math.pi * land)
+		yaw = (91, 79, 161)[variant]
+		self.weapon(offset, 52 + (yaw - 52) * land, -27 + 26 * land, (0.5, -1, 0.33 - 0.42 * land))
+
+
+# Повороты костей при укладке на живот, спину и левый бок. Углы XYZ в градусах.
+LANDING = {
+	"pelvis": ((-85, -7, 5), (96, 7, 9), (95, -59, -84)),
+	"spine_01": ((-105, -7, 12), (97, 6, 9), (96, -47, -81)),
+	"spine_02": ((-111, -6, 14), (90, 2, 9), (103, -33, -80)),
+	"spine_03": ((-115, -5, 15), (82, -4, 8), (96, -20, -83)),
+	"neck_01": ((-135, 5, 4), (125, -13, 11), (141, -30, -95)),
+	"head": ((-119, 33, -7), (119, -26, 10), (126, -36, -107)),
+	"thigh_l": ((-48, 0, -12), (94, -43, 31), (83, -76, -42)),
+	"calf_l": ((-58, 12, -11), (90, -54, 32), (-47, -88, -6)),
+	"foot_l": ((-151, 29, -9), (60, 5, 37), (-98, -88, -2)),
+	"ball_l": ((-132, 29, -9), (62, 5, 37), (-79, -88, -6)),
+	"thigh_r": ((-52, 4, 8), (102, -7, -26), (112, -116, -49)),
+	"calf_r": ((-60, -12, 11), (52, 22, -8), (-57, -19, 13)),
+	"foot_r": ((-146, -40, 17), (58, 25, -32), (-85, -62, 19)),
+	"ball_r": ((-134, -40, 17), (60, 25, -32), (-75, -62, 19)),
+}
+
+
+def lowest(obj):
+	ev = obj.evaluated_get(bpy.context.evaluated_depsgraph_get())
+	verts = ev.data.vertices
+	co = np.empty(3 * len(verts), dtype=np.float32)
+	verts.foreach_get("co", co)
+	row = ev.matrix_world[2]
+	return float((co.reshape((-1, 3)) @ np.array(row[:3])).min()) + row[3]
+
+
+def bake(arm, body, log, rig, name, poses, move):
 	ad = arm.animation_data
-	ad.action = bpy.data.actions[src]
-	act = ad.action
-	scene = bpy.context.scene
-	start = int(round(act.frame_range[0]))
-	end = int(round(act.frame_range[1]))
-	hand = arm.pose.bones["hand_r"]
-	best = start
-	best_y = 1e9
-	hands = {}
-	for frame in range(start, end + 1):
-		scene.frame_set(frame)
+	act = bpy.data.actions.new(name)
+	ad.action = act
+	act.use_fake_user = True
+	previous = {}
+	for frame, src in enumerate(poses):
+		rig.apply(src)
+		move(frame / (len(poses) - 1))
 		bpy.context.view_layer.update()
-		h = arm.matrix_world @ hand.head
-		hands[frame] = h.copy()
-		# Вперёд — это −Y. Самая дальняя кисть впереди и есть удар.
-		if h.y < best_y:
-			best_y = h.y
-			best = frame
-	# От удара назад до верха замаха, и ещё до кадра, где кисть только ушла назад.
-	# Иначе клип начинается уже с дубиной за головой, и она появляется там.
-	behind = None
-	for frame in range(best - 1, start - 1, -1):
-		h = hands[frame]
-		if h.y > 0.15 and h.z > 2.0:
-			behind = frame
-			break
-	lead = max(start, best - 18)
-	if behind is not None:
-		lead = behind
-		for frame in range(behind, start - 1, -1):
-			if hands[frame].y < 0.0:
-				lead = frame
-				break
-	span = max(best - lead, 10)
-	f0 = best - span
-	f1 = best + span
-	made = bpy.data.actions.new(dst)
-	bones = list(arm.pose.bones)
-	prev = [None] * len(bones)
-	out = 1
-	for frame in range(f0, f1 + 1):
-		ad.action = bpy.data.actions[src]
-		scene.frame_set(min(max(frame, start), end))
+		# Опора по подошве, а у лежащего огра — по самой нижней точке тела.
+		rig.shift(Z * (0.004 - lowest(body)))
 		bpy.context.view_layer.update()
-		snap = [(pb.rotation_quaternion.copy(), pb.location.copy()) for pb in bones]
-		ad.action = made
-		for i, pb in enumerate(bones):
-			quat, loc = snap[i]
-			if prev[i] is not None and quat.dot(prev[i]) < 0.0:
-				quat.negate()
-			prev[i] = quat.copy()
-			pb.rotation_mode = "QUATERNION"
-			pb.rotation_quaternion = quat
-			pb.location = loc
-			pb.keyframe_insert("rotation_quaternion", frame=out)
-			pb.keyframe_insert("location", frame=out)
-		out += 1
-	_drop_clip(arm, src)
-	frac = span / max(f1 - f0, 1)
-	print("УДАР %s ← %s кадры %d..%d удар %d доля %.2f" % (dst, src, f0, f1, best, frac))
+		rig.clear_floor(log)
+		for shoulder in ("upperarm_l", "upperarm_r"):
+			if abs(rig.bones[shoulder].rotation_quaternion.w) < math.cos(math.radians(70) / 2):
+				raise ValueError(f"{name}, кадр {frame}: вывернуто плечо {shoulder}")
+		if "hand_r" in previous:
+			dot = abs(previous["hand_r"].dot(rig.bones["hand_r"].rotation_quaternion))
+			if dot < math.cos(math.radians(55) / 2):
+				raise ValueError(f"{name}, кадр {frame}: скачок поворота кисти")
+		for b in rig.bones:
+			if b.name in previous and previous[b.name].dot(b.rotation_quaternion) < 0:
+				b.rotation_quaternion.negate()
+			previous[b.name] = b.rotation_quaternion.copy()
+			b.keyframe_insert("rotation_quaternion", frame=frame)
+			b.keyframe_insert("location", frame=frame)
+	ad.action = None
+	print("ПОЗА", name, len(poses))
 
 
-def _fit_strikes(arm):
-	for i, src in enumerate(STRIKES):
-		_fit_strike(arm, src, "attack" if i == 0 else "attack%d" % (i + 1))
-	for old, new in RENAMES:
-		_rename(old, new)
+def animate(arm, body, log):
+	rig = Pose(arm)
+	ad = arm.animation_data
+	for track in list(ad.nla_tracks):
+		ad.nla_tracks.remove(track)
+	originals = list(bpy.data.actions)
+	base = source_poses(arm, "GS_Idle")[0]
+	bake(arm, body, log, rig, "idle", [base] * 97, lambda t: rig.walk("idle", t))
+	for i, name in enumerate(WALKS):
+		bake(
+			arm,
+			body,
+			log,
+			rig,
+			"walk" + (str(i + 1) if i else ""),
+			source_poses(arm, name),
+			lambda t, name=name: rig.walk(name, t),
+		)
+	for i in range(len(BLOWS)):
+		bake(
+			arm,
+			body,
+			log,
+			rig,
+			"attack" + (str(i + 1) if i else ""),
+			[base] * 35,
+			lambda t, i=i: rig.strike(i, t),
+		)
+	for i, name in enumerate(FALLS):
+		bake(
+			arm,
+			body,
+			log,
+			rig,
+			"death" + (str(i + 1) if i else ""),
+			source_poses(arm, name),
+			lambda t, i=i: rig.fall(i, t),
+		)
+	for act in originals:
+		if act.name == "OverhandThrow":
+			act.name = "throw"
+			act.use_fake_user = True
+		else:
+			bpy.data.actions.remove(act)
 
 
 def _stand_for_game(arm, body):
@@ -460,12 +520,19 @@ def _stand_for_game(arm, body):
 	bpy.context.scene.collection.objects.link(turn)
 	arm.parent = turn
 	turn.rotation_euler = (0.0, 0.0, math.pi)
-	print("РОСТ %.2f → 3.90, низ был %.3f" % (height, low))
+	print(f"РОСТ {height:.2f} → 3.90, низ был {low:.3f}")
 	return turn
 
 
-_fit_strikes(arm)
+reset()
+scene = bpy.context.scene
+bpy.ops.import_scene.gltf(filepath=SRC)
+arm = next(o for o in scene.objects if o.type == "ARMATURE")
+body = next(o for o in scene.objects if o.type == "MESH" and o.parent == arm)
+bake_colors(body)
 root = _stand_for_game(arm, body)
-print("КЛИПЫ", sorted(a.name for a in bpy.data.actions))
+bpy.context.view_layer.update()
+log = hang_log(arm)
+animate(arm, body, log)
+rest_pose(arm)
 export(NAME, root)
-print("АДАПТАЦИЯ ГОТОВА")
