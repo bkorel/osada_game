@@ -1384,6 +1384,9 @@ func _make_enemy(e: GameState.Enemy, model_name: String) -> UnitView:
 	var d: Dictionary = Defs.ENEMIES[e.kind]
 	var view: UnitView = _DragonView.new(st, e, _structs) if d["role"] == "drake" else UnitView.new()
 	add_child(view)
+	# У чудовищ вся стая идёт без факелов и в тени стены сливается с землёй.
+	if not d.has("light"):
+		view.moon_rim = 1.0 if d["faction"] == "beasts" else 0.55
 	var big: bool = float(d.get("h", 1.8)) > 2.4 or float(d["r"]) > 0.7
 	view.setup(model_name, Color(0.7, 0.2, 0.2), Color(0.86, 0.2, 0.15), float(d.get("h", 1.8)), Color(1.0, 0.25, 0.2, 0.0 if big else 0.26), true)
 	view.walk_speed = clampf(float(d["speed"]) / float(d.get("pace", 1.3 * pow(view.height, 0.7))), 0.45, 2.3)

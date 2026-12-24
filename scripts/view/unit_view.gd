@@ -8,7 +8,14 @@ signal landed(at: Vector3)
 static var _looped := {}
 static var _bar_mesh: QuadMesh
 static var _bar_mat: ShaderMaterial
-static var night := 0.0            # 0 — день, 1 — ночь; выставляет Game, от этого зависит яркость огоньков
+# Доля ночи общая для огней и накладки. На закате обновляем один материал на всю стаю.
+static var night := 0.0:
+	set(value):
+		if night == value:
+			return
+		night = value
+		if _overlay != null:
+			_overlay.set_shader_parameter("night", night)
 # Все фигуры пишут в трафарет один номер. Накладка одна на всех.
 static var _writers := {}
 static var _overlay: ShaderMaterial
@@ -19,6 +26,7 @@ var height := 2.0
 var walk_speed := 1.0
 var run_on_move := false
 var shield_down := false
+var moon_rim := 0.0
 
 var _busy := ""
 var _swing := "attack"
@@ -165,6 +173,7 @@ static func _ensure_overlay() -> void:
 	xray.shader = load("res://shaders/unit_overlay.gdshader")
 	_overlay = ShaderMaterial.new()
 	_overlay.shader = load("res://shaders/unit_flash.gdshader")
+	_overlay.set_shader_parameter("night", night)
 	_overlay.next_pass = xray
 
 
@@ -185,6 +194,8 @@ func _bind_shell() -> void:
 		mi.material_overlay = _overlay
 		mi.set_instance_shader_parameter("xray", _xray)
 		mi.set_instance_shader_parameter("flash", 0.0)
+		if moon_rim > 0.0:
+			mi.set_instance_shader_parameter("moon_rim", moon_rim)
 
 
 ## Свет из записи Defs: висит на кости и мерцает. Тень включает Game, и только у ближайших.
@@ -869,7 +880,7 @@ func set_hp(frac: float, show_full: bool = false) -> void:
 	_bar.set_instance_shader_parameter("frac", clampf(frac, 0.0, 1.0))
 
 
-## Полоска, силуэт сквозь преграду и красная вспышка. В серой зоне их нет: они рисуются поверх тумана.
+## Полоска, силуэт, лунный свет и вспышка. В серой зоне их нет: они рисуются поверх тумана.
 func set_marks(on: bool) -> void:
 	if _marks != on:
 		_marks = on
