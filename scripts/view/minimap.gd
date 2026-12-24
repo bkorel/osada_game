@@ -181,6 +181,11 @@ func _draw() -> void:
 		if bag.kind != "crystal":
 			continue
 		draw_circle(_to_map(bag.pos), 1.4, Defs.RES_COLOR["crystal"])
+	if plan != null:
+		for wall in plan.urgent:
+			var spot := _to_map(wall.pos)
+			draw_circle(spot, 4.0, Color("502119"))
+			draw_arc(spot, 4.0, 0, TAU, 16, CastlePlan.BAD, 2.0, true)
 	if plan != null and plan.target != null:
 		var at := _to_map(plan.target.pos)
 		draw_arc(at, 7.0, 0, TAU, 20, Color("342719"), 4.0, true)

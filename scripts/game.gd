@@ -1154,7 +1154,7 @@ func _on_event(ev: Array, following: Array) -> void:
 				if hud.minimap != null:
 					hud.minimap.scout_dirs = []
 				if ev[3] > 10.0:
-					hud.banner("Рассвет. День %d" % int(ev[2]), "Чини стены и готовься к следующей ночи.", 5.0)
+					hud.banner("Рассвет. День %d" % int(ev[2]), hud.plan.dawn(), 6.0)
 			if sfx != null:
 				sfx.on_phase(String(ev[1]), ev[2], ev[3])
 		"torch", "torches":

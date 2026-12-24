@@ -26,6 +26,8 @@ var _building := false
 var _tiles: Array[GameState.Struct] = []
 var _hint: Label
 var _refresh := 0.0
+var urgent: Array[GameState.Struct] = []
+var _dawn_left := 0.0
 
 
 func setup(st: GameState, my_id: int, hint: Label) -> void:
@@ -76,11 +78,47 @@ func _pick(point: Vector2) -> GameState.Struct:
 	return null
 
 
+## Сводка появляется только при смене ночи на день. Целые постройки и пустые
+## места внешнего кольца в неё не попадают даже при нулевой прочности.
+func dawn() -> String:
+	urgent.clear()
+	_dawn_left = 0.0
+	var breaches := 0
+	var damaged: Array[GameState.Struct] = []
+	for s in _tiles:
+		if s.kind not in WALLS or not s.built or s.hp >= s.max_hp:
+			continue
+		if not s.alive():
+			breaches += 1
+		damaged.append(s)
+	if damaged.is_empty():
+		return "Стены и ворота целы. Готовься к следующей ночи."
+	# Сначала полные проломы, дальше самый низкий процент прочности.
+	damaged.sort_custom(func(a: GameState.Struct, b: GameState.Struct) -> bool:
+		return a.hp / a.max_hp < b.hp / b.max_hp)
+	urgent = damaged.slice(0, 2)
+	_dawn_left = 12.0
+	var cost := {}
+	for s in urgent:
+		var price := _price(s)
+		for key in price:
+			cost[key] = int(cost.get(key, 0)) + int(price[key])
+	var holes := "Проломов нет" if breaches == 0 else "Проломов — %d" % breaches
+	var which := "На отмеченные участки" if urgent.size() > 1 else "На отмеченный участок"
+	return "%s   ·   Повреждено участков — %d   ·   [Tab] План двора\n%s до полной починки — %s" % [holes, damaged.size(), which, Defs.cost_text(cost)]
+
+
 func _process(dt: float) -> void:
 	if _st.over != "":
 		hide()
 		_hint.hide()
 		return
+	if not urgent.is_empty():
+		_dawn_left -= dt
+		for i in range(urgent.size() - 1, -1, -1):
+			var s := urgent[i]
+			if _dawn_left <= 0.0 or _st.is_night() or s.hp >= s.max_hp:
+				urgent.remove_at(i)
 	if not visible and target == null:
 		return
 	_refresh -= dt
@@ -226,6 +264,11 @@ func _draw_tile(s: GameState.Struct) -> void:
 		else:
 			var hp := "%d / %d" % [ceili(s.hp), int(s.max_hp)] if s.max_hp > 0.0 else "Готово"
 			_text(rect.position + Vector2(0, 46), rect.size.x, hp, 15, tint, HORIZONTAL_ALIGNMENT_CENTER)
+	if s in urgent:
+		var marker := rect.get_center()
+		draw_circle(marker, 12.0, Color("56271b"))
+		draw_arc(marker, 12.0, 0.0, TAU, 24, BAD, 2.0, true)
+		_text(marker + Vector2(-11, 6), 22, "!", 18, PAPER, HORIZONTAL_ALIGNMENT_CENTER)
 	if s == target or s == _hover:
 		draw_rect(rect.grow(1), GOLD if s == target else PAPER, false, 3)
 	if s == target:
@@ -266,7 +309,10 @@ func _draw_info(s: GameState.Struct) -> void:
 		_text(Vector2(1021, y), 100, str(_st.stock.get(res, 0)), 18, PAPER, HORIZONTAL_ALIGNMENT_RIGHT)
 		i += 1
 	draw_line(Vector2(751, 662), Vector2(1128, 662), LINE)
-	_text(Vector2(751, 701), 380, "Золотая рамка — твоя цель", 17, GOLD)
+	if urgent.is_empty():
+		_text(Vector2(751, 701), 380, "Золотая рамка — твоя цель", 17, GOLD)
+	else:
+		_text(Vector2(751, 701), 380, "!   Первыми стоит починить эти участки", 17, BAD)
 	_text(Vector2(751, 731), 380, "План не останавливает игру", 17, MUTED)
 
 
