@@ -749,29 +749,61 @@ def cart():
 @model("haystack", 800)
 def haystack():
     R = random.Random(102)
-    body = lathe([(1.0, 0.0), (1.1, 0.22), (1.02, 0.75), (0.72, 1.25), (0.3, 1.6), (0.0, 1.7)], col=P.thatch, seg=11, smooth=45)
-    jitter(body, 0.08, seed=2, freq=1.6)
-    for v in body.data.vertices:
-        if v.co.z < 0.1:
-            v.co.z = 0.0
-    paint_grad(body, mix(P.thatch, P.wood, 0.45), mix(P.thatch, P.white, 0.18))
-    shade_faces(body, 0.07, 3)
-    parts = [body, log((0.02, 0, 1.4), (-0.03, 0.02, 2.05), 0.035, col=P.wood_dark, seg=5)]
+    shade_hay = mix(P.thatch, P.wood_dark, 0.58)
+    dry = mix(P.gold, P.white, 0.48)
+    body = lathe([(0.94, 0), (0.96, 0.3), (0.72, 0.89), (0.36, 1.43), (0, 1.73)], seg=10)
+    paint_grad(body, shade_hay, P.thatch)
+    parts = [body, log((-0.06, 0, 1.42), (-0.17, 0.04, 2.04), 0.048, col=P.wood_dark, seg=5, end=C.cut)]
+
+    # Под свесами видна тёмная сердцевина. У пучка выпуклый хребет и два
+    # неровных конца, чтобы кромки читались и с высокого ракурса.
     acc = Acc()
-    for k in range(9):
-        a = math.tau * k / 9 + R.uniform(-0.2, 0.2)
-        b = Vector((math.cos(a) * 1.02, math.sin(a) * 1.02, 0.02))
-        d = Vector((math.cos(a), math.sin(a), R.uniform(0.25, 0.7)))
-        acc.stick(b, b + d * R.uniform(0.25, 0.4), 0.03, sides=3, col=mix(P.thatch, P.white, R.uniform(0, 0.25)), tip=True)
-    parts.append(acc.build("straw", smooth=0, recalc=True))
-    # вилы
-    parts.append(beam((0.95, 0.75, 0.0), (0.62, 0.45, 1.5), 0.04, 0.04, col=P.wood_light))
-    top = Vector((0.62, 0.45, 1.5))
-    d = (top - Vector((0.95, 0.75, 0.0))).normalized()
-    s = Vector((0.7, -0.7, 0))
-    parts.append(beam(top - s * 0.12, top + s * 0.12, 0.025, 0.025, col=P.iron, mat=METAL()))
+    faces = [(0, 1, 2), (0, 2, 3),
+             (1, 4, 5), (1, 5, 2), (2, 5, 6), (2, 6, 7), (2, 7, 3), (3, 7, 8),
+             (0, 4, 1), (0, 5, 4), (0, 6, 5), (0, 7, 6), (0, 8, 7), (0, 3, 8)]
+
+    def tier(n, phase, r_top, z_top, r_edge, z_edge, light):
+        for k in range(n):
+            a = math.tau * k / n + phase + R.uniform(-0.045, 0.045)
+            out = Vector((math.cos(a), math.sin(a), 0))
+            side = Z.cross(out) * (math.pi * r_edge / n * R.uniform(1.06, 1.36))
+            root = out * r_top + Z * (z_top + R.uniform(-0.04, 0.04))
+            root.x -= 0.12 * (z_top / 1.8) ** 2
+            edge = out * (r_edge + R.uniform(-0.07, 0.075)) + Z * (z_edge + R.uniform(-0.08, 0.08))
+            mid = vmix(root, edge, 0.54) + out * 0.13 + side * R.uniform(-0.33, 0.33)
+            ridge = mid + out * 0.07
+            left = edge - side * 0.55 - Z * R.uniform(0.02, 0.15)
+            right = edge + side * 0.51 - Z * R.uniform(0.02, 0.15)
+            rim = edge - out * 0.09 + Z * 0.11
+            col = mix(P.thatch, dry, R.uniform(0, 0.56) + light)
+            dark = mix(col, P.wood, R.uniform(0.22, 0.48))
+            acc.add([root, mid - side * 0.83, ridge, mid + side * 0.83,
+                     rim - side, left, edge + Z * 0.06, right, rim + side],
+                    faces, [col, dark, dark, col, col, dark, dark, col] + [shade_hay] * 6)
+            tip = R.choice([left, right]) + out * 0.08
+            tip.z = max(0.02, tip.z - 0.09)
+            acc.stick(ridge - out * 0.02, tip, 0.044, col=dry, tip=True)
+            if z_edge < 0.3:
+                acc.stick(edge - out * 0.17, out * R.uniform(1.23, 1.36) + side * 0.7 + Z * 0.02,
+                          0.05, col=col, tip=True)
+
+    tier(14, 0.0, 0.68, 0.87, 1.12, 0.24, 0)
+    tier(11, 0.2, 0.34, 1.40, 0.94, 0.73, 0.14)
+    tier(8, 0.5, 0.08, 1.81, 0.65, 1.19, 0.32)
+    parts.append(acc.build("straw", smooth=52))
+
+    # Вилы на ближнем склоне, зубья разведены в плоскости кадра.
+    foot = Vector((0.22, -1.27, 0.02))
+    top = Vector((0.86, -0.61, 1.44))
+    d = (top - foot).normalized()
+    s = Vector((0.93, 0.0, -0.36))
+    parts.append(log(foot, top, 0.049, col=P.wood_dark, seg=5, end=C.cut))
+    parts.append(log(top - d * 0.19, top, 0.064, col=P.iron, seg=4, mat=METAL()))
+    parts.append(beam(top - s * 0.25, top + s * 0.25, 0.065, col=P.iron, mat=METAL()))
     for k in (-1, 0, 1):
-        parts.append(beam(top + s * 0.11 * k, top + s * 0.11 * k + d * 0.3, 0.02, 0.02, col=P.iron, mat=METAL()))
+        base = top + s * 0.215 * k
+        parts.append(tube([base, base + d * 0.29, base + d * 0.48 + s * 0.04 * k],
+                          [0.041, 0.032, 0], col=P.iron, mat=METAL(), seg=4))
     return join(parts, "haystack")
 
 
