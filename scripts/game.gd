@@ -85,6 +85,7 @@ var _cam_yaw := 0.0             # текущий поворот обзора, д
 var _cam_yaw_goal := 0.0        # цель поворота от X/C; текущий идёт к ней 45° за 1 с
 var _yaw_back := 0.0            # секунд до плавного сброса поворота
 var _aim_mark: MeshInstance3D
+var _boulder_marks: Dictionary[int, MeshInstance3D] = {}  # номер выпущенного валуна → точка удара
 var _hover_ring: MeshInstance3D
 var _shadow_tick := 0.0
 var _perf_frames: Array[float] = [] # мс кадров текущей секунды (ключ запуска perf)
@@ -339,18 +340,8 @@ func _build_view() -> void:
 	_hero_light.light_energy = 0.0
 	_hero_light.shadow_enabled = false
 	add_child(_hero_light)
-	_aim_mark = MeshInstance3D.new()
-	_aim_mark.mesh = ImmediateMesh.new()
-	var ring_mat := StandardMaterial3D.new()
-	ring_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	ring_mat.albedo_color = Color(1.0, 0.85, 0.35, 0.9)
-	ring_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	ring_mat.no_depth_test = true          # метка — часть интерфейса, её не должны закрывать кочки и деревья
-	ring_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-	_aim_mark.material_override = ring_mat
-	_aim_mark.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_aim_mark = _make_aim_mark()
 	_aim_mark.visible = false
-	add_child(_aim_mark)
 	# Кольцо на земле, не подмена материала фигуры: без записи в трафарет
 	# силуэт сквозь стену закрыл бы всю модель.
 	_hover_ring = MeshInstance3D.new()
@@ -560,6 +551,9 @@ func _auto() -> void:
 				if enemy.alive and enemy.camp < 0 and enemy.pos.z > 30.0:
 					target = enemy.pos
 					break
+			# На дневном проверочном кадре после выстрела переводим прицел с дороги на свою стену.
+			if what == "catapult" and st.phase == "day" and st.structs[h.mount].cd > 0.0:
+				target = Vector3(14, 0, Defs.WALL)
 			_aim = target
 			h.aim = target
 			sim.command(my_id, ["fire", target])
@@ -1148,6 +1142,8 @@ func _on_event(ev: Array, following: Array) -> void:
 		"fire":
 			if ev.size() > 2:
 				_structs[ev[1]].aim_at(ev[2])
+			if ev.size() >= 6 and ev[3] == my_id:
+				_mark_boulder(ev[4], ev[5])
 			_structs[ev[1]].fire()
 			fx.shake = maxf(fx.shake, 0.12)
 			if sfx != null:
@@ -1253,6 +1249,10 @@ func _on_fx(kind: String, pos: Vector3, a: Variant, b: Variant, following: Array
 				fx.puff(pos + Vector3(0, 1.5, 0), Color(0.62, 0.59, 0.54), 22, 4.2, 2.2)
 				fx.shake = maxf(fx.shake, 0.45)
 		"boom":
+			# Даже при стрельбе вслепую снимаем свою метку. Сам взрыв остаётся за туманом.
+			if b is int and _boulder_marks.has(b):
+				_boulder_marks[b].queue_free()
+				_boulder_marks.erase(b)
 			if known:
 				fx.boom(pos, float(a))
 		"berry":
@@ -2081,7 +2081,11 @@ func _update_camera(dt: float) -> void:
 	if _aim_mark.visible:
 		var weapon: String = st.structs[h.mount].weapon
 		var spread := float(Defs.WEAPONS[weapon].get("radius", 1.2)) if weapon != "" else 1.2
-		_draw_aim_mark(st.weapon_target(st.structs[h.mount], _aim), spread)        # размер метки = радиус поражения
+		var target := st.weapon_target(st.structs[h.mount], _aim)
+		if weapon == "catapult" and st.boulder_risk(target):
+			_draw_aim_mark(target, spread, Color("ff332b", 0.97))
+		else:
+			_draw_aim_mark(target, spread)
 	elif h != null and h.alive and hud.abilities.selected != 0 and st.over == "" and not _look:
 		_aim_mark.visible = get_viewport().get_visible_rect().has_point(_ability_mouse) and not hud.over_panel(_ability_mouse)
 		if _aim_mark.visible:
@@ -2124,21 +2128,57 @@ func _update_camera(dt: float) -> void:
 	cam.look_at(_cam_at + shake * 0.5, Vector3.UP)
 
 
+func _make_aim_mark() -> MeshInstance3D:
+	var mark := MeshInstance3D.new()
+	mark.mesh = ImmediateMesh.new()
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.no_depth_test = true  # метка — часть интерфейса, её не должны закрывать кочки и деревья
+	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	mark.material_override = mat
+	mark.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(mark)
+	return mark
+
+
+## Четыре дуги и ромб видны и внутри кольца, пока игрок ещё не сдвинул прицел.
+func _mark_boulder(id: int, at: Vector3) -> void:
+	var mark := _make_aim_mark()
+	_boulder_marks[id] = mark
+	mark.position = at
+	var mat := mark.material_override as StandardMaterial3D
+	mat.albedo_color = Color("78f7ff", 0.96)
+	var mesh: ImmediateMesh = mark.mesh
+	var radius := float(Defs.WEAPONS["catapult"]["radius"]) - 1.0
+	for i in 4:
+		_mark_arc(mesh, at, radius, 0.22, i * 12 + 2, 8)
+	mesh.surface_begin(Mesh.PRIMITIVE_TRIANGLE_STRIP)
+	for dir: Vector3 in [Vector3.FORWARD, Vector3.LEFT, Vector3.RIGHT, Vector3.BACK]:
+		mesh.surface_add_vertex(dir * 0.85 + Vector3.UP * 0.2)
+	mesh.surface_end()
+
+
 ## Кольцо на земле вокруг точки прицела; ложится по рельефу.
 func _draw_aim_mark(at: Vector3, radius: float, tint: Color = Color(1.0, 0.85, 0.35, 0.9), line_width: float = 0.0) -> void:
+	_aim_mark.position = at
 	var mat := _aim_mark.material_override as StandardMaterial3D
 	if mat != null:
 		mat.albedo_color = tint
 	var mesh: ImmediateMesh = _aim_mark.mesh
 	mesh.clear_surfaces()
-	mesh.surface_begin(Mesh.PRIMITIVE_TRIANGLE_STRIP)
 	var width := line_width if line_width > 0.0 else clampf(radius * 0.09, 0.16, 0.4)
-	for i in 49:
+	_mark_arc(mesh, at, radius, width, 0, 48)
+
+
+func _mark_arc(mesh: ImmediateMesh, at: Vector3, radius: float, width: float, start: int, steps: int) -> void:
+	mesh.surface_begin(Mesh.PRIMITIVE_TRIANGLE_STRIP)
+	for i in range(start, start + steps + 1):
 		var a := TAU * i / 48.0
 		for r in [radius - width, radius + width]:
 			var x: float = at.x + cos(a) * r
 			var z: float = at.z + sin(a) * r
-			mesh.surface_add_vertex(Vector3(x, st.ground(x, z) + 0.2, z))
+			mesh.surface_add_vertex(Vector3(x, st.ground(x, z) + 0.2, z) - at)
 	mesh.surface_end()
 
 

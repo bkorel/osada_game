@@ -423,6 +423,20 @@ func farm_gap(field: Struct, pos: Vector3) -> float:
 	return delta.max(Vector2.ZERO).length()
 
 
+## Расстояние по земле до края ближайшей клетки, в том числе у длинной стены.
+func struct_gap(p: Vector3, s: Struct) -> float:
+	var best := 1.0e9
+	var half := Defs.CELL * 0.5
+	for c in s.cells:
+		var ctr := WorldMap.cell_center(int(c))
+		var dx := maxf(absf(p.x - ctr.x) - half, 0.0)
+		var dz := maxf(absf(p.z - ctr.z) - half, 0.0)
+		var d := sqrt(dx * dx + dz * dz)
+		if d < best:
+			best = d
+	return best
+
+
 func ground(x: float, z: float) -> float:
 	var y := map.height(x, z)
 	var b := bridge_at[WorldMap.cell_of(x, z)]
@@ -1021,6 +1035,10 @@ func on_platform(u: Soldier) -> bool:
 	if not on_post(u):
 		return false
 	return u.pos.y >= structs[u.crew].top - 0.75
+
+
+func griffin_high(u: Soldier) -> bool:
+	return u.kind == "griffin" and u.pos.y - ground(u.pos.x, u.pos.z) > Defs.SWORD_LIFT
 
 
 ## Живой боец, числящийся за постом. Номер берётся из строения: снимок солдата может отстать.
@@ -2409,6 +2427,48 @@ func weapon_target(tower: Struct, target: Vector3) -> Vector3:
 	var point := tower.pos + flat * (clampf(dist, low, weapon_range(tower.weapon)) / dist)
 	point.y = ground(point.x, point.z)
 	return point
+
+
+## Прицел и взрыв проверяют одни и те же цели. Отрицательное расстояние — промах.
+## Мост получает полный урон в расширенном круге, Камень души свой валун не бьёт.
+func boulder_struct_gap(at: Vector3, s: Struct, radius: float) -> float:
+	if not s.breakable() or not s.alive() or s.kind == "sanctuary":
+		return -1.0
+	if s.kind == "bridge":
+		return 0.0 if Vector2(s.pos.x - at.x, s.pos.z - at.z).length() <= radius + 2.5 else -1.0
+	var gap := struct_gap(at, s)
+	return gap if radius > 0.0 and gap <= radius else -1.0
+
+
+func boulder_hero_gap(at: Vector3, h: Hero, radius: float) -> float:
+	if not h.alive or h.mount >= 0 or h.dodge_left > 0.0:
+		return -1.0
+	return _boulder_person_gap(at, h.pos, radius)
+
+
+func boulder_soldier_gap(at: Vector3, u: Soldier, radius: float) -> float:
+	if not u.alive or u.hidden or on_platform(u) or griffin_high(u):
+		return -1.0
+	return _boulder_person_gap(at, u.pos, radius)
+
+
+func _boulder_person_gap(at: Vector3, pos: Vector3, radius: float) -> float:
+	var gap := Vector2(pos.x - at.x, pos.z - at.z).length()
+	return gap if radius > 0.0 and gap <= radius else -1.0
+
+
+func boulder_risk(at: Vector3) -> bool:
+	var radius := float(Defs.WEAPONS["catapult"]["radius"])
+	for s: Struct in structs:
+		if s.camp < 0 and boulder_struct_gap(at, s, radius) >= 0.0:
+			return true
+	for h: Hero in heroes.values():
+		if boulder_hero_gap(at, h, radius) >= 0.0:
+			return true
+	for u: Soldier in soldiers.values():
+		if boulder_soldier_gap(at, u, radius) >= 0.0:
+			return true
+	return false
 
 
 ## Базовое время для героя и подсказки. У расчёта остаётся свой множитель.

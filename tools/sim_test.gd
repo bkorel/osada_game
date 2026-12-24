@@ -347,6 +347,9 @@ func _suite() -> bool:
 	ok = _run("own_boulder_people", _own_boulder_people) and ok
 	ok = _run("own_boulder_soul", _own_boulder_soul) and ok
 	ok = _run("own_boulder_orc", _own_boulder_orc) and ok
+	ok = _run("boulder_aim_structs", _boulder_aim_structs) and ok
+	ok = _run("boulder_aim_people", _boulder_aim_people) and ok
+	ok = _run("boulder_aim_flight", _boulder_aim_flight) and ok
 	ok = _run("shot_wall", _shot_wall) and ok
 	ok = _run("shot_ballista_over", _shot_ballista_over) and ok
 	ok = _run("shot_ballista_tower", _shot_ballista_tower) and ok
@@ -3488,6 +3491,154 @@ func _own_boulder_orc() -> bool:
 	var got := before - orc.hp
 	print("  свой валун по орку в центре: −%.1f при уроне %.1f" % [got, dmg])
 	return got == dmg
+
+
+## Сравниваем предупреждение по обе стороны сети с настоящим попаданием в ту же точку.
+func _boulder_warning(sim: Sim, client: GameState, at: Vector3, expected: bool) -> bool:
+	var st := sim.st
+	st.time += st.weapon_reload("catapult")  # дать пройти паузе между подсказками стрелку
+	for piece in st.structs:
+		client.apply(st.struct_event(piece))
+	for packet in st.pack_dynamic():
+		client.unpack_dynamic(packet, 2)
+	var local := st.has_method("boulder_risk") and bool(st.call("boulder_risk", at))
+	var remote := client.has_method("boulder_risk") and bool(client.call("boulder_risk", at))
+	sim.events.clear()
+	_land_own(sim, at, 2)
+	for ev: Array in sim.events:
+		if ev[0] == "crater":
+			client.apply(ev)
+	var hit := _say_count(sim, 2) == 1
+	if local != expected or remote != expected or hit != expected:
+		print("  валун ", at, " ждали ", expected, " хост ", local, " клиент ", remote, " попадание ", hit)
+		return false
+	return true
+
+
+func _boulder_aim_structs() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var client := GameState.new(WorldMap.new(7))
+	var hero := sim.add_hero(2)
+	hero.mount = _catapult_tower(st).id
+	var r := float(Defs.WEAPONS["catapult"]["radius"])
+	var wall := _south_wall(st)
+	var edge := _south_of(wall.cells, r - 0.1)
+	var ok := _boulder_warning(sim, client, edge, true) and wall.hp < wall.max_hp and _xy(edge, wall.pos) > r
+	ok = _boulder_warning(sim, client, _south_of(wall.cells, r + 0.1), false) and ok
+	ok = _boulder_warning(sim, client, st.sanctuary.pos, false) and ok
+	var shop := _of_kind(st, "workshop")
+	ok = _boulder_warning(sim, client, shop.pos, false) and ok
+	shop.built = true
+	ok = _boulder_warning(sim, client, shop.pos, true) and ok
+	shop.hp = 0.0
+	ok = _boulder_warning(sim, client, shop.pos, false) and ok
+	var bridge := _of_kind(st, "bridge")
+	ok = _boulder_warning(sim, client, bridge.pos + Vector3.RIGHT * (r + 2.4), true) and ok
+	ok = _boulder_warning(sim, client, bridge.pos + Vector3.RIGHT * (r + 2.6), false) and ok
+	print("  прицел: край стены, Камень души, стройка, руины, мост ", ok)
+	return ok and _near(bridge.max_hp - bridge.hp, st.weapon_damage("catapult"))
+
+
+func _boulder_aim_people() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var client := GameState.new(WorldMap.new(7))
+	var at := Vector3(58, 0, 12)
+	var tower := _catapult_tower(st)
+	var gunner := sim.add_hero(2)
+	gunner.pos = at
+	gunner.mount = tower.id
+	var h := sim.add_hero(1)
+	h.pos = at + Vector3.RIGHT * 2.0
+	h.dodge_left = 0.1
+	var ok := _boulder_warning(sim, client, at, false)
+	h.dodge_left = 0.0
+	ok = _boulder_warning(sim, client, at, true) and h.hp < h.max_hp and ok
+	h.pos = tower.pos
+	var u := sim._spawn_soldier(_of_kind(st, "hut"), "worker")
+	u.pos = at
+	u.hidden = true
+	ok = _boulder_warning(sim, client, at, false) and ok
+	u.hidden = false
+	ok = _boulder_warning(sim, client, at, true) and not u.alive and ok
+	var bow := sim._spawn_soldier(_of_kind(st, "barracks_bow"), "archer")
+	bow.crew = tower.id
+	tower.post = 1
+	tower.crew = bow.id
+	bow.pos = at + Vector3.UP * tower.top
+	var bird := sim._spawn_soldier(_of_kind(st, "griffin_nest"), "griffin")
+	bird.pos = at + Vector3.UP * (st.ground(at.x, at.z) + Defs.SWORD_LIFT + 2.0)
+	ok = _boulder_warning(sim, client, at, false) and ok
+	bow.pos = at
+	ok = _boulder_warning(sim, client, at, true) and bow.hp < bow.max_hp and ok
+	print("  прицел: герой, рывок, укрытие, работяга, расчёт, грифон ", ok)
+	return ok and gunner.hp == gunner.max_hp and bird.hp == bird.max_hp
+
+
+## Выстрел принят один раз. Прицел уведён, герой отошёл, до удара снимки могут теряться.
+func _boulder_aim_flight() -> bool:
+	var host := _boulder_flight_for(1)
+	var client := _boulder_flight_for(2)
+	print("  метка только стрелку до удара: хост ", host, " клиент ", client)
+	return host and client
+
+
+func _boulder_flight_for(shooter: int) -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var tower := _catapult_tower(st)
+	var h := sim.add_hero(shooter)
+	h.mount = tower.id
+	tower.user = h.id
+	var click := tower.pos + Vector3.RIGHT * 2.0
+	var at := st.weapon_target(tower, click)
+	sim.events.clear()
+	sim.command(h.id, ["fire", click])
+	sim.command(h.id, ["fire", Vector3.ZERO])
+	if st.shots.size() != 1:
+		return false
+	var shot: GameState.Shot = st.shots.values()[0]
+	var launch := sim.events.duplicate()
+	var ok: bool = shot.to == at and at != click and launch.size() == 1 and st.pack_dynamic()[0][8][0].size() == 4
+	sim.command(h.id, ["use"])
+	ok = ok and h.mount < 0
+	sim.events.clear()
+	sim._tick_shots(shot.dur - 0.05)
+	ok = ok and st.shots.has(shot.id) and sim.events.is_empty()
+	sim._tick_shots(0.1)
+	var impacts := []
+	for ev: Array in sim.events:
+		if ev[0] == "fx" and ev[1] == "boom":
+			impacts.append(ev)
+	ok = ok and not st.shots.has(shot.id) and impacts.size() == 1
+	for id in [1, 2]:
+		var game := Game.new()
+		game.st = st if id == 1 else GameState.new(WorldMap.new(7))
+		game.my_id = id
+		game.fx = Fx.new()
+		game.fog = FogView.new()
+		game.add_child(game.fx)
+		game.add_child(game.fog)
+		game._structs.resize(st.structs.size())
+		game._structs[tower.id] = StructView.new()
+		game.add_child(game._structs[tower.id])
+		game._show_events(launch, id == 2)
+		game._aim = Vector3(0, 0, 46)
+		game._on_fx("boom", at, 1.6, shot.id + 1)
+		var marks: Variant = game.get("_boulder_marks")
+		ok = ok and marks is Dictionary and marks.size() == (1 if id == h.id else 0)
+		if id == h.id:
+			ok = ok and marks.has(shot.id) and marks[shot.id].position == at and marks[shot.id].visible
+		game._show_events(impacts, id == 2)
+		ok = ok and marks.is_empty()
+		game.free()
+	# Ни расчёт, ни болт героя не оставляют меток и не расширяют событие.
+	sim.events.clear()
+	tower.cd = 0.0
+	sim._loose_weapon(tower, at, -1, Defs.CREW_CD)
+	sim._loose_weapon(_crew_gate(st, "ballista"), at, h.id, 1.0)
+	return ok and sim.events.size() == 2 and sim.events[0].size() == 3 and sim.events[1].size() == 3
 
 
 func _boulder_at(dist: float) -> float:

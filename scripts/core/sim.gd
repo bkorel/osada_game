@@ -1206,6 +1206,7 @@ func _loose_weapon(s: GameState.Struct, target: Vector3, owner: int, cd_mul: flo
 		return
 	var dir := flat / dist
 	s.cd = st.weapon_reload(s.weapon) * cd_mul
+	var fire := ["fire", s.id, dir]
 	if s.weapon == "ballista":
 		var shot := _shot("bolt", origin + dir * 1.6)
 		var aim := target + Vector3.UP * 0.9
@@ -1234,7 +1235,10 @@ func _loose_weapon(s: GameState.Struct, target: Vector3, owner: int, cd_mul: flo
 		shot.radius = float(w["radius"])
 		shot.owner = owner
 		shot.soldier_id = soldier_id
-	events.append(["fire", s.id, dir])
+		# Точка больше не изменится. Посылаем её один раз, только для валуна героя.
+		if owner >= 0:
+			fire.append_array([owner, shot.id, shot.to])
+	events.append(fire)
 
 
 func _crew(h: GameState.Hero) -> void:
@@ -6194,16 +6198,7 @@ func _xz(a: Vector3, b: Vector3) -> float:
 ## Метры по земле до ближайшей клетки, не до центра строения.
 ## Иначе кусок стены в 4 м не задевается, когда валун лёг у его края.
 func _dist_struct(p: Vector3, s: GameState.Struct) -> float:
-	var best := 1.0e9
-	var half := Defs.CELL * 0.5
-	for c in s.cells:
-		var ctr := WorldMap.cell_center(int(c))
-		var dx := maxf(absf(p.x - ctr.x) - half, 0.0)
-		var dz := maxf(absf(p.z - ctr.z) - half, 0.0)
-		var d := sqrt(dx * dx + dz * dz)
-		if d < best:
-			best = d
-	return best
+	return st.struct_gap(p, s)
 
 
 ## Холод режет только короткий шаг. Перенос дальше 1.2 м (телепорт, возрождение, проверка) не трогаем.
@@ -7178,26 +7173,18 @@ func _splash_mul(dist: float, radius: float) -> float:
 ## Свои люди в радиусе взрыва. Герой у орудия не получает урон, как и от вражеского валуна.
 ## Солдаты и работяги добавляются в этот же проход.
 func _splash_own_people(at: Vector3, radius: float, dmg: float) -> bool:
-	if radius <= 0.0:
-		return false
 	var hit := false
 	for h: GameState.Hero in st.heroes.values():
-		if not h.alive or h.mount >= 0:
-			continue
-		var dist := _xz(h.pos, at)
-		if dist > radius:
+		var dist := st.boulder_hero_gap(at, h, radius)
+		if dist < 0.0:
 			continue
 		var before := h.hp
 		_damage_hero(h, dmg * _splash_mul(dist, radius))
 		if h.hp < before:
 			hit = true
-	if st.soldiers.is_empty():
-		return hit
 	for u: GameState.Soldier in st.soldiers.values():
-		if not u.alive or u.hidden or st.on_platform(u) or _griffin_high(u):
-			continue
-		var gap := _xz(u.pos, at)
-		if gap > radius:
+		var gap := st.boulder_soldier_gap(at, u, radius)
+		if gap < 0.0:
 			continue
 		var was := u.hp
 		_damage_soldier(u, dmg * _splash_mul(gap, radius))
@@ -7258,21 +7245,15 @@ func _land(s: GameState.Shot) -> void:
 		# Мост — прежним правилом ниже: полный урон и больший радиус.
 		if piece.kind == "bridge":
 			continue
-		# Камень души свой валун не бьёт: это решение пользователя. Иначе расчёт катапульты,
-		# который стреляет всегда, разбил бы его сам, и партия была бы проиграна от своего орудия.
-		if piece.kind == "sanctuary":
-			continue
-		if not piece.breakable() or not piece.alive() or s.radius <= 0.0:
-			continue
-		var gap := _dist_struct(at, piece)
-		if gap > s.radius:
+		var gap := st.boulder_struct_gap(at, piece, s.radius)
+		if gap < 0.0:
 			continue
 		hp_before = piece.hp
 		_damage_struct(piece, s.dmg * _splash_mul(gap, s.radius), piece.pos + Vector3(0, 1.2, 0), "", s.owner)
 		if piece.hp < hp_before:
 			own = true
 	for b: GameState.Struct in st.structs:
-		if b.kind == "bridge" and b.alive() and _xz(b.pos, at) <= s.radius + 2.5:
+		if b.kind == "bridge" and st.boulder_struct_gap(at, b, s.radius) >= 0.0:
 			hp_before = b.hp
 			_damage_struct(b, s.dmg, b.pos + Vector3(0, 0.8, 0))
 			if b.hp < hp_before:
@@ -7285,7 +7266,7 @@ func _land(s: GameState.Shot) -> void:
 			_fx("chop", n.pos, n.id, 0)
 	if own and s.owner >= 0:
 		_say(s.owner, "Валун задел своих")
-	_fx("boom", at, 1.6)
+	_fx("boom", at, 1.6, s.id if s.owner >= 0 else null)
 	if not on_struct and not st.inside_walls(at) and map.cells[WorldMap.cell_of(at.x, at.z)] == WorldMap.OPEN:
 		_emit(["crater", at.x, at.z, 2.7, 0.85])
 
@@ -8769,7 +8750,7 @@ func _griffin_lift(u: GameState.Soldier) -> float:
 
 ## Выше меча его не достать ударом с земли. Стрела с air и летун рядом по высоте — достают.
 func _griffin_high(u: GameState.Soldier) -> bool:
-	return u.kind == "griffin" and _griffin_lift(u) > Defs.SWORD_LIFT
+	return st.griffin_high(u)
 
 
 ## Машина на земле или стрелок. Цеппелин летит — его берёт охота в небе, не пике.
