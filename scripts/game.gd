@@ -2337,6 +2337,10 @@ func _struct_lines(s: GameState.Struct) -> PackedStringArray:
 	var info: Dictionary = Defs.STRUCT.get(s.kind, {})
 	var lines := PackedStringArray()
 	lines.append(String(info.get("name", s.kind)))
+	if not s.built and s.camp < 0 and info.has("cost"):
+		lines.append("Построить · " + Defs.cost_text(info.cost))
+		lines.append(String(info.hint))
+		return lines
 	if s.max_hp > 0.0:
 		lines.append("Здоровье %d / %d" % [maxi(int(ceil(s.hp)), 0), int(round(s.max_hp))])
 	else:
