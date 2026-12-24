@@ -60,9 +60,10 @@ var _bags := {}
 var _acc := 0.0
 var _snap := 0.0
 var _aim := Vector3.ZERO
+var _swing_dir := Vector3.ZERO   # направление своей команды: в снимке есть время замаха, но нет вектора
 var _cam_at := Vector3.ZERO
-var _zoom := 30.0
 var _spawn_view := 0.0
+var _zoom := 30.0
 var _night := 0.0
 var _dusk := 0.0
 var _face_lock := 0.0
@@ -359,9 +360,9 @@ func _build_view() -> void:
 	add_child(_hover_ring)
 	var me: GameState.Hero = st.heroes.get(my_id)
 	_cam_at = me.pos if me != null else Defs.HERO_SPAWN
-	_update_light(100.0)
 	if me != null and me.pos.distance_to(Defs.HERO_SPAWN) < 2.0 and not args.has("cam") and not args.has("yaw"):
 		_spawn_view = 1.0
+	_update_light(100.0)
 	hud.banner("День 1", "Собери дерево и камень, укрепи замок. Ночью придёт орда.", 6.0)
 	if args.has("cam"):
 		var parts: PackedStringArray = String(args["cam"]).split(",")
@@ -569,7 +570,9 @@ func _auto() -> void:
 		if tree != null:
 			h.pos = tree.pos + Vector3(1.6, 0, 0.6)
 			_free_cam = false
-			sim.command(my_id, ["atk", Vector3(-1, 0, -0.3)])
+			var dir := Vector3(-1, 0, -0.3).normalized()
+			hud.gather_dir = dir
+			sim.command(my_id, ["atk", dir])
 	elif what == "keys":
 		# нажимаем P, потом O так же, как это сделала бы клавиатура
 		for item in [[KEY_P, 1.0, 1.5], [KEY_O, 2.0, 2.5]]:
@@ -892,9 +895,14 @@ func _input_frame(dt: float) -> void:
 		elif hud.ranged_primary and hud.primary_gather_target(h, aim_dir).is_empty():
 			shoot = true
 		elif h.attack_cd <= 0.0:
+			_swing_dir = aim_dir
 			_cmd(["atk", aim_dir])
 			h.attack_cd = Defs.SWORD_CD
 			_face_lock = 0.34
+	# До попадания инструмент идёт по замаху, даже если игрок уже перевёл мышь.
+	hud.gather_dir = _swing_dir if h.swing >= 0.0 else aim_dir
+	if _look or (shoot and not primary) or (_wait_mouse_release and not primary):
+		hud.gather_dir = Vector3.ZERO
 	if shoot and h.mount < 0 and h.shoot_cd <= 0.0:
 		_cmd(["shoot", aim_dir])
 		h.shoot_cd = h.shoot_interval()
@@ -2132,6 +2140,13 @@ func _update_camera(dt: float) -> void:
 	_cam_yaw = move_toward(_cam_yaw, _cam_yaw_goal, dt * (PI / 4.0))
 	var dist := _zoom * (1.8 if mounted else 1.0)
 	var pitch := deg_to_rad(60.0 if mounted else 56.0)
+	# В первый раз смотрим поверх зубцов цитадели. После выхода со старта
+	# плавно возвращаем обычный наклон, не поворачивая оси движения.
+	if _spawn_view > 0.0:
+		if _spawn_view < 1.0 or _look or mounted or h == null or h.pos.distance_to(Defs.HERO_SPAWN) > 3.0:
+			_spawn_view = move_toward(_spawn_view, 0.0, dt)
+		pitch = lerpf(pitch, deg_to_rad(75.0), _spawn_view)
+		dist *= lerpf(1.0, 0.9, _spawn_view)
 	var shake := Vector3(randf_range(-1, 1), randf_range(-1, 1), randf_range(-1, 1)) * fx.shake * 0.6
 	cam.position = _cam_at + Vector3(sin(_cam_yaw) * cos(pitch), sin(pitch), cos(_cam_yaw) * cos(pitch)) * dist + shake
 	# у южного края камера висит уже над горами за полем — не даём ей уйти в склон
@@ -2140,13 +2155,6 @@ func _update_camera(dt: float) -> void:
 	if show_reload and not cam.is_position_behind(_aim_mark.position):
 		var left := st.structs[h.mount].cd if sim != null else float(_loaded_at.get(h.mount, 0.0)) - _clock
 		hud.catapult_hint(cam.unproject_position(_aim_mark.position), left, risk)
-	# В первый раз смотрим поверх зубцов цитадели. После выхода со старта
-	# плавно возвращаем обычный наклон, не поворачивая оси движения.
-	if _spawn_view > 0.0:
-		if _spawn_view < 1.0 or _look or mounted or h == null or h.pos.distance_to(Defs.HERO_SPAWN) > 3.0:
-			_spawn_view = move_toward(_spawn_view, 0.0, dt)
-		pitch = lerpf(pitch, deg_to_rad(75.0), _spawn_view)
-		dist *= lerpf(1.0, 0.9, _spawn_view)
 	else:
 		hud.catapult_hint(Vector2.ZERO, 0.0, false)
 

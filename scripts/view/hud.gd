@@ -30,6 +30,8 @@ const HELP := "WASD — идти · ЛКМ / P — %s · ПКМ / O — выст
 var abilities: AbilityBar
 var primary_button: PrimaryWeaponButton
 var ranged_primary := false
+var gather_dir := Vector3.ZERO
+var _gather_mark: Control
 var _weapon_help: String
 var _fog: FogView
 var _gear: HeroPanel
@@ -518,6 +520,13 @@ func setup(p_state: GameState, p_fog: FogView, p_id: int) -> void:
 	_reload.hide()
 	root.add_child(_reload)
 
+	# Рисуем поверх крон, но под панелями. При движении меняется только трансформация.
+	_gather_mark = Control.new()
+	_gather_mark.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_gather_mark.draw.connect(_draw_gather_mark)
+	_gather_mark.hide()
+	root.add_child(_gather_mark)
+
 	_hurt = ColorRect.new()
 	_hurt.set_anchors_preset(Control.PRESET_FULL_RECT)
 	_hurt.color = Color(0.7, 0.05, 0.02, 0.0)
@@ -873,6 +882,47 @@ func primary_gather_target(h: GameState.Hero, dir: Vector3) -> Dictionary:
 	return got
 
 
+func _draw_gather_mark() -> void:
+	for i in 4:
+		var start := i * PI * 0.5 + 0.16
+		var end := (i + 1) * PI * 0.5 - 0.16
+		_gather_mark.draw_arc(Vector2.ZERO, 26, start, end, 12, Color("#342211dd"), 6.0, true)
+		_gather_mark.draw_arc(Vector2.ZERO, 26, start, end, 12, Color("#ffdf79"), 3.0, true)
+
+
+## Один поиск для текста и метки: gather_target уже выбрал дерево через node_in_reach,
+## сравнил его с шахтой и кустом, а прицел арбалета учёл видимых врагов.
+func _gather_hint(h: GameState.Hero) -> Dictionary:
+	if h == null or not h.alive or h.mount >= 0 or st.over != "" or choice_open() or plan.visible \
+			or abilities.selected != 0 or gather_dir == Vector3.ZERO:
+		return {}
+	var got := primary_gather_target(h, gather_dir)
+	if not got.is_empty():
+		var pos: Vector3 = got["pos"]
+		if not _fog.seen(pos.x, pos.z):
+			return {}
+	return got
+
+
+func _place_gather_mark(got: Dictionary, room: int) -> void:
+	if got.is_empty() or got.has("room_hint") or room <= 0:
+		_gather_mark.hide()
+		return
+	var cam := get_viewport().get_camera_3d()
+	var at: Vector3 = got["pos"]
+	if cam == null or cam.is_position_behind(at):
+		_gather_mark.hide()
+		return
+	var radius := 0.85
+	if got.has("node"):
+		radius = maxf(0.62, st.node_radius(got["node"]) + 0.18)
+	_gather_mark.position = cam.unproject_position(at)
+	var edge := cam.unproject_position(at + cam.global_basis.x * radius)
+	var pixels := clampf(_gather_mark.position.distance_to(edge), 19.0, 48.0)
+	_gather_mark.scale = Vector2(1.0, cam.global_basis.z.y) * (pixels / 26.0)
+	_gather_mark.show()
+
+
 func over_panel(at: Vector2) -> bool:
 	# При выборе места для мини-склада нужна вся свободная часть карты.
 	if choice_open() and not placing_depot():
@@ -1188,21 +1238,27 @@ func _process(dt: float) -> void:
 	var fields := (yield_now - Defs.GARDEN_FOOD) / Defs.FARM_FOOD
 	_harvest.text = "Еда  +%d за %d с   ·   Поля  %d/%d" % [yield_now, int(Defs.FOOD_EVERY), fields, st.farms.size()]
 	var h: GameState.Hero = st.heroes.get(my_id)
+	var gather := _gather_hint(h)
+	var room := 0
 	if h != null:
 		var parts: Array[String] = []
 		for key in Defs.RES:
 			if int(h.carry[key]) > 0:
 				parts.append("%s %d" % [String(Defs.RES_NAME[key]).to_lower(), int(h.carry[key])])
-		_carry.text = "Мешок %d/%d%s" % [h.carried(), st.carry_cap(), (": " + ", ".join(parts)) if not parts.is_empty() else " — пусто"]
+		var carried := h.carried()
+		var capacity := st.carry_cap()
+		room = capacity - carried
+		_carry.text = "Мешок %d/%d%s" % [carried, capacity, (": " + ", ".join(parts)) if not parts.is_empty() else " — пусто"]
 		_hp_text.text = "Здоровье %d / %d" % [ceili(h.hp), ceili(h.max_hp)]
 		_set_bar(_hp_fill, h.hp / h.max_hp)
 		_set_bar(_cds["attack"], 1.0 - h.attack_cd / Defs.SWORD_CD)
 		_set_bar(_cds["shoot"], 1.0 - h.shoot_cd / h.shoot_interval())
 		_set_bar(_cds["dodge"], 1.0 - h.dodge_cd / Defs.DODGE_CD)
 		_dead.text = ("Герой пал. Возрождение через %d с" % int(ceil(h.respawn))) if not h.alive and st.over == "" else ""
-		_update_prompts(h)
+		_update_prompts(h, gather, room)
 	elif choice_open():
 		close_choice()
+	_place_gather_mark(gather, room)
 	_refresh_enchant(h)
 	primary_button.visible = _can_switch_primary(h)
 	abilities.refresh(st, h, choice_open() or st.over != "")
@@ -1257,7 +1313,7 @@ func _crew_hint(crew: Dictionary) -> String:
 	return "%s   ·   %s" % [target, action]
 
 
-func _update_prompts(h: GameState.Hero) -> void:
+func _update_prompts(h: GameState.Hero, got: Dictionary, room: int) -> void:
 	var lines: Array = []
 	var opts := st.options_for(h)
 	# Наведение не меняет цель R. Из соседних секций отмечаем лишь выбранную правилами.
@@ -1316,9 +1372,6 @@ func _update_prompts(h: GameState.Hero) -> void:
 	if opts.has("weapons"):
 		lines.append(["E", "Выбрать орудие для башни", true])
 	if h.mount < 0 and h.alive:
-		var face := Vector3(h.aim.x - h.pos.x, 0.0, h.aim.z - h.pos.z)
-		face = face.normalized() if face.length() > 0.2 else Vector3.FORWARD
-		var got := primary_gather_target(h, face)
 		if not got.is_empty():
 			var res := String(got["res"])
 			var what := "Рубить дерево" if res == "wood" else "Добывать: %s" % String(Defs.RES_NAME[res]).to_lower()
@@ -1329,7 +1382,6 @@ func _update_prompts(h: GameState.Hero) -> void:
 				var node_info: Dictionary = Defs.NODES[(got["node"] as GameState.ResNode).kind]
 				if node_info.has("name"):
 					what = "Разобрать: %s" % String(node_info["name"]).to_lower()
-			var room := st.carry_cap() - h.carried()
 			if got.has("room_hint"):
 				lines.append(["ЛКМ / P", got["room_hint"], false])
 			elif got["what"] == "berry":
