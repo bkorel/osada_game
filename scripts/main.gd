@@ -369,10 +369,8 @@ func _open_pause() -> void:
 	root.process_mode = Node.PROCESS_MODE_ALWAYS
 	menu.add_child(root)
 	root.add_child(_menu_veil())
-	# Плашка «День 1» стоит выше центра. Панель ниже неё, чтобы заголовок не наезжал.
 	var hold := CenterContainer.new()
 	hold.set_anchors_preset(Control.PRESET_FULL_RECT)
-	hold.offset_top = 200
 	hold.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.add_child(hold)
 	var panel := _menu_panel()

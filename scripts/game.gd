@@ -2173,7 +2173,7 @@ func _update_hover() -> void:
 	_hover_ring.visible = radius > 0.0
 	if _hover_ring.visible:
 		_draw_hover_ring(at, radius)
-	hud.hover_tip(lines, anchor)
+	hud.hover_tip(lines, anchor, pick.get("structure"))
 
 
 func _hover_pick() -> Dictionary:
@@ -2291,6 +2291,7 @@ func _struct_tip(s: GameState.Struct, follow_mouse: bool) -> Dictionary:
 	return {
 		"at": center,
 		"radius": radius,
+		"structure": s,
 		"lines": _struct_lines(s),
 		"anchor": _tip_anchor(focus, follow_mouse),
 	}

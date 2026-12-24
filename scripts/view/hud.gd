@@ -484,6 +484,22 @@ var _help: Label
 var _dead: Label
 var _tip: PanelContainer
 var _tip_box: VBoxContainer
+var _tip_at := Vector2.ZERO
+var _tip_target: GameState.Struct
+var _tip_repair: Label
+
+
+func _notification(what: int) -> void:
+	if what != NOTIFICATION_PAUSED and what != NOTIFICATION_UNPAUSED:
+		return
+	if _tip == null:
+		return
+	# Не сдвигаем панель приёмов и не сбрасываем видимость, текст и затухание сообщений.
+	var alpha := 0.0 if what == NOTIFICATION_PAUSED else 1.0
+	_prompts.modulate.a = alpha
+	_tip.modulate.a = alpha
+	for label: Label in [_help, _toast, _banner, _banner_sub, _dead]:
+		label.self_modulate.a = alpha
 
 
 func setup(p_state: GameState, p_fog: FogView, p_id: int) -> void:
@@ -711,10 +727,19 @@ func setup(p_state: GameState, p_fog: FogView, p_id: int) -> void:
 	_tip.visible = false
 	_tip.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.add_child(_tip)
+	var content := VBoxContainer.new()
+	content.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_tip.add_child(content)
 	_tip_box = VBoxContainer.new()
 	_tip_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_tip_box.add_theme_constant_override("separation", 2)
-	_tip.add_child(_tip_box)
+	content.add_child(_tip_box)
+	_tip_repair = _label(16, Color("ffdb88"))
+	_tip_repair.text = "[R]  Цель ремонта"
+	_tip_repair.hide()
+	content.add_child(_tip_repair)
+	# При смене текста контейнер может уточнить размер уже после hover_tip.
+	_tip.resized.connect(_place_tip)
 
 	_setup_choice(root)
 	_gear = HeroPanel.new()
@@ -1038,13 +1063,15 @@ func _set_bar(fill: ColorRect, frac: float) -> void:
 	fill.size.x = float(fill.get_meta("full")) * clampf(frac, 0.0, 1.0)
 
 
-## Пустой список прячет панель. at — точка экрана, панель садится ниже и правее неё.
-func hover_tip(lines: PackedStringArray, at: Vector2) -> void:
+## Пустой список прячет панель. at — точка экрана рядом с целью.
+func hover_tip(lines: PackedStringArray, at: Vector2, target: GameState.Struct = null) -> void:
 	if _tip == null:
 		return
+	_tip_target = target
 	if lines.is_empty():
 		_tip.visible = false
 		return
+	_tip_at = at
 	_tip.visible = true
 	while _tip_box.get_child_count() < lines.size():
 		var label := _label(16, DIM)
@@ -1059,17 +1086,33 @@ func hover_tip(lines: PackedStringArray, at: Vector2) -> void:
 		label.text = lines[i]
 		label.add_theme_font_size_override("font_size", 22 if i == 0 else 16)
 		label.add_theme_color_override("font_color", INK if i == 0 else DIM)
-	var sz := _tip.get_combined_minimum_size()
-	if sz.x < 8.0:
-		sz = Vector2(240, 28.0 + 24.0 * lines.size())
-	_tip.size = sz
-	var view := get_viewport().get_visible_rect().size
-	var pos := at + Vector2(18, 20)
-	pos.x = clampf(pos.x, 12.0, maxf(view.x - sz.x - 12.0, 12.0))
-	pos.y = clampf(pos.y, 12.0, maxf(view.y - sz.y - 12.0, 12.0))
+	_tip.reset_size()
+	_place_tip()
+
+
+func _place_tip() -> void:
+	if not _tip.visible:
+		return
+	var bounds := get_viewport().get_visible_rect().grow(-12.0)
+	var sz := _tip.size
+	var pos := _tip_at + Vector2(18, 20)
+	if pos.x + sz.x > bounds.end.x:
+		pos.x = _tip_at.x - sz.x - 18.0
+	if pos.y + sz.y > bounds.end.y:
+		pos.y = _tip_at.y - sz.y - 20.0
+	var limit := (bounds.end - sz).max(bounds.position)
+	pos = pos.clamp(bounds.position, limit)
 	if abilities.visible and Rect2(pos, sz).intersects(abilities.get_global_rect()):
 		pos.y = abilities.get_global_rect().position.y - sz.y - 8.0
-	_tip.position = pos
+	# У миникарты рамка выступает за границы самого Control.
+	var map_rect := minimap.get_global_rect().grow(12.0)
+	if Rect2(pos, sz).intersects(map_rect):
+		var left := minf(_tip_at.x - 18.0, map_rect.position.x) - sz.x
+		if left >= bounds.position.x:
+			pos.x = left
+		else:
+			pos.y = map_rect.end.y
+	_tip.position = pos.clamp(bounds.position, limit)
 
 
 func toast(text: String) -> void:
@@ -1183,9 +1226,24 @@ func _process(dt: float) -> void:
 	_hurt.color.a = maxf(_hurt.color.a - dt * 0.9, 0.0)
 
 
+func _crew_hint(crew: Dictionary) -> String:
+	var s: GameState.Struct = crew["s"]
+	var target: String = Defs.WEAPONS[s.weapon]["name"] if s.weapon != "" else Defs.STRUCT[s.kind]["name"]
+	var action := String(crew["text"])
+	if crew["what"] == "need":
+		if s.kind == "watchtower":
+			action = "Чтобы выставить дозор, нужна казарма лучников или башня магов"
+		else:
+			action = "Чтобы назначить расчёт, нужна казарма лучников"
+	return "%s   ·   %s" % [target, action]
+
+
 func _update_prompts(h: GameState.Hero) -> void:
 	var lines: Array = []
 	var opts := st.options_for(h)
+	# Наведение не меняет цель R. Из соседних секций отмечаем лишь выбранную правилами.
+	var repair_target: GameState.Struct = opts.get("repair")
+	_tip_repair.visible = repair_target != null and repair_target == _tip_target
 	if choice_open():
 		if placing_depot() and st.over == "" and opts.has("storehouse") and opts.storehouse.tier >= 2:
 			return
@@ -1225,7 +1283,7 @@ func _update_prompts(h: GameState.Hero) -> void:
 		lines.append(["E", "Кузница   ·   Снаряжение, зачарования и оружие войска", true])
 	if opts.has("crew"):
 		var crew: Dictionary = opts["crew"]
-		lines.append([String(crew["key"]), String(crew["text"]), true])
+		lines.append([String(crew["key"]), _crew_hint(crew), crew["key"] != ""])
 	if opts.has("train") and not opts.has("army"):
 		var train: Dictionary = opts["train"]
 		var line := String(train["text"])
@@ -1265,15 +1323,15 @@ func _update_prompts(h: GameState.Hero) -> void:
 				lines.append(["ЛКМ / P", hint, room > 0])
 			else:
 				lines.append(["ЛКМ / P", "%s (+%d за удар)" % [what, int(got["gain"])], room > 0])
-	if opts.has("repair"):
-		var s: GameState.Struct = opts["repair"]
+	if repair_target != null:
+		var s := repair_target
 		var res: String = Defs.STRUCT[s.kind]["repair"]
-		var name := String(Defs.STRUCT[s.kind]["name"]).to_lower()
+		var name := String(Defs.STRUCT[s.kind]["name"])
 		var spend := String(Defs.RES_NAME[res]).to_lower()
 		# При нуле прочности здания уже нет: «чинить 0%» не говорит, что его можно вернуть.
-		var text := "Держи, чтобы восстановить из руин: %s (тратит %s)" % [name, spend]
+		var text := "%s   ·   Держи, чтобы восстановить из руин (тратит %s)" % [name, spend]
 		if s.hp > 0.0:
-			text = "Держи, чтобы чинить: %s %d%% (тратит %s)" % [name, int(100.0 * s.hp / s.max_hp), spend]
+			text = "%s %d%%   ·   Держи, чтобы чинить (тратит %s)" % [name, int(100.0 * s.hp / s.max_hp), spend]
 		lines.append(["R", text, int(st.stock[res]) > 0])
 	if opts.has("upgrade"):
 		var offer: Dictionary = opts["upgrade"]
