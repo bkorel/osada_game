@@ -62,6 +62,7 @@ var _snap := 0.0
 var _aim := Vector3.ZERO
 var _cam_at := Vector3.ZERO
 var _zoom := 30.0
+var _spawn_view := 0.0
 var _night := 0.0
 var _dusk := 0.0
 var _face_lock := 0.0
@@ -359,6 +360,8 @@ func _build_view() -> void:
 	var me: GameState.Hero = st.heroes.get(my_id)
 	_cam_at = me.pos if me != null else Defs.HERO_SPAWN
 	_update_light(100.0)
+	if me != null and me.pos.distance_to(Defs.HERO_SPAWN) < 2.0 and not args.has("cam") and not args.has("yaw"):
+		_spawn_view = 1.0
 	hud.banner("День 1", "Собери дерево и камень, укрепи замок. Ночью придёт орда.", 6.0)
 	if args.has("cam"):
 		var parts: PackedStringArray = String(args["cam"]).split(",")
@@ -2111,7 +2114,7 @@ func _update_camera(dt: float) -> void:
 			focus = Vector3(tower.pos.x, tower.top, tower.pos.z)
 		var lead := Vector3(_aim.x - focus.x, 0, _aim.z - focus.z)
 		lead = lead.limit_length(26.0 if mounted else 7.0) * (0.42 if mounted else 0.14)
-		_cam_at = _cam_at.lerp(focus + lead, minf(dt * 6.0, 1.0))
+		_cam_at = _cam_at.lerp(focus + lead * (1.0 - _spawn_view), minf(dt * 6.0, 1.0))
 	# Возврат из обзора: 10 с после отпускания Z; если герой пошёл — сразу.
 	if not _look and _look_back > 0.0:
 		if h != null and h.moving:
@@ -2137,6 +2140,13 @@ func _update_camera(dt: float) -> void:
 	if show_reload and not cam.is_position_behind(_aim_mark.position):
 		var left := st.structs[h.mount].cd if sim != null else float(_loaded_at.get(h.mount, 0.0)) - _clock
 		hud.catapult_hint(cam.unproject_position(_aim_mark.position), left, risk)
+	# В первый раз смотрим поверх зубцов цитадели. После выхода со старта
+	# плавно возвращаем обычный наклон, не поворачивая оси движения.
+	if _spawn_view > 0.0:
+		if _spawn_view < 1.0 or _look or mounted or h == null or h.pos.distance_to(Defs.HERO_SPAWN) > 3.0:
+			_spawn_view = move_toward(_spawn_view, 0.0, dt)
+		pitch = lerpf(pitch, deg_to_rad(75.0), _spawn_view)
+		dist *= lerpf(1.0, 0.9, _spawn_view)
 	else:
 		hud.catapult_hint(Vector2.ZERO, 0.0, false)
 
