@@ -41,6 +41,8 @@ var st: GameState
 var my_id := 1
 var minimap: Minimap
 var _wave_arrows: WaveArrows
+var _repair_mark := Node2D.new()
+var _repair_target: GameState.Struct
 var _roster: Roster
 
 
@@ -503,6 +505,8 @@ func _notification(what: int) -> void:
 		return
 	# Не сдвигаем панель приёмов и не сбрасываем видимость, текст и затухание сообщений.
 	var alpha := 0.0 if what == NOTIFICATION_PAUSED else 1.0
+	if what == NOTIFICATION_PAUSED:
+		_repair_mark.hide()
 	_prompts.modulate.a = alpha
 	_tip.modulate.a = alpha
 	for label: Label in [_help, _toast, _banner, _banner_sub, _dead, _reload]:
@@ -541,6 +545,9 @@ func setup(p_state: GameState, p_fog: FogView, p_id: int) -> void:
 	_wave_arrows = WaveArrows.new()
 	_wave_arrows.st = st
 	root.add_child(_wave_arrows)
+	_repair_mark.hide()
+	_repair_mark.draw.connect(_draw_repair_mark)
+	root.add_child(_repair_mark)
 
 	# ресурсы — слева сверху
 	var res_panel := _panel()
@@ -1272,6 +1279,46 @@ func _refresh_enchant(h: GameState.Hero) -> void:
 	_enchant.tooltip_text = effect + " при обычных попаданиях мечом и арбалетом."
 
 
+func _draw_repair_mark() -> void:
+	var shield := PackedVector2Array([Vector2(0, 0), Vector2(-12, -8), Vector2(-12, -26),
+		Vector2(12, -26), Vector2(12, -8), Vector2(0, 0)])
+	_repair_mark.draw_colored_polygon(shield, Color("251e19ee"))
+	_repair_mark.draw_polyline(shield, Color("241a13"), 3.5, true)
+	_repair_mark.draw_polyline(shield, Color("ffd077"), 1.5, true)
+	_repair_mark.draw_line(Vector2(-6, -8), Vector2(3, -18), Color("efad55"), 3.5, true)
+	_repair_mark.draw_line(Vector2(-2, -22), Vector2(8, -13), INK, 6.0, true)
+
+
+func _repair_point(s: GameState.Struct, cam: Camera3D) -> Vector3:
+	# У южных ворот сбоку башня закрывает арку, виден только ход между орудиями.
+	if s.kind == "gate" and s.model != "cgate":
+		var view := (cam.global_position - s.pos).slide(Vector3.UP).normalized()
+		var arch := Vector3(0, s.top, signf(view.z) * 2.1)
+		var deck := Vector3(-1.6 * view.x, 7.7, 0)
+		return s.pos + arch.lerp(deck, smoothstep(0.7, 0.98, absf(view.x)))
+	if s.kind == "cdoor" or s.model == "cgate":
+		return s.pos + Vector3.UP * 3.5
+	# На руинах герой может стоять в самом центре. Знак ставим на дальний край завала.
+	if not s.alive():
+		return s.pos + cam.global_basis.y * 1.3
+	if s.kind in ["wall", "cwall"]:
+		var top := Defs.WALL2_TOP if s.tier == 2 else Defs.WALL_TOP
+		return s.pos + Vector3.UP * lerpf(0.8, top * 0.7, s.hp / s.max_hp)
+	return s.pos + Vector3.UP * maxf(0.35, s.top * 0.55)
+
+
+func _place_repair_mark() -> void:
+	var s := _repair_target
+	var cam := get_viewport().get_camera_3d()
+	if s == null or cam == null or not _prompts.visible or plan.visible or st.over != "" or not _fog.seen(s.pos.x, s.pos.z):
+		_repair_mark.hide()
+		return
+	var at := _repair_point(s, cam)
+	_repair_mark.visible = cam.is_position_in_frustum(at) and _fog.seen(at.x, at.z)
+	if _repair_mark.visible:
+		_repair_mark.position = cam.unproject_position(at)
+
+
 func _process(dt: float) -> void:
 	if st == null:
 		return
@@ -1281,6 +1328,7 @@ func _process(dt: float) -> void:
 			if _deposit_t[key] >= DEPOSIT_FLIGHT + DEPOSIT_GLOW:
 				_deposit_t.erase(key)
 		_carry.queue_redraw()
+	_repair_target = null
 	for key in Defs.RES:
 		_res_labels[key].text = str(int(st.stock.get(key, 0)))
 	_harvest.tooltip_text = _food_tip()
@@ -1322,6 +1370,7 @@ func _process(dt: float) -> void:
 			_help.text = "ЛКМ / P — выстрел из орудия · E — отойти от орудия"
 		else:
 			_help.text = _weapon_help
+	_place_repair_mark()
 	if st.is_night():
 		_clock.text = "Ночь %d из %d" % [st.day, Defs.NIGHTS]
 		_sub.text = "%s · осталось врагов: %d" % [Defs.FACTION_NAME.get(st.wave_faction, ""), st.wave_left]
@@ -1453,7 +1502,10 @@ func _update_prompts(h: GameState.Hero, got: Dictionary, room: int) -> void:
 		var text := "%s   ·   Держи, чтобы восстановить из руин (тратит %s)" % [name, spend]
 		if s.hp > 0.0:
 			text = "%s %d%%   ·   Держи, чтобы чинить (тратит %s)" % [name, int(100.0 * s.hp / s.max_hp), spend]
-		lines.append(["R", text, int(st.stock[res]) > 0])
+		var stocked := int(st.stock[res]) > 0
+		lines.append(["R", text, stocked])
+		_repair_target = s
+		_repair_mark.modulate = Color.WHITE if stocked else Color("c8bcb2")
 	if opts.has("upgrade"):
 		var offer: Dictionary = opts["upgrade"]
 		var what := String(offer.get("what", ""))
