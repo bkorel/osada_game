@@ -459,6 +459,7 @@ class Roster:
 var _res_labels := {}
 var _harvest: Label
 var _carry: Label
+var plan: CastlePlan
 var _clock: Label
 var _sub: Label
 var _scout_alert: PanelContainer
@@ -534,6 +535,11 @@ func setup(p_state: GameState, p_fog: FogView, p_id: int) -> void:
 	res_box.add_child(_harvest)
 	_carry = _label(15, DIM)
 	res_box.add_child(_carry)
+	var goal := _label(16, CastlePlan.GOLD)
+	res_box.add_child(goal)
+	plan = CastlePlan.new()
+	add_child(plan)
+	plan.setup(st, my_id, goal)
 
 	# сутки и камень души — сверху по центру
 	var top := VBoxContainer.new()
@@ -572,6 +578,7 @@ func setup(p_state: GameState, p_fog: FogView, p_id: int) -> void:
 	# мини-карта — справа сверху
 	minimap = Minimap.new()
 	minimap.setup(st, p_fog, my_id)
+	minimap.plan = plan
 	minimap.set_anchors_preset(Control.PRESET_TOP_RIGHT)
 	minimap.position = Vector2(-236, 18)
 	minimap.size = Vector2(216, 216)

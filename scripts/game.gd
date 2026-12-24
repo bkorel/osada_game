@@ -306,6 +306,9 @@ func _build_view() -> void:
 	hud = Hud.new()
 	add_child(hud)
 	hud.setup(st, fog, my_id)
+	if args.has("plan"):
+		hud.plan.open_plan()
+	get_window().focus_exited.connect(hud.plan.hide)
 	get_window().mouse_exited.connect(_clear_ability_mouse)
 	hud.weapon_chosen.connect(func(kind: String, tower_id: int) -> void:
 		_cmd(["weapon", kind, tower_id]))
@@ -802,7 +805,7 @@ func _input_frame(dt: float) -> void:
 		return
 	if not hud.placing_depot() and hud.abilities.selected == 0 and (_key(KEY_P) or _key(KEY_O)):
 		_kb_aim = true
-	if not hud.placing_depot() and not _kb_aim and not _look:
+	if not hud.placing_depot() and not _kb_aim and not _look and not hud.plan.visible:
 		var mouse := _ability_mouse if hud.abilities.selected != 0 else get_viewport().get_mouse_position()
 		if mouse.is_finite():
 			var hit: Variant = _combat_point(mouse)
@@ -876,6 +879,8 @@ func _input_frame(dt: float) -> void:
 	if not h.alive or hud.choice_open():
 		return
 	_auto_ability(h, dt, dir)
+	if hud.plan.visible:
+		return
 	var can_attack := hud.abilities.selected == 0
 	var primary := can_attack and ((left and not _wait_mouse_release) or _key(KEY_P))
 	var shoot := can_attack and ((right and not _wait_mouse_release) or _key(KEY_O))
@@ -944,6 +949,24 @@ func _input(event: InputEvent) -> void:
 		return
 	if event is InputEventKey and not event.echo:
 		_held_in_menu.erase(event.physical_keycode)
+	if event is InputEventKey and event.physical_keycode == KEY_TAB:
+		if not event.pressed:
+			hud.plan.hide()
+		elif not event.echo and _live and not hud.choice_open() and not _look and st.over == "":
+			hud.plan.open_plan()
+		get_viewport().set_input_as_handled()
+		return
+	if hud.plan.visible:
+		if event is InputEventMouseMotion:
+			hud.plan.inspect(event.position - hud.plan.position)
+		elif event is InputEventMouseButton and event.pressed:
+			_wait_mouse_release = true
+			if event.button_index == MOUSE_BUTTON_LEFT:
+				hud.plan.pin(event.position - hud.plan.position)
+		elif event is InputEventKey and event.pressed and event.physical_keycode == KEY_ESCAPE:
+			hud.plan.hide()
+		get_viewport().set_input_as_handled()
+		return
 	if hud.choice_open():
 		if hud.placing_depot() and event is InputEventMouseButton and event.pressed \
 				and event.button_index in [MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT]:
@@ -2094,6 +2117,10 @@ func _draw_aim_mark(at: Vector3, radius: float, tint: Color = Color(1.0, 0.85, 0
 ## Подсказка под курсором. Ключи tip= показывают её без мыши.
 func _update_hover() -> void:
 	if hud == null or cam == null or _hover_ring == null:
+		return
+	if hud.plan.visible:
+		_hover_ring.visible = false
+		hud.hover_tip(PackedStringArray(), Vector2.ZERO)
 		return
 	var mouse := get_viewport().get_mouse_position()
 	if hud.placing_depot():

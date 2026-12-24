@@ -6,6 +6,7 @@ extends Control
 var st: GameState
 var fog: FogView
 var my_id := 1
+var plan: CastlePlan
 ## Стороны из доклада дозора (день). Клиент получает их событием scout, не из sim.
 var scout_dirs: Array = []
 
@@ -180,6 +181,10 @@ func _draw() -> void:
 		if bag.kind != "crystal":
 			continue
 		draw_circle(_to_map(bag.pos), 1.4, Defs.RES_COLOR["crystal"])
+	if plan != null and plan.target != null:
+		var at := _to_map(plan.target.pos)
+		draw_arc(at, 7.0, 0, TAU, 20, Color("342719"), 4.0, true)
+		draw_arc(at, 7.0, 0, TAU, 20, CastlePlan.GOLD, 2.0, true)
 	for h in st.heroes.values():
 		var hero: GameState.Hero = h
 		var col := Color(0.35, 0.6, 1.0) if hero.slot == 0 else Color(1.0, 0.4, 0.35)
