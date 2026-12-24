@@ -1287,6 +1287,8 @@ func _on_fx(kind: String, pos: Vector3, a: Variant, b: Variant, following: Array
 			fx.text(pos + Vector3(0, 2.4, 0), "+%d" % int(a), gem.lightened(0.15))
 			fx.burst(pos + Vector3(0, 1.0, 0), gem, 8, 3.2, 0.1, 0.45, 0.6, 180.0, false, 1.4)
 		"deposit":
+			if a == my_id and b is Dictionary:
+				hud.deposit(b)
 			fx.burst(pos + Vector3(0, 1.2, 0), Color(1.0, 0.85, 0.4), 12, 4.0, 0.12, 0.6, -3.0, 180.0, false, 1.8)
 		"built":
 			fx.puff(pos + Vector3(0, 1.0, 0), Color(0.75, 0.7, 0.6), 16, 3.2, 1.3)

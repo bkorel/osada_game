@@ -458,7 +458,11 @@ class Roster:
 		draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
 
+const DEPOSIT_FLIGHT := 0.46
+const DEPOSIT_GLOW := 0.16
 var _res_labels := {}
+var _res_dots: Dictionary[String, ColorRect] = {}
+var _deposit_t: Dictionary[String, float] = {}
 var _harvest: Label
 var _carry: Label
 var plan: CastlePlan
@@ -554,6 +558,7 @@ func setup(p_state: GameState, p_fog: FogView, p_id: int) -> void:
 		var dot := ColorRect.new()
 		dot.color = Defs.RES_COLOR[key]
 		dot.custom_minimum_size = Vector2(14, 14)
+		_res_dots[key] = dot
 		var holder := CenterContainer.new()
 		holder.add_child(dot)
 		item.add_child(holder)
@@ -572,6 +577,7 @@ func setup(p_state: GameState, p_fog: FogView, p_id: int) -> void:
 	plan = CastlePlan.new()
 	add_child(plan)
 	plan.setup(st, my_id, goal)
+	_carry.draw.connect(_draw_deposit)
 
 	# сутки и камень души — сверху по центру
 	var top := VBoxContainer.new()
@@ -1199,6 +1205,44 @@ func hurt() -> void:
 	_hurt.color.a = 0.16
 
 
+## По одному значку на вид добычи. Сдачи на соседних тиках не размножают значки.
+func deposit(cargo: Dictionary) -> void:
+	var delay := 0.0
+	for key in Defs.RES:
+		if int(cargo.get(key, 0)) > 0 and not _deposit_t.has(key):
+			_deposit_t[key] = -delay
+			delay += 0.055
+
+
+func _draw_deposit() -> void:
+	if _deposit_t.is_empty():
+		return
+	# На клиенте длинная подпись мешка может смениться на «пусто» уже в полёте.
+	var last: Label = _res_labels[Defs.RES.back()]
+	var start := Vector2(last.get_global_rect().end.x - _carry.global_position.x - 10.0, _carry.size.y * 0.5)
+	for key in _deposit_t:
+		var age := _deposit_t[key]
+		if age < 0.0:
+			continue
+		var dot := _res_dots[key]
+		var target := dot.get_global_rect().get_center() - _carry.global_position
+		if age >= DEPOSIT_FLIGHT:
+			var fade := (age - DEPOSIT_FLIGHT) / DEPOSIT_GLOW
+			_carry.draw_arc(target, 9.0 + 5.0 * fade, 0, TAU, 24, Color(dot.color, 1.0 - fade), 2.0, true)
+			continue
+		var t := age / DEPOSIT_FLIGHT
+		# Середина пути проходит в зазоре между запасами и строкой урожая.
+		var lift := Vector2(start.x, target.y - 18.0)
+		var approach := Vector2(target.x, start.y - 14.0)
+		var at := start.bezier_interpolate(lift, approach, target, t)
+		var tail := start.bezier_interpolate(lift, approach, target, maxf(t - 0.07, 0.0))
+		_carry.draw_line(tail, at, Color(dot.color, 0.5), 4.0, true)
+		var icon := Rect2(at - dot.size * 0.5, dot.size).grow(-2.0)
+		_carry.draw_rect(icon.grow(1.5), Color("241c16"))
+		_carry.draw_rect(icon, dot.color)
+		_carry.draw_rect(icon, dot.color.lightened(0.55), false, 1.0)
+
+
 func show_end(result: String) -> void:
 	# Победа уходит в живую сцену, панель здесь только мешала бы ей.
 	if result == "victory":
@@ -1231,6 +1275,12 @@ func _refresh_enchant(h: GameState.Hero) -> void:
 func _process(dt: float) -> void:
 	if st == null:
 		return
+	if not _deposit_t.is_empty():
+		for key in _deposit_t.keys():
+			_deposit_t[key] += dt
+			if _deposit_t[key] >= DEPOSIT_FLIGHT + DEPOSIT_GLOW:
+				_deposit_t.erase(key)
+		_carry.queue_redraw()
 	for key in Defs.RES:
 		_res_labels[key].text = str(int(st.stock.get(key, 0)))
 	_harvest.tooltip_text = _food_tip()

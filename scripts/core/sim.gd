@@ -2877,11 +2877,13 @@ func _tick_heroes(dt: float) -> void:
 		var inside := st.hero_sheltered(h.pos)
 		if inside and h.carried() > 0:
 			var stock: Dictionary = st.stock.duplicate()
+			# К моменту показа события мешок уже пуст, а у клиента снимок может запоздать.
+			var delivered := h.carry.duplicate()
 			for key in h.carry:
 				stock[key] = int(stock.get(key, 0)) + int(h.carry[key])
 				h.carry[key] = 0
 			_emit(["stock", stock])
-			_fx("deposit", h.pos)
+			_fx("deposit", h.pos, h.id, delivered)
 		if inside and h.hp < h.max_hp:
 			var before := h.hp
 			var infirmary := st.has_building("infirmary")

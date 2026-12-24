@@ -470,6 +470,7 @@ func _suite() -> bool:
 	ok = _run("crystal_pair", _crystal_pair) and ok
 	ok = _run("crystal_net", _crystal_net) and ok
 	ok = _run("crystal_bag", _crystal_bag) and ok
+	ok = _run("hero_deposit_fx", _hero_deposit_fx) and ok
 	ok = _run("crystal_waves", _crystal_waves) and ok
 	ok = _run("bow_produce", _bow_produce) and ok
 	ok = _run("bow_wall", _bow_wall) and ok
@@ -12971,6 +12972,37 @@ func _crystal_bag() -> bool:
 	var gone := st.bags.size()
 	print("  кристаллы, мешок: дерево %d, полей события %d, вернул %d, мешков %d" % [wood, ev_n, back, gone])
 	return wood == 5 and ev_n == 4 and back == 5 and gone == 0
+
+
+## Мешок упал во дворе. Подбор, сдача и работяга в одной точке, владелец есть только у сдачи.
+func _hero_deposit_fx() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var fallen := sim.add_hero(1)
+	var h := sim.add_hero(42)
+	fallen.pos = h.pos
+	fallen.carry.wood = 5
+	fallen.carry.food = 2
+	var cargo := fallen.carry.duplicate()
+	var before := st.stock.duplicate()
+	sim._damage_hero(fallen, fallen.hp)
+	sim._tick_heroes(Defs.TICK)
+	if h.carry != cargo or st.stock != before:
+		return false
+	sim._tick_heroes(Defs.TICK)
+	sim._tick_heroes(Defs.TICK)
+	var worker := GameState.Soldier.new()
+	worker.pos = h.pos
+	worker.carry_res = "stone"
+	worker.carry_n = 3
+	sim._worker_deposit(worker)
+	var deposits := []
+	for ev: Array in sim.events:
+		if ev[0] == "fx" and ev[1] == "deposit":
+			deposits.append([ev[3], ev[4]])
+	print("  подбор, сдача героя и работяга: ", deposits)
+	return deposits == [[null, null], [h.id, cargo], [null, null]] and h.carried() == 0 \
+		and st.stock.wood == before.wood + 5 and st.stock.food == before.food + 2
 
 
 ## Состав волны на зерне 7: ночи подряд, без rng боя. Печатает, проверку не валит.
