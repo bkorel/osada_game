@@ -290,9 +290,10 @@ func _struct_changed(s: GameState.Struct) -> void:
 	_emit(st.struct_event(s))
 
 
-func _pay(hero_id: int, cost: Dictionary) -> bool:
+func _pay(hero_id: int, cost: Dictionary, restore: bool = false) -> bool:
 	if not _spend(cost):
-		_say(hero_id, "Не хватает: " + Defs.cost_text(cost))
+		var repairer: GameState.Hero = st.heroes.get(hero_id) if restore else null
+		_say(hero_id, "Не хватает: " + st.shortage_text(cost, repairer))
 		return false
 	return true
 
@@ -998,10 +999,10 @@ func _use(h: GameState.Hero) -> void:
 				_eject()
 				_fx("built", s.pos, s.id)
 		"depot":
-			if _pay(h.id, opt["cost"]):
+			if _pay(h.id, opt["cost"], true):
 				_raise_depot(s)
 		"bridge":
-			if _pay(h.id, opt["cost"]):
+			if _pay(h.id, opt["cost"], true):
 				s.hp = s.max_hp
 				_dirty = true
 				_struct_changed(s)
@@ -1153,7 +1154,7 @@ func _repair(h: GameState.Hero, dt: float) -> void:
 	# Обычная починка списывает дерево после первых 30 ед. прочности.
 	# У поля даже 1 ед. уже вернула бы урожай, поэтому руины оплачиваются целиком.
 	if s.kind == "farm" and not s.alive():
-		if _pay(h.id, Defs.FARM_RESTORE):
+		if _pay(h.id, Defs.FARM_RESTORE, true):
 			s.hp = s.max_hp
 			h.working = true
 			_struct_changed(s)
@@ -1165,7 +1166,7 @@ func _repair(h: GameState.Hero, dt: float) -> void:
 	if h.repair_acc >= 1.0:
 		if int(st.stock[res]) < 1:
 			h.repair_acc = 1.0
-			_say(h.id, "Для починки нужно: " + String(Defs.RES_NAME[res]).to_lower())
+			_say(h.id, "Для починки не хватает: " + st.shortage_text({res: 1}, h))
 			return
 		h.repair_acc -= 1.0
 		var stock: Dictionary = st.stock.duplicate()

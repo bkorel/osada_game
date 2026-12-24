@@ -1566,15 +1566,20 @@ func recruit_cost(kind: String) -> Dictionary:
 	return Defs.SOLDIERS[kind]["cost"]
 
 
-func shortage_text(cost: Dictionary) -> String:
+## При починке подсказываем, как сдать нужный материал. До доставки ни мешок,
+## ни запасы мини-складов не уменьшают нехватку в замке.
+func shortage_text(cost: Dictionary, repairer: Hero = null) -> String:
 	var parts: Array[String] = []
+	var in_bag := false
 	for key in Defs.RES:
 		if not cost.has(key):
 			continue
 		var need := int(cost[key]) - int(stock.get(key, 0))
 		if need > 0:
 			parts.append("%s %d" % [String(Defs.RES_NAME[key]).to_lower(), need])
-	return ", ".join(parts)
+			if repairer != null and int(repairer.carry.get(key, 0)) > 0:
+				in_bag = true
+	return ", ".join(parts) + (". Занеси добычу из мешка в замок" if in_bag else "")
 
 
 ## Что показывает круг у строения, которое готовит людей.
@@ -2481,7 +2486,7 @@ func storehouse_offer(h: Hero) -> Dictionary:
 	elif s.tier >= 2:
 		reason = "Склад уже улучшен"
 	elif not Defs.can_pay(stock, cost):
-		reason = "Не хватает ресурсов"
+		reason = "Не хватает: " + shortage_text(cost)
 	return {"ok": reason == "", "reason": reason, "cost": cost, "cmd": ["storehouse_up"], "s": s}
 
 
@@ -2502,7 +2507,7 @@ func depot_offer(h: Hero, pos: Vector3) -> Dictionary:
 	elif not depot_known(at):
 		reason = "Сначала разведайте место"
 	elif not Defs.can_pay(stock, cost):
-		reason = "Не хватает ресурсов"
+		reason = "Не хватает: " + shortage_text(cost)
 	else:
 		reason = depots.site_reason(self, at)
 	return {"ok": reason == "", "reason": reason, "cost": cost, "cmd": ["depot", at], "pos": at}

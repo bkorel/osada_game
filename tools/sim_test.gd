@@ -310,6 +310,8 @@ func _suite() -> bool:
 	ok = _run("resource_blocks", _resource_blocks) and ok
 	ok = _run("rock_edge", _rock_edge) and ok
 	ok = _run("build_eject", _build_eject) and ok
+	ok = _run("pay_shortage", _pay_shortage) and ok
+	ok = _run("repair_bag", _repair_bag) and ok
 	ok = _run("torch_columns", _torch_columns) and ok
 	ok = _run("necro_raisers", _necro_raisers) and ok
 	ok = _run("night_limit", _night_limit) and ok
@@ -1763,6 +1765,95 @@ func _build_eject() -> bool:
 	var moved := Vector2(u.pos.x - at.x, u.pos.z - at.z).length()
 	print("  вынос из постройки: внутри до %s, помещается после %s, сдвиг %.1f м" % [inside, out, moved])
 	return inside and out and moved > 0.1
+
+
+func _pay_shortage() -> bool:
+	var sim := _depot_world(false)
+	var st := sim.st
+	var h: GameState.Hero = st.heroes[1]
+	var at_store := h.pos
+	var site := _of_kind(st, "barracks_musket")
+	h.pos = site.pos
+	_army_stock(st, 55, 20)
+	var before := st.stock.duplicate()
+	sim.events.clear()
+	sim.command(h.id, ["use"])
+	print("  казарма мушкетёров при 55/20/0: ", sim.events)
+	var ok := not site.built and st.stock == before and sim.events.has(["say", h.id, "Не хватает: железо 12"])
+	# Камня ровно по цене, дерево и железо уже частично собраны.
+	st.time += 2.0
+	_army_stock(st, 39, 15)
+	st.stock.iron = 7
+	before = st.stock.duplicate()
+	sim.events.clear()
+	sim.command(h.id, ["use"])
+	print("  казарма мушкетёров при 39/15/7: ", sim.events)
+	if site.built or st.stock != before or not sim.events.has(["say", h.id, "Не хватает: дерево 1, железо 5"]):
+		return false
+	# Склад и мини-склад сообщают причину ещё до вызова _pay.
+	h.pos = at_store
+	var up := st.storehouse_offer(h)
+	if up.ok or up.reason != "Не хватает: дерево 1, камень 5, железо 3":
+		return false
+	st.stock.merge(up.cost, true)
+	sim.command(h.id, up.cmd)
+	_army_stock(st, 24, 10)
+	var depot := st.depot_offer(h, _DEPOT_NEAR)
+	print("  улучшение склада и постройка мини-склада: ", up.reason, " / ", depot.reason)
+	return ok and not depot.ok and depot.reason == "Не хватает: дерево 1"
+
+
+func _repair_bag() -> bool:
+	var sim := _depot_world()
+	var st := sim.st
+	var h: GameState.Hero = st.heroes[1]
+	sim.command(h.id, ["depot", _DEPOT_NEAR])
+	var depot := _of_kind(st, "depot")
+	if depot == null:
+		return false
+	depot.depot_stone = 6
+	var wall := _struct_near(st, "wall", Vector3(8, 0, Defs.WALL))
+	wall.hp = wall.max_hp * 0.2
+	var hp := wall.hp
+	_army_stock(st, 3, 0)
+	h.pos = wall.pos + Vector3(0, 0, 2)
+	h.carry.wood = 25
+	h.carry.stone = 4
+	h.repair_acc = 1.0
+	sim.events.clear()
+	sim.command(h.id, ["repair"])
+	sim._tick_heroes(Defs.TICK)
+	print("  починка снаружи, камень в мешке и на мини-складе: ", sim.events)
+	if not sim.events.has(["say", h.id, "Для починки не хватает: камень 1. Занеси добычу из мешка в замок"]):
+		return false
+	if wall.hp != hp or h.carry.stone != 4 or st.stock.stone != 0 or depot.depot_stone != 6:
+		return false
+	# У напарника только дерево. Наличие камня у первого героя подсказку ему не даёт.
+	var other := sim.add_hero(2)
+	other.pos = h.pos
+	other.carry.wood = 10
+	other.repair_acc = 1.0
+	sim._repair(other, Defs.TICK)
+	if not sim.events.has(["say", other.id, "Для починки не хватает: камень 1"]):
+		return false
+	# Изнутри та же стена доступна. Сначала сдаётся мешок, затем списывается один камень.
+	h.pos = wall.pos - Vector3(0, 0, 2)
+	sim._tick_heroes(Defs.TICK)
+	print("  починка изнутри, склад ", st.stock, ", мини-склад ", depot.depot_stone)
+	if wall.hp <= hp or h.carried() != 0 or st.stock.stone != 3 or st.stock.wood != 28 or depot.depot_stone != 6:
+		return false
+	# Руины мини-склада восстанавливаются за раз по E. Его собственный запас не годится для оплаты.
+	st.time += 2.0
+	depot.hp = 0.0
+	depot.depot_wood = 7
+	sim._struct_changed(depot)
+	other.pos = depot.pos + Vector3(2, 0, 0)
+	st.stock.wood = 0
+	sim.events.clear()
+	sim.command(other.id, ["use"])
+	print("  восстановление мини-склада: ", sim.events)
+	return not depot.alive() and depot.depot_wood == 7 and other.carry.wood == 10 \
+		and sim.events.has(["say", other.id, "Не хватает: дерево 6. Занеси добычу из мешка в замок"])
 
 
 ## Дерево на открытой земле: и центр, и точка в полутора метрах проходимы по клетке,
