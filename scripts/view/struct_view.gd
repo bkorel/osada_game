@@ -324,11 +324,41 @@ func _sync_castle_decor() -> void:
 	_decor_pending = false
 
 
+# Рисунок на щите. Цвета казарм повторяют вымпелы оружейных веток на кузнице.
+const _PLOT_SIGNS := {
+	"barracks_sword": """<g transform="rotate(40 32 30)">
+		<path d="M32 5L38 16V37H26V16Z"/><path fill="#96caf5" d="M32 8L37 17V36H32Z"/>
+		<path fill="#ffc556" d="M18 33L28 35H36L46 33V39L35 41V51H29V41L18 39Z"/><circle cx="32" cy="51" r="4"/></g>""",
+	"barracks_bow": """<path fill="none" stroke="#fff4d9" stroke-width="2.5" d="M13 16L19 43L47 49"/>
+		<path fill="none" stroke="#ffbf4c" stroke-width="5" d="M12 15Q43 14 48 50"/>
+		<path d="M14 48L17 40L39 19L35 16L51 10L46 26L42 22L21 44Z"/>""",
+	"barracks_musket": """<g transform="rotate(-35 32 30)">
+		<path fill="#ffbf54" d="M7 28H23L29 25H49V32H26L8 39Z"/>
+		<path d="M23 22H55V20H59V28H23ZM21 17H27L30 23H25Z"/>
+		<path fill="none" stroke="#ffdf90" stroke-width="3" d="M22 32Q31 44 35 31"/></g>""",
+	"workshop": """<g transform="rotate(38 32 30)">
+		<path fill="#ffbd4b" d="M28 19H36L37 54H27Z"/>
+		<path d="M14 13H21V15H25V12H36Q46 12 50 23L39 21L36 25H25V23H21V26H14Z"/></g>""",
+	"forge": """<path d="M9 21H24V17H54V26H47Q34 29 40 39L46 42V46H19V42L25 39Q30 33 24 29Q13 29 9 21Z"/>
+		<path fill="#ffbd4b" d="M18 7L20 12L25 14L20 16L18 20L16 16L11 14L16 12Z"/>""",
+	"infirmary": """<circle cx="32" cy="29" r="21"/><path fill="#208553" d="M26 12H38V23H49V35H38V46H26V35H15V23H26Z"/>""",
+	"storehouse": """<path fill="#a45b25" d="M12 17L41 20V48L12 42Z"/><path fill="#f5b553" d="M12 17L24 10L53 13V39L41 48V20Z"/>
+		<path fill="none" stroke="#ffebaf" stroke-width="3.5" d="M13 17L41 20V47L13 41Z M13 17L41 47M13 41L41 20L53 13"/>""",
+	"hut": """<g transform="rotate(31 32 30)"><path fill="#ffbd4b" d="M28 10H35L36 52H28Z"/>
+		<path d="M18 12H35L45 7Q51 19 46 32L35 24H18Z"/></g>""",
+	"mage_tower": """<path fill="#ffbf54" d="M18 20L32 27L46 20L40 31L35 34L34 52H30L29 34L24 31Z"/>
+		<path fill="#70ecff" d="M32 6L41 16L32 25L23 16Z"/><path d="M32 7V23L24 16ZM15 9L17 13L21 15L17 17L15 21L13 17L9 15L13 13Z"/>""",
+}
+
+
 func _make_plot() -> Node3D:
 	var root := Node3D.new()
 	add_child(root)
 	var big := s.cells.size() >= 9
-	var half := 2.9 if big else 0.9
+	var marked := s.camp < 0 and st.inside_walls(s.pos) and _PLOT_SIGNS.has(s.kind)
+	# На малых площадках передняя верёвка с игровой камеры пересекала бы рисунок.
+	var half := 2.9 if big else (1.5 if marked else 0.9)
+	var rope_y := 0.52 if marked and not big else 0.9
 	var wood := StandardMaterial3D.new()
 	wood.albedo_color = Color(0.45, 0.3, 0.17)
 	var rope := StandardMaterial3D.new()
@@ -342,10 +372,10 @@ func _make_plot() -> Node3D:
 			var cyl := CylinderMesh.new()
 			cyl.top_radius = 0.07
 			cyl.bottom_radius = 0.09
-			cyl.height = 1.1
+			cyl.height = rope_y + 0.2
 			post.mesh = cyl
 			post.material_override = wood
-			post.position = Vector3(sx * half, 0.55, sz * half)
+			post.position = Vector3(sx * half, cyl.height * 0.5, sz * half)
 			root.add_child(post)
 	for i in 4:
 		var bar := MeshInstance3D.new()
@@ -353,14 +383,71 @@ func _make_plot() -> Node3D:
 		box.size = Vector3(half * 2.0, 0.05, 0.05)
 		bar.mesh = box
 		bar.material_override = rope
-		bar.position = Vector3(0, 0.9, half).rotated(Vector3.UP, i * PI / 2)
+		bar.position = Vector3(0, rope_y, half).rotated(Vector3.UP, i * PI / 2)
 		bar.rotation.y = i * PI / 2
 		root.add_child(bar)
-	if Models.has("signpost"):
+	if marked:
+		_plot_sign(root, 2.4 if big else 1.9)
+		if s.kind == "workshop":
+			_workshop_boards(root)
+	elif Models.has("signpost"):
 		var sign := Models.make("signpost")
 		sign.position = Vector3(0, 0, half + 0.5) if big else Vector3(1.3, 0, 0)
 		root.add_child(sign)
 	return root
+
+
+## Щит лежит на брусчатке и уходит вместе с кольями при постройке.
+func _plot_sign(root: Node3D, size: float) -> void:
+	var field: String = {"barracks_bow": "#17523c", "barracks_musket": "#753926"}.get(s.kind, "#19385e")
+	var img := Image.new()
+	img.load_svg_from_string("""
+	<svg xmlns="http://www.w3.org/2000/svg" width="192" height="192" viewBox="0 0 64 64">
+		<path fill="#a36a2d" stroke="#39251c" stroke-width="2" d="M2 3H62V28Q62 47 32 62Q2 47 2 28Z"/>
+		<path fill="%s" stroke="#efc16b" stroke-width="2" d="M5 5H59V27Q59 44 32 58Q5 44 5 27Z"/>
+		<g fill="#fff3d5" transform="translate(3.2 2.4) scale(0.9)">%s</g>
+	</svg>""" % [field, _PLOT_SIGNS[s.kind]])
+	img.generate_mipmaps()
+	var mat := StandardMaterial3D.new()
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR
+	mat.albedo_texture = ImageTexture.create_from_image(img)
+	mat.emission_enabled = true
+	mat.emission_texture = mat.albedo_texture
+	mat.emission_energy_multiplier = 0.2
+	var plate := PlaneMesh.new()
+	plate.size = Vector2.ONE * size
+	plate.material = mat
+	var mark := MeshInstance3D.new()
+	mark.mesh = plate
+	mark.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mark.position.y = 0.04
+	mark.rotation.y = -s.yaw
+	root.add_child(mark)
+
+
+func _workshop_boards(root: Node3D) -> void:
+	var pile := MultiMesh.new()
+	pile.transform_format = MultiMesh.TRANSFORM_3D
+	pile.use_colors = true
+	pile.mesh = BoxMesh.new()
+	pile.instance_count = 12
+	for i in 3:
+		var size := Vector3(2.65 - i * 0.23, 0.13, 0.36)
+		var at := Vector3(i * 0.11, 0.065 if i < 2 else 0.195, (i - 0.5) * 0.4 if i < 2 else 0.0)
+		var axes := Basis(Vector3.UP, 0.16 if i == 2 else 0.0)
+		pile.set_instance_transform(i, Transform3D(axes.scaled_local(size), at))
+		pile.set_instance_color(i, Color(["975427", "b26b32", "d78b47"][i]).srgb_to_linear())
+	for i in 9:
+		var at := Vector3(1.36 + 0.55 * sin(i * 2.4), 0.03, -0.76 + 0.29 * cos(i * 1.8))
+		var size := Vector3(0.13 + 0.04 * (i % 3), 0.045, 0.075)
+		pile.set_instance_transform(3 + i, Transform3D(Basis(Vector3.UP, i * 1.8).scaled_local(size), at))
+		pile.set_instance_color(3 + i, Color("eba854").srgb_to_linear())
+	var boards := MultiMeshInstance3D.new()
+	boards.multimesh = pile
+	boards.material_override = Models.material_for(null)
+	boards.position = Vector3(0.38, 0.0, 1.91)
+	boards.rotation.y = -0.13
+	root.add_child(boards)
 
 
 # ---------- стены из блоков ----------
