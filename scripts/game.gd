@@ -50,6 +50,7 @@ var sky_mat: ProceduralSkyMaterial
 var _placement: DepotPlacement
 var _structs: Array[StructView] = []
 var _outer_sites: Array[StructView] = []
+var _wall_combat_until := 0.0
 var _heroes := {}
 var _enemies := {}
 var _soldiers := {}
@@ -101,6 +102,8 @@ var _victory_veil: ColorRect
 const ENEMY_SHADOW_LIGHTS := 4
 ## Запас вокруг вьюпорта, px: фигура у кромки не щёлкает, пока камера догоняет.
 const _FRAME_PAD := 160.0
+## Не возвращаем стену между соседними ударами.
+const _WALL_COMBAT_HOLD := 1.5
 
 
 func start(p_mode: String, seed_value: int, lobby: bool = false) -> void:
@@ -1296,6 +1299,7 @@ func _on_fx(kind: String, pos: Vector3, a: Variant, b: Variant, following: Array
 						fx.burst(at, Color(0.55, 1.0, 0.6), 5, 2.4, 0.07, 0.22, 1.8, 140.0, false, 1.5)
 		"hero_hit":
 			if a == my_id:
+				_wall_combat_until = _clock + _WALL_COMBAT_HOLD
 				hud.hurt()
 				fx.shake = maxf(fx.shake, 0.18)
 			if _heroes.has(a) and is_instance_valid(_heroes[a]):
@@ -1988,11 +1992,32 @@ func _preview_outer_wall() -> void:
 				distance = d
 				nearest = view
 	for view in _outer_sites:
-		var strength := 0.0
-		if view == nearest:
-			var reach := st._use_reach(view.s)
-			strength = 1.0 - smoothstep(reach, reach + 4.0, distance)
-		view.preview_wall(strength)
+		if view != nearest and view.wall_preview_visible():
+			view.preview_wall(0.0, false)
+	if nearest == null:
+		return
+	var reach := st._use_reach(nearest.s)
+	var strength := 1.0 - smoothstep(reach, reach + 4.0, distance)
+	var volume := distance <= reach and not st.is_night() and Defs.can_pay(st.stock, Defs.RING_COST) \
+		and not _wall_in_combat(hero)
+	nearest.preview_wall(strength, volume)
+
+
+## Учитываем только бой у своего героя. Нападение на дальний пост не мешает стройке.
+func _wall_in_combat(hero: GameState.Hero) -> bool:
+	if (hero.attack_cd > 0.0 and hero.act != "work") or hero.shoot_cd > 0.0 or hero.ability_lock > 0.0:
+		_wall_combat_until = _clock + _WALL_COMBAT_HOLD
+	if _clock < _wall_combat_until:
+		return true
+	for id in st.enemies:
+		var e: GameState.Enemy = st.enemies[id]
+		if not e.alive:
+			continue
+		var gap := Vector2(e.pos.x - hero.pos.x, e.pos.z - hero.pos.z)
+		if gap.length_squared() <= Defs.AUTO_THREAT_RANGE * Defs.AUTO_THREAT_RANGE and fog.seen(e.pos.x, e.pos.z):
+			_wall_combat_until = _clock + _WALL_COMBAT_HOLD
+			return true
+	return false
 
 
 func _sync_burn() -> void:
@@ -2142,8 +2167,9 @@ func _update_hover() -> void:
 	var radius: float = pick["radius"]
 	var lines: PackedStringArray = pick["lines"]
 	var anchor: Vector2 = pick["anchor"]
-	_draw_hover_ring(at, radius)
-	_hover_ring.visible = true
+	_hover_ring.visible = radius > 0.0
+	if _hover_ring.visible:
+		_draw_hover_ring(at, radius)
 	hud.hover_tip(lines, anchor)
 
 
@@ -2255,6 +2281,9 @@ func _struct_tip(s: GameState.Struct, follow_mouse: bool) -> Dictionary:
 	var center := Vector3(box.position.x + box.size.x * 0.5, 0.0, box.position.z + box.size.z * 0.5)
 	var height := _struct_height(s)
 	var radius := maxf(box.size.x, box.size.z) * 0.5 + 0.35
+	# Пунктир уже очерчивает участок. Общий круг у длинной секции закрыл бы полэкрана.
+	if s.kind == "rwall" and not s.built and _structs[s.id].wall_mark_visible():
+		radius = 0.0
 	var focus := Vector3(center.x, st.ground(center.x, center.z) + height * 0.55, center.z)
 	return {
 		"at": center,
@@ -2414,6 +2443,9 @@ func _soldier_lines(u: GameState.Soldier) -> PackedStringArray:
 
 
 func _struct_height(s: GameState.Struct) -> float:
+	# Луч к врагу над разметкой не должен упираться в ещё не построенную стену.
+	if s.kind == "rwall" and not s.built and _structs[s.id].wall_mark_visible():
+		return StructView.WALL_MARK_LIFT
 	if s.kind == "depot" and not s.alive():
 		return 0.75
 	if s.top > 0.0:

@@ -20,6 +20,8 @@ const TRAIN_WAIT_TRACK := Color(0.32, 0.32, 0.32)
 const TRAIN_FONT := 56
 const TRAIN_PIXEL := 0.012
 const TRAIN_LABEL_Y := 1.55
+const WALL_MARK_LIFT := 0.07
+const _WALL_MARK_WIDTH := 0.08
 # Кончик кристалла в сырой модели башни. Отдельного шпиля нет — узкая копия башни
 # растёт из крыши, и маг стоит на этом кончике, а не внутри него.
 const _SPIRE_TIP := 5.69
@@ -84,8 +86,10 @@ var _ring_track_mat: StandardMaterial3D
 var _ring_arc_mat: StandardMaterial3D
 var _outer: Array[Node3D] = []
 var _outer_up := false
-var _outline: Node3D
+var _wall_ghost: Node3D
 var _preview_mat: StandardMaterial3D
+var _wall_mark: MeshInstance3D
+var _mark_craters := -1
 var _moat: Node3D
 var _stair: Node3D
 var _stair_key := -2
@@ -722,11 +726,15 @@ func _paint_ring(mesh: ImmediateMesh, frac: float, lift: float) -> void:
 func _sync_outer() -> void:
 	if not s.built:
 		return
-	if _outline != null:
-		_outline.hide()
-		_outline.queue_free()
-		_outline = null
+	if _wall_ghost != null:
+		_wall_ghost.hide()
+		_wall_ghost.queue_free()
+		_wall_ghost = null
 		_preview_mat = null
+	if _wall_mark != null:
+		_wall_mark.hide()
+		_wall_mark.queue_free()
+		_wall_mark = null
 	if s.kind == "rwall" and not _outer_up:
 		_build_outer_wall()
 		_outer_up = true
@@ -801,17 +809,21 @@ func _cell_local(cell: int) -> Vector3:
 	return (c - s.pos).rotated(Vector3.UP, -s.yaw)
 
 
-## Показываем только ближайший участок. Метка привязана к тому же центру,
-## от которого считается доступность постройки, и не перекрывает проход.
-func preview_wall(weight: float) -> void:
+## Оба вида собираются по первому показу и остаются до покупки секции.
+func preview_wall(weight: float, volume: bool) -> void:
+	if _wall_ghost != null:
+		_wall_ghost.visible = weight > 0.0 and volume
+	if _wall_mark != null:
+		_wall_mark.visible = weight > 0.0 and not volume
 	if weight <= 0.0:
-		if _outline != null:
-			_outline.hide()
 		return
-	if _outline == null:
-		_outline = Node3D.new()
-		_outline.name = "WallPreview"
-		add_child(_outline)
+	if not volume:
+		_show_wall_mark(weight)
+		return
+	if _wall_ghost == null:
+		_wall_ghost = Node3D.new()
+		_wall_ghost.name = "WallPreview"
+		add_child(_wall_ghost)
 		_preview_mat = StandardMaterial3D.new()
 		_preview_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 		_preview_mat.shading_mode = BaseMaterial3D.SHADING_MODE_PER_PIXEL
@@ -819,12 +831,76 @@ func preview_wall(weight: float) -> void:
 		_preview_mat.emission = Color("6dc7d6")
 		_preview_mat.emission_energy_multiplier = 0.17
 		_build_outer_wall(true)
-	_outline.show()
 	_preview_mat.albedo_color = Color(0.41, 0.80, 0.94, 0.105 * weight)
 
 
 func wall_preview_visible() -> bool:
-	return _outline != null and _outline.visible
+	return (_wall_ghost != null and _wall_ghost.visible) or wall_mark_visible()
+
+
+func wall_mark_visible() -> bool:
+	return _wall_mark != null and _wall_mark.visible
+
+
+func _show_wall_mark(weight: float) -> void:
+	if _wall_mark == null:
+		_wall_mark = MeshInstance3D.new()
+		_wall_mark.mesh = ImmediateMesh.new()
+		var mat := _ring_mat(Color(0.47, 0.82, 0.94, 0.48))
+		mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		_wall_mark.material_override = mat
+		_wall_mark.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_wall_mark.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
+		add_child(_wall_mark)
+	_wall_mark.transparency = 1.0 - weight
+	# В списке есть и попадания, и засыпка. Между ними меняется только прозрачность.
+	if _mark_craters != st.craters.size():
+		_mark_craters = st.craters.size()
+		_paint_wall_mark(_wall_mark.mesh)
+
+
+## Точка покупки сдвинута к воротам. Края берём по клеткам в осях самой секции.
+func _paint_wall_mark(mesh: ImmediateMesh) -> void:
+	var half := Defs.CELL * 0.5
+	var left := INF
+	for cell in s.cells:
+		left = minf(left, _cell_local(cell).x - half)
+	var right := left + s.cells.size() * Defs.CELL
+	var inner := half - _WALL_MARK_WIDTH
+	mesh.clear_surfaces()
+	mesh.surface_begin(Mesh.PRIMITIVE_TRIANGLES)
+	for i in s.cells.size():
+		var mid := left + i * Defs.CELL + half
+		var a := left if i == 0 else mid - half + 0.28
+		var b := right if i == s.cells.size() - 1 else mid + half - 0.28
+		# На середине клетки проходит ребро метровой сетки рельефа.
+		_mark_quad(mesh, a, mid, -half, -inner)
+		_mark_quad(mesh, mid, b, -half, -inner)
+		_mark_quad(mesh, a, mid, inner, half)
+		_mark_quad(mesh, mid, b, inner, half)
+	_mark_quad(mesh, left, left + _WALL_MARK_WIDTH, -inner, 0.0)
+	_mark_quad(mesh, left, left + _WALL_MARK_WIDTH, 0.0, inner)
+	_mark_quad(mesh, right - _WALL_MARK_WIDTH, right, -inner, 0.0)
+	_mark_quad(mesh, right - _WALL_MARK_WIDTH, right, 0.0, inner)
+	mesh.surface_end()
+
+
+func _mark_quad(mesh: ImmediateMesh, x0: float, x1: float, z0: float, z1: float) -> void:
+	var a := _mark_point(x0, z0)
+	var b := _mark_point(x1, z0)
+	var c := _mark_point(x1, z1)
+	var d := _mark_point(x0, z1)
+	mesh.surface_add_vertex(a)
+	mesh.surface_add_vertex(b)
+	mesh.surface_add_vertex(c)
+	mesh.surface_add_vertex(a)
+	mesh.surface_add_vertex(c)
+	mesh.surface_add_vertex(d)
+
+
+func _mark_point(x: float, z: float) -> Vector3:
+	var p := transform * Vector3(x, 0.0, z)
+	return Vector3(x, st.ground(p.x, p.z) - position.y + WALL_MARK_LIFT, z)
 
 
 func _build_outer_wall(preview: bool = false) -> void:
@@ -853,7 +929,7 @@ func _build_outer_wall(preview: bool = false) -> void:
 			for mesh: MeshInstance3D in piece.find_children("*", "MeshInstance3D", true, false):
 				mesh.material_override = _preview_mat
 				mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			_outline.add_child(piece)
+			_wall_ghost.add_child(piece)
 		else:
 			add_child(piece)
 			_outer.append(piece)
