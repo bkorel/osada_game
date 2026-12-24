@@ -487,6 +487,7 @@ var _tip_box: VBoxContainer
 var _tip_at := Vector2.ZERO
 var _tip_target: GameState.Struct
 var _tip_repair: Label
+var _reload: Label
 
 
 func _notification(what: int) -> void:
@@ -498,7 +499,7 @@ func _notification(what: int) -> void:
 	var alpha := 0.0 if what == NOTIFICATION_PAUSED else 1.0
 	_prompts.modulate.a = alpha
 	_tip.modulate.a = alpha
-	for label: Label in [_help, _toast, _banner, _banner_sub, _dead]:
+	for label: Label in [_help, _toast, _banner, _banner_sub, _dead, _reload]:
 		label.self_modulate.a = alpha
 
 
@@ -510,6 +511,12 @@ func setup(p_state: GameState, p_fog: FogView, p_id: int) -> void:
 	root.set_anchors_preset(Control.PRESET_FULL_RECT)
 	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(root)
+
+	_reload = _label(20, Color("ffe996"))
+	_reload.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_shadow(_reload)
+	_reload.hide()
+	root.add_child(_reload)
 
 	_hurt = ColorRect.new()
 	_hurt.set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -1113,6 +1120,18 @@ func _place_tip() -> void:
 		else:
 			pos.y = map_rect.end.y
 	_tip.position = pos.clamp(bounds.position, limit)
+
+
+## Чуть ниже центра, чтобы ни курсор, ни ромб летящего валуна не закрывали секунды.
+func catapult_hint(at: Vector2, left: float, risk: bool) -> void:
+	_reload.visible = left > 0.0 or risk
+	if not _reload.visible:
+		return
+	var clock := "%.1f с" % (ceilf(left * 10.0) / 10.0) if left > 0.0 else ""
+	_reload.text = ("Свои!  " + clock).strip_edges() if risk else clock
+	_reload.modulate = Color("ff9b89") if risk else Color.WHITE
+	_reload.reset_size()
+	_reload.position = (at + Vector2(-_reload.size.x * 0.5, 16)).round()
 
 
 func toast(text: String) -> void:

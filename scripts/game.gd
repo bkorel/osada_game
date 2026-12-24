@@ -85,6 +85,7 @@ var _cam_yaw := 0.0             # текущий поворот обзора, д
 var _cam_yaw_goal := 0.0        # цель поворота от X/C; текущий идёт к ней 45° за 1 с
 var _yaw_back := 0.0            # секунд до плавного сброса поворота
 var _aim_mark: MeshInstance3D
+var _loaded_at: Dictionary[int, float] = {}  # на клиенте нет таймера орудия в снимке
 var _boulder_marks: Dictionary[int, MeshInstance3D] = {}  # номер выпущенного валуна → точка удара
 var _hover_ring: MeshInstance3D
 var _shadow_tick := 0.0
@@ -1144,6 +1145,9 @@ func _on_event(ev: Array, following: Array) -> void:
 				_structs[ev[1]].aim_at(ev[2])
 			if ev.size() >= 6 and ev[3] == my_id:
 				_mark_boulder(ev[4], ev[5])
+			if sim == null and st.structs[ev[1]].weapon == "catapult":
+				var duration := st.weapon_reload("catapult")
+				_loaded_at[ev[1]] = _clock + (duration if ev.size() >= 6 else duration * Defs.CREW_CD)
 			_structs[ev[1]].fire()
 			fx.shake = maxf(fx.shake, 0.12)
 			if sfx != null:
@@ -2077,12 +2081,16 @@ func _update_camera(dt: float) -> void:
 	var h: GameState.Hero = st.heroes.get(my_id)
 	var mounted := h != null and h.mount >= 0
 	# метка прицела у орудия: видно, куда упадёт снаряд, и можно целиться без мыши
+	var show_reload := false
+	var risk := false
 	_aim_mark.visible = mounted and h.alive
 	if _aim_mark.visible:
 		var weapon: String = st.structs[h.mount].weapon
 		var spread := float(Defs.WEAPONS[weapon].get("radius", 1.2)) if weapon != "" else 1.2
 		var target := st.weapon_target(st.structs[h.mount], _aim)
-		if weapon == "catapult" and st.boulder_risk(target):
+		show_reload = weapon == "catapult" and not hud.plan.visible and st.over == ""
+		risk = weapon == "catapult" and st.boulder_risk(target)
+		if risk:
 			_draw_aim_mark(target, spread, Color("ff332b", 0.97))
 		else:
 			_draw_aim_mark(target, spread)
@@ -2126,6 +2134,11 @@ func _update_camera(dt: float) -> void:
 	# у южного края камера висит уже над горами за полем — не даём ей уйти в склон
 	cam.position.y = maxf(cam.position.y, map.height_any(cam.position.x, cam.position.z) + 3.0)
 	cam.look_at(_cam_at + shake * 0.5, Vector3.UP)
+	if show_reload and not cam.is_position_behind(_aim_mark.position):
+		var left := st.structs[h.mount].cd if sim != null else float(_loaded_at.get(h.mount, 0.0)) - _clock
+		hud.catapult_hint(cam.unproject_position(_aim_mark.position), left, risk)
+	else:
+		hud.catapult_hint(Vector2.ZERO, 0.0, false)
 
 
 func _make_aim_mark() -> MeshInstance3D:
