@@ -13,6 +13,10 @@ const _TITLES := {
 	"hero_meshy": "Рыцарь",
 	"hero_red": "Следопытка",
 }
+const _SKILLS := {
+	"hero_meshy": "Бьёт по кругу и ускоряет атаки отряда.",
+	"hero_red": "Стреляет веером и вызывает дождь стрел.",
+}
 const _X := {
 	"hero_meshy": -0.95,
 	"hero_red": 1.29,
@@ -27,6 +31,7 @@ var _cam: Camera3D
 var _ring: MeshInstance3D
 var _views := {}
 var _names := {}
+var _plaques := {}
 var _go: Button
 var _note: Label
 var _hot := ""
@@ -367,21 +372,37 @@ func _build_ui() -> void:
 	var face := SystemFont.new()
 	face.font_names = PackedStringArray(["Georgia", "Liberation Serif", "DejaVu Serif"])
 	for look in ["hero_meshy", "hero_red"]:
-		var label := Label.new()
-		label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-		label.add_theme_font_override("font", face)
-		label.add_theme_font_size_override("font_size", 36)
-		label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		var panel := PanelContainer.new()
+		panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		var plaque := StyleBoxFlat.new()
 		plaque.bg_color = Color("#283841ee")
 		plaque.border_color = Color("#baa273")
 		plaque.border_width_top = 1
 		plaque.border_width_bottom = 2
 		plaque.set_corner_radius_all(3)
-		label.add_theme_stylebox_override("normal", plaque)
-		root.add_child(label)
+		plaque.content_margin_bottom = 9
+		panel.add_theme_stylebox_override("panel", plaque)
+		root.add_child(panel)
+		_plaques[look] = panel
+		var column := VBoxContainer.new()
+		column.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		column.add_theme_constant_override("separation", 0)
+		panel.add_child(column)
+		var label := Label.new()
+		label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		label.add_theme_font_override("font", face)
+		label.add_theme_font_size_override("font_size", 36)
+		label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		column.add_child(label)
 		_names[look] = label
+		var skills := Label.new()
+		skills.text = _SKILLS[look]
+		skills.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		skills.add_theme_font_size_override("font_size", 19)
+		skills.add_theme_color_override("font_color", Color("#f4ebd7"))
+		skills.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		column.add_child(skills)
 	var note := Label.new()
 	note.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
 	note.offset_left = -360
@@ -444,7 +465,9 @@ func _refresh_names() -> void:
 		var label: Label = _names[look]
 		var title := String(_TITLES[look])
 		var key := String(look)
-		label.text = (title + "\nзанят") if key == _taken else title
+		if key == _taken:
+			title += " · занята" if key == "hero_red" else " · занят"
+		label.text = title
 		var gold: bool = key == _selected
 		label.add_theme_color_override("font_color", Color("#ffe3a2") if gold else Color("#fff9ea"))
 
@@ -457,10 +480,10 @@ func _place_names() -> void:
 		if not is_instance_valid(got):
 			continue
 		var view := got as UnitView
-		var label: Label = _names[look]
+		var panel: PanelContainer = _plaques[look]
 		var at := _cam.unproject_position(view.global_position + Vector3(0.0, 2.26, 0.0))
-		label.size = Vector2(244, label.get_minimum_size().y + 6)
-		label.position = at - Vector2(label.size.x * 0.5, label.size.y - 12.0)
+		panel.size = Vector2(448, panel.get_minimum_size().y)
+		panel.position = at - Vector2(panel.size.x * 0.5, panel.size.y + 18.0)
 
 
 func _move_ring() -> void:
