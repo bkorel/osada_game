@@ -19,6 +19,8 @@ static var night := 0.0:
 # Все фигуры пишут в трафарет один номер. Накладка одна на всех.
 static var _writers := {}
 static var _overlay: ShaderMaterial
+const _ShooterTrim := preload("res://scripts/view/shooter_trim.gd")
+var _shooter: _ShooterTrim
 
 var model: Node3D
 var player: AnimationPlayer
@@ -114,6 +116,10 @@ func setup(model_name: String, _tint: Color, bar_color: Color, fallback_height: 
 	for item in model.find_children("*", "MeshInstance3D", true, false):
 		_meshes.append(item)
 	if known and not _meshes.is_empty():
+		if model_name == "restyle_necro/skel_archer_meshy":
+			_shooter = _ShooterTrim.new(_meshes[0], "skel_archer")
+		elif model_name == "crossbowman" or model_name == "fire_archer":
+			_shooter = _ShooterTrim.new(_meshes[0], model_name)
 		var box := AABB()
 		var first := true
 		for mi: MeshInstance3D in _meshes:
@@ -153,6 +159,8 @@ func setup(model_name: String, _tint: Color, bar_color: Color, fallback_height: 
 
 ## Одна копия на исходный материал, не на фигуру. Номер 1 — тот же, что в шейдерах накладки.
 static func _writer_for(src: Material) -> Material:
+	if src is ShaderMaterial and src.shader == _ShooterTrim.SHADER:
+		return src
 	var key := src.get_instance_id()
 	if _writers.has(key):
 		var cached: Material = _writers[key]
@@ -862,6 +870,8 @@ func follow(pos: Vector3, yaw: float, moving: bool, dt: float) -> void:
 			_light.light_energy = 0.0
 	_place_fires()
 	_tick_breath(dt)
+	if _shooter != null and _marks:
+		_shooter.aim(player, _busy)
 	if _charge != null and is_instance_valid(_charge):
 		_charge_grow = minf(_charge_grow + dt * 2.2, 1.0)
 		var s := lerpf(0.15, 1.0, _charge_grow)
@@ -884,6 +894,8 @@ func set_hp(frac: float, show_full: bool = false) -> void:
 func set_marks(on: bool) -> void:
 	if _marks != on:
 		_marks = on
+		if _shooter != null:
+			_shooter.set_glint(0.0 if on else -1.0)
 		if on:
 			_bind_shell()
 		else:
@@ -1094,6 +1106,8 @@ func die(bury: bool = true, ground_y: float = NAN, settled: bool = false) -> voi
 	if _dead:
 		return
 	_dead = true
+	if _shooter != null:
+		_shooter.set_glint(-1.0)
 	_frozen = false
 	_pose = false
 	_busy = ""
