@@ -268,6 +268,7 @@ func _suite() -> bool:
 		var night := day + 1
 		ok = _run("night_flow(%d)" % night, _night_flow.bind(night)) and ok
 	ok = _run("late_nights", _late_nights) and ok
+	ok = _run("dawn_tally", _dawn_tally) and ok
 	ok = _run("hero_xp", _hero_xp) and ok
 	ok = _run("hero_training", _hero_training) and ok
 	ok = _run("mastery_levels", _mastery_levels) and ok
@@ -3789,6 +3790,63 @@ func _plant(sim: Sim, kind: String, at: Vector3) -> GameState.Enemy:
 	var e := sim.spawn_enemy(kind, at)
 	e.pos = Vector3(at.x, sim.st.ground(at.x, at.z), at.z)
 	return e
+
+
+## Герой и расчёт стреляют разными орудиями. Никаких двойных добиваний за личный вклад.
+func _dawn_tally() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	var r := sim.add_hero(2, "hero_red")
+	var u := sim._spawn_soldier(_bow_arm(st), "archer")
+	var at := Vector3(0, 0, 35)
+	var e := _plant(sim, "orc", at)
+	sim._damage_enemy(e, 1, "sword", h.id)
+	st.apply(["phase", "night", 1, 0.0])
+	var hp := e.hp
+	sim._damage_enemy(e, 2, "sword", h.id)
+	sim._damage_enemy(e, 3, "sword", h.id)
+	sim._garrison_hit(e, 9999, "arrow", u.id)
+	sim._damage_enemy(e, 9999, "sword", h.id)
+	var wolf := _plant(sim, "wolf", at)
+	sim._garrison_hit(wolf, 5, "arrow", u.id)
+	sim._garrison_hit(wolf, 9999, "boulder", -1, r.id)
+	sim._garrison_hit(_plant(sim, "orc", at), 9999, "bolt", u.id)
+	var watch := _plant(sim, "orc", at)
+	var tower_hp := watch.hp
+	sim._garrison_hit(watch, 1, "bolt", u.id, -1, "foe", true)
+	sim._garrison_hit(watch, 9999, "bolt", u.id, -1, "foe", true)
+	sim._damage_enemy(_plant(sim, "bat", at), 9999, "arrow", h.id)
+	sim._damage_enemy(_plant(sim, "orc", at), 9999, "pitch")
+	sim._damage_enemy(_plant(sim, "orc", at), 9999, "siege")
+	sim._damage_enemy(sim.spawn_enemy("wolf", at, 0), 9999, "sword", h.id)
+	st.night_time = Defs.NIGHT_MIN + 1.0
+	sim._tick_phase(Defs.TICK)
+	if st.get("night_report") == null:
+		print("  нет сводки по итогам ночи")
+		return false
+	var d: Dictionary = st.get("night_report")
+	print("  отчёт ", d)
+	if d.is_empty() or d.total != 6 or d.night != 1:
+		return false
+	if d.rows.archer.kills != 2 or d.rows.archer.assists != 1 or not is_equal_approx(d.rows.archer.damage, hp + tower_hp):
+		return false
+	if d.rows.ballista.kills != 1 or d.rows.catapult.kills != 1 or d.rows.other.kills != 1:
+		return false
+	if d.rows[h.look].kills != 1 or d.rows[h.look].assists != 1 or d.rows[r.look].kills != 0 or d.gunners[r.look].kills != 1:
+		return false
+	var client := GameState.new(WorldMap.new(7))
+	for ev: Array in sim.events:
+		if ev[0] == "night_report":
+			client.apply(ev)
+	if client.get("night_report") != d:
+		return false
+	var late := GameState.new(WorldMap.new(7))
+	late.unpack_full(st.pack_full())
+	if late.get("night_report") != d:
+		return false
+	sim._start_night()
+	return st.get("night_report").is_empty() and not late.get("night_report").is_empty()
 
 
 ## Добивание и помощь считаются по разным героям, даже если номера бойца и героя совпали.

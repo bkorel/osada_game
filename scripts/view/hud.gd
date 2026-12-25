@@ -1222,6 +1222,14 @@ func toast(text: String) -> void:
 func banner(title: String, sub: String = "", seconds: float = 4.0) -> void:
 	_banner.text = title
 	_banner_sub.text = sub
+	if not st.night_report.is_empty() and "\n" in sub:
+		var paper := StyleBoxFlat.new()
+		paper.bg_color = Color(0.05, 0.07, 0.09, 0.78)
+		paper.set_corner_radius_all(8)
+		paper.set_content_margin_all(10.0)
+		_banner_sub.add_theme_stylebox_override("normal", paper)
+	else:
+		_banner_sub.remove_theme_stylebox_override("normal")
 	_banner_t = seconds
 
 

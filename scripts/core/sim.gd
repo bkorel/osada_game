@@ -181,6 +181,11 @@ var _belt_ohi := 0
 var _us_path := 0                # самый долгий поиск пути своих, мкс
 var _dial_full := true           # последний обход своих дошёл до конца карты, а не оборвался на ближайшей цели
 var _us_wood := 0                # самый долгий пересчёт поля огненных лучников, мкс
+const NightTally := preload("res://scripts/core/night_tally.gd")
+var _tally := NightTally.new()
+var _striker: GameState.Soldier
+var _from_watch := false
+
 var fell_arrow := 0              # чем добит враг; проверка ночи читает, на правила не влияет
 var fell_bolt := 0
 var fell_boulder := 0
@@ -1591,6 +1596,7 @@ func _tick_phase(dt: float) -> void:
 			_emit(["over", "victory"])
 			return
 		_douse_castle_torches()
+		_emit(["night_report", _tally.finish(st)])
 		_emit(["phase", "day", st.day + 1, Defs.DAY_LEN])
 		_scout_done = false
 		_haul_fill_all()
@@ -1958,6 +1964,7 @@ func _warn_flank(lane: int) -> void:
 
 
 func _start_night() -> void:
+	_tally = NightTally.new()
 	st.night_time = 0.0
 	_tail_of.clear()
 	_tail_hero = -1
@@ -3102,7 +3109,7 @@ func _earn_xp(u: GameState.Soldier, points: float) -> void:
 
 ## Измеритель боя перехватывает _damage_enemy. Передаём ему прежний id героя,
 ## а вклад солдата считаем по результату того же удара, уже после брони.
-func _garrison_hit(e: GameState.Enemy, amount: float, how: String, soldier_id: int, hero_id: int = -1, tone: String = "foe") -> void:
+func _garrison_hit(e: GameState.Enemy, amount: float, how: String, soldier_id: int, hero_id: int = -1, tone: String = "foe", watch := false) -> void:
 	var u: GameState.Soldier = st.soldiers.get(soldier_id)
 	if u == null or hero_id >= 0:
 		_damage_enemy(e, amount, how, hero_id, tone)
@@ -3112,7 +3119,11 @@ func _garrison_hit(e: GameState.Enemy, amount: float, how: String, soldier_id: i
 	# Добивший не помогает сам себе. Выживет цель — вернём бойца в список.
 	e.helpers.erase(u.id)
 	var before := e.hp
+	_striker = u
+	_from_watch = watch
 	_damage_enemy(e, amount, how, hero_id, tone)
+	_striker = null
+	_from_watch = false
 	_earn_xp(u, (before - e.hp) * Defs.XP_DAMAGE)
 	if e.alive:
 		e.helpers[u.id] = true
@@ -3142,6 +3153,8 @@ func _damage_enemy(e: GameState.Enemy, amount: float, how: String, hero_id: int 
 				band.reply_by = 0.0
 	if e.hp < 0.0:
 		e.hp = 0.0
+	if st.is_night():
+		_tally.hit(e, before - e.hp, how, hero, _striker, _from_watch)
 	if hero != null and e.hp < before and e.hp > 0.0:
 		e.hero_helpers[hero.look] = true
 	# Броня стрелы уже в amount. Цифра — сколько жизни реально ушло, не замах.
@@ -6911,7 +6924,8 @@ func _tick_shots(dt: float) -> void:
 					gap = _seg_flat(prev, s.pos, c)
 				if gap < r + Defs.SHOT_MARGIN:
 					s.hit[e.id] = true
-					_garrison_hit(e, s.dmg, s.kind, s.soldier_id, s.owner)
+					var watch := s.kind == "bolt" and s.launch >= 0 and st.structs[s.launch].kind == "watchtower"
+					_garrison_hit(e, s.dmg, s.kind, s.soldier_id, s.owner, "foe", watch)
 					if s.enchant != "":
 						HeroMagic.hit(self, s.owner, s.enchant, e)
 					s.pierce -= 1

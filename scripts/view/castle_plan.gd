@@ -2,6 +2,7 @@ class_name CastlePlan
 extends Control
 ## Личная цель хранится у игрока. Щелчок на плане не тратит общий запас.
 const EXTENT := Vector2(1160, 784)
+const REPORT_WIDTH := 384.0
 const ORIGIN := Vector2(362, 410)
 const SCALE := 10.8
 const PAPER := Color("f7ebd1")
@@ -47,10 +48,12 @@ func setup(st: GameState, my_id: int, hint: Label) -> void:
 
 
 func _place() -> void:
+	size.x = EXTENT.x if _st.night_report.is_empty() else EXTENT.x + REPORT_WIDTH
 	position = ((get_viewport_rect().size - size) * 0.5).round()
 
 
 func open_plan() -> void:
+	_place()
 	show()
 	_refresh = 0.0
 	inspect(get_local_mouse_position())
@@ -81,6 +84,21 @@ func _pick(point: Vector2) -> GameState.Struct:
 ## Сводка появляется только при смене ночи на день. Целые постройки и пустые
 ## места внешнего кольца в неё не попадают даже при нулевой прочности.
 func dawn() -> String:
+	var report := _st.night_report
+	var summary := _damage_summary()
+	if report.is_empty():
+		return summary
+	var r: Dictionary = report.rows
+	var heroes: int = report.total - int(r.archer.kills + r.ballista.kills + r.catapult.kills + r.other.kills)
+	var parts: Array[String] = ["Повержено %d" % report.total]
+	var kills := {"герои": heroes, "лучники": r.archer.kills, "баллиста": r.ballista.kills, "катапульта": r.catapult.kills, "прочие": r.other.kills}
+	for kind in kills:
+		if kills[kind] > 0:
+			parts.append("%s %d" % [kind, kills[kind]])
+	return "   ·   ".join(parts) + "\n" + summary
+
+
+func _damage_summary() -> String:
 	urgent.clear()
 	_dawn_left = 0.0
 	var breaches := 0
@@ -126,6 +144,9 @@ func _process(dt: float) -> void:
 		_refresh = 0.15
 		_update_hint()
 		if visible:
+			if (size.x > EXTENT.x) == _st.night_report.is_empty():
+				_place()
+				inspect(get_local_mouse_position())
 			queue_redraw()
 
 
@@ -254,6 +275,8 @@ func _draw() -> void:
 		draw_circle(here, 5, Color("63c9ff"))
 	_text(Vector2(36, 762), 660, "ЛКМ  ·  закрепить или снять цель              Отпусти Tab, чтобы закрыть", 17, PAPER)
 	_draw_info(_hover if _hover != null else target)
+	if not _st.night_report.is_empty() and size.x > EXTENT.x:
+		_draw_report(_st.night_report)
 
 
 func _draw_tile(s: GameState.Struct) -> void:
@@ -360,3 +383,40 @@ func _draw_details(s: GameState.Struct) -> void:
 	if s == target:
 		action = "Снять цель"
 	_text(Vector2(751, 415), 380, "ЛКМ   ·   " + action, 20, GOLD)
+
+
+func _draw_report(report: Dictionary) -> void:
+	const NAMES := {"hero_meshy": "Рыцарь", "hero_red": "Следопытка", "archer": "Лучники", "ballista": "Баллиста", "catapult": "Катапульта", "other": "Прочие"}
+	var x := EXTENT.x + 22
+	draw_line(Vector2(EXTENT.x, 28), Vector2(EXTENT.x, 753), LINE)
+	_text(Vector2(x, 49), 340, "Итоги ночи %d" % report.night, 22, GOLD)
+	draw_line(Vector2(x, 73), Vector2(x + 340, 73), LINE)
+	_text(Vector2(x, 130), 340, "Врагов повержено   %d" % report.total, 24, PAPER)
+	_text(Vector2(x, 173), 340, "Защитники", 16, MUTED)
+	for i in 3:
+		_text(Vector2(x + 125 + 72 * i, 173), 69, ["Добил", "Помог", "Урон"][i], 16, MUTED, HORIZONTAL_ALIGNMENT_RIGHT)
+	var y := 212.0
+	for key in NAMES:
+		if not report.rows.has(key):
+			continue
+		_report_row(Vector2(x, y), NAMES[key], report.rows[key])
+		y += 38
+	draw_line(Vector2(x, y - 12), Vector2(x + 340, y - 12), LINE)
+	if not report.gunners.is_empty():
+		_text(Vector2(x, y + 26), 340, "Из них у орудий", 20, GOLD)
+		y += 65
+		for key in report.gunners:
+			_report_row(Vector2(x, y), NAMES.get(key, "Герой"), report.gunners[key])
+			y += 38
+		_text(Vector2(x, y + 4), 340, "Уже учтено у баллисты и катапульты.", 16, MUTED)
+	_text(Vector2(x, 686), 340, "Помощь — урон по врагу, которого", 16, MUTED)
+	_text(Vector2(x, 710), 340, "добил другой защитник.", 16, MUTED)
+	_text(Vector2(x, 748), 340, "Сводка доступна до заката", 16, GOLD)
+
+
+func _report_row(at: Vector2, title: String, row: Dictionary) -> void:
+	_text(at, 125, title, 17, PAPER)
+	var values := [row.kills, row.assists, roundi(row.damage)]
+	for i in 3:
+		var tone := MUTED if values[i] == 0 else (MINT if i == 0 else PAPER)
+		_text(at + Vector2(125 + i * 72, 0), 69, str(values[i]), 18, tone, HORIZONTAL_ALIGNMENT_RIGHT)
