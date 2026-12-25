@@ -22,6 +22,9 @@ class Pop:
 	var offset := Vector2.INF
 	var hero := false
 	var soldier := -1
+	var boulder_key := ""
+	var boulder_name := ""
+	var follow_id := -1
 	var text := ""
 	var count := ""
 	var half := Vector2.ZERO
@@ -47,10 +50,13 @@ func _ready() -> void:
 
 ## Sim даёт целую потерю здоровья непосредственно перед hit той же цели.
 ## Не восстанавливаем id по соседству фигур: они часто стоят друг в друге.
-func number(pos: Vector3, amount: int, tone: String, following: Array, aim: Vector3) -> void:
+func number(pos: Vector3, amount: int, tone: String, following: Array, aim: Vector3, boulder: Array = []) -> void:
 	if amount <= 0:
 		return
 	var paired: bool = following.size() >= 4 and following[0] == "fx" and following[2] == pos
+	if not boulder.is_empty():
+		_boulder(pos, amount, boulder[0], boulder[1], following if paired else [])
+		return
 	var enemy: bool = paired and following[1] == "hit" and tone in ["foe", "magic"]
 	var id := int(following[3]) if enemy else -1
 	var pop: Pop
@@ -101,6 +107,33 @@ func number(pos: Vector3, amount: int, tone: String, following: Array, aim: Vect
 	pop.half = Vector2.ZERO
 
 
+## Один залп — одна красная цифра на пострадавшего. Даже у соседних
+## секций стены и стоящих вплотную бойцов отдельные указатели.
+func _boulder(pos: Vector3, amount: int, key: String, title: String, hit: Array) -> void:
+	var pop: Pop
+	for other in _active:
+		if other.boulder_key == key:
+			pop = other
+			break
+	if pop == null:
+		pop = Pop.new()
+		pop.tone = "ours"
+		pop.life = 1.6
+		pop.boulder_key = key
+		_active.append(pop)
+	elif pop.age > 0.55:
+		pop.amount = 0
+	pop.age = minf(pop.age, 0.19)
+	pop.pos = pos
+	pop.amount += amount
+	pop.text = str(pop.amount)
+	pop.boulder_name = title
+	pop.half = Vector2.ZERO
+	if not hit.is_empty() and hit[1] in ["hero_hit", "soldier_hit"]:
+		pop.hero = hit[1] == "hero_hit"
+		pop.follow_id = int(hit[3])
+
+
 func primary(id: int) -> bool:
 	var pop: Pop = _by_id.get(id)
 	return pop == null or pop.lead == id
@@ -116,7 +149,7 @@ func _caption(n: int) -> String:
 	return "%d %s" % [n, word]
 
 
-func advance(dt: float, cam: Camera3D, heroes: Dictionary, fog: FogView) -> void:
+func advance(dt: float, cam: Camera3D, heroes: Dictionary, fog: FogView, soldiers: Dictionary) -> void:
 	_by_id.clear()
 	if _active.is_empty():
 		return
@@ -124,6 +157,10 @@ func advance(dt: float, cam: Camera3D, heroes: Dictionary, fog: FogView) -> void
 	for i in range(_active.size() - 1, -1, -1):
 		var pop := _active[i]
 		pop.age += dt
+		if pop.follow_id >= 0:
+			var figure: UnitView = heroes.get(pop.follow_id) if pop.hero else soldiers.get(pop.follow_id)
+			if is_instance_valid(figure) and not figure.is_dead():
+				pop.pos = figure.global_position + Vector3.UP * 1.2
 		if pop.age >= pop.life or not fog.seen(pop.pos.x, pop.pos.z):
 			_active.remove_at(i)
 	_taken.clear()
@@ -152,13 +189,13 @@ func _place(pop: Pop, point: Vector2, half: Vector2, area: Rect2) -> Vector2:
 	if pop.offset.is_finite() and _free(Rect2(point + pop.offset - half, span), area):
 		return pop.offset
 	var base := point.clamp(area.position + half, area.end - half)
-	var step := half.x + 6.0 if pop.count != "" else span.x
+	var step := half.x + 6.0 if pop.count != "" or pop.boulder_name != "" else span.x
 	for row in 6:
 		for col in [0, -1, 1, -2, 2]:
 			var center := base + Vector2(float(col) * step, -row * span.y)
 			if _free(Rect2(center - half, span), area):
 				return center - point
-			if row > 0 and row <= 3:
+			if row > 0 and row <= 3 and pop.boulder_name.is_empty():
 				center.y = base.y + row * span.y
 				if _free(Rect2(center - half, span), area):
 					return center - point
@@ -182,18 +219,23 @@ func _draw() -> void:
 		if not screen.has_point(point):
 			continue
 		var group := pop.count != ""
+		var named := not pop.boulder_name.is_empty()
 		var size := 34 if group else (30 if pop.hero else 25)
-		if pop.soldier >= 0:
+		if named or pop.soldier >= 0:
 			size = 22
 		if pop.half == Vector2.ZERO:
 			var width := _width(pop.text, size)
 			if group:
 				width += _width(pop.count, 19) + 52.0
-			pop.half = Vector2(width * 0.5 + 6.0, 26.0 if group else size * 0.53 + 3.0)
+			if named:
+				pop.half = Vector2(maxf(width, _width(pop.boulder_name, 15)) * 0.5 + 7.0, 24.0)
+			else:
+				pop.half = Vector2(width * 0.5 + 6.0, 26.0 if group else size * 0.53 + 3.0)
 		var half := pop.half * _scale
 		# Учитываем и максимальное расширение пружины.
 		half.x *= 1.07
-		point.y -= 44.0 + pop.age * 43.0
+		var anchor := point
+		point.y -= 46.0 + pop.age * 9.0 if named else 44.0 + pop.age * 43.0
 		pop.offset = _place(pop, point, half, area)
 		if not pop.offset.is_finite():
 			continue
@@ -201,15 +243,33 @@ func _draw() -> void:
 		_taken.append(Rect2(center - half, half * 2.0))
 		var t := minf(pop.age / 0.19, 1.0)
 		var zoom := 1.0 - 0.31 * (1.0 - t) * (1.0 - t) * cos(t * TAU)
-		draw_set_transform(center.round(), 0.0, Vector2.ONE * (_scale * zoom))
 		var alpha := 1.0 - smoothstep(pop.life * 0.58, pop.life, pop.age)
 		var color: Color = COLORS.get(pop.tone, COLORS.ours)
+		if named:
+			_boulder_badge(pop, anchor, center, zoom, size, color, alpha)
+			continue
+		draw_set_transform(center.round(), 0.0, Vector2.ONE * (_scale * zoom))
 		var left := -pop.half.x + 6.0
 		if group:
 			_badge(pop, color, alpha)
 			left += 15.0
 		_digit(pop.text, Vector2(left, size * 0.34), size, color, alpha)
 	draw_set_transform(Vector2.ZERO)
+
+
+## В две строки подпись помещается над одной секцией даже с камеры орудия.
+func _boulder_badge(pop: Pop, anchor: Vector2, center: Vector2, zoom: float, size: int, color: Color, alpha: float) -> void:
+	draw_set_transform(Vector2.ZERO)
+	draw_line(anchor, center, Color("190f15", alpha * 0.9), 4.0, true)
+	draw_line(anchor, center, Color(color, alpha), 1.6, true)
+	draw_circle(anchor, 5.0, Color("190f15", alpha), true, -1.0, true)
+	draw_circle(anchor, 3.5, Color(color, alpha), true, -1.0, true)
+	draw_set_transform(center.round(), 0.0, Vector2.ONE * (_scale * zoom))
+	var box := Rect2(-pop.half, pop.half * 2.0)
+	draw_rect(box, Color("221018", alpha * 0.95))
+	draw_rect(box, Color(color, alpha * 0.8), false, 1.5)
+	draw_string(_font, Vector2(-pop.half.x, -6), pop.boulder_name, HORIZONTAL_ALIGNMENT_CENTER, pop.half.x * 2.0, 15, Color("ffe6d8", alpha))
+	_digit(pop.text, Vector2(-_width(pop.text, size) * 0.5, 16), size, color, alpha)
 
 
 func _digit(value: String, at: Vector2, size: int, color: Color, alpha: float) -> void:

@@ -513,7 +513,7 @@ func _process(dt: float) -> void:
 	_update_fog(dt)
 	_berry_view.sync(st.berries, fog)
 	_hero_effects.sync(st, fog, dt, _enemies, cam.global_basis)
-	_numbers.advance(dt, cam, _heroes, fog)
+	_numbers.advance(dt, cam, _heroes, fog, _soldiers)
 	_sync_burn()
 	_preview_outer_wall()
 	_update_light(dt)
@@ -1191,7 +1191,8 @@ func _on_event(ev: Array, following: Array) -> void:
 		"rise":
 			_queue_rise(int(ev[1]))
 		"fx":
-			_on_fx(ev[1], ev[2], ev[3], ev[4], following)
+			var boulder: Array = ev[5] if ev[1] == "num" and ev.size() > 5 else []
+			_on_fx(ev[1], ev[2], ev[3], ev[4], following, boulder)
 		"forge_arms":
 			# Уровни уже в состоянии через apply; вид кузницы включает вымпелы.
 			for view: StructView in _structs:
@@ -1217,13 +1218,13 @@ func _finish_impacts() -> void:
 	_impacts.clear()
 
 
-func _on_fx(kind: String, pos: Vector3, a: Variant, b: Variant, following: Array = []) -> void:
+func _on_fx(kind: String, pos: Vector3, a: Variant, b: Variant, following: Array = [], boulder: Array = []) -> void:
 	if sfx != null:
 		sfx.on_fx(kind, pos, a, b)
 	# У выделенного сервера вида нет: туман и вспышки не трогаем, иначе упадёт.
 	if kind == "num":
 		if _numbers != null and fog.seen(pos.x, pos.z):
-			_numbers.number(pos, int(a), String(b), following, _aim)
+			_numbers.number(pos, int(a), String(b), following, _aim, boulder)
 		if music != null:
 			music.on_fx(kind)
 		return

@@ -241,7 +241,7 @@ func _num_key(who: String, id: int) -> String:
 
 ## Целая часть уже случившейся жизни. Дробь ждёт следующей цифры того же знака.
 ## Хвост меньше единицы у мёртвого не показываем: жизнь уже кончилась.
-func _float_hurt(key: String, lost: float, pos: Vector3, tone: String, dead: bool) -> void:
+func _float_hurt(key: String, lost: float, pos: Vector3, tone: String, dead: bool, boulder_name: String = "") -> void:
 	if lost <= 0.0:
 		if dead:
 			_hurt_frac.erase(key)
@@ -257,7 +257,11 @@ func _float_hurt(key: String, lost: float, pos: Vector3, tone: String, dead: boo
 	if dead:
 		_heal_frac.erase(key)
 	if whole > 0:
-		_fx("num", pos, whole, tone)
+		if boulder_name.is_empty():
+			_fx("num", pos, whole, tone)
+		else:
+			# Имя вместе с самой цифрой: у клиента может ещё не быть снимка бойца.
+			events.append(["fx", "num", pos, whole, tone, [key, boulder_name]])
 
 
 func _float_heal(key: String, got: float, pos: Vector3) -> void:
@@ -3007,7 +3011,7 @@ func _guarded_damage(pos: Vector3, shot: GameState.Shot) -> float:
 	return shot.dmg
 
 
-func _damage_hero(h: GameState.Hero, amount: float, by: String = "", tone: String = "ours") -> void:
+func _damage_hero(h: GameState.Hero, amount: float, by: String = "", tone: String = "ours", boulder_name: String = "") -> void:
 	if not h.alive or h.dodge_left > 0.0:
 		return
 	var before := h.hp
@@ -3017,7 +3021,7 @@ func _damage_hero(h: GameState.Hero, amount: float, by: String = "", tone: Strin
 	if h.hp < 0.0:
 		h.hp = 0.0
 	# by — вид врага для звука. Урон от этой строки не зависит. tone — цвет цифры.
-	_float_hurt(_num_key("h", h.id), before - h.hp, h.pos + Vector3(0, 1.2, 0), tone, h.hp <= 0.0)
+	_float_hurt(_num_key("h", h.id), before - h.hp, h.pos + Vector3(0, 1.2, 0), tone, h.hp <= 0.0, boulder_name)
 	_fx("hero_hit", h.pos + Vector3(0, 1.2, 0), h.id, by)
 	if h.hp > 0.0:
 		return
@@ -3041,14 +3045,14 @@ func _damage_hero(h: GameState.Hero, amount: float, by: String = "", tone: Strin
 	_fx("hero_down", h.pos, h.id)
 
 
-func _damage_soldier(u: GameState.Soldier, amount: float, by: String = "", tone: String = "ours") -> void:
+func _damage_soldier(u: GameState.Soldier, amount: float, by: String = "", tone: String = "ours", boulder_name: String = "") -> void:
 	if not u.alive or amount <= 0.0 or u.hidden:
 		return
 	var before := u.hp
 	u.hp -= amount
 	if u.hp < 0.0:
 		u.hp = 0.0
-	_float_hurt(_num_key("u", u.id), before - u.hp, u.pos + Vector3(0, 1.1, 0), tone, u.hp <= 0.0)
+	_float_hurt(_num_key("u", u.id), before - u.hp, u.pos + Vector3(0, 1.1, 0), tone, u.hp <= 0.0, boulder_name)
 	_fx("soldier_hit", u.pos + Vector3(0, 1.1, 0), u.id, by)
 	if u.hp > 0.0:
 		return
@@ -7172,6 +7176,16 @@ func _splash_mul(dist: float, radius: float) -> float:
 	return 1.0 - Defs.SPLASH_FALLOFF * dist / radius
 
 
+## Крепость и мосты подписываем только после попадания своей катапульты.
+## Дом лагеря тоже может потерять прочность, но к своим он не относится.
+func _boulder_struct_hit(s: GameState.Struct, before: float) -> bool:
+	if s.camp >= 0 or s.hp >= before:
+		return false
+	var pos := s.pos + Vector3.UP * _shot_top(s)
+	_float_hurt(_num_key("s", s.id), before - s.hp, pos, "ours", not s.alive(), Defs.STRUCT[s.kind].name)
+	return true
+
+
 ## Свои люди в радиусе взрыва. Герой у орудия не получает урон, как и от вражеского валуна.
 ## Солдаты и работяги добавляются в этот же проход.
 func _splash_own_people(at: Vector3, radius: float, dmg: float) -> bool:
@@ -7181,7 +7195,7 @@ func _splash_own_people(at: Vector3, radius: float, dmg: float) -> bool:
 		if dist < 0.0:
 			continue
 		var before := h.hp
-		_damage_hero(h, dmg * _splash_mul(dist, radius))
+		_damage_hero(h, dmg * _splash_mul(dist, radius), "", "ours", "Следопытка" if h.look == "hero_red" else "Рыцарь")
 		if h.hp < before:
 			hit = true
 	for u: GameState.Soldier in st.soldiers.values():
@@ -7189,7 +7203,8 @@ func _splash_own_people(at: Vector3, radius: float, dmg: float) -> bool:
 		if gap < 0.0:
 			continue
 		var was := u.hp
-		_damage_soldier(u, dmg * _splash_mul(gap, radius))
+		var title: String = "Возчик" if u.kind == "worker" and u.depot_id >= 0 else Defs.SOLDIERS[u.kind].name
+		_damage_soldier(u, dmg * _splash_mul(gap, radius), "", "ours", title)
 		if u.hp < was:
 			hit = true
 	return hit
@@ -7252,13 +7267,13 @@ func _land(s: GameState.Shot) -> void:
 			continue
 		hp_before = piece.hp
 		_damage_struct(piece, s.dmg * _splash_mul(gap, s.radius), piece.pos + Vector3(0, 1.2, 0), "", s.owner)
-		if piece.hp < hp_before:
+		if _boulder_struct_hit(piece, hp_before):
 			own = true
 	for b: GameState.Struct in st.structs:
 		if b.kind == "bridge" and st.boulder_struct_gap(at, b, s.radius) >= 0.0:
 			hp_before = b.hp
 			_damage_struct(b, s.dmg, b.pos + Vector3(0, 0.8, 0))
-			if b.hp < hp_before:
+			if _boulder_struct_hit(b, hp_before):
 				own = true
 	if _splash_own_people(at, s.radius, s.dmg):
 		own = true

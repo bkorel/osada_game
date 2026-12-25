@@ -347,6 +347,7 @@ func _suite() -> bool:
 	ok = _run("own_boulder_people", _own_boulder_people) and ok
 	ok = _run("own_boulder_soul", _own_boulder_soul) and ok
 	ok = _run("own_boulder_orc", _own_boulder_orc) and ok
+	ok = _run("boulder_impact", _boulder_impact) and ok
 	ok = _run("boulder_aim_structs", _boulder_aim_structs) and ok
 	ok = _run("boulder_aim_people", _boulder_aim_people) and ok
 	ok = _run("boulder_aim_flight", _boulder_aim_flight) and ok
@@ -3496,6 +3497,78 @@ func _own_boulder_orc() -> bool:
 	var got := before - orc.hp
 	print("  свой валун по орку в центре: −%.1f при уроне %.1f" % [got, dmg])
 	return got == dmg
+
+
+## Выстрел друга и следом расчёта. Клиент ещё не получил снимок людей, работяга уже погиб.
+func _boulder_impact() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var wall := _south_wall(st)
+	var at := _south_of(wall.cells, float(Defs.WEAPONS.catapult.radius) - 0.1)
+	var hero := sim.add_hero(1, "hero_meshy")
+	hero.pos = at
+	hero.gear = "shield"
+	var shooter := sim.add_hero(2)
+	shooter.mount = _catapult_tower(st).id
+	shooter.pos = at
+	var worker := sim._spawn_soldier(_of_kind(st, "hut"), "worker")
+	worker.pos = at
+	worker.hp = 7.5
+	var hidden := sim._spawn_soldier(_of_kind(st, "hut"), "worker")
+	hidden.pos = at
+	hidden.hidden = true
+	wall.hp = 63.5
+	sim.events.clear()
+	_land_own(sim, at, shooter.id)
+	var first := _fx_nums(sim)
+	var loss := st.weapon_damage("catapult") * (1.0 - Defs.SHIELD_REDUCTION)
+	var ok := hero.alive and _near(hero.max_hp - hero.hp, loss) and not worker.alive and wall.alive()
+	ok = ok and first.size() == 3 and _num_is(first[1], int(loss), "ours") and _num_is(first[2], 7, "ours")
+	sim.events.clear()
+	_land_own(sim, at, -1)
+	var second := _fx_nums(sim)
+	ok = ok and second.size() == 2 and not hero.alive and not wall.alive()
+	ok = ok and shooter.hp == shooter.max_hp and hidden.hp == hidden.max_hp
+	var game := Game.new()
+	game.st = GameState.new(WorldMap.new(7))
+	game.my_id = shooter.id
+	game.fog = FogView.new()
+	game._numbers = CombatNumbers.new()
+	game.add_child(game.fog)
+	game.add_child(game._numbers)
+	game.fog._mask.known.fill(255)
+	game.net_events(first)
+	ok = ok and game._numbers._active.is_empty()
+	game.fog._mask.target.fill(255)
+	game.net_events(first)
+	game.net_events(second)
+	var shown := {}
+	for pop in game._numbers._active:
+		shown[pop.get("boulder_name")] = pop.amount
+	ok = ok and game._numbers._active.size() == 3 and shown == {"Стена": 63, "Рыцарь": int(hero.max_hp), "Работяга": 7}
+	game.free()
+	var bridge := _of_kind(st, "bridge")
+	bridge.hp = 9.0
+	sim.events.clear()
+	_land_own(sim, bridge.pos, -1)
+	var nums := _fx_nums(sim)
+	ok = ok and nums.size() == 1 and _num_is(nums[0], 9, "ours") and not bridge.alive()
+	var gate := _of_kind(st, "gate")
+	shooter.mount = -1
+	shooter.pos = gate.pos
+	sim.events.clear()
+	sim._blast(gate.pos, 3.0, 10.0, 10.0, gate.id)
+	nums = _fx_nums(sim)
+	ok = ok and gate.hp < gate.max_hp and nums.size() == 1 and _num_is(nums[0], 10, "ours") and nums[0].size() == 5
+	var camp := _of_kind(st, "camp_barracks")
+	camp.built = true
+	camp.hp = camp.max_hp
+	st.time += st.weapon_reload("catapult")
+	sim.events.clear()
+	_land_own(sim, camp.pos, shooter.id)
+	ok = ok and camp.hp < camp.max_hp and _say_count(sim, shooter.id) == 0 and _fx_nums(sim).is_empty()
+	print("  свой валун: цифр %d + %d, подписи клиента %s, мост и чужие постройки %s" % [first.size(), second.size(), shown, ok])
+	return ok
 
 
 ## Сравниваем предупреждение по обе стороны сети с настоящим попаданием в ту же точку.
