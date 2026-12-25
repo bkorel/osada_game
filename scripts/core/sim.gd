@@ -3315,7 +3315,7 @@ func _note_step(e: GameState.Enemy, x0: float, z0: float) -> void:
 	e.step_z = dz * inv
 
 
-## Ход врага: куда идти и бить. Про высоту не знает — её считает _tick_enemy после возврата.
+## Ход врага: куда идти и бить. Высоту после шага обновляет _tick_enemy.
 func _move_enemy(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
 	# Отступающий по пределу ночи не дерётся и не слушает роль: бежит к воротам.
 	if e.retreat:
@@ -3511,6 +3511,48 @@ func _damage_aim(amount: float, by: String = "") -> void:
 		_damage_soldier(_aim.soldier, amount, by)
 
 
+## У кромки стены шаг проверки прохода может пропустить кладку.
+## Проверяем и перепад, и всю линию удара, включая углы стоящих построек.
+func _melee_clear(e: GameState.Enemy, pos: Vector3, climb: bool) -> bool:
+	var feet := e.pos + Vector3.UP * e.lift
+	if absf(feet.y - pos.y) > Defs.SWORD_LIFT:
+		return false
+	# В общей клетке между бойцами нет преграды, даже если под ними стоит строение.
+	var from := WorldMap.cell_of(e.pos.x, e.pos.z)
+	var to := WorldMap.cell_of(pos.x, pos.z)
+	if from == to:
+		return true
+	if not _clear(e.pos, pos, climb):
+		return false
+	# Паук должен сначала перебраться на гребень. Наверху зубцы не мешают укусу вдоль стены.
+	if climb and _living_wall(to) != null:
+		return _living_wall(from) != null
+	return _shot_line(feet + Vector3.UP, pos + Vector3.UP, -1) > 1.0
+
+
+## Огр по-прежнему достаёт дубиной до края. Дозорные на вышках стреляют независимо от роли.
+func _foot_melee(e: GameState.Enemy, d: Dictionary) -> bool:
+	return e.kind != "ogre" and e.watch_id < 0 and d["move"] != "fly" and d["role"] in ["melee", "hunter", "healer", "siege", "vamp"]
+
+
+func _melee_aim_clear(e: GameState.Enemy, d: Dictionary) -> bool:
+	if _aim.mount >= 0 or (_aim.soldier != null and (_aim.soldier.hidden or _griffin_high(_aim.soldier))):
+		return false
+	return _melee_clear(e, _aim.pos, d["move"] == "climb")
+
+
+## Героя и солдата проверяем одинаково. Стрелку нужна та же линия, по которой полетит стрела.
+func _aim_clear(e: GameState.Enemy, d: Dictionary, pos: Vector3) -> bool:
+	if d["role"] == "shooter":
+		return _shot_line(e.pos + Vector3(0, 1.4, 0), pos + Vector3.UP, -1) > 1.0
+	if d["move"] == "fly":
+		return true
+	var climb: bool = d["move"] == "climb"
+	if _foot_melee(e, d):
+		return _melee_clear(e, pos, climb)
+	return e.camp >= 0 or _clear(e.pos, pos, climb)
+
+
 ## Ближайший герой или солдат в радиусе агро. Машины и сапёр не выбирают никого.
 ## При равной дистанции остаётся герой: без солдат выбор тот же, что был раньше.
 func _pick_aim(e: GameState.Enemy, d: Dictionary) -> void:
@@ -3538,7 +3580,6 @@ func _pick_aim(e: GameState.Enemy, d: Dictionary) -> void:
 		aggro = float(d["reach"]) + Defs.HERO_RADIUS
 	var best_d := aggro
 	var ranged: bool = role == "shooter" or d["move"] == "fly"
-	var climb: bool = d["move"] == "climb"
 	for h: GameState.Hero in st.heroes.values():
 		if not h.alive:
 			continue
@@ -3547,10 +3588,7 @@ func _pick_aim(e: GameState.Enemy, d: Dictionary) -> void:
 			continue
 		if h.mount >= 0 and not ranged:
 			continue
-		if not ranged and e.camp < 0 and not _clear(e.pos, h.pos, climb):
-			continue
-		# Прямой выстрел — только если та же линия, что ведёт снаряд, не упирается в строение.
-		if role == "shooter" and _shot_line(e.pos + Vector3(0, 1.4, 0), h.pos + Vector3(0, 1.0, 0), -1) <= 1.0:
+		if not _aim_clear(e, d, h.pos):
 			continue
 		best_d = dist
 		_aim.hero = h
@@ -3576,9 +3614,7 @@ func _pick_aim(e: GameState.Enemy, d: Dictionary) -> void:
 				continue
 		elif dist > best_d:
 			continue
-		if not ranged and e.camp < 0 and not _clear(e.pos, u.pos, climb):
-			continue
-		if role == "shooter" and _shot_line(e.pos + Vector3(0, 1.4, 0), u.pos + Vector3(0, 1.0, 0), -1) <= 1.0:
+		if not _aim_clear(e, d, u.pos):
 			continue
 		best_d = dist
 		_set_soldier_aim(u)
@@ -3586,15 +3622,19 @@ func _pick_aim(e: GameState.Enemy, d: Dictionary) -> void:
 
 ## Цель уже назначенного удара. Нет объекта — удар срывается, по строению не переносится.
 func _load_target(e: GameState.Enemy) -> bool:
+	return _load_person(e.target_hero, e.target_soldier)
+
+
+func _load_person(hero_id: int, soldier_id: int) -> bool:
 	_clear_aim()
-	if e.target_hero >= 0:
-		var h: GameState.Hero = st.heroes.get(e.target_hero)
+	if hero_id >= 0:
+		var h: GameState.Hero = st.heroes.get(hero_id)
 		if h == null:
 			return false
 		_set_hero_aim(h)
 		return true
-	if e.target_soldier >= 0:
-		var u: GameState.Soldier = st.soldiers.get(e.target_soldier)
+	if soldier_id >= 0:
+		var u: GameState.Soldier = st.soldiers.get(soldier_id)
 		if u == null:
 			return false
 		_set_soldier_aim(u)
@@ -4002,6 +4042,12 @@ func _begin(e: GameState.Enemy, hero_id: int, struct_id: int, soldier_id: int = 
 	e.moving = false
 	if e.cd > 0.0:
 		return
+	# Навес циклопа по расчёту указывает и человека, и башню.
+	if struct_id < 0 and (hero_id >= 0 or soldier_id >= 0):
+		var d: Dictionary = Defs.ENEMIES[e.kind]
+		if _foot_melee(e, d):
+			if not _load_person(hero_id, soldier_id) or not _aim_alive() or not _melee_aim_clear(e, d):
+				return
 	# С первого замаха щит занят в ближнем бою, даже если цель — стена.
 	if e.kind == "shieldbearer":
 		e.shield_down = true
@@ -4043,6 +4089,9 @@ func _strike(e: GameState.Enemy, d: Dictionary) -> void:
 		# На стене и башне дубина не достаёт: туда глыба летит навесом.
 		if bool(d.get("lob", false)) and _aim.mount >= 0:
 			_loose_lob(e, d, aim_pos, _aim.mount)
+			return
+		# За время замаха цель могла подняться или скрыться за кладкой.
+		if _foot_melee(e, d) and not _melee_aim_clear(e, d):
 			return
 		var reach := float(d["reach"])
 		if e.form and d.has("wolf"):
@@ -6317,16 +6366,24 @@ func _sip(e: GameState.Enemy, d: Dictionary) -> void:
 	_float_heal(_num_key("e", e.id), e.hp - before_v, e.pos + Vector3(0, 1.0 + e.lift, 0))
 
 
+## Мышь перелетает преграды, но для укуса садится на землю под целью.
+func _vamp_can_land(e: GameState.Enemy, pos: Vector3, gap: float, reach: float) -> bool:
+	if pos.y - st.ground(pos.x, pos.z) > Defs.SWORD_LIFT:
+		return false
+	return e.air or e.lift > 0.0 or gap > reach or _melee_clear(e, pos, false)
+
+
 ## Люди за стеной тоже цель: мышь летит к ним, не ищет обход.
 func _vamp_seek(e: GameState.Enemy, d: Dictionary) -> void:
 	_clear_aim()
 	var best := float(d["seek"])
+	var reach := float(d["reach"])
 	var gap := 0.0
 	for h: GameState.Hero in st.heroes.values():
 		if not h.alive or h.mount >= 0:
 			continue
 		gap = _xz(e.pos, h.pos)
-		if gap >= best:
+		if gap >= best or not _vamp_can_land(e, h.pos, gap, reach + Defs.HERO_RADIUS):
 			continue
 		best = gap
 		_set_hero_aim(h)
@@ -6338,7 +6395,7 @@ func _vamp_seek(e: GameState.Enemy, d: Dictionary) -> void:
 		if u.crew >= 0 and st.on_platform(u):
 			continue
 		gap = _xz(e.pos, u.pos)
-		if gap >= best:
+		if gap >= best or not _vamp_can_land(e, u.pos, gap, reach + float(Defs.SOLDIERS[u.kind]["r"])):
 			continue
 		best = gap
 		_set_soldier_aim(u)
@@ -6378,6 +6435,9 @@ func _vamp_step(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
 	var blocked := not _clear(e.pos, goal, false)
 	var flying := e.air and dist > land
 	if not e.air and blocked and dist > land:
+		flying = true
+	# Если человек вплотную к стене со двора, радиус посадки начинается ещё над кладкой.
+	if e.air and _aim_ok and dist <= land and _solid(WorldMap.cell_of(e.pos.x, e.pos.z)):
 		flying = true
 	if flying:
 		e.air = true

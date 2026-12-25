@@ -574,6 +574,8 @@ func _suite() -> bool:
 	ok = _run("griffin_nest", _griffin_nest) and ok
 	ok = _run("wall2_posts", _wall2_posts) and ok
 	ok = _run("wall_walk", _wall_walk) and ok
+	ok = _run("wall_bite", _wall_bite) and ok
+	ok = _run("wall_melee", _wall_melee) and ok
 	ok = _run("archer_day", _archer_day) and ok
 	ok = _run("archer_night", _archer_night) and ok
 	ok = _run("wall2_pitch", _wall2_pitch) and ok
@@ -18070,6 +18072,98 @@ func _wall_walk_hero() -> Dictionary:
 	var entered := onto_cell != null and onto_cell.kind == "wall" and onto_cell.alive()
 	var held := _xy(off, top) < 0.05 and not entered
 	return {"up": up, "along": along, "down": down, "held": held}
+
+
+## Западная стена, карта 7. У самой кромки до волка по горизонтали столько же, сколько в поле.
+func _wall_bite() -> bool:
+	var ok := true
+	for x: float in [-29.0, -25.85, -25.5]:
+		var st := GameState.new(WorldMap.new(7))
+		var sim := Sim.new(st, 7)
+		var h := sim.add_hero(1)
+		var up := x > -26.0
+		h.pos = Vector3(x, st.ground(x, 6.0) + (Defs.WALL_TOP if up else 0.0), 6.0)
+		var wolf := _plant(sim, "wolf", Vector3(x - 1.65, 0.0, 6.0))
+		var start := wolf.pos
+		if not sim._enemy_can_enter(WorldMap.cell_of(start.x, start.z), false) or st.on_wall_walk(h.pos) != up:
+			return false
+		var hp := h.hp
+		var wolf_hp := wolf.hp
+		var walls := _outer_wall_hp(st)
+		h.swing_dir = Vector3.LEFT
+		sim._sword_hit(h)
+		sim._pick_aim(wolf, Defs.ENEMIES["wolf"])
+		var picked := sim._aim_ok
+		_run_sim(sim, 1.1)
+		var damage := walls - _outer_wall_hp(st)
+		print("  запад x=%.2f: цель %s, меч %.0f, укус с учётом лечения %.1f, урон стене %.0f" % [x, picked, wolf_hp - wolf.hp, hp - h.hp, damage])
+		if up:
+			ok = ok and not picked and h.hp == hp and wolf.hp == wolf_hp and wolf.target_hero < 0 and damage > 0.0
+		else:
+			ok = ok and picked and h.hp < hp and wolf.hp < wolf_hp
+	return ok
+
+
+## Во время замаха цель может подняться на стену или оказаться по ту сторону кладки.
+func _wall_melee() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	var crest := Vector3(-25.85, Defs.WALL_TOP, 6.0)
+	var foot := Vector3(-26.5, 0.0, 6.0)
+	var field := foot + Vector3.LEFT * 1.65
+	var man := sim._spawn_soldier(_bow_arm(st), "archer")
+	man.pos = crest
+	h.pos = field
+	var orc := _plant(sim, "orc", foot)
+	orc.cd = 0.0
+	sim._pick_aim(orc, Defs.ENEMIES["orc"])
+	var chose_ground := sim._aim.hero == h
+	sim._begin(orc, h.id, -1)
+	if orc.attack_t < 0.0:
+		return false
+	var hp := h.hp
+	h.pos = crest
+	sim._tick_enemy(orc, 1.0)
+	var dodged := h.hp == hp
+	orc.cd = 0.0
+	sim._begin(orc, -1, -1, man.id)
+	var no_swing := orc.attack_t < 0.0
+	var wolf := _plant(sim, "wolf", foot)
+	wolf.cd = 0.0
+	man.pos = field
+	sim._pick_aim(wolf, Defs.ENEMIES["wolf"])
+	var chose_man := sim._aim.soldier == man
+	sim._begin(wolf, -1, -1, man.id)
+	if wolf.attack_t < 0.0:
+		return false
+	var before := man.hp
+	man.pos = Vector3(-23.5, 0.0, 6.0)
+	sim._tick_enemy(wolf, 1.0)
+	var blocked := man.hp == before
+	# Мышь перелетает стену к бойцу во дворе, даже когда герой наверху ближе.
+	var vamp := _plant(sim, "vampire", foot)
+	hp = h.hp
+	for _i in int(3.0 / Defs.TICK):
+		sim._tick_enemy(vamp, Defs.TICK)
+		if man.hp < before:
+			break
+	var flight := h.hp == hp and man.hp < before and vamp.pos.x >= -24.0
+	var ogre := _plant(sim, "ogre", foot)
+	ogre.cd = 0.0
+	hp = h.hp
+	sim._tick_enemy(ogre, Defs.TICK)
+	sim._tick_enemy(ogre, 1.2)
+	var club := h.hp < hp
+	var spider := _plant(sim, "spider", crest + Vector3.BACK)
+	spider.lift = Defs.WALL_TOP
+	spider.cd = 0.0
+	hp = h.hp
+	sim._tick_enemy(spider, Defs.TICK)
+	sim._tick_enemy(spider, 1.0)
+	var bitten := h.hp < hp
+	print("  ближний бой: выбор внизу %s/%s, уход наверх %s, без замаха %s, за стеной %s, вампир %s, огр %s, паук наверху %s" % [chose_ground, chose_man, dodged, no_swing, blocked, flight, club, bitten])
+	return chose_ground and chose_man and dodged and no_swing and blocked and flight and club and bitten
 
 
 ## Без улучшения казармы смола молчит. После — враг у сегмента получает урон, свой мечник нет.
