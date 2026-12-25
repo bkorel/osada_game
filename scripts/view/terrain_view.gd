@@ -12,6 +12,8 @@ var noise_tex: NoiseTexture2D
 
 var _chunks := {}
 var _scorch := PackedFloat32Array()
+var _roads := PackedVector2Array()
+var _plots := PackedByteArray()
 var _mat: ShaderMaterial
 var _tone := FastNoiseLite.new()
 var _grass: Array = []          # по кускам: {"mm": MultiMesh, "pos": PackedVector3Array}
@@ -36,6 +38,8 @@ func build(p_map: WorldMap) -> void:
 	_mat = ShaderMaterial.new()
 	_mat.shader = load("res://shaders/terrain.gdshader")
 	_mat.set_shader_parameter("noise_tex", noise_tex)
+	_mat.set_shader_parameter("field_offset", Vector2(map.seed_value % 101, map.seed_value % 137) * 0.071)
+	_mark_roads()
 	var count := int(ceil((WorldMap.N - 1) / float(CHUNK)))
 	for cz in count:
 		for cx in count:
@@ -126,12 +130,34 @@ func _outer_color(x: float, z: float, h: float, slope: float) -> Color:
 	return lin
 
 
+## В маске карты середина тракта плоская. Для колей нужно расстояние до оси в метрах.
+## Проходим только вдоль отрезков, один раз и для всех кусков, включая будущие воронки.
+func _mark_roads() -> void:
+	_roads.resize(WorldMap.N * WorldMap.N)
+	_roads.fill(Vector2(6.0, 1.0))
+	for road: Array in WorldMap.ROADS:
+		for i in road.size() - 1:
+			var a: Vector2 = road[i]
+			var b: Vector2 = road[i + 1]
+			var lo := Vector2i((a.min(b) - Vector2.ONE * 6.0).max(-Vector2.ONE * Defs.HALF))
+			var hi := Vector2i((a.max(b) + Vector2.ONE * 6.0).min(Vector2.ONE * Defs.HALF))
+			for z in range(lo.y, hi.y + 1):
+				for x in range(lo.x, hi.x + 1):
+					var p := Vector2(x, z)
+					var j := int(z + Defs.HALF) * WorldMap.N + int(x + Defs.HALF)
+					var d := p.distance_to(Geometry2D.get_closest_point_to_segment(p, a, b))
+					# В месте примыкания другой дороги следы колёс затоптаны.
+					var end := minf(p.distance_to(road.front()), p.distance_to(road.back()))
+					_roads[j] = Vector2(minf(_roads[j].x, d), minf(_roads[j].y, smoothstep(1.6, 4.5, end)))
+
+
 func _build_chunk(cx: int, cz: int) -> void:
 	var key := Vector2i(cx, cz)
 	var x0 := cx * CHUNK
 	var z0 := cz * CHUNK
 	var w := mini(CHUNK, WorldMap.N - 1 - x0)
 	var d := mini(CHUNK, WorldMap.N - 1 - z0)
+	var uv := PackedVector2Array()
 	var verts := PackedVector3Array()
 	var normals := PackedVector3Array()
 	var colors := PackedColorArray()
@@ -148,7 +174,13 @@ func _build_chunk(cx: int, cz: int) -> void:
 			var n := Vector3(-hx, 2.0, -hz).normalized()
 			verts.append(Vector3(x, h, z))
 			normals.append(n)
-			colors.append(_color(x, z, h, 1.0 - n.y, _scorch[gz * WorldMap.N + gx]))
+			var j := gz * WorldMap.N + gx
+			var road := _roads[j]
+			var slope := 1.0 - n.y
+			var wear := (1.0 - _scorch[j]) * (1.0 - smoothstep(0.08, 0.2, slope))
+			wear *= smoothstep(6.5, 10.0, absf(z - WorldMap.river_z(x)))
+			uv.append(Vector2(road.x, road.y * wear))
+			colors.append(_color(x, z, h, slope, _scorch[j], road.x))
 	for iz in d:
 		for ix in w:
 			var a := iz * (w + 1) + ix
@@ -161,6 +193,7 @@ func _build_chunk(cx: int, cz: int) -> void:
 	arrays[Mesh.ARRAY_VERTEX] = verts
 	arrays[Mesh.ARRAY_NORMAL] = normals
 	arrays[Mesh.ARRAY_COLOR] = colors
+	arrays[Mesh.ARRAY_TEX_UV] = uv
 	arrays[Mesh.ARRAY_INDEX] = idx
 	var mesh := ArrayMesh.new()
 	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
@@ -174,13 +207,13 @@ func _build_chunk(cx: int, cz: int) -> void:
 	mi.mesh = mesh
 
 
-func _color(x: float, z: float, h: float, slope: float, scorch: float) -> Color:
+func _color(x: float, z: float, h: float, slope: float, scorch: float, road_dist: float) -> Color:
 	var t := _tone.get_noise_2d(x, z) * 0.5 + 0.5
-	var c := Color("#587f36").lerp(Color("#7fa348"), t)
+	var c := Color("#497838").lerp(Color("#85a646"), t)
 	var dry := smoothstep(0.55, 0.8, _tone.get_noise_2d(x * 2.3 + 40.0, z * 2.3) * 0.5 + 0.5)
 	c = c.lerp(Color("#a09f55"), dry * 0.6)
 	var alpha := 1.0
-	c = c.lerp(Color("#96774f"), WorldMap.road_mask(x, z) * 0.92)
+	c = c.lerp(Color("#96774f"), (1.0 - smoothstep(1.8, 4.6, road_dist)) * 0.92)
 	c = c.lerp(Color("#8a6d48"), WorldMap.trail_mask(x, z) * 0.75)
 	var dr := absf(z - WorldMap.river_z(x))
 	if dr < 14.0:
@@ -222,16 +255,34 @@ func _build_water() -> void:
 
 # ---------- трава и мелочь ----------
 
-func _grass_ok(x: float, z: float, lo: float, hi: float) -> bool:
+func _mark_plots() -> void:
+	_plots.resize(Defs.GRID * Defs.GRID)
+	for plot: Dictionary in map.structs:
+		for cell: int in plot["cells"]:
+			_plots[cell] = 1
+	# У пашни нет занятых клеток. Оставляем свободным и проход вокруг неё.
+	for center: Vector2 in Defs.FARM_CENTERS:
+		var margin := Defs.FARM_HALF + Vector2.ONE * Defs.CELL
+		for z in range(int(center.y - margin.y), int(center.y + margin.y)):
+			for x in range(int(center.x - margin.x), int(center.x + margin.x)):
+				_plots[WorldMap.cell_of(x, z)] = 1
+
+
+func _grass_ok(x: float, z: float, lo: float, hi: float, in_patch: bool) -> bool:
 	var far := maxf(absf(x), absf(z))
-	if far < lo or far > hi:
+	if far < lo or far > hi or _plots[WorldMap.cell_of(x, z)] != 0:
 		return false
-	if WorldMap.road_mask(x, z) > 0.15:
+	if far < Defs.RING + 6.0 and minf(absf(x), absf(z)) < 2.6:
+		return false
+	# Только у обочины уточняем расстояние до оси по всем отрезкам дороги.
+	var j := roundi(z + Defs.HALF) * WorldMap.N + roundi(x + Defs.HALF)
+	if _roads[j].x < 4.0 and WorldMap.road_mask(x, z) > 0.47:
 		return false
 	if WorldMap.trail_mask(x, z) > 0.3:
 		return false
 	var h := map.height(x, z)
-	if h < -0.15:
+	# В сухих низинах у замка оставляем отдельные куртины, у воды — голый берег.
+	if h < -0.15 and (not in_patch or absf(z - WorldMap.river_z(x)) < 14.0):
 		return false
 	return absf(map.height(x + 1.0, z) - h) + absf(map.height(x, z + 1.0) - h) < 0.7
 
@@ -240,24 +291,60 @@ func _build_grass() -> void:
 	var mat := ShaderMaterial.new()
 	mat.shader = load("res://shaders/grass.gdshader")
 	mat.set_shader_parameter("noise_tex", noise_tex)
-	_scatter("", _blade_mesh(), 34000, mat, 0.9, 1.9, true)
-	# Цветы и грибы тоже режет set_grass_density (track=true): густота от настроек графики.
+	_mark_plots()
+	var patches := _meadow_patches()
+	_scatter("", _blade_mesh(true), 30000, mat, 0.7, 1.65, patches[""])
+	# Цветы и грибы тоже прореживает set_grass_density.
 	for extra in [["flower_red", 900], ["flower_yellow", 900], ["mushroom", 250]]:
 		if Models.has(extra[0]):
-			_scatter(extra[0], null, int(extra[1]), mat, 0.8, 1.4, true)
+			_scatter(extra[0], null, int(extra[1]), mat, 0.8, 1.4, patches[extra[0]])
 	# Дальний пояс той же густоты: попыток больше во столько раз, во сколько шире квадрат.
 	# После старого поля, чтобы трава в нём не сдвинулась.
 	var reach := Defs.HALF - WorldMap.BELT_EDGE
 	var more := (reach * reach) / (86.0 * 86.0)
-	_scatter("", _blade_mesh(), int(34000 * more), mat, 0.9, 1.9, true, WorldMap.BELT_FROM, reach)
+	_scatter("", _blade_mesh(false), int(34000 * more), mat, 0.9, 1.9, PackedVector2Array(), WorldMap.BELT_FROM, reach)
 	for extra in [["flower_red", 900], ["flower_yellow", 900], ["mushroom", 250]]:
 		if Models.has(extra[0]):
-			_scatter(extra[0], null, int(int(extra[1]) * more), mat, 0.8, 1.4, true, WorldMap.BELT_FROM, reach)
+			_scatter(extra[0], null, int(int(extra[1]) * more), mat, 0.8, 1.4, PackedVector2Array(), WorldMap.BELT_FROM, reach)
+
+
+## На обочинах куртины вытянуты вдоль дороги. В лугу между ними больше просветов.
+func _meadow_patches() -> Dictionary:
+	var patches := {"": PackedVector2Array(), "flower_red": PackedVector2Array(),
+		"flower_yellow": PackedVector2Array(), "mushroom": PackedVector2Array()}
+	for road: Array in WorldMap.ROADS:
+		for i in road.size() - 1:
+			var a: Vector2 = road[i]
+			var b: Vector2 = road[i + 1]
+			var along := a.direction_to(b)
+			for side: float in [-1.0, 1.0]:
+				var offset := _rng.randf_range(0.5, 3.0)
+				while offset < a.distance_to(b):
+					var p := a + along * offset + along.orthogonal() * (side * _rng.randf_range(3.55, 5.15))
+					if maxf(absf(p.x), absf(p.y)) < 68.0:
+						_patch(patches, p, along, true)
+					offset += _rng.randf_range(1.8, 4.9)
+	for i in 370:
+		var p := Vector2(_rng.randf_range(-55, 55), _rng.randf_range(-55, 55))
+		if maxf(absf(p.x), absf(p.y)) > Defs.RING + 1.0:
+			_patch(patches, p, Vector2.RIGHT.rotated(_rng.randf() * TAU), false)
+	return patches
+
+
+func _patch(patches: Dictionary, p: Vector2, along: Vector2, roadside: bool) -> void:
+	var span := _rng.randf_range(0.7, 1.8)
+	var count := _rng.randi_range(10, 22) if roadside else _rng.randi_range(6, 14)
+	for i in count:
+		patches[""].append(p + along * _rng.randf_range(-span, span) + along.orthogonal() * _rng.randf_range(-0.55, 0.55))
+	if _rng.randf() < (0.68 if roadside else 0.29):
+		var kind := "flower_yellow" if _rng.randf() < 0.62 else "flower_red"
+		for i in _rng.randi_range(4, 9):
+			patches[kind].append(p + along * _rng.randf_range(-span, span) * 0.65 + along.orthogonal() * _rng.randf_range(-0.38, 0.38))
 
 
 ## lo и hi — квадратное кольцо от центра. Пояс за старым полем рисуется только вблизи камеры:
 ## его травы втрое больше, чем в старом поле.
-func _scatter(model: String, fallback: Mesh, total: int, mat: Material, s0: float, s1: float, track: bool, lo: float = 29.0, hi: float = 86.0) -> void:
+func _scatter(model: String, fallback: Mesh, total: int, mat: Material, s0: float, s1: float, patches: PackedVector2Array, lo: float = 30.5, hi: float = 86.0) -> void:
 	var mesh: Mesh = fallback
 	var base := Transform3D.IDENTITY
 	var got := Models.mesh_of(model) if model != "" else []
@@ -267,15 +354,23 @@ func _scatter(model: String, fallback: Mesh, total: int, mat: Material, s0: floa
 	if mesh == null:
 		return
 	var buckets := {}
-	for _i in total:
-		var x := _rng.randf_range(-hi, hi)
-		var z := _rng.randf_range(-hi, hi)
-		if not _grass_ok(x, z, lo, hi):
+	for i in total + patches.size():
+		var p := Vector2(_rng.randf_range(-hi, hi), _rng.randf_range(-hi, hi)) if i < total else patches[i - total]
+		var x := p.x
+		var z := p.y
+		if not _grass_ok(x, z, lo, hi, i >= total):
 			continue
 		var key := Vector2i(int(floor((x + Defs.HALF) / GRASS_CHUNK)), int(floor((z + Defs.HALF) / GRASS_CHUNK)))
 		if not buckets.has(key):
 			buckets[key] = PackedVector3Array()
-		buckets[key].append(Vector3(x, map.height(x, z), z))
+		var pos := Vector3(x, map.height(x, z), z)
+		if i >= total and not buckets[key].is_empty():
+			# Иначе низкое качество скроет все куртины в конце списка.
+			var j := _rng.randi_range(0, buckets[key].size() - 1)
+			buckets[key].append(buckets[key][j])
+			buckets[key][j] = pos
+		else:
+			buckets[key].append(pos)
 	for key in buckets:
 		var pts: PackedVector3Array = buckets[key]
 		var mm := MultiMesh.new()
@@ -285,23 +380,30 @@ func _scatter(model: String, fallback: Mesh, total: int, mat: Material, s0: floa
 		mm.instance_count = pts.size()
 		for i in pts.size():
 			var s := _rng.randf_range(s0, s1)
-			var basis := Basis(Vector3.UP, _rng.randf() * TAU).scaled(Vector3(s, s * _rng.randf_range(0.8, 1.25), s))
-			mm.set_instance_transform(i, Transform3D(basis, pts[i]) * base)
+			var height := _rng.randf_range(0.8, 1.25)
 			var v := _rng.randf_range(0.82, 1.15)
 			var warm := _rng.randf_range(0.0, 0.22)
+			if lo < WorldMap.BELT_FROM:
+				if model == "":
+					var dry := smoothstep(-0.35, 0.35, _tone.get_noise_2d(pts[i].x * 8.0, pts[i].z * 8.0))
+					warm = dry * 0.61
+					height *= lerpf(1.1, 0.64, dry)
+				elif model.begins_with("flower"):
+					s *= 1.34
+			var basis := Basis(Vector3.UP, _rng.randf() * TAU).scaled(Vector3(s, s * height, s))
+			mm.set_instance_transform(i, Transform3D(basis, pts[i]) * base)
 			mm.set_instance_custom_data(i, Color(v + warm, v + warm * 0.4, v - warm * 0.5, 1.0))
 		var mmi := MultiMeshInstance3D.new()
 		mmi.multimesh = mm
 		mmi.material_override = mat
 		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		if lo > 29.0:
+		if lo >= WorldMap.BELT_FROM:
 			mmi.visibility_range_end = 120.0
 			mmi.visibility_range_end_margin = 20.0
 			mmi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_SELF
 		add_child(mmi)
-		if track:
-			# Ключ куска храним: воронке нужны только пучки задетых кусков, а не вся трава поля.
-			_grass.append({"mm": mm, "pos": pts, "key": key})
+		# Ключ куска храним: воронке нужны только пучки задетых кусков, а не вся трава поля.
+		_grass.append({"mm": mm, "pos": pts, "key": key})
 
 
 ## Доля видимых пучков от настроек графики. Точки в куске разбросаны случайно,
@@ -312,24 +414,39 @@ func set_grass_density(f: float) -> void:
 		mm.visible_instance_count = int(mm.instance_count * f)
 
 
-func _blade_mesh() -> Mesh:
+func _blade_mesh(nearby: bool) -> Mesh:
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var low := Color("#4f7f33").srgb_to_linear()
-	var high := Color("#a3cc5a").srgb_to_linear()
+	var low := Color("#284925").srgb_to_linear()
+	var high := Color("#95c353").srgb_to_linear()
 	for i in 5:
-		var a := i * TAU / 5.0 + 0.3
+		var a := i * 2.4
 		var lean := Vector3(cos(a), 0, sin(a))
-		var side := Vector3(-sin(a), 0, cos(a)) * 0.045
-		var root := lean * 0.07
-		var tip := lean * (0.2 + 0.05 * (i % 2)) + Vector3(0, 0.42 + 0.08 * (i % 3), 0)
+		var side := Vector3(-sin(a), 0, cos(a)) * (0.062 if nearby else 0.045)
+		var root := lean * 0.05 - Vector3.UP * 0.025
+		var tip := lean * (0.38 - 0.06 * i) + Vector3.UP * (0.26 + 0.085 * i)
 		st.set_normal(Vector3.UP)
+		if nearby:
+			# Широкий лист с перегибом, в дальнем поясе оставляем один треугольник.
+			var bend := root + (tip - root) * 0.34 - lean * 0.055
+			var leaf := low.lerp(high, 0.1 + 0.03 * i)
+			st.set_color(low)
+			st.add_vertex(root)
+			st.set_color(leaf)
+			st.add_vertex(bend - side)
+			st.add_vertex(bend + side)
+			st.add_vertex(bend - side)
+			st.add_vertex(bend + side)
+			st.set_color(high)
+			st.add_vertex(tip)
+			continue
 		st.set_color(low)
 		st.add_vertex(root - side)
 		st.set_color(low)
 		st.add_vertex(root + side)
 		st.set_color(high)
 		st.add_vertex(tip)
+	st.index()
 	return st.commit()
 
 
