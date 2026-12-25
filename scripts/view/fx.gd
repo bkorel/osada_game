@@ -3,12 +3,24 @@ extends Node3D
 ## Эффекты: всплески частиц, летящие обломки, всплывающие надписи, вспышки, тряска камеры.
 
 const MAX_DEBRIS := 260
+const MAX_IMPACTS := 12
+const FLECKS := 10
+
+class Impact:
+	var at: Vector3
+	var metal: bool
+	var stone: bool
+	var age := 0.0
+	var velocity := PackedVector3Array()
 
 var ground: Callable
+var seen: Callable
 var shake := 0.0
 
 var _debris: Array = []
 var _texts: Array = []
+var _impacts: Array[Impact] = []
+var _flecks := MultiMesh.new()
 var _dot: Mesh
 var _chip: Mesh
 var _pmat: StandardMaterial3D
@@ -27,6 +39,117 @@ func _ready() -> void:
 	_pmat = StandardMaterial3D.new()
 	_pmat.vertex_color_use_as_albedo = true
 	_pmat.roughness = 1.0
+	# Вся схватка рисуется одним набором частиц, без огней и таймеров на каждый удар.
+	_flecks.mesh = QuadMesh.new()
+	_flecks.transform_format = MultiMesh.TRANSFORM_3D
+	_flecks.use_colors = true
+	_flecks.instance_count = MAX_IMPACTS * FLECKS
+	_flecks.visible_instance_count = 0
+	var batch := MultiMeshInstance3D.new()
+	batch.multimesh = _flecks
+	var mat := _glow_mat(1.0)
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	var soft := GradientTexture2D.new()
+	soft.width = 32
+	soft.height = 32
+	soft.fill = GradientTexture2D.FILL_RADIAL
+	soft.fill_from = Vector2(0.5, 0.5)
+	soft.fill_to = Vector2(1.0, 0.5)
+	soft.gradient = Gradient.new()
+	soft.gradient.colors = PackedColorArray([Color.WHITE, Color(Color.WHITE, 0.0)])
+	soft.gradient.interpolation_mode = Gradient.GRADIENT_INTERPOLATE_CUBIC
+	mat.albedo_texture = soft
+	batch.material_override = mat
+	batch.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(batch)
+
+
+## Событие даёт высоту груди, но не направление прилёта. Веер раскрывается от щита.
+func armor_hit(pos: Vector3, yaw: float) -> void:
+	var front := Vector3.FORWARD.rotated(Vector3.UP, yaw)
+	_impact(pos + front * 0.32, front, true)
+
+
+## У кладки летим наружу, на открытой земле — во все стороны от точки падения.
+func dust_hit(pos: Vector3, outward := Vector3.ZERO) -> void:
+	_impact(pos, outward, false)
+
+
+func _impact(pos: Vector3, outward: Vector3, metal: bool) -> void:
+	var density := GfxSettings.fire_mul()
+	if _impacts.size() >= roundi(MAX_IMPACTS * density):
+		return
+	for other in _impacts:
+		if other.metal == metal and other.age < 0.12 and other.at.distance_squared_to(pos) < 2.25:
+			return
+	var hit := Impact.new()
+	hit.at = pos
+	hit.metal = metal
+	hit.stone = not metal and not outward.is_zero_approx()
+	var count := roundi(FLECKS * density)
+	var fan := not outward.is_zero_approx()
+	var axis := outward.normalized() if fan else Vector3.FORWARD
+	var spread := 1.25 if fan else PI
+	for i in count:
+		var angle := lerpf(-spread, spread, (i + randf()) / count)
+		var v := axis.rotated(Vector3.UP, angle)
+		if metal:
+			v *= randf_range(3.4, 6.8)
+			v.y = randf_range(-0.6, 5.2)
+		else:
+			v *= randf_range(1.3, 3.1)
+			v.y = randf_range(1.4, 3.2)
+		hit.velocity.append(v)
+	_impacts.append(hit)
+
+
+func _tick_impacts(dt: float) -> void:
+	if _impacts.is_empty():
+		return
+	var camera := get_viewport().get_camera_3d().global_basis
+	var count := 0
+	for i in range(_impacts.size() - 1, -1, -1):
+		var hit := _impacts[i]
+		hit.age += dt
+		var t := hit.age / (0.23 if hit.metal else 0.38)
+		if t >= 1.0 or not _visible_at(hit.at):
+			_impacts.remove_at(i)
+			continue
+		for j in hit.velocity.size():
+			var v := hit.velocity[j]
+			var p := hit.at + v * hit.age
+			var basis := camera
+			var color: Color
+			if hit.metal:
+				# Раскалённые штрихи вытягиваются по касательной, остывают и укорачиваются.
+				p.y -= 8.0 * hit.age * hit.age
+				v.y -= 16.0 * hit.age
+				var width := 0.11 * (1.0 - t * 0.7)
+				var along := Vector2(camera.x.dot(v), camera.y.dot(v))
+				basis = camera * Basis(Vector3.BACK, atan2(-along.x, along.y))
+				basis = basis.scaled_local(Vector3(width, maxf(width, along.length() * 0.105 * (1.0 - t)), 1))
+				color = Color(5.0, 2.5, 0.45).lerp(Color(1.6, 0.32, 0.035, 0.0), t * t)
+			else:
+				color = Color("cbbda6") if hit.stone else Color("c59c6c")
+				if j % 2 == 0:
+					# Мелкая взвесь тормозит и расползается. Тяжёлые крупинки падают сквозь неё.
+					p = hit.at.lerp(p, 0.85 - 0.4 * t)
+					basis = basis.scaled_local(Vector3(1.0, 0.74, 1.0) * (0.26 + 0.85 * t))
+					color.a = 0.63 * (1.0 - t)
+				else:
+					p.y -= 9.8 * hit.age * hit.age
+					basis = basis.scaled_local(Vector3(0.17, 0.13, 1.0) * (1.0 - t * t))
+					color = color.darkened(0.35).srgb_to_linear()
+			if not _visible_at(p):
+				continue
+			_flecks.set_instance_transform(count, Transform3D(basis, p))
+			_flecks.set_instance_color(count, color)
+			count += 1
+	_flecks.visible_instance_count = count
+
+
+func _visible_at(pos: Vector3) -> bool:
+	return not seen.is_valid() or seen.call(pos.x, pos.z)
 
 
 ## Разовый всплеск частиц.
@@ -153,6 +276,7 @@ func boom(pos: Vector3, power: float) -> void:
 
 
 func _process(dt: float) -> void:
+	_tick_impacts(dt)
 	shake = maxf(shake - dt * 1.6, 0.0)
 	var i := 0
 	while i < _debris.size():

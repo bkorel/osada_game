@@ -304,6 +304,7 @@ func _build_view() -> void:
 	add_child(castle_torches)
 	_append_struct_views()
 	fog = FogView.new()
+	fx.seen = fog.seen
 	_magic.ground = st.ground
 	_magic.seen = fog.seen
 	add_child(fog)
@@ -1224,11 +1225,73 @@ func _finish_impacts() -> void:
 		var main := _numbers.primary(id)
 		if fog.seen(pos.x, pos.z) and is_instance_valid(_enemies.get(id)):
 			_enemies[id].hit_flash(0.38 if main else 0.055)
+			var foe: GameState.Enemy = st.enemies.get(id)
+			if main and foe != null and foe.alive and foe.kind in ["knight", "shieldbearer"] \
+					and impact[2] in ["sword", "knife", "arrow", "bolt", "musket"] \
+					and not _enemies[id].is_dead() and _point_in_frame(pos):
+				fx.armor_hit(pos, _enemies[id].rotation.y)
+				continue
 			if main and impact[2] == "sword":
 				fx.burst(pos, HeroEffects.GOLD, 5, 3.5, 0.075, 0.22, -9.0, 75.0, false, 1.3)
 		if main and fog.known(pos.x, pos.z):
 			fx.burst(pos, Color(0.55, 0.08, 0.06), 7, 5.0, 0.16, 0.45, -14.0, 80.0)
 	_impacts.clear()
+
+
+## У стрелы, взрыва и заклинания по своим одинаковый пустой источник.
+## Берём только опознанные удары оружием в ближнем бою.
+func _armor_contact(kind: String, pos: Vector3, id: int, by: Variant) -> bool:
+	if by not in ["knight", "shieldbearer", "orc", "banner_orc", "goblin", "skeleton", "ogre", "cyclops"]:
+		return false
+	var hero := kind == "hero_hit"
+	var view: Variant = _heroes.get(id) if hero else _soldiers.get(id)
+	if not is_instance_valid(view) or view.is_dead() or not _point_in_frame(pos):
+		return false
+	var yaw: float = view.rotation.y
+	if hero:
+		var h: GameState.Hero = st.heroes.get(id)
+		if h == null or not h.alive or h.look != "hero_meshy" or h.mount >= 0:
+			return false
+		if view.get_meta("gear_state", "") != "sword":
+			yaw += PI # Между взмахами щит на спине.
+	else:
+		var u: GameState.Soldier = st.soldiers.get(id)
+		if u == null or not u.alive or u.hidden or u.kind not in Defs.SWORD_ROLES:
+			return false
+	fx.armor_hit(pos, yaw)
+	return true
+
+
+func _stone_contact(pos: Vector3, wall: GameState.Struct) -> void:
+	# У длинного участка кольца направление от центра почти параллельно кладке.
+	var normal := Vector3.FORWARD.rotated(Vector3.UP, wall.yaw)
+	fx.dust_hit(pos, normal if normal.dot(pos - wall.pos) >= 0.0 else -normal)
+
+
+## stick приходит и в конце дальности. Не поднимаем пыль в воздухе над стеной.
+func _shot_contact(pos: Vector3) -> void:
+	var floor_y := st.ground(pos.x, pos.z)
+	if pos.y <= floor_y + 0.12:
+		if map.cells[WorldMap.cell_of(pos.x, pos.z)] not in [WorldMap.WATER, WorldMap.FORD]:
+			fx.dust_hit(Vector3(pos.x, floor_y + 0.045, pos.z))
+		return
+	# Прямой выстрел заканчивается точно на границе клетки, иногда с внешней стороны.
+	for offset: Vector2 in [Vector2.ZERO, Vector2.LEFT, Vector2.RIGHT, Vector2.UP, Vector2.DOWN]:
+		var block := st.struct_at(WorldMap.cell_of(pos.x + offset.x * 0.01, pos.z + offset.y * 0.01))
+		if block == null or not block.blocks or not block.alive():
+			continue
+		var top := block.pos.y + block.top
+		if block.kind == "wall":
+			top = Defs.WALL2_CREST if block.tier == 2 else Defs.WALL_TOP
+		elif block.kind == "cwall":
+			top = 3.7 # Высота кладки цитадели в Sim._wall_top.
+		if pos.y > top + 0.01:
+			continue
+		if Defs.STRUCT[block.kind].get("repair", "") == "stone":
+			_stone_contact(pos, block)
+		else:
+			fx.puff(pos, Color(0.55, 0.5, 0.42), 3, 0.5, 0.4)
+		return
 
 
 func _on_fx(kind: String, pos: Vector3, a: Variant, b: Variant, following: Array = [], boulder: Array = []) -> void:
@@ -1269,10 +1332,15 @@ func _on_fx(kind: String, pos: Vector3, a: Variant, b: Variant, following: Array
 					fx.puff(pos + Vector3(0, 0.6, 0), Color(0.5, 0.46, 0.4), 6, 1.2, 0.7)
 		"struct_hit":
 			if known:
-				var wood: bool = Defs.STRUCT[st.structs[a].kind].get("repair", "") == "wood"
-				var col := Color(0.5, 0.34, 0.2) if wood else Color(0.66, 0.63, 0.57)
-				fx.burst(pos, col, 6, 5.0, 0.2, 0.7, -18.0, 90.0, true)
-				fx.puff(pos, Color(col.r, col.g, col.b).lightened(0.15), 4, 0.9, 0.6)
+				var s := st.structs[a]
+				var repair: String = Defs.STRUCT[s.kind].get("repair", "")
+				if repair == "stone" and b is String:
+					if seen and _point_in_frame(pos):
+						_stone_contact(pos, s)
+				else:
+					var col := Color(0.5, 0.34, 0.2) if repair == "wood" else Color(0.66, 0.63, 0.57)
+					fx.burst(pos, col, 6, 5.0, 0.2, 0.7, -18.0, 90.0, true)
+					fx.puff(pos, Color(col.r, col.g, col.b).lightened(0.15), 4, 0.9, 0.6)
 		"collapse":
 			if fog.known(pos.x, pos.z):
 				fx.puff(pos + Vector3(0, 1.5, 0), Color(0.62, 0.59, 0.54), 22, 4.2, 2.2)
@@ -1335,13 +1403,15 @@ func _on_fx(kind: String, pos: Vector3, a: Variant, b: Variant, following: Array
 				fx.shake = maxf(fx.shake, 0.18)
 			if _heroes.has(a) and is_instance_valid(_heroes[a]):
 				_heroes[a].hit_flash(0.30)
-			fx.burst(pos, Color(0.7, 0.1, 0.08), 6, 4.5, 0.15, 0.45, -14.0, 80.0)
+			if seen and not _armor_contact(kind, pos, a, b):
+				fx.burst(pos, Color(0.7, 0.1, 0.08), 6, 4.5, 0.15, 0.45, -14.0, 80.0)
 		"hero_down":
 			fx.puff(pos + Vector3(0, 0.8, 0), Color(0.5, 0.2, 0.2), 10, 1.6, 0.9)
 		"soldier_hit":
 			if _soldiers.has(a) and is_instance_valid(_soldiers[a]):
 				_soldiers[a].hit_flash(0.18)
-			fx.burst(pos, Color(0.45, 0.55, 0.85), 5, 4.0, 0.12, 0.4, -12.0, 80.0)
+			if seen and not _armor_contact(kind, pos, a, b):
+				fx.burst(pos, Color(0.45, 0.55, 0.85), 5, 4.0, 0.12, 0.4, -12.0, 80.0)
 		"soldier_down":
 			fx.puff(pos + Vector3(0, 0.7, 0), Color(0.35, 0.45, 0.7), 8, 1.4, 0.8)
 		"respawn":
@@ -1353,8 +1423,8 @@ func _on_fx(kind: String, pos: Vector3, a: Variant, b: Variant, following: Array
 		"bell":
 			hud.toast("Колокол")
 		"stick":
-			if known:
-				fx.puff(pos, Color(0.55, 0.5, 0.42), 3, 0.5, 0.4)
+			if seen and a in ["arrow", "bolt", "musket"] and _point_in_frame(pos):
+				_shot_contact(pos)
 	if music != null:
 		music.on_fx(kind)
 
