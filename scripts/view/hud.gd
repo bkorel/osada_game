@@ -164,7 +164,7 @@ class Roster:
 	var _box: StyleBoxFlat
 	var _show: Array = []
 	var _compact := false
-	var _archers := ""
+	var _archers := PackedStringArray()
 	var _choices := 0
 	var _t := 0.0
 
@@ -193,8 +193,7 @@ class Roster:
 		_compact = PANEL_TOP + h + 220.0 > get_viewport_rect().size.y
 		if _compact:
 			h = 10.0 + ceilf(float(_show.size()) / COLUMNS) * COMPACT_ROW
-			if _archers != "":
-				h += 20.0
+			h += 20.0 * _archers.size()
 			if _choices > 0:
 				h += COMPACT_ROW
 		offset_left = -20.0 - (COMPACT_W if _compact else PANEL_W)
@@ -248,9 +247,11 @@ class Roster:
 				_draw_mark(Vector2(x + width - 10, mid), 1.0 + 0.16 * sin(_t * 5.0))
 			if i % COLUMNS == COLUMNS - 1 or i == _show.size() - 1:
 				y += COMPACT_ROW
-		if _archers != "":
-			_icon_archer(Vector2(17, y + 10))
-			draw_string(font, Vector2(33, y + 15), _archers, HORIZONTAL_ALIGNMENT_LEFT, size.x - 38, 14, INK)
+		if not _archers.is_empty():
+			_icon_archer(Vector2(17, y + 10 * _archers.size()))
+			for line in _archers:
+				draw_string(font, Vector2(33, y + 15), line, HORIZONTAL_ALIGNMENT_LEFT, size.x - 38, 14, INK)
+				y += 20.0
 
 	## Строка есть, если постройка роли стоит или кто-то этой роли жив.
 	## Порядок — ключи Defs.SOLDIERS, чтобы новый вид сам попал в список.
@@ -261,7 +262,7 @@ class Roster:
 			orders[row.kind] = row
 		var yards := _yards_by_kind()
 		var caps: Dictionary = st.roster_caps()
-		_archers = ""
+		_archers.clear()
 		var rings := {}
 		var kinds: Array = Defs.SOLDIERS.keys()
 		for key in kinds:
@@ -289,8 +290,8 @@ class Roster:
 			var format := "%d из %d" if order.is_empty() else "%d в строю · квота %d"
 			var lines := PackedStringArray([format % [n, cap]])
 			if kind == "archer":
-				_archers = caps["archer_line"]
-				lines = _wrap_roster(_archers)
+				_archers = _archer_lines(caps)
+				lines = _archers
 			out.append({"kind": kind, "n": n, "cap": cap, "training": training, "lines": lines})
 		return out
 
@@ -299,33 +300,14 @@ class Roster:
 			return ROW
 		return ROW + EXTRA_LINE * float(lines.size() - 1)
 
-	## «своб · стена · оруд» держим одной строкой, «вышку» переносим, если не влезла.
-	func _wrap_roster(text: String) -> PackedStringArray:
-		var font: Font = ThemeDB.fallback_font
-		var font_size := 16
-		var width := PANEL_W - TEXT_X - TEXT_RIGHT
-		if font == null or font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x <= width:
-			return PackedStringArray([text])
-		var parts := text.split(" · ")
-		if parts.size() < 2:
-			return PackedStringArray([text])
-		var tail := String(parts[parts.size() - 1])
-		var head := ""
-		for i in parts.size() - 1:
-			if i > 0:
-				head += " · "
-			head += String(parts[i])
-		if font.get_string_size(head, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x <= width:
-			return PackedStringArray([head, tail])
-		if parts.size() >= 3:
-			var low := String(parts[parts.size() - 2]) + " · " + tail
-			var top := ""
-			for i in parts.size() - 2:
-				if i > 0:
-					top += " · "
-				top += String(parts[i])
-			return PackedStringArray([top, low])
-		return PackedStringArray([head, tail])
+	## Разделяем бойцов у стены и тех, кто закреплён за постом.
+	func _archer_lines(caps: Dictionary) -> PackedStringArray:
+		var lines := PackedStringArray(["Свободны %d · Стена %d" % [caps.archer_free, caps.archer_wall]])
+		var posts := "Орудия %d" % caps.archer_gun
+		if st.has_building("watchtower"):
+			posts += " · Вышки %d" % caps.archer_tower
+		lines.append(posts)
+		return lines
 
 	## Живая постройка важнее руин: предел и таймер читаем у той, что стоит.
 	func _yards_by_kind() -> Dictionary:
