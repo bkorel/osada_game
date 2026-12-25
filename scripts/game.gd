@@ -1740,6 +1740,9 @@ func _sync_soldiers(dt: float) -> void:
 			var spec: Dictionary = Defs.SOLDIERS[u.kind]
 			view = UnitView.new()
 			add_child(view)
+			# В тени стены лунный блик отделяет шлемы и щиты от земли.
+			if u.kind != "worker":
+				view.moon_rim = 0.65
 			# Синий силуэт как у героя, но слабее: за стеной свой строй читается, героя не перекрывает.
 			view.setup(model_name, Color(0.3, 0.5, 0.9), Color(0.35, 0.75, 1.0), float(spec["h"]), Color(0.35, 0.65, 1.0, 0.32), true)
 			view.walk_speed = clampf(float(spec["speed"]) / 2.4, 0.6, 2.2)
