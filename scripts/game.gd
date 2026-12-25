@@ -2449,8 +2449,6 @@ func _struct_lines(s: GameState.Struct) -> PackedStringArray:
 		return lines
 	if s.max_hp > 0.0:
 		lines.append("Здоровье %d / %d" % [maxi(int(ceil(s.hp)), 0), int(round(s.max_hp))])
-	else:
-		lines.append("Здоровье —")
 	if s.kind == "depot":
 		lines.append("Дерево %d   ·   Камень %d   ·   Железо %d" % [s.depot_wood, s.depot_stone, s.depot_iron])
 		if not s.alive():
