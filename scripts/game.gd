@@ -979,6 +979,10 @@ func _input(event: InputEvent) -> void:
 			_wait_mouse_release = true
 			if event.button_index == MOUSE_BUTTON_LEFT:
 				hud.plan.pin(event.position - hud.plan.position)
+			elif event.button_index == MOUSE_BUTTON_RIGHT:
+				var order := hud.plan.command_at(event.position - hud.plan.position)
+				if not order.is_empty():
+					_cmd(order)
 		elif event is InputEventKey and event.pressed and event.physical_keycode == KEY_ESCAPE:
 			hud.plan.hide()
 		get_viewport().set_input_as_handled()
@@ -1149,6 +1153,9 @@ func _on_event(ev: Array, following: Array) -> void:
 			nature.node_changed(ev[1], fog.known(n.pos.x, n.pos.z))
 		"crater":
 			terrain.crater(ev[1], ev[2], ev[3], ev[4])
+		"bow_order":
+			hud.plan.queue_redraw()
+			hud.toast(hud.plan.order_label(ev[1]))
 		"say":
 			if ev[1] == my_id:
 				hud.toast(ev[2])

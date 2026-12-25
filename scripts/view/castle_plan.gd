@@ -16,6 +16,7 @@ const SHORT := {
 	"barracks_bow": "Лучники", "barracks_sword": "Мечники", "barracks_musket": "Мушкетёры",
 	"griffin_nest": "Гнездо", "mage_tower": "Маги", "hut": "Работяги",
 }
+const SIDES := ["Юг", "Север", "Восток", "Запад"]
 const WALLS := ["wall", "gate", "cwall", "cdoor", "rwall", "rgate"]
 const TOWERS := ["tower", "gatetower", "turret"]
 
@@ -72,6 +73,23 @@ func pin(point: Vector2) -> void:
 	_building = not s.built
 	_update_hint()
 	queue_redraw()
+
+
+## Полоса вокруг стен удобнее тонкого прямоугольника конкретной секции.
+func command_at(point: Vector2) -> Array:
+	var d := point - ORIGIN
+	var distance := maxf(absf(d.x), absf(d.y))
+	if distance < 245.0 or distance > 340.0:
+		return []
+	var side := (0 if d.y >= 0.0 else 1) if absf(d.y) >= absf(d.x) else (2 if d.x > 0.0 else 3)
+	var next := -1 if side == _st.bow_side else side
+	if next >= 0 and not _st.can_order_bows():
+		return []
+	return ["bow_order", next, _st.day]
+
+
+func order_label(side: int) -> String:
+	return "Лучники  ·  Автооборона" if side < 0 else "Лучники  ·  %s до рассвета" % SIDES[side]
 
 
 func _pick(point: Vector2) -> GameState.Struct:
@@ -266,6 +284,16 @@ func _draw() -> void:
 	draw_rect(Rect2(ORIGIN - Vector2.ONE * 119, Vector2.ONE * 238), Color("283640"))
 	for s in _tiles:
 		_draw_tile(s)
+	if _st.bow_side >= 0:
+		const DIRS := [Vector2.DOWN, Vector2.UP, Vector2.RIGHT, Vector2.LEFT]
+		var normal: Vector2 = DIRS[_st.bow_side]
+		var center := ORIGIN + normal * 289.0
+		var half := normal.orthogonal() * 236.0
+		draw_line(center - half, center + half, MINT, 4.0)
+		for i in [-1, 0, 1]:
+			var end: Vector2 = center + half * (0.65 * i) + normal * 8.0
+			var leg := normal.orthogonal() * 7.0
+			draw_colored_polygon(PackedVector2Array([end, end - normal * 13 + leg, end - normal * 13 - leg]), MINT)
 	if inside:
 		var here := ORIGIN + Vector2(hero.pos.x, hero.pos.z) * SCALE
 		var at_hero := _pick(here)
@@ -273,7 +301,7 @@ func _draw() -> void:
 			here = _rect(at_hero).position + Vector2(5, 4)
 		draw_circle(here, 8, Color("142634"))
 		draw_circle(here, 5, Color("63c9ff"))
-	_text(Vector2(36, 762), 660, "ЛКМ  ·  закрепить или снять цель              Отпусти Tab, чтобы закрыть", 17, PAPER)
+	_text(Vector2(36, 762), 660, "ЛКМ  ·  личная цель       ПКМ  ·  лучники к стене       Отпусти Tab для выхода", 16, PAPER)
 	_draw_info(_hover if _hover != null else target)
 	if not _st.night_report.is_empty() and size.x > EXTENT.x:
 		_draw_report(_st.night_report)
@@ -353,7 +381,12 @@ func _draw_info(s: GameState.Struct) -> void:
 		_text(Vector2(751, 701), 380, "Золотая рамка — твоя цель", 17, GOLD)
 	else:
 		_text(Vector2(751, 701), 380, "!   Первыми стоит починить эти участки", 17, BAD)
-	_text(Vector2(751, 731), 380, "План не останавливает игру", 17, MUTED)
+	if _st.can_order_bows() or _st.bow_side >= 0:
+		_text(Vector2(751, 731), 380, order_label(_st.bow_side), 18, MINT)
+		var prompt := "ПКМ по стене, чтобы отдать приказ" if _st.bow_side < 0 else "Ещё раз по той же стене — автооборона"
+		_text(Vector2(751, 756), 380, prompt, 16, MUTED)
+	else:
+		_text(Vector2(751, 731), 380, "Для приказов нужна казарма лучников", 16, MUTED)
 
 
 func _draw_details(s: GameState.Struct) -> void:

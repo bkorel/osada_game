@@ -309,6 +309,8 @@ class Roster:
 		if st.has_building("watchtower"):
 			posts += " · Вышки %d" % caps.archer_tower
 		lines.append(posts)
+		if st.bow_side >= 0:
+			lines.append("Приказ · " + CastlePlan.SIDES[st.bow_side])
 		return lines
 
 	## Живая постройка важнее руин: предел и таймер читаем у той, что стоит.

@@ -813,6 +813,12 @@ func command(id: int, cmd: Array) -> void:
 			if cmd.size() == 4 and cmd[1] is int and cmd[2] is String and cmd[3] is int and cmd[3] == st.specialties.size():
 				if st.specialty_offer(h, cmd[1], cmd[2]).ok:
 					_emit(["specialty", cmd[2]])
+		"bow_order":
+			# Сторона задаётся явно. Два игрока, выбравшие одну стену, не отменяют приказ друг друга.
+			if cmd.size() == 3 and cmd[1] is int and cmd[2] is int and cmd[2] == st.day:
+				var side: int = cmd[1]
+				if side != st.bow_side and side >= -1 and side < 4 and (side == -1 or st.can_order_bows()):
+					_emit(["bow_order", side])
 		"army_quota":
 			if cmd.size() == 4 and cmd[1] is int and cmd[2] is String and cmd[3] is int:
 				var ev := st.army_quota_event(h, cmd[1], cmd[2], cmd[3])
@@ -10436,7 +10442,13 @@ func _move_archer(u: GameState.Soldier, spec: Dictionary, dt: float) -> void:
 	var from_pad := true
 	if u.home >= 0 and u.home < st.structs.size():
 		anchor = st.muster_point(st.structs[u.home])
-	if _band_out(band):
+	var ordered := st.bow_side >= 0 and _at_bow_front(u)
+	if ordered:
+		const SIDES := [Vector3.BACK, Vector3.FORWARD, Vector3.RIGHT, Vector3.LEFT]
+		anchor = SIDES[st.bow_side] * Defs.WALL
+		post = _bow_place(u, anchor, true)
+		from_pad = false
+	elif _band_out(band):
 		post = _archer_spot(u, band)
 		anchor = band.post
 		from_pad = false
@@ -10841,10 +10853,28 @@ func _side_platforms(side: int, near: Vector3) -> Array[GameState.Struct]:
 ## Место стрелка у стены отряда. Живой второй ярус — площадка сегмента, по одному, ближние к месту встречи.
 ## Сегментов меньше, чем стрелков — остальные остаются в прежней шеренге во дворе.
 func _archer_spot(u: GameState.Soldier, band: Band) -> Vector3:
+	return _bow_place(u, band.post, false)
+
+
+## Маг следует за своим командиром. Если пришёл к выбранной стене,
+## делит с лучниками общий строй и не занимает ту же площадку дважды.
+func _at_bow_front(u: GameState.Soldier) -> bool:
+	if u.kind != "mage":
+		return true
+	var band: Band = _bands.get(u.squad)
+	return _band_out(band) and _side_of(band.post) == st.bow_side
+
+
+func _bow_place(u: GameState.Soldier, anchor: Vector3, ordered: bool) -> Vector3:
 	var mates: Array[GameState.Soldier] = []
 	for other in st.soldiers.values():
 		var mate: GameState.Soldier = other
-		if _archer_splits(mate) and mate.squad == u.squad:
+		if not _archer_splits(mate):
+			continue
+		if ordered:
+			if _at_bow_front(mate):
+				mates.append(mate)
+		elif mate.squad == u.squad and (st.bow_side < 0 or mate.kind == "mage"):
 			mates.append(mate)
 	mates.sort_custom(func(a: GameState.Soldier, b: GameState.Soldier) -> bool: return a.slot_i < b.slot_i or (a.slot_i == b.slot_i and a.id < b.id))
 	var index := 0
@@ -10852,12 +10882,12 @@ func _archer_spot(u: GameState.Soldier, band: Band) -> Vector3:
 		if mates[i] == u:
 			index = i
 			break
-	var side := _side_of(band.post)
-	var plats := _side_platforms(side, band.post)
+	var side := _side_of(anchor)
+	var plats := _side_platforms(side, anchor)
 	if index < plats.size():
 		var seg: GameState.Struct = plats[index]
 		return Vector3(seg.pos.x, st.ground(seg.pos.x, seg.pos.z) + Defs.WALL2_TOP, seg.pos.z)
-	var along := band.post.x if side <= 1 else band.post.z
+	var along := anchor.x if side <= 1 else anchor.z
 	# Длинный строй заворачивает вторым рядом, не уходит за угол стены.
 	var columns := 1 + int(32.0 / Defs.ARCHER_GAP)
 	var row := int(index / columns)

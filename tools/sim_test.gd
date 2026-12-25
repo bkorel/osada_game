@@ -394,6 +394,7 @@ func _suite() -> bool:
 	ok = _run("army_ring_still", _army_ring_still) and ok
 	ok = _run("army_ring_yard", _army_ring_yard) and ok
 	ok = _run("army_busy", _army_busy) and ok
+	ok = _run("bow_order", _bow_order) and ok
 	ok = _run("army_march_switch", _army_march_switch) and ok
 	ok = _run("army_post_switch", _army_post_switch) and ok
 	ok = _run("guardian_cover", _guardian_cover) and ok
@@ -7185,6 +7186,60 @@ func _army_ring_yard() -> bool:
 	var gap := float(got["gap"])
 	print("  толпа, площадка: в ударе %d, между %.2f м" % [near, gap])
 	return gap >= 0.9 and near >= 3
+
+
+## Без командира и без мечников. Приказ действует на свободных, расчёт остаётся у орудия.
+func _bow_order() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	sim.add_hero(1)
+	sim.add_hero(2, "hero_red")
+	sim.fill_crew()
+	var tower := _crew_gate(st, "ballista")
+	var crew := st.crew_man(tower)
+	var longbow := sim._spawn_soldier(_of_kind(st, "barracks_bow"), "longbow")
+	sim.command(1, ["bow_order", 3, st.day])
+	if st.get("bow_side") != 3 or crew == null:
+		print("  не принят приказ идти на запад")
+		return false
+	var copy := GameState.new(WorldMap.new(7))
+	copy.unpack_full(st.pack_full())
+	if copy.get("bow_side") != 3:
+		return false
+	sim.command(2, ["bow_order", 6, st.day])
+	sim.command(2, ["bow_order", 1, st.day - 1])
+	sim.command(2, ["bow_order", "север", st.day])
+	if st.get("bow_side") != 3:
+		return false
+	sim.command(2, ["bow_order", 1, st.day])
+	for ev: Array in sim.events:
+		if ev[0] == "bow_order":
+			copy.apply(ev)
+	if copy.get("bow_side") != 1 or st.get("bow_side") != 1:
+		return false
+	sim.command(2, ["bow_order", -1, st.day])
+	if st.get("bow_side") != -1:
+		return false
+	sim.command(1, ["bow_order", 3, st.day])
+	sim.command(1, ["horn"])
+	_army_ticks(sim, 6.2)
+	if not st.is_night() or st.get("bow_side") != 3:
+		return false
+	_army_ticks(sim, 15.0)
+	var arrived := 0
+	for u: GameState.Soldier in st.soldiers.values():
+		if st.on_post(u):
+			continue
+		var line := -Defs.WALL + 1.0 + Defs.ARCHER_INSET
+		if absf(u.pos.x - line) <= Defs.ARCHER_AT and absf(u.pos.z) < 6.0 and st.inside_walls(u.pos):
+			arrived += 1
+		else:
+			print("  не дошёл ", u.kind, " ", u.pos)
+	print("  на западе ", arrived, ", расчёт остался ", st.crew_man(tower) == crew)
+	if arrived != 5 or longbow.pos.x > -18.0 or st.crew_man(tower) != crew:
+		return false
+	st.apply(["phase", "day", st.day + 1, Defs.DAY_LEN])
+	return st.get("bow_side") == -1
 
 
 ## Встречный бой на марше. Между двумя орками мечник меняет цель почти каждый

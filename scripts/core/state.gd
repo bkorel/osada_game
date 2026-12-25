@@ -318,6 +318,7 @@ var crater_orders: Array = []     # [x, z] воронок, которые гер
 var torch_mounts: Array[TorchMount] = []
 var torch_lit := PackedByteArray()
 var over := ""
+var bow_side := -1                 # сторона стены по ring_side, −1 — следовать за отрядами
 var wave_left := 0
 var wave_total := 0
 var night_report := {}
@@ -1467,6 +1468,16 @@ func _army_can_change(kind: String, delta: int) -> bool:
 	if delta == -1:
 		return quota > 0
 	return delta == 1 and quota < _army_cap(kind) and army_available() > 0
+
+
+## Свободные лучники и стрелки с длинным луком. Приказ можно дать и до первого выпуска.
+func can_order_bows() -> bool:
+	if has_building("barracks_bow"):
+		return true
+	for u: Soldier in soldiers.values():
+		if u.alive and u.kind in ["archer", "longbow"] and not on_post(u):
+			return true
+	return false
 
 
 ## Хост повторно проверяет именно ту казарму, у которой было открыто окно.
@@ -2935,8 +2946,11 @@ func apply(ev: Array) -> void:
 		"hero_magic":
 			if heroes.has(ev[1]):
 				_read_magic(heroes[ev[1]], ev)
+		"bow_order":
+			bow_side = ev[1]
 		"phase":
 			if day != ev[2]:
+				bow_side = -1
 				for h: Hero in heroes.values():
 					h.enchant = ""
 					h.spell = ""
@@ -3498,7 +3512,7 @@ func pack_full() -> Dictionary:
 		if String(bags[id].kind) != "":
 			row.append(bags[id].kind)
 		bs.append(row)
-	return {"seed": map.seed_value, "structs": ss, "workshop": workshop_upgrades.duplicate(), "berries": berries, "depot_known": depots.known.duplicate(), "nodes": ns, "plants": plants, "craters": craters, "orders": crater_orders.duplicate(), "stock": stock, "bases": base_stock.duplicate(true), "phase": ["phase", phase, day, phase_left], "wave": ["wave", wave_faction, wave_dirs, wave_total], "wave_left": wave_left, "flank": flank_event(flank_dir, flank_left), "over": over, "bags": bs, "heroes": hero_rows, "soldiers": _pack_soldiers(), "trains": _pack_trains(), "army_orders": _army_orders.duplicate(), "specialties": specialties.duplicate(), "meal": meal, "forge_arms": forge_arms_event(), "castle_paths": castle_paths_event(), "torches": ["torches", torch_lit.duplicate()], "night_report": night_report.duplicate(true)}
+	return {"seed": map.seed_value, "structs": ss, "workshop": workshop_upgrades.duplicate(), "berries": berries, "depot_known": depots.known.duplicate(), "nodes": ns, "plants": plants, "craters": craters, "orders": crater_orders.duplicate(), "stock": stock, "bases": base_stock.duplicate(true), "phase": ["phase", phase, day, phase_left], "wave": ["wave", wave_faction, wave_dirs, wave_total], "wave_left": wave_left, "bow_side": bow_side, "flank": flank_event(flank_dir, flank_left), "over": over, "bags": bs, "heroes": hero_rows, "soldiers": _pack_soldiers(), "trains": _pack_trains(), "army_orders": _army_orders.duplicate(), "specialties": specialties.duplicate(), "meal": meal, "forge_arms": forge_arms_event(), "castle_paths": castle_paths_event(), "torches": ["torches", torch_lit.duplicate()], "night_report": night_report.duplicate(true)}
 
 
 func unpack_full(data: Dictionary) -> void:
@@ -3535,6 +3549,7 @@ func unpack_full(data: Dictionary) -> void:
 			var row: Dictionary = rows[i]
 			base_stock[i] = row.duplicate()
 	apply(data["phase"])
+	bow_side = data.get("bow_side", -1)
 	apply(data["wave"])
 	night_report = data.get("night_report", {}).duplicate(true)
 	wave_left = data.get("wave_left", wave_total)
