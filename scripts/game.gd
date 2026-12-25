@@ -80,6 +80,7 @@ var _free_cam := false
 var _auto_wait := 0.0
 var _ability_mouse := Vector2.INF # до движения мыши в окне приём идёт по взгляду
 var _kb_aim := false            # прицел с клавиатуры: включается клавишами P и O, выключается движением мыши
+var _catapult_mouse := Vector2.INF
 var _look := false              # обзор: Z зажата, мышь двигает камеру, курсор захвачен
 var _look_back := 0.0           # секунд до возврата камеры к герою после отпускания Z; 0 — следим
 var _look_mouse := Vector2.ZERO # где был курсор до захвата, туда вернём при отпускании
@@ -809,12 +810,18 @@ func _input_frame(dt: float) -> void:
 		return
 	if not hud.placing_depot() and hud.abilities.selected == 0 and (_key(KEY_P) or _key(KEY_O)):
 		_kb_aim = true
+	# Пока камера догоняет метку, неподвижный курсор не должен выбирать новую цель.
+	var hold_target := h.mount >= 0 and st.structs[h.mount].weapon == "catapult" and not _kb_aim and _following()
+	if not hold_target:
+		_catapult_mouse = Vector2.INF
 	if not hud.placing_depot() and not _kb_aim and not _look and not hud.plan.visible:
 		var mouse := _ability_mouse if hud.abilities.selected != 0 else get_viewport().get_mouse_position()
-		if mouse.is_finite():
+		if mouse.is_finite() and mouse != _catapult_mouse:
 			var hit: Variant = _combat_point(mouse)
 			if hit != null:
 				_aim = hit
+				if hold_target:
+					_catapult_mouse = mouse
 	if st.over != "":
 		return
 	var dir := _movement_input()
@@ -2091,6 +2098,10 @@ func _crystal_pile() -> Node3D:
 
 # ---------- камера, туман, свет ----------
 
+func _following() -> bool:
+	return not hud.placing_depot() and not _free_cam and not _look and _look_back <= 0.0
+
+
 func _update_camera(dt: float) -> void:
 	var h: GameState.Hero = st.heroes.get(my_id)
 	var mounted := h != null and h.mount >= 0
@@ -2118,7 +2129,8 @@ func _update_camera(dt: float) -> void:
 				_draw_aim_mark(_aim, radius, Color(tint if valid else Color("d45e65"), 0.8), 0.105)
 			else:
 				_draw_aim_mark(_aim, 0.65)
-	if h != null and not hud.placing_depot() and not _free_cam and not _look and _look_back <= 0.0:
+	var follow := h != null and _following()
+	if follow:
 		var focus := h.pos
 		if mounted:
 			var tower := st.structs[h.mount]
@@ -2155,11 +2167,41 @@ func _update_camera(dt: float) -> void:
 	# у южного края камера висит уже над горами за полем — не даём ей уйти в склон
 	cam.position.y = maxf(cam.position.y, map.height_any(cam.position.x, cam.position.z) + 3.0)
 	cam.look_at(_cam_at + shake * 0.5, Vector3.UP)
+	if follow and show_reload:
+		_frame_catapult()
 	if show_reload and not cam.is_position_behind(_aim_mark.position):
 		var left := st.structs[h.mount].cd if sim != null else float(_loaded_at.get(h.mount, 0.0)) - _clock
 		hud.catapult_hint(cam.unproject_position(_aim_mark.position), left, risk)
 	else:
 		hud.catapult_hint(Vector2.ZERO, 0.0, false)
+
+
+## Дотягиваем камеру только у края. Лучи через углы свободной части кадра
+## задают четыре плоскости даже тогда, когда цель уже за камерой.
+func _frame_catapult() -> void:
+	var area := hud.catapult_frame()
+	if not area.has_area():
+		return
+	var box := _aim_mark.get_aabb()
+	box.position += _aim_mark.position
+	var upper_left := cam.project_ray_normal(area.position)
+	var lower_right := cam.project_ray_normal(area.end)
+	var right := cam.basis.x
+	var back := right.cross(Vector3.UP)
+	# Сначала вдоль земли в глубину: от неё зависит доступная ширина.
+	_fit_aim_edge(box, right.cross(upper_left), back)
+	_fit_aim_edge(box, lower_right.cross(right), back)
+	_fit_aim_edge(box, cam.basis.y.cross(upper_left), right)
+	_fit_aim_edge(box, lower_right.cross(cam.basis.y), right)
+
+
+func _fit_aim_edge(box: AABB, normal: Vector3, axis: Vector3) -> void:
+	# Нормаль смотрит наружу. Переносим край до самой выступающей точки кольца.
+	var excess := normal.dot(box.get_support(normal) - cam.position)
+	if excess > 0.0:
+		var shift := axis * (excess / normal.dot(axis))
+		cam.position += shift
+		_cam_at += shift
 
 
 func _make_aim_mark() -> MeshInstance3D:

@@ -20,6 +20,7 @@ var _weapons: Dictionary[String, Button] = {}
 
 const INK := Color(0.96, 0.92, 0.82)
 const DIM := Color(0.74, 0.7, 0.62)
+const _RELOAD_Y := 16.0
 
 const ArmyPanel := preload("res://scripts/view/army_panel.gd")
 const HeroPanel := preload("res://scripts/view/hero_panel.gd")
@@ -481,6 +482,7 @@ var _tip_at := Vector2.ZERO
 var _tip_target: GameState.Struct
 var _tip_repair: Label
 var _reload: Label
+var _reload_pad: Vector2
 
 
 func _notification(what: int) -> void:
@@ -514,6 +516,10 @@ func setup(p_state: GameState, p_fog: FogView, p_id: int) -> void:
 	_shadow(_reload)
 	_reload.hide()
 	root.add_child(_reload)
+	# Резервируем сразу длинный вариант, чтобы при выстреле камера не дёргалась.
+	_reload.text = "Свои!  0.0 с"
+	_reload_pad = _reload.get_combined_minimum_size() * Vector2(0.5, 1.0)
+	_reload_pad.y += _RELOAD_Y
 
 	# Рисуем поверх крон, но под панелями. При движении меняется только трансформация.
 	_gather_mark = Control.new()
@@ -1185,6 +1191,17 @@ func _place_tip() -> void:
 	_tip.position = pos.clamp(bounds.position, limit)
 
 
+## Между верхней строкой, боковыми панелями и сообщением над подсказками.
+func catapult_frame() -> Rect2:
+	var view := get_viewport().get_visible_rect()
+	var right := minf(minimap.global_position.x, _roster.global_position.x)
+	var top := _scout_alert.get_global_rect().end.y if _scout_alert.visible else _soul_text.get_global_rect().end.y
+	var area := Rect2()
+	area.position = Vector2(view.end.x - right, top)
+	area.end = Vector2(right, _toast.global_position.y)
+	return area.grow(-12.0).grow_individual(-_reload_pad.x, 0.0, -_reload_pad.x, -_reload_pad.y)
+
+
 ## Чуть ниже центра, чтобы ни курсор, ни ромб летящего валуна не закрывали секунды.
 func catapult_hint(at: Vector2, left: float, risk: bool) -> void:
 	_reload.visible = left > 0.0 or risk
@@ -1194,7 +1211,7 @@ func catapult_hint(at: Vector2, left: float, risk: bool) -> void:
 	_reload.text = ("Свои!  " + clock).strip_edges() if risk else clock
 	_reload.modulate = Color("ff9b89") if risk else Color.WHITE
 	_reload.reset_size()
-	_reload.position = (at + Vector2(-_reload.size.x * 0.5, 16)).round()
+	_reload.position = (at + Vector2(-_reload.size.x * 0.5, _RELOAD_Y)).round()
 
 
 func toast(text: String) -> void:
