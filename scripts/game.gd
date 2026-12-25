@@ -259,11 +259,9 @@ func _build_view() -> void:
 	env.glow_hdr_threshold = 1.3
 	GfxSettings.apply_environment(env)
 	env.fog_enabled = true
-	env.fog_density = 0.0014
 	env.fog_sky_affect = 0.2
 	env.adjustment_enabled = true
-	env.adjustment_saturation = 1.12
-	env.adjustment_contrast = 1.06
+	env.ambient_light_color = Color(0.34, 0.46, 0.78)
 	var world := WorldEnvironment.new()
 	world.environment = env
 	add_child(world)
@@ -2750,13 +2748,20 @@ func _update_light(dt: float) -> void:
 	# на другую сторону, и в начале ночи тени бежали обратно по полю.
 	sun.light_energy = lerpf(lerpf(1.08, 0.85, dusk), 0.52, n)
 	sun.rotation_degrees = Vector3(lerpf(lerpf(-54.0, -30.0, dusk), -18.0, n), lerpf(lerpf(-34.0, -62.0, dusk), -78.0, n), 0)
-	env.ambient_light_energy = lerpf(0.42, 0.5, n)
+	# В тени зубцов бойцы и трава раньше проваливались в чёрный.
+	# Небо оставляет блики на металле, рассеянный свет возвращает цвет в тени.
+	sun.shadow_opacity = lerpf(1.0, 0.80, n)
+	env.ambient_light_energy = lerpf(0.42, 0.65, n)
+	env.ambient_light_sky_contribution = lerpf(1.0, 0.45, n)
+	env.adjustment_saturation = lerpf(1.12, 1.03, n)
+	env.adjustment_contrast = lerpf(1.06, 1.0, n)
 	env.background_energy_multiplier = lerpf(1.0, 0.55, n)
-	sky_mat.sky_top_color = Color(0.22, 0.42, 0.74).lerp(Color(0.1, 0.14, 0.3), n)
-	sky_mat.sky_horizon_color = Color(0.66, 0.76, 0.84).lerp(Color(1.0, 0.66, 0.42), dusk).lerp(Color(0.12, 0.16, 0.3), n)
-	sky_mat.ground_horizon_color = Color(0.5, 0.56, 0.5).lerp(Color(0.1, 0.13, 0.22), n)
-	sky_mat.ground_bottom_color = Color(0.22, 0.27, 0.2).lerp(Color(0.08, 0.1, 0.18), n)
-	env.fog_light_color = Color(0.7, 0.78, 0.84).lerp(Color(0.95, 0.7, 0.5), dusk).lerp(Color(0.1, 0.14, 0.26), n)
+	sky_mat.sky_top_color = Color(0.22, 0.42, 0.74).lerp(Color(0.24, 0.34, 0.58), n)
+	sky_mat.sky_horizon_color = Color(0.66, 0.76, 0.84).lerp(Color(1.0, 0.66, 0.42), dusk).lerp(Color(0.37, 0.49, 0.73), n)
+	sky_mat.ground_horizon_color = Color(0.5, 0.56, 0.5).lerp(Color(0.23, 0.30, 0.52), n)
+	sky_mat.ground_bottom_color = Color(0.22, 0.27, 0.2).lerp(Color(0.11, 0.13, 0.25), n)
+	env.fog_density = lerpf(0.0014, 0.0028, n)
+	env.fog_light_color = Color(0.7, 0.78, 0.84).lerp(Color(0.95, 0.7, 0.5), dusk).lerp(Color(0.22, 0.30, 0.51), n)
 	_hero_light.light_energy = 1.7 * n
 	nature.set_night(n)
 	critters.set_night(n)
