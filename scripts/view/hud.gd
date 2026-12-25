@@ -467,6 +467,8 @@ var _banner: Label
 var _banner_sub: Label
 var _banner_t := 0.0
 var _hurt: ColorRect
+var _danger: ColorRect
+var _pulse := 0.0
 var _end: PanelContainer
 var _end_title: Label
 var _end_text: Label
@@ -489,6 +491,7 @@ func _notification(what: int) -> void:
 	var alpha := 0.0 if what == NOTIFICATION_PAUSED else 1.0
 	if what == NOTIFICATION_PAUSED:
 		_repair_mark.hide()
+		_danger.hide()
 	_prompts.modulate.a = alpha
 	_tip.modulate.a = alpha
 	for label: Label in [_help, _toast, _banner, _banner_sub, _dead, _reload]:
@@ -522,6 +525,16 @@ func setup(p_state: GameState, p_fog: FogView, p_id: int) -> void:
 	_hurt.color = Color(0.7, 0.05, 0.02, 0.0)
 	_hurt.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.add_child(_hurt)
+
+	_danger = ColorRect.new()
+	_danger.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_danger.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_danger.color = Color("e82d22")
+	var rim := ShaderMaterial.new()
+	rim.shader = preload("res://shaders/low_health.gdshader")
+	_danger.material = rim
+	_danger.hide()
+	root.add_child(_danger)
 
 	# стрелки направления на остаток волны — под панелями, над миром
 	_wave_arrows = WaveArrows.new()
@@ -1301,6 +1314,18 @@ func _place_repair_mark() -> void:
 		_repair_mark.position = cam.unproject_position(at)
 
 
+func _show_danger(h: GameState.Hero, dt: float) -> void:
+	if h == null or not h.alive or st.over != "" or h.hp > h.max_hp * 0.25:
+		_danger.hide()
+		_pulse = 0.0
+		return
+	# Слабый ровный пульс, даже если укусы идут один за другим.
+	_pulse = fmod(_pulse + dt * TAU / 1.4, TAU)
+	var urgency := 1.0 - h.hp / (h.max_hp * 0.25)
+	_danger.color.a = (0.35 + 0.18 * urgency) * (0.8 + 0.2 * sin(_pulse))
+	_danger.visible = not plan.visible and not choice_open()
+
+
 func _process(dt: float) -> void:
 	if st == null:
 		return
@@ -1318,6 +1343,7 @@ func _process(dt: float) -> void:
 	var fields := (yield_now - Defs.GARDEN_FOOD) / Defs.FARM_FOOD
 	_harvest.text = "Еда  +%d за %d с   ·   Поля  %d/%d" % [yield_now, int(Defs.FOOD_EVERY), fields, st.farms.size()]
 	var h: GameState.Hero = st.heroes.get(my_id)
+	_show_danger(h, dt)
 	var gather := _gather_hint(h)
 	var room := 0
 	if h != null:
