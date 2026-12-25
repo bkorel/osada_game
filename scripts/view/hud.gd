@@ -41,6 +41,7 @@ var st: GameState
 var my_id := 1
 var minimap: Minimap
 var _wave_arrows: WaveArrows
+var _goal_flag := Node2D.new()
 var _repair_mark := Node2D.new()
 var _repair_target: GameState.Struct
 var _roster: Roster
@@ -490,6 +491,7 @@ func _notification(what: int) -> void:
 	# Не сдвигаем панель приёмов и не сбрасываем видимость, текст и затухание сообщений.
 	var alpha := 0.0 if what == NOTIFICATION_PAUSED else 1.0
 	if what == NOTIFICATION_PAUSED:
+		_goal_flag.hide()
 		_repair_mark.hide()
 		_danger.hide()
 	_prompts.modulate.a = alpha
@@ -540,6 +542,9 @@ func setup(p_state: GameState, p_fog: FogView, p_id: int) -> void:
 	_wave_arrows = WaveArrows.new()
 	_wave_arrows.st = st
 	root.add_child(_wave_arrows)
+	_goal_flag.hide()
+	_goal_flag.draw.connect(_draw_goal_flag)
+	root.add_child(_goal_flag)
 	_repair_mark.hide()
 	_repair_mark.draw.connect(_draw_repair_mark)
 	root.add_child(_repair_mark)
@@ -1274,6 +1279,62 @@ func _refresh_enchant(h: GameState.Hero) -> void:
 	_enchant.tooltip_text = effect + " при обычных попаданиях мечом и арбалетом."
 
 
+func _draw_goal_flag() -> void:
+	var edge := Color("39220e")
+	var gold := Color("ffca36")
+	var cloth := PackedVector2Array([Vector2(0, -30), Vector2(24, -30), Vector2(17, -21),
+		Vector2(24, -13), Vector2(0, -13), Vector2(0, -30)])
+	_goal_flag.draw_colored_polygon(cloth, gold)
+	_goal_flag.draw_polyline(cloth, edge, 3.0, true)
+	_goal_flag.draw_line(Vector2(3, -27), Vector2(19, -27), Color("fff29e"), 2.0, true)
+	_goal_flag.draw_line(Vector2.ZERO, Vector2(0, -33), edge, 5.0, true)
+	_goal_flag.draw_line(Vector2(0, -2), Vector2(0, -33), gold, 2.0, true)
+	_goal_flag.draw_circle(Vector2(0, -33), 4.0, edge, true, -1, true)
+	_goal_flag.draw_circle(Vector2(0, -33), 2.2, Color("ffec91"), true, -1, true)
+
+
+func _place_goal_flag() -> void:
+	var s := plan.target
+	var cam := get_viewport().get_camera_3d()
+	if s == null or plan.goal_finished() or cam == null or plan.visible or choice_open() \
+			or st.over != "" or not _fog.known(s.pos.x, s.pos.z):
+		_goal_flag.hide()
+		return
+	# По мере разрушения стены флажок опускается вместе с кладкой.
+	var at := s.pos + Vector3.UP
+	if s.alive():
+		if s.kind in ["wall", "cwall", "rwall"]:
+			var crest := Defs.WALL2_CREST if s.tier == 2 else Defs.WALL_TOP + 1.6
+			at.y = s.pos.y + lerpf(1.0, crest, s.hp / s.max_hp)
+		elif s.kind == "gate":
+			at = _repair_point(s, cam)
+		else:
+			at.y = s.pos.y + s.top
+	# Вблизи верх второго яруса может выйти за кадр, пока сама стена ещё видна.
+	_goal_flag.visible = cam.is_position_in_frustum(at) or cam.is_position_in_frustum(s.pos)
+	if not _goal_flag.visible:
+		return
+	var point := cam.unproject_position(at)
+	var top := _clock.get_parent_control().get_global_rect()
+	var limit := 42.0
+	if point.x >= top.position.x - 27 and point.x <= top.end.x + 4:
+		limit += top.end.y
+	point.y = maxf(point.y, limit)
+	# Под лучником на южной стене флажок иначе прячется среди строк действий.
+	var bottom := _toast.get_parent_control().get_global_rect()
+	if point.x >= bottom.position.x - 28.0 and point.x <= bottom.end.x + 4.0:
+		point.y = minf(point.y, _toast.global_position.y - 8.0)
+	# R может выбрать соседний участок, который при повороте окажется за целью.
+	if _repair_mark.visible:
+		var hammer := Rect2(_repair_mark.position - Vector2(15, 29), Vector2(30, 32))
+		if hammer.intersects(Rect2(point - Vector2(4, 37), Vector2(31, 38))):
+			if hammer.position.y - 5.0 >= limit:
+				point.y = hammer.position.y - 5.0
+			else:
+				point.x = hammer.end.x + 8.0
+	_goal_flag.position = point
+
+
 func _draw_repair_mark() -> void:
 	var shield := PackedVector2Array([Vector2(0, 0), Vector2(-12, -8), Vector2(-12, -26),
 		Vector2(12, -26), Vector2(12, -8), Vector2(0, 0)])
@@ -1379,6 +1440,7 @@ func _process(dt: float) -> void:
 		else:
 			_help.text = _weapon_help
 	_place_repair_mark()
+	_place_goal_flag()
 	if st.is_night():
 		_clock.text = "Ночь %d из %d" % [st.day, Defs.NIGHTS]
 		_sub.text = "%s · осталось врагов: %d" % [Defs.FACTION_NAME.get(st.wave_faction, ""), st.wave_left]

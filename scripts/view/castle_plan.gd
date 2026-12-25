@@ -104,8 +104,8 @@ func dawn() -> String:
 		for key in price:
 			cost[key] = int(cost.get(key, 0)) + int(price[key])
 	var holes := "Проломов нет" if breaches == 0 else "Проломов — %d" % breaches
-	var which := "На отмеченные участки" if urgent.size() > 1 else "На отмеченный участок"
-	return "%s   ·   Повреждено участков — %d   ·   [Tab] План двора\n%s до полной починки — %s" % [holes, damaged.size(), which, Defs.cost_text(cost)]
+	var which := "отмеченных участков" if urgent.size() > 1 else "отмеченного участка"
+	return "%s   ·   Повреждено участков — %d   ·   [Tab] План двора\nПолная починка %s — %s" % [holes, damaged.size(), which, _repair_text(cost)]
 
 
 func _process(dt: float) -> void:
@@ -122,7 +122,7 @@ func _process(dt: float) -> void:
 	if not visible and target == null:
 		return
 	_refresh -= dt
-	if _refresh <= 0.0:
+	if _refresh <= 0.0 or goal_finished():
 		_refresh = 0.15
 		_update_hint()
 		if visible:
@@ -140,7 +140,18 @@ func _price(s: GameState.Struct) -> Dictionary:
 	return {}
 
 
-func _remaining(cost: Dictionary) -> String:
+func _repair_text(cost: Dictionary) -> String:
+	var parts: Array[String] = []
+	if cost.has("wood"):
+		parts.append("до %d ед. дерева" % int(cost.wood))
+	if cost.has("stone"):
+		var n := int(cost.stone)
+		var unit := "камня" if n % 10 == 1 and n % 100 != 11 else "камней"
+		parts.append("до %d %s" % [n, unit])
+	return " и ".join(parts)
+
+
+func _remaining(cost: Dictionary, repair: bool, show_total := false) -> String:
 	var h: GameState.Hero = _st.heroes.get(_my_id)
 	var need := {}
 	var deliver := false
@@ -152,12 +163,18 @@ func _remaining(cost: Dictionary) -> String:
 				need[res] = lack - bag
 			deliver = deliver or bag > 0
 	if not need.is_empty():
-		return "Добрать · " + Defs.cost_text(need)
+		return "Добрать · " + (_repair_text(need) if repair else Defs.cost_text(need))
+	if repair and show_total:
+		return _repair_text(cost) + (" · отнеси добычу в замок" if deliver else " · на складе хватает")
 	return "Отнеси добычу в замок" if deliver else "На складе хватает"
 
 
+func goal_finished() -> bool:
+	return target != null and (target.built if _building else target.hp >= target.max_hp)
+
+
 func _update_hint() -> void:
-	if target != null and ((_building and target.built) or _price(target).is_empty()):
+	if goal_finished():
 		target = null
 	if target == null:
 		_hint.text = "[Tab]  План двора"
@@ -165,7 +182,7 @@ func _update_hint() -> void:
 	var name_text := _title(target)
 	if target.kind in WALLS:
 		name_text += " · " + _side(target)
-	_hint.text = "[Tab]  %s\n%s" % [name_text, _remaining(_price(target))]
+	_hint.text = "[Tab]  %s\n%s" % [name_text, _remaining(_price(target), target.built, true)]
 
 
 func _side(s: GameState.Struct) -> String:
@@ -332,10 +349,10 @@ func _draw_details(s: GameState.Struct) -> void:
 		if s.kind == "rgate" and not s.built:
 			_text(Vector2(751, 228), 380, "Появятся с первой секцией стороны", 17, MUTED)
 		return
-	var label := "Полная починка · максимум" if s.built else "Постройка"
+	var label := "Полная починка · округлено вверх" if s.built else "Постройка"
 	_text(Vector2(751, 269), 380, label, 17, MUTED)
-	_text(Vector2(751, 299), 380, Defs.cost_text(cost), 18, PAPER)
-	_text(Vector2(751, 336), 380, _remaining(cost), 17, MINT)
+	_text(Vector2(751, 299), 380, _repair_text(cost) if s.built else Defs.cost_text(cost), 18, PAPER)
+	_text(Vector2(751, 336), 380, _remaining(cost, s.built), 17, MINT)
 	if not s.built and s.kind.begins_with("barracks_"):
 		var recruit := String(info.train[0])
 		_text(Vector2(751, 370), 380, "%s · %s" % [Defs.SOLDIERS[recruit].name, Defs.cost_text(_st.recruit_cost(recruit))], 17, MUTED)
