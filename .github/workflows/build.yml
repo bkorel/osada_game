@@ -31,7 +31,8 @@ jobs:
             editor: Godot_v4.7.1-stable_win64.exe
             preset: Windows Desktop
             export: build/windows/Osada.exe
-          - os: macos-latest
+          # У ARM-машин очередь срывала выпуск. Редактор и экспорт игры остаются Universal.
+          - os: macos-15-intel
             label: macOS
             editor_zip: Godot_v4.7.1-stable_macos.universal.zip
             editor: Godot.app/Contents/MacOS/Godot
