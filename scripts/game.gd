@@ -56,6 +56,7 @@ var _enemies := {}
 var _soldiers := {}
 var _rising := {}             # id врага, для которого rise пришёл раньше фигуры
 var _shots := {}
+var _arrow_glint_mesh: PlaneMesh
 var _bags := {}
 var _acc := 0.0
 var _snap := 0.0
@@ -1874,10 +1875,42 @@ func _sync_shots(dt: float) -> void:
 		node.visible = fog.known(s.pos.x, s.pos.z)
 		if s.kind == "fire_arrow":
 			_arrow_lit(node, node.visible)
+		elif s.kind == "arrow" or s.kind == "bolt":
+			_sync_arrow_glint(node, s)
 	for id in _shots.keys():
 		if not st.shots.has(id):
 			_shots[id].queue_free()
 			_shots.erase(id)
+
+
+func _sync_arrow_glint(node: Node3D, s: GameState.Shot) -> void:
+	var glint := node.get_node_or_null(^"Glint") as MeshInstance3D
+	# Модель видна и на разведанной земле. Блик — только в текущем обзоре,
+	# в том числе в точке, до которой клиент уже довёл модель.
+	if _night <= 0.0 or not fog.seen(s.pos.x, s.pos.z) \
+			or (sim == null and not fog.seen(node.position.x, node.position.z)):
+		if glint != null:
+			glint.hide()
+		return
+	if _arrow_glint_mesh == null:
+		var mat := ShaderMaterial.new()
+		mat.shader = preload("res://shaders/arrow_glint.gdshader")
+		mat.set_shader_parameter("fog_tex", fog.tex)
+		mat.set_shader_parameter("half_size", Defs.HALF)
+		_arrow_glint_mesh = PlaneMesh.new()
+		_arrow_glint_mesh.size = Vector2(0.24, 1.45)
+		_arrow_glint_mesh.material = mat
+	if glint == null:
+		glint = MeshInstance3D.new()
+		glint.name = "Glint"
+		glint.mesh = _arrow_glint_mesh
+		glint.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		glint.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
+		# Остриё смотрит в −Z, начало блика чуть заходит на оперение.
+		glint.position.z = (0.66 if s.kind == "bolt" else 0.31) + _arrow_glint_mesh.size.y * 0.5
+		node.add_child(glint)
+	glint.show()
+	glint.transparency = 1.0 - smoothstep(0.0, 1.0, _night)
 
 
 func _make_shot(kind: String) -> Node3D:
