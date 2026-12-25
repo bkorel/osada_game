@@ -674,6 +674,9 @@ func _suite() -> bool:
 	ok = _run("specialty_choices", _specialty_choices) and ok
 	ok = _run("specialty_recruits", _specialty_recruits) and ok
 	ok = _run("army_quota_net", _army_quota_net) and ok
+	ok = _run("army_quota_timer", _army_quota_timer) and ok
+	ok = _run("army_quota_wait", _army_quota_wait) and ok
+	ok = _run("army_quota_timer_net", _army_quota_timer_net) and ok
 	ok = _run("army_quota_post", _army_quota_post) and ok
 	ok = _run("army_roster_access", _army_roster_access) and ok
 	ok = _run("hero_work", _hero_work) and ok
@@ -13754,6 +13757,110 @@ func _army_quota_net() -> bool:
 	var late_n := _fill_home(Sim.new(late, 7), late.structs[bow.id])
 	print("  квота лучников по событиям %d, по снимку %d, после возврата мест %d" % [client_n, late_n, host_n])
 	return client_n == cap - 2 and late_n == client_n and host_n == cap
+
+
+func _army_time_is(st: GameState, kind: String, seconds: int, reason: String = "") -> bool:
+	var row := _army_row(st, kind)
+	var wait := String(row.get("wait", ""))
+	if row.get("seconds") == seconds and (wait == "" if seconds > 0 else wait.containsn(reason)):
+		return true
+	print("  %s: ждали %d с «%s», в составе %s с «%s»" % [kind, seconds, reason, row.get("seconds", "—"), wait])
+	return false
+
+
+## Заказаны все места, но ни одно ещё не занято. При смене роли срок остаётся у здания.
+func _army_quota_timer() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var bow := _bow_arm(st)
+	var h := sim.add_hero(1)
+	_stand_hero(st, h, bow)
+	var every := float(Defs.STRUCT[bow.kind]["every"])
+	st.stock["food"] = 47
+	if st.army_available() != 0 or not _army_time_is(st, "archer", ceili(every)):
+		return false
+	sim._tick_barracks(every - 2.25)
+	if not _army_time_is(st, "archer", 3):
+		return false
+	st.day = 8
+	sim.command(1, st.specialty_offer(h, bow.id, "longbow").cmd)
+	sim.command(1, ["army_quota", bow.id, "longbow", 1])
+	if not _army_time_is(st, "longbow", 0, "лучник"):
+		return false
+	for i in st.train_cap(bow):
+		sim.command(1, ["army_quota", bow.id, "archer", -1])
+	if not _army_time_is(st, "archer", 0, "нет заказа") or not _army_time_is(st, "longbow", 3):
+		return false
+	sim._tick_barracks(2.0)
+	if not _army_time_is(st, "longbow", 1) or st.soldiers_alive(bow.id) != 0:
+		return false
+	sim._tick_barracks(0.25)
+	print("  квота: после смены заказа оставшиеся 3 с перешли от лучника к стрелку")
+	return st.soldiers_alive(bow.id, "longbow") == 1 and _army_time_is(st, "longbow", 0, "квота выполнена")
+
+
+## Мечник дешевле командира, но обойти его не может. Перенос квоты не освобождает место.
+func _army_quota_wait() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var sword := _army_arm(st)
+	var bow := _bow_arm(st)
+	_stand_hero(st, sim.add_hero(1), sword)
+	var every := float(Defs.STRUCT[sword.kind]["every"])
+	st.stock["food"] = 20
+	sim._tick_barracks(every - 1.5)
+	st.stock["food"] = int(st.recruit_cost("commander").food) - 1
+	sim._tick_barracks(0.5)
+	if not _army_time_is(st, "commander", 0, "1 еды") or not _army_time_is(st, "swordsman", 0, "командир"):
+		return false
+	if not _army_time_is(st, "archer", 1):
+		return false
+	st.stock["food"] = 20
+	if not _army_time_is(st, "commander", 2):
+		return false
+	sim._tick_barracks(1.5)
+	if not _army_time_is(st, "swordsman", ceili(every)):
+		return false
+	_fill_home(sim, sword)
+	_fill_home(sim, bow)
+	_army_shift(sim, sword, "swordsman", "archer", 1)
+	if not _army_time_is(st, "archer", 0, "мест") or not _army_time_is(st, "swordsman", 0, "выше квоты"):
+		return false
+	var man: GameState.Soldier = _living_kind(st, "swordsman")[0]
+	sim._damage_soldier(man, man.hp)
+	if not _army_time_is(st, "archer", ceili(float(Defs.STRUCT[bow.kind]["every"]))):
+		return false
+	bow.hp = 0.0
+	print("  квота: ожидание командира, еды и места, возобновление и остановка при разрушении")
+	return _army_time_is(st, "archer", 0, "ремонт")
+
+
+## Подключение посреди подготовки и обычные снимки по обе стороны границы секунды.
+func _army_quota_timer_net() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var bow := _bow_arm(st)
+	_stand_hero(st, sim.add_hero(1), bow)
+	st.stock["food"] = 20
+	var every := float(Defs.STRUCT[bow.kind]["every"])
+	sim._tick_barracks(every - 5.0)
+	var client := GameState.new(st.map)
+	client.unpack_full(bytes_to_var(var_to_bytes(st.pack_full())))
+	if not _army_time_is(client, "archer", 5):
+		return false
+	for left: float in [4.01, 4.0, 3.99, 1.0, 0.01]:
+		bow.train = every - left
+		for packet in st.pack_dynamic():
+			client.unpack_dynamic(bytes_to_var(var_to_bytes(packet)), -1)
+		if not _army_time_is(client, "archer", ceili(left)) or client.army_roster() != st.army_roster():
+			return false
+	sim.events.clear()
+	for i in st.train_cap(bow):
+		sim.command(1, ["army_quota", bow.id, "archer", -1])
+	for ev in sim.events:
+		client.apply(ev)
+	print("  квота у клиента: подключение за 5 с до выхода, границы секунд и отмена заказа")
+	return _army_time_is(client, "archer", 0, "нет заказа") and client.army_roster() == st.army_roster()
 
 
 ## Подготовка и списание должны использовать ту же цену, которую видит игрок.

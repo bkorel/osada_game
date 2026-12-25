@@ -1473,6 +1473,7 @@ func meal_offer(h: Hero, yard_id: int, kind: String) -> Dictionary:
 func army_roster() -> Array[Dictionary]:
 	var rows: Array[Dictionary] = []
 	var counts := {}
+	var rings := {}
 	for u: Soldier in soldiers.values():
 		if u.alive:
 			counts[u.kind] = int(counts.get(u.kind, 0)) + 1
@@ -1480,10 +1481,35 @@ func army_roster() -> Array[Dictionary]:
 		var n := int(counts.get(kind, 0))
 		var quota := _army_quota(kind)
 		var cost := recruit_cost(kind)
+		var requirement := _army_requirement(kind)
+		var wait := requirement
+		var seconds := 0
+		if requirement == "":
+			if quota == 0:
+				wait = "Нет заказа"
+			elif n > quota:
+				wait = "Численность выше квоты"
+			elif n == quota:
+				wait = "Квота выполнена"
+			else:
+				# У нескольких ролей один срок. Кто получит его после смены
+				# заказа, решает тот же план, что и в Sim._tick_barracks.
+				var yard: Struct = _army_home[kind]
+				if not rings.has(yard.id):
+					rings[yard.id] = train_ring(yard)
+				var ring: Dictionary = rings[yard.id]
+				if ring.is_empty():
+					wait = "Нет свободных мест"
+				elif ring.kind != kind:
+					wait = "Сначала выйдет " + String(Defs.SOLDIERS[ring.kind].name).to_lower()
+				elif ring.short != "":
+					wait = "Не хватает %d еды" % (int(cost.food) - int(stock.get("food", 0)))
+				else:
+					seconds = _train_seconds(float(Defs.STRUCT[yard.kind].every), yard.train)
 		rows.append({
 			"kind": kind, "alive": n, "quota": quota, "cap": _army_cap(kind),
 			"queued": maxi(0, quota - n), "cost": cost, "short": shortage_text(cost),
-			"requirement": _army_requirement(kind),
+			"requirement": requirement, "wait": wait, "seconds": seconds,
 			"can_add": _army_can_change(kind, 1), "can_remove": _army_can_change(kind, -1),
 		})
 	return rows
@@ -1598,6 +1624,11 @@ func shortage_text(cost: Dictionary, repairer: Hero = null) -> String:
 			if repairer != null and int(repairer.carry.get(key, 0)) > 0:
 				in_bag = true
 	return ", ".join(parts) + (". Занеси добычу из мешка в замок" if in_bag else "")
+
+
+## Пока боец не вышел, даже округлённый до полного круг означает последнюю секунду.
+static func _train_seconds(every: float, elapsed: float) -> int:
+	return maxi(1, ceili(every - elapsed))
 
 
 ## Что показывает круг у строения, которое готовит людей.
@@ -3115,8 +3146,12 @@ func _pack_trains() -> PackedByteArray:
 		var frac := 0.0
 		if every > 0.0:
 			frac = clampf(s.train / every, 0.0, 1.0)
+		# На границе секунды ближайшая доля может дать клиенту другое число.
+		# Тогда берём соседнюю долю с той же секундой, что и у хоста.
+		var step := roundi(frac * 255.0)
+		step += _train_seconds(every, step / 255.0 * every) - _train_seconds(every, s.train)
 		buf.put_u16(s.id & 0xffff)
-		buf.put_u8(clampi(int(round(frac * 255.0)), 0, 255))
+		buf.put_u8(clampi(step, 0, 255))
 	return buf.data_array
 
 
@@ -3424,7 +3459,7 @@ func pack_full() -> Dictionary:
 		if String(bags[id].kind) != "":
 			row.append(bags[id].kind)
 		bs.append(row)
-	return {"seed": map.seed_value, "structs": ss, "workshop": workshop_upgrades.duplicate(), "berries": berries, "depot_known": depots.known.duplicate(), "nodes": ns, "plants": plants, "craters": craters, "orders": crater_orders.duplicate(), "stock": stock, "bases": base_stock.duplicate(true), "phase": ["phase", phase, day, phase_left], "wave": ["wave", wave_faction, wave_dirs, wave_total], "wave_left": wave_left, "flank": flank_event(flank_dir, flank_left), "over": over, "bags": bs, "heroes": hero_rows, "soldiers": _pack_soldiers(), "army_orders": _army_orders.duplicate(), "specialties": specialties.duplicate(), "meal": meal, "forge_arms": forge_arms_event(), "castle_paths": castle_paths_event(), "torches": ["torches", torch_lit.duplicate()]}
+	return {"seed": map.seed_value, "structs": ss, "workshop": workshop_upgrades.duplicate(), "berries": berries, "depot_known": depots.known.duplicate(), "nodes": ns, "plants": plants, "craters": craters, "orders": crater_orders.duplicate(), "stock": stock, "bases": base_stock.duplicate(true), "phase": ["phase", phase, day, phase_left], "wave": ["wave", wave_faction, wave_dirs, wave_total], "wave_left": wave_left, "flank": flank_event(flank_dir, flank_left), "over": over, "bags": bs, "heroes": hero_rows, "soldiers": _pack_soldiers(), "trains": _pack_trains(), "army_orders": _army_orders.duplicate(), "specialties": specialties.duplicate(), "meal": meal, "forge_arms": forge_arms_event(), "castle_paths": castle_paths_event(), "torches": ["torches", torch_lit.duplicate()]}
 
 
 func unpack_full(data: Dictionary) -> void:
@@ -3479,6 +3514,8 @@ func unpack_full(data: Dictionary) -> void:
 	meal = data.get("meal", "")
 	if data.has("soldiers"):
 		_unpack_soldiers(data["soldiers"])
+	if data.has("trains"):
+		_unpack_trains(data["trains"])
 	for item in data.get("heroes", []):
 		var row: Array = item
 		if row.size() < 7:

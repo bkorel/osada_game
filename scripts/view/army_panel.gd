@@ -222,7 +222,7 @@ func _build_roster() -> void:
 	grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_scroll.add_child(grid)
 	var widths := [116, 74, 128, 90, 84, 260]
-	for title: String in ["Боец", "В строю", "Квота", "В очереди", "Найм", "Условия пополнения"]:
+	for title: String in ["Боец", "В строю", "Квота", "В очереди", "Найм", "Пополнение"]:
 		var label := _label(grid, title, 16, GOLD)
 		if label.get_index() == 5:
 			label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -374,16 +374,15 @@ func _refresh_roster(opts: Dictionary) -> void:
 		row.plus.disabled = not entry.can_add
 		row.queued.text = str(entry.queued)
 		row.price.text = Defs.cost_text(entry.cost)
-		var reason := String(entry.requirement)
-		if reason == "" and entry.short != "":
-			reason = "Не хватает " + String(entry.short)
-		var tint := WARN
-		if reason == "":
-			tint = DIM
-			reason = "Автоматически по числу отрядов" if entry.kind == "commander" else "—"
-			if entry.alive > entry.quota:
-				reason = "Пополнение приостановлено"
+		var reason := String(entry.wait)
+		var tint := WARN if entry.requirement != "" or entry.queued > 0 else DIM
+		if entry.seconds > 0:
+			reason = "Выйдет через %d с" % entry.seconds
+			tint = GREEN
+		if entry.kind == "commander" and entry.requirement == "":
+			reason += "   ·   Автоматически по числу отрядов"
 		row.reason.text = reason
+		row.reason.add_theme_font_size_override("font_size", 18 if entry.seconds > 0 else 16)
 		row.reason.add_theme_color_override("font_color", tint)
 	_summary.text = "Войско   ·   В строю %d из %d   ·   Свободно для заказа %d" % [total, _st.army_capacity(), _st.army_available()]
 	var use: Dictionary = opts.get("use", {})
