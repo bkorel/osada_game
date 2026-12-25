@@ -369,6 +369,7 @@ func _suite() -> bool:
 	ok = _run("veteran_crew", _veteran_crew) and ok
 	ok = _run("veteran_nights", _veteran_nights) and ok
 	ok = _run("veteran_net", _veteran_net) and ok
+	ok = _run("hero_gate", _hero_gate) and ok
 	ok = _run("north_gate", _north_gate) and ok
 	ok = _run("army_sortie", _army_sortie) and ok
 	ok = _run("army_at_wall", _army_at_wall) and ok
@@ -5972,6 +5973,66 @@ func _army_snap() -> bool:
 		same = got_kind == kind and int(got.home) == home and int(got.squad) == squad
 	print("  снимок: было %d, стало %d, вид %s, место %.2f, здоровье %.1f" % [n, back.size(), got_kind, place, hp])
 	return n == 1 and back.size() == 1 and same and place <= 0.02 and absf(hp - 73.5) <= 0.02
+
+
+## Две пары ворот на одной прямой. Со старта боковой шаг не нужен вовсе,
+## при промахе на 5 см герой обходит косяк, не срезая угол сквозь кладку.
+func _hero_gate() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var left := sim.add_hero(1)
+	var right := sim.add_hero(2)
+	var ok := left.pos.x < 0.0 and right.pos.x > 0.0 and _xy(left.pos, right.pos) > 2.0 * Defs.HERO_RADIUS
+	for h: GameState.Hero in [left, right]:
+		ok = absf(h.pos.x) + Defs.HERO_RADIUS < Defs.CELL and ok
+		for miss in [false, true]:
+			var x := signf(h.pos.x) * 1.6 if miss else h.pos.x
+			for way: float in [1.0, -1.0]:
+				var z := h.pos.z if way > 0.0 else 33.0
+				var pos := Vector3(x, st.ground(x, z), z)
+				var step := Vector3.BACK * (way * Defs.HERO_SPEED / 60.0)
+				for i in 210:
+					var prev := pos
+					pos = st.hero_try_step(pos, step)
+					if not st.hero_fits(pos.x, pos.z) or _xy(prev, pos) > step.length() + 0.00001:
+						print("  недопустимый шаг у ворот ", prev, " → ", pos)
+						return false
+					pos.y = st.hero_surface_y(pos.x, pos.z, prev)
+				var passed := pos.z > 27.0 if way > 0.0 else pos.z < 10.0
+				var shift := absf(pos.x - x)
+				var aligned := shift > 0.0 and shift <= 0.15 if miss else is_zero_approx(shift)
+				print("  ворота героя: x %.2f → %.2f, z %.2f → %.2f, проход %s" % [x, pos.x, z, pos.z, passed])
+				ok = passed and aligned and ok
+
+	# Снаружи у северной стены тот же шаг помогает только после прорубки ворот.
+	var at := Vector3(1.6, 0, -Defs.WALL - 1.46)
+	var short := Vector3.BACK * 0.02
+	var wall := st.hero_try_step(at, short) == at
+	sim.open_gate_cuts()
+	var next := st.hero_try_step(at, short)
+	var slide := next.x < at.x and _xy(at, next) <= short.length() + 0.00001 and st.hero_fits(next.x, next.z)
+	var wide := Vector3(1.9, 0, at.z)
+	var held := st.hero_try_step(wide, short) == wide and not st.hero_fits(at.x, -Defs.WALL)
+	for i in 5:
+		sim._emit(["crater", 1.0, -Defs.WALL, 2.7, 0.85])
+	var crater := not st.hero_can_enter(WorldMap.cell_of(1.0, -Defs.WALL)) and st.hero_try_step(at, short) == at
+	print("  север: упор в стену %s, короткий шаг %s, широкий промах %s, воронка %s" % [wall, slide, held, crater])
+
+	# У боковых ворот кольца меняются оси. После разрушения в проёме остаётся только брешь.
+	var sec := _struct_near(st, "rwall", Vector3(Defs.RING, 0, 12))
+	var gate := st.struct_at(WorldMap.cell_of(Defs.RING, 1.6))
+	if sec == null or gate == null or gate.kind != "rgate":
+		return false
+	st.stock = {"wood": 200, "stone": 200, "iron": 0, "crystal": 0}
+	left.pos = sec.pos + Vector3.RIGHT * 4.0
+	sim.command(left.id, ["use"])
+	var east := Vector3(Defs.RING + 1.46, 0, 1.6)
+	var step_in := Vector3.LEFT * 0.1
+	var ring := gate.alive() and st.hero_try_step(east, step_in).z < east.z
+	sim._damage_struct(gate, gate.hp, gate.pos)
+	var breach := not gate.alive() and st.hero_try_step(east, step_in) == east
+	print("  восток: скольжение у ворот %s, без подруливания у бреши %s" % [ring, breach])
+	return ok and wall and slide and held and crater and ring and breach
 
 
 # ---------- северные ворота: прорубка среднего сегмента ----------

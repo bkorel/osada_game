@@ -72,6 +72,7 @@ const TOWER_TOP := 8.5
 const GATE_TOWER_TOP := 9.92
 const SANCTUARY := Vector3(0, 0, 2)
 const HERO_SPAWN := Vector3(0, 0, 7.5)
+const HERO_SPAWN_OFFSET := 1.4  # от оси ворот, с запасом для плеч обоих героев
 
 const RES := ["wood", "stone", "iron", "crystal", "food"]
 const RES_NAME := {"wood": "Дерево", "stone": "Камень", "iron": "Железо", "crystal": "Кристаллы", "food": "Еда"}
@@ -106,6 +107,7 @@ const CORPSE_TIME := 30.0      # труп лежит и может встать,
 const HERO_HP := 120.0
 const HERO_SPEED := 8.2
 const HERO_RADIUS := 0.45
+const HERO_GATE_SLIDE := 0.15   # максимальная боковая поправка у косяка, м
 const HERO_SIGHT_DAY := 24.0
 const HERO_SIGHT_NIGHT := 15.0
 const HERO_SIGHT_MOUNT := 2.0     # у орудия круг обзора во столько раз шире

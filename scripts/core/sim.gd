@@ -692,7 +692,7 @@ func fill_siege() -> void:
 
 
 func _spawn_point(slot: int) -> Vector3:
-	var p := Defs.HERO_SPAWN + Vector3(-1.6 if slot == 0 else 1.6, 0, 0)
+	var p := Defs.HERO_SPAWN + (Vector3.LEFT if slot == 0 else Vector3.RIGHT) * Defs.HERO_SPAWN_OFFSET
 	p.y = st.ground(p.x, p.z)
 	return p
 

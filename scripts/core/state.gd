@@ -36,6 +36,9 @@ class Struct:
 	func alive() -> bool:
 		return built and (max_hp <= 0.0 or hp > 0.0)
 
+	func is_gate() -> bool:
+		return kind == "gate" or kind == "cdoor" or kind == "rgate"
+
 	func breakable() -> bool:
 		if max_hp <= 0.0:
 			return false
@@ -479,7 +482,7 @@ func hero_can_enter(cell: int) -> bool:
 	var s := struct_at(cell)
 	if s == null or not s.blocks or not s.alive():
 		return true
-	return s.kind == "gate" or s.kind == "cdoor" or s.kind == "rgate"
+	return s.is_gate()
 
 
 ## Юг 0, север 1, восток 2, запад 3. Так же, как сторона стены по знаку координаты.
@@ -681,14 +684,46 @@ func _stair_meets(from: Vector3, wall: Struct) -> bool:
 ## Шаг героя. Стена проходима только по верху своей стороны и только с её лестницы.
 ## С середины лестницы во двор не сходят: вниз — по ней же. Упор внизу лестницы — как у двора.
 func hero_try_step(pos: Vector3, step: Vector3) -> Vector3:
-	if not on_wall_walk(pos) and not hero_fits(pos.x, pos.z):
+	var on_wall := on_wall_walk(pos)
+	if not on_wall and not hero_fits(pos.x, pos.z):
 		return pos + step
 	var out := pos
 	if _hero_step_ok(out, out.x + step.x, out.z):
 		out.x += step.x
 	if _hero_step_ok(out, out.x, out.z + step.z):
 		out.z += step.z
+	if out == pos and not on_wall and not step.is_zero_approx():
+		return _hero_gate_slide(pos, step)
 	return out
+
+
+## При прямом шаге середина следа уже смотрит в створ, а одно плечо упёрлось в кладку.
+## Тратим шаг на скольжение вдоль неё. Вперёд герой пойдёт со следующего шага.
+func _hero_gate_slide(pos: Vector3, step: Vector3) -> Vector3:
+	var front := pos + step + step.normalized() * Defs.HERO_RADIUS
+	var cell := WorldMap.cell_of(front.x, front.z)
+	var gate := struct_at(cell)
+	if gate == null or not gate.is_gate() or not gate.alive() or not hero_can_enter(cell):
+		return pos
+	var inward := _wall_inward(gate)
+	var side := Vector3(-inward.z, 0, inward.x)
+	if not is_zero_approx(step.dot(side)):
+		return pos
+	# Створ шириной две клетки. Оставляем миллиметр, чтобы не попасть ровно на границу клетки.
+	var offset := (pos - gate.pos).dot(side)
+	var shift := absf(offset) + Defs.HERO_RADIUS - Defs.CELL + 0.001
+	if shift <= 0.0 or shift > Defs.HERO_GATE_SLIDE:
+		return pos
+	var toward := -side * signf(offset)
+	var shoulder := front - toward * Defs.HERO_RADIUS
+	var jamb := struct_at(WorldMap.cell_of(shoulder.x, shoulder.z))
+	if jamb == null or not jamb.blocks or not jamb.alive() or jamb.kind not in ["cwall", "gatetower", "wall", "rwall"]:
+		return pos
+	var aligned := pos + toward * shift
+	var slide := pos.move_toward(aligned, step.length())
+	if not _hero_step_ok(pos, slide.x, slide.z) or not hero_fits(aligned.x + step.x, aligned.z + step.z):
+		return pos
+	return slide
 
 
 func _hero_step_ok(from: Vector3, x: float, z: float) -> bool:
