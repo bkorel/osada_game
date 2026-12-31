@@ -382,6 +382,7 @@ func _suite() -> bool:
 	ok = _run("tale_deadline", _tale_deadline) and ok
 	ok = _run("chronicle", _chronicle) and ok
 	ok = _run("epilogue_memory", _epilogue_memory) and ok
+	ok = _run("tale_threads", _tale_threads) and ok
 	ok = _run("tale_guard", _tale_guard) and ok
 	ok = _run("escort_mileage", _escort_mileage) and ok
 	ok = _run("escort_routes", _escort_routes) and ok
@@ -26906,6 +26907,98 @@ func _relic_gift_skills() -> bool:
 	print("  «Ливень» · лучник у героя: ", near.volley, " · у цели без чар: ", far.volley == "")
 	return widest <= column and ranger.rain_left > 0.0 and ranger.rain_radius() > Defs.RAIN_RADIUS \
 		and near.volley == "ice" and far.volley == ""
+
+
+## У решения, попытки и доставки разная память. После рассвета остаётся только факт доставки.
+func _tale_threads() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	var goods := [["мук", "доск"], ["желез", "плит"], ["зерн", "скоб"], ["лес", "осколк"]]
+	var ok := true
+	var font := ThemeDB.fallback_font
+	var width := ChronicleBook.PAGE.x - ChronicleBook.LEFT - 62
+	for n in 4:
+		var last := (n + 1) * Defs.CHAPTER_DAYS
+		for i in 2:
+			st.chronicle.routes.fill(0)
+			st.rescued.fill(0)
+			st.apply(["phase", "night", last, 0.0])
+			var skipped := st.story_entry(h)
+			st.chronicle.routes[n] = i + 1
+			var missed := st.story_entry(h)
+			if missed.lore != Chronicle.memory(st, n) or missed.effect == skipped.effect or not st.escort_entry(h).is_empty():
+				print("  Не вспомнили начатое дело: ", missed)
+				return false
+			st.apply(["phase", "day", last - 1, Defs.DAY_LEN])
+			var follow := st.story_entry(h)
+			st.chronicle.routes[n] = -i - 1
+			var result := Chronicle.memory(st, n)
+			var start := st.escort_entry(h)
+			st.apply(["escort", {"day": st.day, "chapter": n, "status": "failed", "hp": 0.0}])
+			var broken := st.escort_entry(h)
+			st.apply(["phase", "day", last, Defs.DAY_LEN])
+			var retry := st.escort_entry(h)
+			st.apply(["phase", "night", last, 0.0])
+			var expired := st.escort_entry(h)
+			st.apply(["escort", {"day": st.day, "chapter": n, "status": "failed", "hp": 1.0}])
+			var late := st.escort_entry(h)
+			if retry.actions.size() != 2 or broken.hint == late.hint or "разбит" not in broken.effect.to_lower() \
+					or "разбит" in late.effect.to_lower() or late.effect == expired.effect \
+					or broken.lore == start.lore or expired.lore == start.lore or Chronicle.memory(st, n) != result:
+				print("  Глава %d, путь %d: разбитая повозка, закат и пропуск — " % [n + 1, i + 1], broken.effect, " / ", late.effect, " / ", expired.effect)
+				ok = false
+			if n < 3:
+				st.apply(["phase", "day", last + 1, Defs.DAY_LEN])
+				var echo: String = st.story_entry(h).effect
+				st.rescued[n] = 1
+				var delivered: String = st.story_entry(h).effect
+				if echo == delivered or goods[n][i] not in delivered.to_lower() or "разбит" in echo:
+					print("  В следующей главе потерялась доставка: ", delivered)
+					ok = false
+			st.apply(["phase", "day", last - 1, Defs.DAY_LEN])
+			st.rescued[n] = 1
+			st.apply(["phase", "day", last, Defs.DAY_LEN])
+			var arrived := st.escort_entry(h)
+			st.rescued[n] = 2
+			var detour := st.escort_entry(h)
+			if arrived.lore == start.lore or "везут" in arrived.lore or goods[n][i] not in arrived.lore.to_lower() \
+					or arrived.lore != detour.lore or arrived.hint == detour.hint or "К утру" in result:
+				print("  После доставки: ", result, " / ", arrived.lore)
+				ok = false
+			if font.get_string_size(result, HORIZONTAL_ALIGNMENT_LEFT, -1, 18).x > width:
+				print("  Длинная запись в летописи: ", result)
+				ok = false
+			for row: Dictionary in [follow, start, broken, expired, late, arrived, missed]:
+				if font.get_multiline_string_size(row.lore, HORIZONTAL_ALIGNMENT_LEFT, width, 21).y > font.get_height(21) * 4 + 2:
+					print("  Длинная запись в дневнике: ", row.lore)
+					ok = false
+			print("  %d.%d · " % [n + 1, i + 1], arrived.lore)
+	st.apply(["phase", "night", Defs.NIGHTS, 0.0])
+	st.over = "victory"
+	var widest := 0.0
+	var count := 0
+	for names in [0, 1, 2, -1, -2]:
+		for oath in [0, 1, 2, -1, -2]:
+			st.chronicle.routes = [0, 0, names, oath]
+			var lines := {}
+			for third in ([0, 1] if names < 0 else [0]):
+				for fourth in ([0, 2, -1] if oath < 0 else [0]):
+					st.rescued[2] = third
+					st.rescued[3] = maxi(0, fourth)
+					st.escort = {"chapter": 3, "day": st.day, "status": "failed", "hp": 0.0} if fourth == -1 else {}
+					var line: String = st.epilogue()[1]
+					if lines.has(line) or "несут камни" in line or (names != -2 and "звон" in line) or ("разбит" in line) != (fourth == -1):
+						print("  Финал не учитывает главу или обоз: ", line)
+						ok = false
+					lines[line] = true
+					count += 1
+					var length := font.get_string_size(line, HORIZONTAL_ALIGNMENT_LEFT, -1, 21).x
+					if length > 1194.0:
+						print("  Длинная строка эпилога: ", line)
+					widest = maxf(widest, length)
+	print("  Третья и четвёртая главы · вариантов %d, ширина до %.0f из 1194" % [count, widest])
+	return ok and widest <= 1194.0
 
 
 ## Сравниваем обещание до выбора с действием, которое затем разрешит сервер.
