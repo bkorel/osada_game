@@ -516,8 +516,8 @@ var _scout_alert: PanelContainer
 var _scout_line: Label
 var _soul_fill: ColorRect
 var _soul_text: Label
+var _soul_alert: Label
 var _soul_scan := 0.0
-var _soul_alarm := ""
 var _hp_fill: ColorRect
 var _hp_text: Label
 var _enchant: Label
@@ -690,7 +690,6 @@ func setup(p_state: GameState, p_fog: FogView, p_id: int) -> void:
 	top.set_anchors_preset(Control.PRESET_CENTER_TOP)
 	top.grow_horizontal = Control.GROW_DIRECTION_BOTH
 	top.position.y = 10
-	top.alignment = BoxContainer.ALIGNMENT_CENTER
 	top.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.add_child(top)
 	_clock = _label(30, INK)
@@ -715,6 +714,11 @@ func setup(p_state: GameState, p_fog: FogView, p_id: int) -> void:
 	_soul_text.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_shadow(_soul_text)
 	top.add_child(_soul_text)
+	_soul_alert = _label(18, Color("ffb15a"))
+	_soul_alert.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_shadow(_soul_alert)
+	_soul_alert.hide()
+	top.add_child(_soul_alert)
 	_scout_alert = _panel()
 	_scout_alert.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_scout_alert.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
@@ -1376,7 +1380,7 @@ static func _tip_position(bounds: Rect2, at: Vector2, sz: Vector2, taken: Array[
 func catapult_frame() -> Rect2:
 	var view := get_viewport().get_visible_rect()
 	var right := minf(minimap.global_position.x, _roster.global_position.x)
-	var top := _scout_alert.get_global_rect().end.y if _scout_alert.visible else _soul_text.get_global_rect().end.y
+	var top := _clock.get_parent_control().get_global_rect().end.y
 	var area := Rect2()
 	area.position = Vector2(view.end.x - right, top)
 	area.end = Vector2(right, _toast.global_position.y)
@@ -1674,51 +1678,72 @@ func _show_danger(h: GameState.Hero, dt: float) -> void:
 	_danger.visible = not plan.visible and not choice_open()
 
 
-## Пауки попадают во двор и при целой стене. Сначала предупреждаем, где
-## замечен подъём, затем о дворе. Опасность у самого Камня всегда важнее.
+func _warning_side(dir: Vector3) -> String:
+	if absf(dir.x) > absf(dir.z):
+		return "с запада" if dir.x < 0.0 else "с востока"
+	if dir.z == 0.0:
+		return "в центре"
+	return "с севера" if dir.z < 0.0 else "с юга"
+
+
+## Сначала выбираем ближайшего к Камню, чтобы не повторять его во второй строке.
 func _soul_warning() -> String:
-	var climber := ""
-	var inside := false
+	if not st.is_night() or st.over != "":
+		return ""
+	var nearest: GameState.Enemy = null
+	var best_d2 := INF
+	var spiders: Array[GameState.Enemy] = []
 	for id in st.enemies:
 		var e: GameState.Enemy = st.enemies[id]
 		if not e.alive:
 			continue
-		var spider := e.kind == "spider"
-		var yard := st.inside_walls(e.pos)
-		if not yard and not (spider and e.lift > 0.0):
+		if not st.inside_walls(e.pos) and not (e.kind == "spider" and e.lift > 0.0):
 			continue
 		if not _fog.seen(e.pos.x, e.pos.z):
 			continue
 		# Для подсказки берём десять метров до фигуры, включая высоту полёта.
 		var pos := e.pos + Vector3.UP * e.lift
-		if pos.distance_squared_to(Defs.SANCTUARY) <= 10.0 * 10.0:
-			return "Враг у Камня!"
-		if not spider:
+		var d2 := pos.distance_squared_to(Defs.SANCTUARY)
+		if d2 <= 10.0 * 10.0 and d2 < best_d2:
+			nearest = e
+			best_d2 = d2
+		if e.kind == "spider":
+			spiders.append(e)
+
+	var lines := PackedStringArray()
+	if nearest != null:
+		var side := _warning_side(nearest.pos - Defs.SANCTUARY)
+		lines.append("%s у Камня  ·  %s" % [Defs.ENEMIES[nearest.kind]["name"], side])
+	# Как и раньше, прорыв во двор важнее подъёма на стену.
+	var spider: GameState.Enemy = null
+	var stage := "на стене"
+	for candidate in spiders:
+		if candidate == nearest:
 			continue
-		if yard:
-			inside = true
-		elif climber.is_empty():
-			var side := "с севера" if e.pos.z < 0.0 else "с юга"
-			if absf(e.pos.x) > absf(e.pos.z):
-				side = "с запада" if e.pos.x < 0.0 else "с востока"
-			climber = "Паук на стене " + side
-	return "Паук во дворе!" if inside else climber
+		if st.inside_walls(candidate.pos):
+			spider = candidate
+			stage = "во дворе"
+			break
+		if spider == null:
+			spider = candidate
+	if spider != null:
+		lines.append("Паук %s  ·  %s" % [stage, _warning_side(spider.pos)])
+	return "\n".join(lines)
 
 
 func _update_soul_text(soul: GameState.Struct, dt: float) -> void:
-	_soul_scan -= dt
-	if not st.is_night() or st.over != "":
-		_soul_alarm = ""
-		_soul_scan = 0.0
-	elif _soul_scan <= 0.0:
-		_soul_alarm = _soul_warning()
-		_soul_scan = 0.15
 	var line := "Камень души %d / %d" % [ceili(soul.hp), ceili(soul.max_hp)]
-	if not _soul_alarm.is_empty():
-		line += "   ·   " + _soul_alarm
 	if _soul_text.text != line:
 		_soul_text.text = line
-		_soul_text.add_theme_color_override("font_color", DIM if _soul_alarm.is_empty() else Color("ffb15a"))
+	# Пока тревога видна, сразу убираем погибших и ушедших в туман.
+	_soul_scan -= dt
+	if _soul_scan > 0.0:
+		return
+	var warning := _soul_warning()
+	if _soul_alert.text != warning:
+		_soul_alert.text = warning
+		_soul_alert.visible = not warning.is_empty()
+	_soul_scan = 0.15 if warning.is_empty() else 0.0
 
 
 func _update_escort_time() -> void:
