@@ -542,8 +542,12 @@ func refresh(opts: Dictionary) -> bool:
 		var current: Dictionary = _specialty_cards[_pending].offer
 		if not current.ok or current.cmd != _specialty_cmd or _st.day != _pending_day:
 			cancel_confirmation()
-	elif _pending != "" and paths[_pending].blocked != "":
-		cancel_confirmation()
+	elif _pending != "":
+		if paths[_pending].blocked != "":
+			cancel_confirmation()
+		else:
+			# Пока читают подтверждение, боец может стать ветераном или погибнуть.
+			_path_detail(paths[_pending])
 	var focus := get_viewport().gui_get_focus_owner()
 	if focus == null or (focus is Button and focus.disabled):
 		if _dialog.visible:
@@ -606,8 +610,12 @@ func _ask(key: String) -> void:
 	if offer.blocked != "":
 		return
 	_pending = key
-	_detail.text = "%s\n\nС общего склада  ·  %s" % [offer.text, Defs.cost_text(offer.cost)]
+	_path_detail(offer)
 	_show_confirmation()
+
+
+func _path_detail(offer: Dictionary) -> void:
+	_detail.text = "%s\n\nС общего склада  ·  %s" % [offer.text, Defs.cost_text(offer.cost)]
 
 
 func _ask_specialty(kind: String) -> void:

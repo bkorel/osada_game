@@ -498,6 +498,7 @@ func _suite() -> bool:
 	ok = _run("workshop_gates", _workshop_gates) and ok
 	ok = _run("workshop_artillery", _workshop_artillery) and ok
 	ok = _run("castle_paths", _castle_paths) and ok
+	ok = _run("castle_path_preview", _castle_path_preview) and ok
 	ok = _run("castle_fortifications", _castle_fortifications) and ok
 	ok = _run("castle_veterans", _castle_veterans) and ok
 	ok = _run("castle_recruits", _castle_recruits) and ok
@@ -12854,6 +12855,59 @@ func _castle_paths() -> bool:
 	sim.command(1, ["castle_path", "veterans"])
 	print("  два выбора вдвоём, остаток склада ", st.stock)
 	return st.stock == before and st.get("barracks_path") == "recruits" and st.get("workshop_path") == "artillery"
+
+
+## До оплаты видны и ветераны вне казарм, и общий прирост мест только от целых казарм.
+func _castle_path_preview() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	var yard := _army_arm(st)
+	yard.tier = 2
+	var bow := _bow_arm(st)
+	var guns := _of_kind(st, "barracks_musket")
+	guns.built = true
+	guns.hp = 0.0
+	var nest := _of_kind(st, "griffin_nest")
+	nest.built = true
+	h.pos = bow.pos
+	_army_stock(st, 0, 0)
+	var lead := sim._spawn_soldier(yard, "commander")
+	var griffin := sim._spawn_soldier(nest, "griffin")
+	var fallen := sim._spawn_soldier(bow, "archer")
+	var worker := sim._spawn_soldier(_of_kind(st, "hut"), "worker")
+	sim._earn_xp(lead, Defs.VETERAN_XP - 1)
+	sim._earn_xp(griffin, Defs.VETERAN_XP + 1)
+	sim._earn_xp(fallen, Defs.VETERAN_XP)
+	sim._damage_soldier(fallen, fallen.hp)
+	worker.xp = Defs.VETERAN_XP
+	var client := GameState.new(st.map)
+	client.unpack_full(st.pack_full())
+	for side: GameState in [st, client]:
+		var paths: Dictionary = side.options_for(side.heroes[1]).castle_paths
+		var text: String = paths.veterans.text
+		if not text.contains("от 200 опыта") or not text.contains("Предел здоровья +5% → +15%") or not text.contains("Сразу с бонусом — 1"):
+			print("  до оплаты: ", text)
+			return false
+		if not paths.recruits.text.contains("Сразу +3 к числу мест") or not paths.veterans.blocked.contains("Выбор общий до конца партии"):
+			return false
+	sim._earn_xp(lead, 1)
+	for packet in st.pack_dynamic():
+		client.unpack_dynamic(packet, -1)
+	for side: GameState in [st, client]:
+		if not side.options_for(side.heroes[1]).castle_paths.veterans.text.contains("Сразу с бонусом — 2"):
+			return false
+	st.stock = Defs.BARRACKS_PATH_COST.duplicate()
+	sim._damage_soldier(lead, lead.hp)
+	sim._damage_soldier(griffin, griffin.hp)
+	var offer: Dictionary = st.options_for(h).castle_paths.veterans
+	if offer.blocked != "" or not offer.text.contains("Сразу с бонусом — 0"):
+		return false
+	var before := st.army_capacity()
+	sim.command(1, ["castle_path", "recruits"])
+	var locked: Dictionary = st.options_for(h).castle_paths
+	print("  ветеранов у хоста и клиента 1 → 2, после потерь 0, мест после выбора +", st.army_capacity() - before)
+	return st.army_capacity() == before + 3 and locked.recruits.selected and not locked.veterans.text.contains("Сразу")
 
 
 func _castle_fortifications() -> bool:

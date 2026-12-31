@@ -1320,10 +1320,10 @@ func _hearty_active() -> bool:
 	return phase == "night" and meal == "hearty"
 
 
-func soldier_max_hp(u: Soldier) -> float:
+func soldier_max_hp(u: Soldier, path: String = barracks_path) -> float:
 	if u.kind == "worker":
 		return worker_max_hp()
-	var base := u.combat_max_hp(Defs.ELITE_VETERAN_HP_BONUS if barracks_path == "veterans" else Defs.VETERAN_HP_BONUS)
+	var base := u.combat_max_hp(Defs.ELITE_VETERAN_HP_BONUS if path == "veterans" else Defs.VETERAN_HP_BONUS)
 	return base * (1.0 + Defs.HEARTY_HP_BONUS) if u.alive and _hearty_active() else base
 
 
@@ -1337,8 +1337,8 @@ func _refresh_meal_hp() -> void:
 		u.hp = minf(u.hp + maxf(u.max_hp - before, 0.0), u.max_hp)
 
 
-func _recruit_places(s: Struct) -> int:
-	if barracks_path == "recruits" and s.kind.begins_with("barracks_"):
+func _recruit_places(s: Struct, path: String = barracks_path) -> int:
+	if path == "recruits" and s.kind.begins_with("barracks_"):
 		return Defs.RECRUIT_PLACES * squad_count(s)
 	return 0
 
@@ -2894,6 +2894,25 @@ func weapon_reload(kind: String) -> float:
 	return base * Defs.ARTILLERY_CD if workshop_path == "artillery" else base
 
 
+## Сравниваем оба пути с положением сейчас, пока никто из героев не сделал выбор.
+func _barracks_path_labels() -> Dictionary:
+	var recruits := "Новобранцы\n+%d за каждый отряд мечников\nи каждую стрелковую казарму" % Defs.RECRUIT_PLACES
+	var veterans := "Ветераны · от %d опыта\nПредел здоровья +%d%% → +%d%%" % [
+		Defs.VETERAN_XP, roundi(Defs.VETERAN_HP_BONUS * 100), roundi(Defs.ELITE_VETERAN_HP_BONUS * 100)]
+	if barracks_path == "":
+		var places := 0
+		for yard: Struct in _army_yards:
+			if yard.alive():
+				places += _recruit_places(yard, "recruits")
+		var count := 0
+		for u: Soldier in soldiers.values():
+			if u.alive and soldier_max_hp(u, "veterans") > soldier_max_hp(u):
+				count += 1
+		recruits += "\nСразу +%d к числу мест" % places
+		veterans += "\nСразу с бонусом — %d" % count
+	return {"recruits": recruits, "veterans": veterans}
+
+
 ## Сюда попадают только целые постройки в зоне действия героя из options_for.
 func _castle_paths(s: Struct) -> Dictionary:
 	var chosen := workshop_path
@@ -2905,8 +2924,7 @@ func _castle_paths(s: Struct) -> Dictionary:
 	else:
 		chosen = barracks_path
 		cost = Defs.BARRACKS_PATH_COST
-		labels["recruits"] = "Новобранцы · мест в каждом отряде мечников и в каждой стрелковой казарме +%d" % Defs.RECRUIT_PLACES
-		labels["veterans"] = "Ветераны · бонус к запасу здоровья до +%d%%" % roundi(Defs.ELITE_VETERAN_HP_BONUS * 100)
+		labels = _barracks_path_labels()
 	var offers := {}
 	for path: String in labels:
 		var blocked := ""
@@ -2914,6 +2932,9 @@ func _castle_paths(s: Struct) -> Dictionary:
 			blocked = "Уже выбрано" if path == chosen else "До конца партии выбран другой путь"
 		elif not Defs.can_pay(stock, cost):
 			blocked = "Не хватает " + shortage_text(cost)
+			# В казармах нехватка заменяет общую подсказку под кнопками.
+			if s.kind != "workshop":
+				blocked += "\nВыбор общий до конца партии."
 		offers[path] = {"s": s, "what": path, "cost": cost, "text": labels[path], "blocked": blocked, "selected": path == chosen}
 	return offers
 
