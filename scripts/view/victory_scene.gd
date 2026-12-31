@@ -440,10 +440,11 @@ class Honours extends Control:
 		_text(heading, "ПОБЕДА", Vector2(3, 29), 82, CREAM, 5)
 		draw_set_transform(Vector2(size.x * 0.5, size.y - 62))
 		if not result.ending.is_empty():
-			draw_rect(Rect2(-621, -191, 1242, 118), Color("#0b1722e8"))
-			_text(get_theme_default_font(), result.ending[0], Vector2(0, -156), 26, GOLD, 2)
-			_text(get_theme_default_font(), result.ending[1], Vector2(0, -124), 21, CREAM, 2)
-			_text(get_theme_default_font(), result.ending[2], Vector2(0, -94), 17, CREAM, 2)
+			draw_rect(Rect2(-621, -191, 1242, 141), Color("#0b1722e8"))
+			_text(get_theme_default_font(), result.ending[0], Vector2(0, -159), 26, GOLD, 2)
+			_text(get_theme_default_font(), result.ending[1], Vector2(0, -130), 21, CREAM, 2)
+			_text(get_theme_default_font(), result.ending[2], Vector2(0, -96), 21, GOLD, 2)
+			_text(get_theme_default_font(), result.ending[3], Vector2(0, -67), 19, CREAM, 2)
 		var facts := [["Пережито ночей", str(result.nights)]]
 		for look: String in ["hero_meshy", "hero_red"]:
 			if not result.levels.has(look):

@@ -223,6 +223,30 @@ static func _support(choice: int) -> String:
 	return "урон стенам двора −%d%%" % Defs.TALE_WALL_GUARD if choice == 0 else "урон воротам двора −%d%%" % Defs.TALE_GATE_GUARD
 
 
+## Лада с детьми и хуторяне спаслись ещё до выхода обоза.
+## В rescued записана дорога, по которой довезли груз. Кто его вёз, решает глава.
+static func _homecoming(st: GameState) -> String:
+	var delivered := st.rescued[0] > 0
+	match st.chronicle.routes[0]:
+		-1:
+			return "В караульной Лада отсчитывает детям шесть постелей. «Чур, седьмая моя!»" + (" Подмастерья довезли муку." if delivered else "")
+		-2:
+			return "«Хутор пуст. Успели до набега!» — выдыхает гонец. В окнах дозора темно." + (" Плотники довезли доски." if delivered else "")
+		_:
+			return "На столбе у южного дозора её имя читается на ощупь. " + memory(st, 0)
+
+
+static func _seal(st: GameState) -> String:
+	var delivered := st.rescued[1] > 0
+	match st.chronicle.routes[1]:
+		-1:
+			return "«Клеймо наместника!» — ахнул литейщик. Горожане сорвали печати с амбаров." + (" Ученики довезли железо." if delivered else "")
+		-2:
+			return memory(st, 1) + (" Каменотёсы довезли плиты." if delivered else "")
+		_:
+			return memory(st, 1)
+
+
 static func ending(st: GameState) -> Array:
 	var path: Array = st.chronicle.routes
 	var title := "Одинокая крепость"
@@ -233,4 +257,4 @@ static func ending(st: GameState) -> Array:
 	elif path[3] == -2:
 		title = "Живая стража" if path[2] == -2 else "Последняя клятва"
 		line = "В колоколе звучат все имена. Ночью часовые больше не одни." if path[2] == -2 else "У стен опять ставят дома. За Камнем присмотрит сменный караул."
-	return [title, line, memory(st, 0) + " " + memory(st, 1)]
+	return [title, line, _homecoming(st), _seal(st)]

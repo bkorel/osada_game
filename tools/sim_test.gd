@@ -377,6 +377,7 @@ func _suite() -> bool:
 	ok = _run("shot_parapet", _shot_parapet) and ok
 	ok = _run("tale_deadline", _tale_deadline) and ok
 	ok = _run("chronicle", _chronicle) and ok
+	ok = _run("epilogue_memory", _epilogue_memory) and ok
 	ok = _run("tale_guard", _tale_guard) and ok
 	ok = _run("escort_mileage", _escort_mileage) and ok
 	ok = _run("escort_routes", _escort_routes) and ok
@@ -26374,3 +26375,45 @@ func _escort_mileage() -> bool:
 		if absf(left + covered - length) > 0.002:
 			return false
 	return false
+
+
+## Выбор главы определяет, кто уцелел. Короткая дорога и обход дают один и тот же груз.
+func _epilogue_memory() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var client := GameState.new(WorldMap.new(7))
+	st.day = Defs.NIGHTS
+	st.over = "victory"
+	var widest := 0.0
+	for row: Array in [
+		[[-1, -2, -1, -1], "Город двух берегов", "Лада", "седьмая", "муку", "список павших", "плиты"],
+		[[-2, -1, -2, -2], "Живая стража", "гонец", "до набега", "доски", "Клеймо наместника", "железо"],
+		[[1, -1, 0, -1], "Первая переправа", "Лада не вернулась", "огонь погас", "", "литейщик", "железо"],
+		[[-1, 2, 0, -2], "Последняя клятва", "Лада", "седьмая", "муку", Chronicle.LOST[1], ""],
+		[[0, 0, 0, 0], "Одинокая крепость", Chronicle.LOST[0], "дозора", "", Chronicle.LOST[1], ""],
+	]:
+		st.chronicle.routes = row[0]
+		st.rescued.fill(0)
+		var before := st.epilogue()
+		if before.size() != 4 or before[0] != row[1]:
+			print("  ", row[1], " — ожидались две отдельные строки о людях, получено ", before)
+			return false
+		for roads: Array in [[0, 0], [1, 0], [0, 2], [2, 1]]:
+			st.rescued[0] = roads[0] if row[0][0] < 0 else 0
+			st.rescued[1] = roads[1] if row[0][1] < 0 else 0
+			var ending := st.epilogue()
+			client.unpack_full(bytes_to_var(var_to_bytes(st.pack_full())))
+			if client.epilogue() != ending or ending.slice(0, 2) != before.slice(0, 2):
+				return false
+			var first: String = ending[2]
+			var second: String = ending[3]
+			if row[2] not in first or row[3] not in first or row[5] not in second:
+				return false
+			if row[4] != "" and ((row[4] in first) != (roads[0] > 0)):
+				return false
+			if row[6] != "" and ((row[6] in second) != (roads[1] > 0)):
+				return false
+			for line: String in [first, second]:
+				widest = maxf(widest, ThemeDB.fallback_font.get_string_size(line, HORIZONTAL_ALIGNMENT_LEFT, -1, 21).x)
+		print("  ", before[0], " · ", before[2], " ", before[3])
+	print("  ширина строк эпилога %.0f из 1194, снимок клиента совпал" % widest)
+	return widest <= 1194.0
