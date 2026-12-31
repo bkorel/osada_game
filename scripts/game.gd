@@ -2472,6 +2472,17 @@ func _hover_under_cursor() -> Dictionary:
 	var best_t := 1.0e9
 	var best: Dictionary = {}
 	for s: GameState.Struct in st.structs:
+		if s.kind == "watchtower" and not s.built:
+			# У каждого контура свой обзор и свой объём для луча. Между ними можно навести на врага.
+			for at in st.watch_candidates(s):
+				if not fog.seen(at.x, at.z):
+					continue
+				var box := AABB(at - Vector3(1, 0, 1), Vector3(2, 1.1, 2))
+				var hit := _ray_aabb(origin, dir, box)
+				if hit >= 0.0 and hit < best_t:
+					best_t = hit
+					best = _struct_tip(s, true, box)
+			continue
 		if not _struct_seen(s):
 			continue
 		var t := _ray_aabb(origin, dir, _struct_aabb(s))
@@ -2548,10 +2559,11 @@ func _struct_seen(s: GameState.Struct) -> bool:
 	return false
 
 
-func _struct_tip(s: GameState.Struct, follow_mouse: bool) -> Dictionary:
-	var box := _struct_aabb(s)
+func _struct_tip(s: GameState.Struct, follow_mouse: bool, box := AABB()) -> Dictionary:
+	if not box.has_volume():
+		box = _struct_aabb(s)
 	var center := Vector3(box.position.x + box.size.x * 0.5, 0.0, box.position.z + box.size.z * 0.5)
-	var height := _struct_height(s)
+	var height := box.size.y
 	var radius := maxf(box.size.x, box.size.z) * 0.5 + 0.35
 	# Пунктир уже очерчивает участок. Общий круг у длинной секции закрыл бы полэкрана.
 	if s.kind == "rwall" and not s.built and _structs[s.id].wall_mark_visible():

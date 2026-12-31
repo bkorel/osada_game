@@ -78,20 +78,18 @@ static func entries(st: GameState, h: GameState.Hero, reason: String) -> Array:
 static func _find(st: GameState, h: GameState.Hero, item: Dictionary, row: Dictionary, reason: String) -> void:
 	var first: bool = item.key == "oak" or item.key == "feather"
 	var east := h.look == "hero_red"
-	var place := "Место южной дозорной вышки за воротами" if first else "Ближний край %s моста" % ("восточного" if east else "западного")
-	# Площадка не исчезает после постройки вышки. У моста выбираем сторону замка,
-	# чтобы даже после разрушения находку можно было поднять с берега.
-	for s in st.structs:
-		if first:
-			if s.kind != "watchtower" or s.pos.z <= Defs.WALL or absf(s.pos.x) >= s.pos.z:
-				continue
-		elif s.kind != "bridge" or (s.pos.x > 0.0) != east:
-			continue
-		var p := s.pos
-		if not first:
-			p.z += Defs.RELIC_BRIDGE_OFFSET
-		row.target = Vector3(p.x, st.ground(p.x, p.z), p.z)
-		break
+	var place := "Старый южный дозор за воротами" if first else "Ближний край %s моста" % ("восточного" if east else "западного")
+	# Вышку можно построить в другом месте. След у старого дозора остаётся.
+	if first:
+		var post: Vector2 = WorldMap.OUTPOSTS[0]
+		row.target = Vector3(post.x, st.ground(post.x, post.y), post.y)
+	else:
+		# Ближний берег остаётся доступным и после разрушения моста.
+		for s in st.structs:
+			if s.kind == "bridge" and (s.pos.x > 0.0) == east:
+				var point := s.pos + Vector3.BACK * Defs.RELIC_BRIDGE_OFFSET
+				row.target = Vector3(point.x, st.ground(point.x, point.z), point.z)
+				break
 	if reason == "":
 		if st.phase != "day":
 			reason = "Дождись дня"

@@ -44,6 +44,9 @@ const STONE_SITES := [
 ]
 # места под дозорные вышки — по центрам клеток, чтобы преграда совпадала с моделью
 const OUTPOSTS := [Vector2(1, 59), Vector2(-47, 41), Vector2(49, 41), Vector2(-39, -45), Vector2(43, -45)]
+# На развилке, у боковых дорог к северу и ближе к стенам вместо подходов к мостам.
+# Дороги уже свободны от залежей и построек. Не меняем _taken и посев леса.
+const OUTPOST_ALTS := [Vector2(-9, 43), Vector2(-43, 21), Vector2(45, 21), Vector2(-39, -23), Vector2(43, -23)]
 # Дальний пояс: от старого квадрата до гор. Густота мелочи та же, что в старом поле,
 # залежи здесь — награда за дальний поход днём.
 const BELT_FROM := 86.0
@@ -500,9 +503,12 @@ func _build_castle() -> void:
 		var bz := river_z(bx)
 		_add("bridge", Vector3(bx, 0.0, bz), 0.0, _cells_rect(bx - 2, bx + 2, bz - 8, bz + 8), {"blocks": false})
 		_taken.append(Vector3(bx, bz, 9))
-	for p2 in OUTPOSTS:
+	for i in OUTPOSTS.size():
+		var p2: Vector2 = OUTPOSTS[i]
+		var alt: Vector2 = OUTPOST_ALTS[i]
 		var pos := Vector3(p2.x, height(p2.x, p2.y), p2.y)
-		_add("watchtower", pos, 0.0, _cells_rect(p2.x - 1, p2.x + 1, p2.y - 1, p2.y + 1), {"built": false, "blocks": false})
+		var tower := _add("watchtower", pos, 0.0, _cells_rect(p2.x - 1, p2.x + 1, p2.y - 1, p2.y + 1), {"built": false, "blocks": false})
+		tower["watch_alt"] = Vector3(alt.x, height(alt.x, alt.y), alt.y)
 		_taken.append(Vector3(p2.x, p2.y, 5))
 	for s in Defs.SPAWNS:
 		_taken.append(Vector3(s.x, s.z, 9))

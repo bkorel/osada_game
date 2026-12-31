@@ -2207,6 +2207,21 @@ func _use_reach(s: Struct) -> float:
 	return Defs.REACH
 
 
+## Обе разметки относятся к одной вышке. У руин выбор уже сделан.
+func watch_candidates(s: Struct) -> Array[Vector3]:
+	if s.kind == "watchtower" and not s.built:
+		return [s.pos, map.structs[s.id]["watch_alt"]]
+	return [s.pos]
+
+
+func _watch_site_free(s: Struct, at: Vector3) -> bool:
+	var cell := WorldMap.cell_of(at.x, at.z)
+	if block[cell] != 0 and block[cell] != s.id + 1:
+		return false
+	return map.cells[cell] == WorldMap.OPEN and not node_blocks(cell) and hero_fits(at.x, at.z) \
+		and sight_at(at.x, at.z, 1.0 if is_night() else 0.0)
+
+
 ## Расстояние до ломаной дороги. Чужая дорога вышке не нужна: сравнивают с её собственной.
 func watch_road_gap(x: float, z: float, index: int) -> float:
 	var roads: Array = WorldMap.ROADS
@@ -2775,6 +2790,13 @@ func options_for(h: Hero) -> Dictionary:
 		if s.camp >= 0:
 			continue
 		var d := Vector2(s.pos.x - h.pos.x, s.pos.z - h.pos.z).length()
+		var site_pos := s.pos
+		if s.kind == "watchtower" and not s.built:
+			var alt := watch_candidates(s)[1]
+			var gap := Vector2(alt.x - h.pos.x, alt.z - h.pos.z).length()
+			if gap < d:
+				d = gap
+				site_pos = alt
 		if s.kind == "farm":
 			d = farm_gap(s, h.pos)
 		var reach := _use_reach(s)
@@ -2818,6 +2840,10 @@ func options_for(h: Hero) -> Dictionary:
 					var cost: Dictionary = info["cost"]
 					site = {"what": "build", "s": s, "cost": cost, "text": "Построить: %s (%s) — %s" % [info["name"], Defs.cost_text(cost), info["hint"]]}
 			if not site.is_empty() and d < best_use:
+				if s.kind == "watchtower":
+					if not _watch_site_free(s, site_pos):
+						continue
+					site["pos"] = site_pos
 				best_use = d
 				out["use"] = site
 		elif s.kind == "bridge" and not s.alive():
@@ -2960,6 +2986,13 @@ func apply(ev: Array) -> void:
 			if id < 0 or id >= structs.size():
 				return
 			var s := structs[id]
+			if s.kind == "watchtower" and ev.size() > 16:
+				s.pos = ev[16]
+				var cell := WorldMap.cell_of(s.pos.x, s.pos.z)
+				if cell != s.cells[0]:
+					block[s.cells[0]] = 0
+					s.cells = PackedInt32Array([cell])
+					block[cell] = id + 1
 			if ev[10] == "depot":
 				if s.kind != "depot" or ev.size() < 20 or s.pos != ev[16]:
 					return
@@ -3177,6 +3210,8 @@ func struct_event(s: Struct) -> Array:
 	var ev := ["struct", s.id, s.hp, s.max_hp, s.tier, s.built, s.weapon, s.user, s.blocks, s.burn, s.kind, s.model, s.mode, s.post, s.crew, s.post_kind]
 	if s.kind == "depot":
 		ev.append_array([s.pos, s.depot_wood, s.depot_stone, s.depot_iron])
+	elif s.kind == "watchtower":
+		ev.append(s.pos)
 	return ev
 
 

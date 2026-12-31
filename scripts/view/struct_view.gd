@@ -387,6 +387,12 @@ func _make_plot() -> Node3D:
 		bar.position = Vector3(0, rope_y, half).rotated(Vector3.UP, i * PI / 2)
 		bar.rotation.y = i * PI / 2
 		root.add_child(bar)
+	if s.kind == "watchtower":
+		# Низкие колья без указателя. Обе разметки исчезают вместе при смене формы.
+		var second := root.duplicate() as Node3D
+		second.scale.y = 0.65
+		second.position = (st.watch_candidates(s)[1] - s.pos).rotated(Vector3.UP, -s.yaw)
+		root.add_child(second)
 	if marked:
 		_plot_sign(root, 2.4 if big else 1.9)
 		if s.kind == "workshop":

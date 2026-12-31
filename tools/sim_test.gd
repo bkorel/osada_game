@@ -553,6 +553,7 @@ func _suite() -> bool:
 	ok = _run("crew_queue", _crew_queue) and ok
 	ok = _run("crew_replace", _crew_replace) and ok
 	ok = _run("crew_net", _crew_net) and ok
+	ok = _run("watch_sites", _watch_sites) and ok
 	ok = _run("watch_assign", _watch_assign) and ok
 	ok = _run("watch_shot", _watch_shot) and ok
 	ok = _run("watch_recall", _watch_recall) and ok
@@ -686,6 +687,7 @@ func _suite() -> bool:
 	ok = _run("revive_solo", _revive_solo) and ok
 	ok = _run("revive_far", _revive_far) and ok
 	ok = _run("zombie_tower", _zombie_tower) and ok
+	ok = _run("relic_landmark", _relic_landmark) and ok
 	ok = _run("version_gate", _version_gate) and ok
 	ok = _run("version_newer", _version_newer) and ok
 	ok = _run("release_notes", _release_notes) and ok
@@ -24786,3 +24788,121 @@ func _horn_vote() -> bool:
 	sim.events.clear()
 	sim.command(1, st.horn_offer(1).cmd)
 	return st.phase_left == 6.0 and st.horn_by == 0 and _fx_has(sim, "horn")
+
+
+## Два героя одновременно у разных площадок. После выбора даже руины закрепляют место.
+func _watch_sites() -> bool:
+	for seed_value: int in [1, 7, 42, 123, 2026]:
+		var st := GameState.new(WorldMap.new(seed_value))
+		var sim := Sim.new(st, seed_value)
+		var h := sim.add_hero(1)
+		var mate := sim.add_hero(2)
+		var client := GameState.new(WorldMap.new(seed_value))
+		var count := 0
+		for tower in st.structs:
+			if tower.kind != "watchtower":
+				continue
+			var home: Vector2 = WorldMap.OUTPOSTS[count]
+			var places := st.watch_candidates(tower)
+			if places.size() != 2 or places[0] != tower.pos or places != client.watch_candidates(client.structs[tower.id]):
+				return false
+			if Vector2(tower.pos.x, tower.pos.z) != home or _xy(places[0], places[1]) < 16.0:
+				return false
+			for at: Vector3 in places:
+				h.pos = at
+				var cell := WorldMap.cell_of(at.x, at.z)
+				var offer: Dictionary = st.options_for(h).get("use", {})
+				if offer.get("s") != tower or offer.get("what") != "build" or offer.get("pos") != at:
+					print("  нет стройки вышки у ", at, " на зерне ", seed_value)
+					return false
+				if not st.hero_fits(at.x, at.z) or not sim._enemy_can_enter(cell, false) or st.map.cells[cell] != WorldMap.OPEN:
+					return false
+			var choice := (count + seed_value) % 2
+			var chosen: Vector3 = places[choice]
+			var other: Vector3 = places[1 - choice]
+			h.pos = chosen
+			mate.pos = other
+			var price := int(Defs.STRUCT.watchtower.cost.wood)
+			st.stock.wood = price - 1
+			sim.command(1, ["use"])
+			if tower.built or tower.pos != places[0] or st.stock.wood != price - 1:
+				return false
+			st.stock.wood = price * 2
+			sim.events.clear()
+			sim._dirty = false
+			sim.command(1, ["use"])
+			sim.command(2, ["use"])
+			if st.stock.wood != price or not sim._dirty or not st.hero_fits(h.pos.x, h.pos.z) or st.options_for(mate).has("use"):
+				return false
+			var view := StructView.new()
+			view.setup(client.structs[tower.id], client, null)
+			var outline := view._static
+			var marked := false
+			for child: Node3D in outline.get_children():
+				if (view.position + child.position).is_equal_approx(places[1]):
+					marked = true
+			for ev: Array in sim.events:
+				client.apply(ev)
+			view.quiet = true
+			view.refresh()
+			var moved := view.position == chosen and not outline.visible and outline.is_queued_for_deletion()
+			view.free()
+			if not marked or not moved:
+				print("  разметка второй площадки ", marked, ", замена обеих разметок вышкой ", moved)
+				return false
+			if not _watch_site_matches(st, tower.id, chosen, other, true) or not _watch_site_matches(client, tower.id, chosen, other, true):
+				return false
+			if not sim._enemy_can_enter(WorldMap.cell_of(other.x, other.z), false) or sim._enemy_can_enter(tower.cells[0], false):
+				return false
+			sim._damage_struct(tower, tower.hp, chosen)
+			if st.options_for(mate).has("use") or st.options_for(mate).has("repair") or st.options_for(h).get("repair") != tower:
+				return false
+			var late := GameState.new(client.map)
+			late.unpack_full(st.pack_full())
+			if not _watch_site_matches(late, tower.id, chosen, other, false):
+				return false
+			sim._repair(h, Defs.TICK)
+			if not _watch_site_matches(st, tower.id, chosen, other, true):
+				return false
+			count += 1
+		if count != 5:
+			return false
+	print("  вышки: 5 зёрен, обе площадки, общая покупка, событие, снимок руин и починка")
+	return true
+
+
+func _watch_site_matches(st: GameState, id: int, chosen: Vector3, other: Vector3, alive: bool) -> bool:
+	var tower := st.structs[id]
+	var cell := WorldMap.cell_of(chosen.x, chosen.z)
+	var unused := WorldMap.cell_of(other.x, other.z)
+	if not tower.built or tower.alive() != alive or tower.pos != chosen or st.watch_candidates(tower) != [chosen] or tower.cells != PackedInt32Array([cell]):
+		return false
+	if st.struct_at(cell) != tower or st.hero_can_enter(cell) == alive or st.struct_at(unused) != null or not st.hero_fits(other.x, other.z):
+		return false
+	var sight := st.sight_sources(0.0)
+	return _sight_find(sight, chosen.x, chosen.z, Defs.WATCH_SIGHT) == alive and not _sight_find(sight, other.x, other.z, Defs.WATCH_SIGHT)
+
+
+## Выбор площадки вторым героем не должен переместить след или добычу у первого.
+func _relic_landmark() -> bool:
+	var st := GameState.new(WorldMap.new(11))
+	var sim := Sim.new(st, 11)
+	var h := sim.add_hero(1)
+	var mate := sim.add_hero(2)
+	var place: Vector3 = st.story_entry(h).target
+	var alt: Vector2 = WorldMap.OUTPOST_ALTS[0]
+	h.pos = place
+	mate.pos = Vector3(alt.x, st.ground(alt.x, alt.y), alt.y)
+	st.stock.wood = 60
+	sim.command(mate.id, ["use"])
+	var picked := st.struct_at(WorldMap.cell_of(alt.x, alt.y))
+	if not picked or not picked.alive() or picked.kind != "watchtower":
+		return false
+	for hero in [h, mate]:
+		var row: Dictionary = st.relic_entries(hero)[0]
+		if not row.target.is_equal_approx(place) or not st.story_entry(hero).target.is_equal_approx(place):
+			return false
+		if row.actions[0].ok != (hero == h):
+			return false
+	print("  южная вышка ", picked.pos, ", след и реликвии ", place)
+	return true

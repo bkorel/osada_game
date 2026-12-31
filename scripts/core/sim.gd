@@ -1036,6 +1036,8 @@ func _use(h: GameState.Hero) -> void:
 				var pay: Dictionary = offer["cost"]
 				cost = pay
 			if _pay(h.id, cost):
+				if s.kind == "watchtower":
+					s.pos = opt["pos"]
 				s.built = true
 				# Нулевая прочность не становится стеной: иначе _dial закрывает клетку насовсем.
 				s.blocks = s.breakable()
