@@ -1456,12 +1456,16 @@ func _refresh_bag_hint(h: GameState.Hero, carried: int, capacity: int, dt: float
 		_bag_t = maxf(0.0, _bag_t - dt)
 	if _bag_t > 0.0:
 		minimap.highlighted_bag = _last_bag
-		if not h.alive:
-			_bag_hint.text = "Мешок на карте · Подберёт любой герой"
-		elif carried >= capacity:
-			_bag_hint.text = "Мешок на карте · Сначала освободи место"
-		else:
-			_bag_hint.text = "Подойди к мешку — возьмёшь, сколько влезет"
+		var lost: GameState.Bag = st.bags[_last_bag]
+		var where := "Мешок на карте"
+		var action := "заберёт любой герой"
+		if h.alive:
+			var gap := Vector2(h.pos.x - lost.pos.x, h.pos.z - lost.pos.z)
+			where = "До мешка %d м" % ceili(gap.length())
+			action = "освободи место" if carried >= capacity else "подойди за грузом"
+		# После частичного подбора нужен текущий остаток, даже когда
+		# первые несколько единиц забрал напарник.
+		_bag_hint.text = "%s  ·  %s\n%s" % [where, action, Defs.cost_text(lost.carry)]
 	elif stage > 0 and _load_t > 0.0:
 		_load_t = maxf(0.0, _load_t - dt)
 		_bag_hint.text = "Весь груз останется на месте гибели"
