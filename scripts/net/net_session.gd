@@ -6,6 +6,9 @@ extends Node
 
 const PORT := 24680
 const SNAP_EVERY := 1.0 / 15.0
+# Метка формата независима от номера релиза. Старый клиент не знает о заряде
+# лучника в снимке, голосе за закат и выборе места вышки.
+const WIRE_VERSION := Defs.VERSION + "/2"
 const VERSION_REASON := "Нужна та же версия, что у хоста"
 
 signal welcomed(full: Dictionary, id: int)
@@ -57,7 +60,7 @@ func _ready() -> void:
 
 
 func _report_version() -> void:
-	report_version.rpc_id(1, Defs.VERSION)
+	report_version.rpc_id(1, WIRE_VERSION)
 
 
 func _on_connection_failed() -> void:
@@ -162,7 +165,7 @@ func report_version(version: String) -> void:
 	if not is_host():
 		return
 	var id := multiplayer.get_remote_sender_id()
-	if Defs.versions_match(version, Defs.VERSION):
+	if Defs.versions_match(version, WIRE_VERSION):
 		_admit(id)
 		return
 	_reject(id)
