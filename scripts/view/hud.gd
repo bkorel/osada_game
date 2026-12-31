@@ -1762,49 +1762,58 @@ func _warning_side(dir: Vector3) -> String:
 	return "с севера" if dir.z < 0.0 else "с юга"
 
 
-## Сначала выбираем ближайшего к Камню, чтобы не повторять его во второй строке.
+## Держим двух лучших пауков на случай, если один уже назван у Камня.
 func _soul_warning() -> String:
 	if not st.is_night() or st.over != "":
 		return ""
 	var nearest: GameState.Enemy = null
-	var best_d2 := INF
-	var spiders: Array[GameState.Enemy] = []
+	var nearest_key := Vector3.INF
+	var spider: GameState.Enemy = null
+	var spider_key := Vector4.INF
+	var spare: GameState.Enemy = null
+	var spare_key := Vector4.INF
 	for id in st.enemies:
 		var e: GameState.Enemy = st.enemies[id]
 		if not e.alive:
 			continue
-		if not st.inside_walls(e.pos) and not (e.kind == "spider" and e.lift > 0.0):
+		var inside := st.inside_walls(e.pos)
+		if not inside and not (e.kind == "spider" and e.lift > 0.0):
 			continue
 		if not _fog.seen(e.pos.x, e.pos.z):
 			continue
 		# Для подсказки берём десять метров до фигуры, включая высоту полёта.
 		var pos := e.pos + Vector3.UP * e.lift
 		var d2 := pos.distance_squared_to(Defs.SANCTUARY)
-		if d2 <= 10.0 * 10.0 and d2 < best_d2:
+		# Векторы сравниваются по порядку компонент. При равной дальности решают координаты и вид.
+		var key := Vector3(d2, pos.x, pos.z)
+		if d2 <= 10.0 * 10.0 and (key < nearest_key or (key == nearest_key and e.kind < nearest.kind)):
 			nearest = e
-			best_d2 = d2
-		if e.kind == "spider":
-			spiders.append(e)
+			nearest_key = key
+		if e.kind != "spider":
+			continue
+		# Прорыв во двор важнее подъёма на стену при любой дальности.
+		var rank := Vector4(0.0 if inside else 1.0, d2, pos.x, pos.z)
+		if rank < spider_key:
+			spare = spider
+			spare_key = spider_key
+			spider = e
+			spider_key = rank
+		elif rank < spare_key:
+			spare = e
+			spare_key = rank
 
-	var lines := PackedStringArray()
+	var warning := ""
 	if nearest != null:
 		var side := _warning_side(nearest.pos - Defs.SANCTUARY)
-		lines.append("%s у Камня  ·  %s" % [Defs.ENEMIES[nearest.kind]["name"], side])
-	# Как и раньше, прорыв во двор важнее подъёма на стену.
-	var spider: GameState.Enemy = null
-	var stage := "на стене"
-	for candidate in spiders:
-		if candidate == nearest:
-			continue
-		if st.inside_walls(candidate.pos):
-			spider = candidate
-			stage = "во дворе"
-			break
-		if spider == null:
-			spider = candidate
+		warning = Defs.ENEMIES[nearest.kind]["name"] + " у Камня  ·  " + side
+	if spider == nearest:
+		spider = spare
 	if spider != null:
-		lines.append("Паук %s  ·  %s" % [stage, _warning_side(spider.pos)])
-	return "\n".join(lines)
+		if nearest != null:
+			warning += "\n"
+		var stage := "во дворе" if st.inside_walls(spider.pos) else "на стене"
+		warning += "Паук " + stage + "  ·  " + _warning_side(spider.pos)
+	return warning
 
 
 func _update_soul_text(soul: GameState.Struct, dt: float) -> void:
