@@ -510,6 +510,8 @@ var plan: CastlePlan
 var _clock: Label
 var _sub: Label
 var _horn: Label
+var _escort_time: Label
+var _escort_alert: Label
 var _scout_alert: PanelContainer
 var _scout_line: Label
 var _soul_fill: ColorRect
@@ -733,6 +735,11 @@ func setup(p_state: GameState, p_fog: FogView, p_id: int) -> void:
 	root.add_child(minimap)
 	var tale := _label(16, CastlePlan.GOLD)
 	res_box.add_child(tale)
+	_escort_time = _label(15, INK)
+	_escort_alert = _label(16, Color("ff9c77"))
+	for line: Label in [_escort_time, _escort_alert]:
+		line.hide()
+		res_box.add_child(line)
 	add_child(journal)
 	journal.setup(st, my_id, tale, minimap)
 	journal.dismissed.connect(close_choice)
@@ -1714,6 +1721,33 @@ func _update_soul_text(soul: GameState.Struct, dt: float) -> void:
 		_soul_text.add_theme_color_override("font_color", DIM if _soul_alarm.is_empty() else Color("ffb15a"))
 
 
+func _update_escort_time() -> void:
+	var status: String = st.escort.get("status", "")
+	_escort_time.visible = st.phase == "day" and st.over == "" and status in ["moving", "waiting", "ambush"]
+	if not _escort_time.visible:
+		_escort_alert.hide()
+		return
+	# Остановки не входят в нижнюю оценку. Округляем её вниз только для показа.
+	var travel := st.escort_remaining() / Defs.ESCORT_SPEED
+	var line := "Ещё минимум %d с хода" % floori(travel) if travel >= 1.0 else "Меньше секунды хода"
+	if status == "ambush":
+		line += " · Сними засаду!"
+	elif status == "waiting":
+		line += " · Без учёта ожидания"
+	_escort_time.text = line
+
+	# Закат в симуляции наступает до шага повозки, поэтому впритык уже поздно.
+	var alerts := PackedStringArray()
+	if st.phase_left <= Defs.BELL_BEFORE or travel >= st.phase_left:
+		alerts.append("До заката %d с" % ceili(st.phase_left))
+	if travel >= st.phase_left:
+		alerts.append("Обоз не успеет!")
+	elif st.can_horn() and travel >= Defs.HORN_BEFORE:
+		alerts.append("После рога (Q) обоз не успеет за %d с!" % int(Defs.HORN_BEFORE))
+	_escort_alert.text = " · ".join(alerts)
+	_escort_alert.visible = not alerts.is_empty()
+
+
 func _process(dt: float) -> void:
 	if st == null:
 		return
@@ -1791,6 +1825,7 @@ func _process(dt: float) -> void:
 		_clock.add_theme_color_override("font_color", INK if left > Defs.BELL_BEFORE else Color(1.0, 0.7, 0.4))
 	_horn.text = st.horn_offer(my_id).text
 	_horn.visible = _horn.text != ""
+	_update_escort_time()
 	# Предупреждение видно весь отсчёт, даже если на экране уже есть сообщение о бое.
 	_scout_alert.visible = st.is_night() and st.flank_dir >= 0 and st.flank_dir < Defs.BASES.size() and st.flank_left > 0.0 and st.over == ""
 	if _scout_alert.visible:
