@@ -220,7 +220,7 @@ static func guard(st: GameState, kind: String) -> float:
 
 
 static func _support(choice: int) -> String:
-	return "стены двора −%d%%" % Defs.TALE_WALL_GUARD if choice == 0 else "ворота двора −%d%%" % Defs.TALE_GATE_GUARD
+	return "урон стенам двора −%d%%" % Defs.TALE_WALL_GUARD if choice == 0 else "урон воротам двора −%d%%" % Defs.TALE_GATE_GUARD
 
 
 static func ending(st: GameState) -> Array:
