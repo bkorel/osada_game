@@ -700,6 +700,7 @@ func _suite() -> bool:
 	ok = _run("hero_look", _hero_look) and ok
 	ok = _run("hero_reconnect_cd", _hero_reconnect_cd) and ok
 	ok = _run("ring_moat", _ring_moat) and ok
+	ok = _run("ring_paths", _ring_paths) and ok
 	ok = _run("ring_dry", _ring_dry) and ok
 	ok = _run("music_pool", _music_pool) and ok
 	ok = _run("amb_bed", _amb_bed) and ok
@@ -24137,3 +24138,43 @@ func _volley_dawn() -> bool:
 	sim._tick_shots(3.0)
 	print("  рассвет гасит чары у лучника и на летящей стреле")
 	return p.foe.max_hp - p.foe.hp == 9.0
+
+
+## Повреждение удешевляет пролом стены и ворот, но секция кольца открывается пешим только в руинах.
+func _ring_paths() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var sec := _struct_near(st, "rwall", Vector3(12, 0, Defs.RING))
+	var gate := _struct_near(st, "rgate", Vector3(0, 0, Defs.RING))
+	var h := sim.add_hero(1)
+	h.pos = sec.pos + Vector3(0, 0, 5.2)
+	st.stock["stone"] = 200
+	st.stock["wood"] = 200
+	sim.command(h.id, ["use"])
+	if not sec.alive() or not gate.alive():
+		return false
+	var cell := WorldMap.cell_of(sec.pos.x, sec.pos.z)
+	var others := [_of_kind(st, "wall"), _of_kind(st, "gate"), gate]
+	var full := sim._dial_pen_of(false)
+	var ok := true
+	for pct: int in [100, 39, 0]:
+		if pct == 39:
+			for s: GameState.Struct in others:
+				sim._damage_struct(s, s.max_hp * 0.61, s.pos)
+			sim._damage_struct(sec, sec.max_hp * 0.61, sec.pos)
+		elif pct == 0:
+			sim._damage_struct(sec, sec.hp, sec.pos)
+		sim._rebuild_fields()
+		var walk := sim._dial_pen_of(false)
+		var climb := sim._dial_pen_of(true)
+		var open := pct == 0
+		print("  кольцо %d%%: штраф пешим %d, лазающим %d, путь %d / %d" % [pct, walk[cell], climb[cell], sim._field[cell], sim._field_climb[cell]])
+		ok = ok and walk[cell] == (0 if open else -1) and climb[cell] == (0 if open else 40)
+		ok = ok and (sim._field[cell] < Sim.INF) == open and sim._field_climb[cell] < Sim.INF
+		ok = ok and sim._enemy_can_enter(cell, false) == open and sim._enemy_can_enter(cell, true)
+		if pct == 39:
+			for s: GameState.Struct in others:
+				var c := s.cells[0]
+				print("  %s: штраф пешим %d → %d, лазающим %d" % [s.kind, full[c], walk[c], climb[c]])
+				ok = ok and full[c] > 0 and walk[c] == full[c] / 2 and climb[c] == 40
+	return ok
