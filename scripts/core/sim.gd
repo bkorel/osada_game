@@ -9807,7 +9807,12 @@ func _lead_point(e: GameState.Enemy, t: float) -> Vector3:
 	if len2 < 0.25:
 		return e.pos
 	var inv := 1.0 / sqrt(len2)
-	var ahead := float(Defs.ENEMIES[e.kind]["speed"]) * Defs.AIM_LEAD * t
+	var speed := float(Defs.ENEMIES[e.kind]["speed"]) * Defs.AIM_LEAD
+	var ahead := speed * t
+	if e.slow > 0.0:
+		# Лёд может растаять в полёте. Остаток пути враг бежит с обычной скоростью.
+		var slowed := minf(t, e.slow)
+		ahead = speed * _slow_mul(e) * slowed + speed * (t - slowed)
 	var dest := Vector3(e.pos.x + e.step_x * inv * ahead, e.pos.y, e.pos.z + e.step_z * inv * ahead)
 	if _flies(e):
 		return dest

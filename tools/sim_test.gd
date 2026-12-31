@@ -586,6 +586,7 @@ func _suite() -> bool:
 	ok = _run("sight_hero", _sight_hero) and ok
 	ok = _run("yard_pass", _yard_pass) and ok
 	ok = _run("lead_archers_move", _lead_archers_move) and ok
+	ok = _run("lead_ice", _lead_ice) and ok
 	ok = _run("lead_archers_still", _lead_archers_still) and ok
 	ok = _run("lead_bolt_move", _lead_bolt_move) and ok
 	ok = _run("lead_wall", _lead_wall) and ok
@@ -26181,3 +26182,36 @@ func _volley_tally() -> bool:
 	sim._start_night()
 	return client.night_report.volleys == expected and joined.night_report.volleys == expected \
 		and st.night_report.is_empty() and sim._tally.finish(st).volleys.ice.issued == 0
+
+
+## Гоблин бежит за героем поперёк выстрела в 15 м. Короткий лёд кончается в полёте.
+func _lead_ice() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	var bow := sim._spawn_soldier(_bow_arm(st), "archer")
+	var e := _plant(sim, "goblin", Vector3(1, 0, 45))
+	h.pos = e.pos + Vector3.FORWARD * 5.5
+	sim._tick_enemy(e, Defs.TICK)
+	var start := e.pos
+	bow.pos = start + Vector3.RIGHT * 15.0
+	bow.target = e.id
+	var ok := true
+	for ice: float in [Defs.ENCHANT_ICE_TIME, 0.6, 0.0]:
+		e.pos = start
+		e.slow = ice
+		var hp := e.hp
+		sim._loose_archer(bow, Defs.SOLDIERS.archer)
+		if st.shots.size() != 1:
+			return false
+		var shot: GameState.Shot = st.shots.values()[0]
+		for i in ceili(shot.dur / Defs.TICK) + 1:
+			h.pos = e.pos + Vector3.FORWARD * 5.5
+			sim._tick_enemy(e, Defs.TICK)
+			sim._tick_shots(Defs.TICK)
+			if st.shots.is_empty():
+				break
+		print("  стрела с 15 м, лёд %.2f с, полёт %.2f с, до гоблина %.2f м, урон %.0f" % [
+			ice, shot.dur, _xy(shot.to, e.pos), hp - e.hp])
+		ok = ok and e.hp < hp and st.shots.is_empty()
+	return ok
