@@ -225,10 +225,25 @@ func _enemy_guards(st: GameState, fog: FogView, views: Dictionary, camera: Basis
 			_shield(view, fog, camera, BANNER)
 
 
-## Над полоской здоровья сначала виден контур наконечника. После клича или дождя
-## он заполняется, а длина светящегося древка показывает остаток времени.
+## На светлом фоне цвет теряется. Огонь даёт наконечник, лёд — шесть лучей.
+## После клича или дождя середина заполняется и появляется полоска времени.
 func _bow_mark(view: UnitView, camera: Basis, color: Color, left: float) -> void:
 	var at := view.position + Vector3.UP * (view.height + 0.45) + camera.y * 0.28
+	if color == FROST:
+		var center := at + camera.y * 0.37
+		var start := 0.13 if left <= 0.0 else 0.0
+		for axis: Vector2 in [Vector2.UP, Vector2(0.866, 0.5), Vector2(-0.866, 0.5)]:
+			var ray := camera.x * axis.x + camera.y * axis.y
+			var edge := (camera.x * axis.y - camera.y * axis.x) * 0.052
+			for direction: float in [-1.0, 1.0]:
+				var a := center + ray * start * direction
+				var b := center + ray * 0.385 * direction
+				_quad(a - edge, a + edge, b + edge, b - edge, color, 1.0, 0.9)
+		if left > 0.0:
+			var span := camera.x * 0.34 * left / Defs.VOLLEY_TIME
+			var bar := center + camera.y * 0.48
+			_quad(bar - span, bar + span, bar + span + camera.y * 0.09, bar - span + camera.y * 0.09, color, 1.0, 0.9)
+		return
 	var side := camera.x * 0.32
 	var high := at + camera.y * 0.35
 	var inner := at + camera.y * 0.13
