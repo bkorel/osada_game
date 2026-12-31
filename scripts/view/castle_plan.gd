@@ -19,9 +19,16 @@ const SHORT := {
 const SIDES := ["Юг", "Север", "Восток", "Запад"]
 const WALLS := ["wall", "gate", "cwall", "cdoor", "rwall", "rgate"]
 const TOWERS := ["tower", "gatetower", "turret"]
+const SUPPLY := Rect2(247, 17, 136, 44)
+const PREV_ROUTES := Rect2(986, 105, 40, 38)
+const NEXT_ROUTES := Rect2(1088, 105, 40, 38)
+const ROUTES_PER_PAGE := 3
 
 var target: GameState.Struct
 var _st: GameState
+var _fog: FogView
+var _supply := false
+var _page := 0
 var _my_id: int
 var _hover: GameState.Struct
 var _building := false
@@ -35,8 +42,9 @@ var _walls_at_dawn := ""
 var _repair_at_dawn := ""
 
 
-func setup(st: GameState, my_id: int, hint: Label) -> void:
+func setup(st: GameState, my_id: int, hint: Label, fog: FogView) -> void:
 	_st = st
+	_fog = fog
 	_my_id = my_id
 	_hint = hint
 	hide()
@@ -71,12 +79,25 @@ func inspect(point: Vector2) -> void:
 func pin(point: Vector2) -> void:
 	# Game забирает клики ещё до GUI. Переключатель работает в тех же координатах, что и план.
 	if REPORT_BUTTON.has_point(point) and _has_report():
+		_supply = false
 		_show_report = not _show_report
 		queue_redraw()
+		return
+	if SUPPLY.has_point(point) and not _known_depots().is_empty():
+		_show_report = false
+		_supply = not _supply
+		queue_redraw()
+		return
+	if _supply and (PREV_ROUTES.has_point(point) or NEXT_ROUTES.has_point(point)):
+		var pages := ceili(float(_known_depots().size()) / ROUTES_PER_PAGE)
+		if pages > 1:
+			_page = posmod(_page + (1 if NEXT_ROUTES.has_point(point) else -1), pages)
+			queue_redraw()
 		return
 	var s := _pick(point)
 	if s == null or _price(s).is_empty():
 		return
+	_supply = false
 	_show_report = false
 	target = null if target == s else s
 	_building = not s.built
@@ -382,7 +403,12 @@ func _draw_info(s: GameState.Struct) -> void:
 		_text(REPORT_BUTTON.position + Vector2(0, 27), REPORT_BUTTON.size.x, caption, 19, PAPER if hover else GOLD, HORIZONTAL_ALIGNMENT_CENTER)
 	else:
 		draw_line(Vector2(751, 73), Vector2(1128, 73), LINE)
-	if _show_report and _has_report():
+	var depots := _known_depots()
+	if not depots.is_empty():
+		_supply_button(SUPPLY, "Снабжение", _supply)
+	if _supply and not depots.is_empty():
+		_draw_supply(depots)
+	elif _show_report and _has_report():
 		_draw_report(_st.night_report)
 	else:
 		_draw_store(s)
@@ -445,6 +471,140 @@ func _draw_details(s: GameState.Struct) -> void:
 	if s == target:
 		action = "Снять цель"
 	_text(Vector2(751, 415), 380, "ЛКМ   ·   " + action, 20, GOLD)
+
+
+func _known_depots() -> Array[GameState.Struct]:
+	var result: Array[GameState.Struct] = []
+	for i in range(_st.map.structs.size(), _st.structs.size()):
+		var s := _st.structs[i]
+		if s.kind == "depot" and _fog.known(s.pos.x, s.pos.z):
+			result.append(s)
+	return result
+
+
+func _driver(s: GameState.Struct) -> GameState.Soldier:
+	for u: GameState.Soldier in _st.soldiers.values():
+		if u.alive and u.depot_id == s.id:
+			return u
+	return null
+
+
+func _cargo(u: GameState.Soldier) -> Vector3i:
+	return Vector3i.ZERO if u == null else Vector3i(u.cart_wood, u.cart_stone, u.cart_iron)
+
+
+func _last_trip() -> bool:
+	return _st.is_night() or _st.phase_left <= Defs.BELL_BEFORE
+
+
+func _to_load(amount: int) -> String:
+	var left := Defs.DEPOT_CART_CAP - amount
+	if left <= 0:
+		return "На рейс хватает"
+	if _last_trip():
+		return "До полной +%d" % left
+	return "До рейса ещё %d" % left
+
+
+## Задание возчика и таймер его найма остаются у хоста. По остановке
+## телеги нельзя судить о проходимости дороги.
+func _route_status(s: GameState.Struct, u: GameState.Soldier, amount: int) -> String:
+	if not s.alive():
+		return "Мини-склад разрушен · запас сохранён"
+	if not _st.has_building("storehouse"):
+		return "Восстанови склад в замке"
+	if u == null:
+		if not _st.has_building("hut"):
+			return "Нет возчика · нужна хижина работяг"
+		if _st.is_night():
+			return "Нет возчика · ночью найма нет"
+		var lack := _st.shortage_text(_st.recruit_cost("worker"))
+		if not lack.is_empty():
+			return "На найм нужно ещё · " + lack
+		return "Хижина готовит возчика"
+	if u.hidden:
+		return "Возчик укрылся в хижине"
+	if not _fog.seen(u.pos.x, u.pos.z):
+		return "Возчик вне обзора"
+	if _cargo(u) != Vector3i.ZERO:
+		return "Возчик везёт груз в замок" if u.moving else "Телега с грузом стоит"
+	var near := Vector2(u.pos.x - s.pos.x, u.pos.z - s.pos.z).length() <= Defs.REACH
+	if near and (amount >= Defs.DEPOT_CART_CAP or (_last_trip() and amount > 0)):
+		return "Возчик у мини-склада"
+	if _st.is_night():
+		return "Ночью за грузом не выезжают"
+	if _last_trip():
+		return "После колокола новых выездов нет"
+	if near:
+		return "Возчик ждёт полной загрузки"
+	return "Возчик едет за грузом" if u.moving else "Пустая телега стоит"
+
+
+func depot_tip(s: GameState.Struct) -> PackedStringArray:
+	var u := _driver(s)
+	var cart := _cargo(u)
+	var amount := s.depot_wood + s.depot_stone + s.depot_iron
+	return PackedStringArray([
+		"На месте %d · дерево %d, камень %d, железо %d" % [amount, s.depot_wood, s.depot_stone, s.depot_iron],
+		"В телеге %d · дерево %d, камень %d, железо %d" % [cart.x + cart.y + cart.z, cart.x, cart.y, cart.z],
+		_load_rule() if _last_trip() else "Рейс от %d ед. · %s" % [Defs.DEPOT_CART_CAP, _to_load(amount)],
+		_route_status(s, u, amount),
+		"[Tab]  План двора · Снабжение",
+	])
+
+
+func _load_rule() -> String:
+	if _last_trip():
+		return "После колокола берут и меньше %d ед." % Defs.DEPOT_CART_CAP
+	return "Для рейса нужно %d ед. в сумме" % Defs.DEPOT_CART_CAP
+
+
+func _supply_button(rect: Rect2, title: String, active := false) -> void:
+	var hot := rect.has_point(get_local_mouse_position())
+	draw_rect(rect, Color("304940") if active else Color("25323b"))
+	draw_rect(rect, PAPER if hot else (MINT if active else GOLD), false, 1.5)
+	_text(Vector2(rect.position.x, rect.get_center().y + 6), rect.size.x, title, 18, MINT if active else PAPER, HORIZONTAL_ALIGNMENT_CENTER)
+
+
+func _draw_supply(depots: Array[GameState.Struct]) -> void:
+	var pages := ceili(float(depots.size()) / ROUTES_PER_PAGE)
+	_page = mini(_page, pages - 1)
+	_text(Vector2(751, 131), 230, "Рейсы в замок", 20, PAPER)
+	if pages > 1:
+		_supply_button(PREV_ROUTES, "‹")
+		_supply_button(NEXT_ROUTES, "›")
+		var counter := "%d/%d" % [_page + 1, pages]
+		_text(Vector2(PREV_ROUTES.end.x, 130), NEXT_ROUTES.position.x - PREV_ROUTES.end.x, counter, 16, PAPER, HORIZONTAL_ALIGNMENT_CENTER)
+	_text(Vector2(751, 162), 377, _load_rule(), 17, GOLD)
+	for i in 4:
+		_text(Vector2(844 + 71 * i, 194), 71, ["Дерево", "Камень", "Железо", "Всего"][i], 16, MUTED, HORIZONTAL_ALIGNMENT_CENTER)
+	_supply_row(218, "В замке", Vector3i(_st.stock.wood, _st.stock.stone, _st.stock.iron), PAPER)
+	var start := _page * ROUTES_PER_PAGE
+	for i in range(start, mini(start + ROUTES_PER_PAGE, depots.size())):
+		_draw_route(depots[i], 256 + (i - start) * 137)
+	_text(Vector2(751, 646), 377, "Груз пополнит запас замка при разгрузке.", 16, MUTED)
+
+
+func _supply_row(y: int, title: String, amounts: Vector3i, tone: Color) -> void:
+	_text(Vector2(751, y), 93, title, 16, MUTED)
+	var values := [amounts.x, amounts.y, amounts.z, amounts.x + amounts.y + amounts.z]
+	for i in 4:
+		_text(Vector2(844 + 71 * i, y), 71, str(values[i]), 17, tone if values[i] > 0 else MUTED, HORIZONTAL_ALIGNMENT_CENTER)
+
+
+func _draw_route(s: GameState.Struct, y: int) -> void:
+	var u := _driver(s)
+	var amount := s.depot_wood + s.depot_stone + s.depot_iron
+	var tint := MINT if amount >= Defs.DEPOT_CART_CAP else GOLD
+	var where := "%s %d м · %s %d м" % ["С" if s.pos.z < 0 else "Ю", absf(s.pos.z),
+		"З" if s.pos.x < 0 else "В", absf(s.pos.x)]
+	_text(Vector2(751, y), 190, where, 16, PAPER)
+	_text(Vector2(945, y), 183, _to_load(amount), 16, tint, HORIZONTAL_ALIGNMENT_RIGHT)
+	draw_rect(Rect2(751, y + 9, 377, 4), LINE)
+	draw_rect(Rect2(751, y + 9, 377 * minf(1.0, float(amount) / Defs.DEPOT_CART_CAP), 4), tint)
+	_supply_row(y + 36, "На месте", Vector3i(s.depot_wood, s.depot_stone, s.depot_iron), PAPER)
+	_supply_row(y + 60, "В телеге", _cargo(u), MINT)
+	_text(Vector2(751, y + 86), 377, _route_status(s, u, amount), 17, BAD if not s.alive() else PAPER)
 
 
 func _draw_report(report: Dictionary) -> void:

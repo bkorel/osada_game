@@ -2,8 +2,13 @@ extends Node3D
 ## Открытый помост в одну клетку. Навес отнесён к заднему краю,
 ## чтобы сверху было видно, что осталось в трёх закромах.
 
+# Места от переднего края в глубину и вверх, в размерах камня или слитка.
+const PILE := [Vector2(0, 0), Vector2(1, 0), Vector2(2, 0), Vector2(0.5, 1), Vector2(1.5, 1), Vector2(1, 2)]
+
 static var _frame: ArrayMesh
+static var _gauge: ArrayMesh
 var _shed: MeshInstance3D
+var _fill: MeshInstance3D
 var _ruins: Node3D
 var _logs: Array[Node3D] = []
 var _stones: Array[Node3D] = []
@@ -16,6 +21,11 @@ func sync(s: GameState.Struct) -> void:
 		_shed = MeshInstance3D.new()
 		_shed.mesh = frame()
 		add_child(_shed)
+		_fill = MeshInstance3D.new()
+		_fill.mesh = _gauge
+		_fill.position = Vector3(-0.9, 1.74, -0.12)
+		_fill.rotation.x = 0.24
+		_shed.add_child(_fill)
 	_shed.visible = s.built and s.alive()
 	if not _shed.visible and _ruins == null:
 		_ruins = Models.make("ruins_small")
@@ -23,31 +33,37 @@ func sync(s: GameState.Struct) -> void:
 		add_child(_ruins)
 	if _ruins != null:
 		_ruins.visible = not _shed.visible
-	# Объём стопок приблизительный, точные числа — в подсказке.
-	var logs := clampi(ceili(s.depot_wood / 5.0), 0, 3)
-	var stones := clampi(ceili(s.depot_stone / 3.0), 0, 5)
-	var iron := clampi(ceili(s.depot_iron / 3.0), 0, 6)
+	# Золотая полоса на навесе меряет один рейс, в том числе смешанный.
+	var amount := s.depot_wood + s.depot_stone + s.depot_iron
+	_fill.visible = amount > 0
+	if _fill.visible:
+		_fill.scale.x = minf(1.0, float(amount) / Defs.DEPOT_CART_CAP)
+	var logs := _pieces(s.depot_wood)
+	var stones := _pieces(s.depot_stone)
+	var iron := _pieces(s.depot_iron)
 	while _logs.size() < logs:
 		var i := _logs.size()
 		var timber := Models.make("tree_log")
 		timber.scale = Vector3(0.39, 0.41, 0.41)
-		timber.rotation.y = PI if i == 1 else 0.0
-		timber.position = Vector3([-0.68, -0.425, -0.55][i], 0.24 if i < 2 else 0.46, 0.05)
+		timber.rotation.y = PI if i % 2 else 0.0
+		timber.position = Vector3(-0.68 + (i % 2) * 0.255, 0.24 + floorf(i / 2.0) * 0.24, 0.05)
 		_shed.add_child(timber)
 		_logs.append(timber)
 	while _stones.size() < stones:
 		var i := _stones.size()
+		var slot: Vector2 = PILE[i]
 		var stone := Models.make("boulder")
 		stone.scale = Vector3(0.56, 0.55, 0.52)
 		stone.rotation.y = 1.8 * i
-		stone.position = Vector3(0, 0.46 if i < 3 else 0.81, [0.57, 0.15, -0.27, 0.36, -0.06][i])
+		stone.position = Vector3(0, 0.46 + slot.y * 0.35, 0.57 - slot.x * 0.42)
 		_shed.add_child(stone)
 		_stones.append(stone)
 	while _iron.size() < iron:
 		var i := _iron.size()
+		var slot: Vector2 = PILE[i]
 		var bar := MeshInstance3D.new()
 		bar.mesh = _iron_bar()
-		bar.position = Vector3(0.55, 0.24 + floorf(i / 3.0) * 0.19, 0.58 - (i % 3) * 0.37)
+		bar.position = Vector3(0.55, 0.24 + slot.y * 0.19, 0.58 - slot.x * 0.37)
 		_shed.add_child(bar)
 		_iron.append(bar)
 	for i in _logs.size():
@@ -56,6 +72,11 @@ func sync(s: GameState.Struct) -> void:
 		_stones[i].visible = i < stones
 	for i in _iron.size():
 		_iron[i].visible = i < iron
+
+
+## Первую единицу видно сразу, шестой предмет появляется только на полную телегу.
+static func _pieces(amount: int) -> int:
+	return 0 if amount == 0 else clampi(floori(float(amount) * PILE.size() / Defs.DEPOT_CART_CAP), 1, PILE.size())
 
 
 static func _iron_bar() -> ArrayMesh:
@@ -109,7 +130,13 @@ static func frame() -> ArrayMesh:
 		_board(surface, Vector3(x, 1.75, -0.47), Vector3(0.218, 0.08, 1.04), tint, Basis(Vector3.RIGHT, 0.24))
 		_board(surface, Vector3(x, 1.55, 0.03), Vector3(0.204, 0.18 if i % 2 else 0.25, 0.05), tint)
 	_board(surface, Vector3(0, 1.9, -0.94), Vector3(2, 0.1, 0.12), honey)
+	_board(surface, Vector3(0, 1.72, -0.12), Vector3(1.88, 0.055, 0.23), dark, Basis(Vector3.RIGHT, 0.24))
 	_frame = surface.commit()
+	# Начало полосы остаётся у левого края при любом заполнении.
+	surface.begin(Mesh.PRIMITIVE_TRIANGLES)
+	surface.set_material(Models.material_for(null))
+	_board(surface, Vector3(0.9, 0.025, 0), Vector3(1.8, 0.025, 0.16), gold)
+	_gauge = surface.commit()
 	return _frame
 
 

@@ -2658,9 +2658,7 @@ func _struct_lines(s: GameState.Struct) -> PackedStringArray:
 	if s.max_hp > 0.0:
 		lines.append("Здоровье %d / %d" % [maxi(int(ceil(s.hp)), 0), int(round(s.max_hp))])
 	if s.kind == "depot":
-		lines.append("Дерево %d   ·   Камень %d   ·   Железо %d" % [s.depot_wood, s.depot_stone, s.depot_iron])
-		if not s.alive():
-			lines.append("Запасы сохранятся до восстановления")
+		lines.append_array(hud.plan.depot_tip(s))
 	if _struct_has_tier(info, s.kind):
 		lines.append("Ярус %d" % s.tier)
 	# Орудие на башне. Стена и ворота оружия не несут — строки атаки у них нет.

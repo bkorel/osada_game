@@ -604,7 +604,7 @@ func setup(p_state: GameState, p_fog: FogView, p_id: int) -> void:
 	res_box.add_child(goal)
 	plan = CastlePlan.new()
 	add_child(plan)
-	plan.setup(st, my_id, goal)
+	plan.setup(st, my_id, goal, _fog)
 	_carry.draw.connect(_draw_deposit)
 	_dawn = _panel()
 	_dawn.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
