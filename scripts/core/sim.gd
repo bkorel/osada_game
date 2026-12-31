@@ -7041,7 +7041,7 @@ func _flyer_under(at: Vector3) -> GameState.Enemy:
 	return best
 
 
-## У болта со стены есть уклон к видимой цели. Свой парапет, как площадка
+## Уклон болта задаёт только видимая цель. Свой парапет, как площадка
 ## орудия, не перехватывает выстрел. Дальше все преграды проверяет _shot_line.
 func _hero_arrow(h: GameState.Hero, shot: GameState.Shot, dir: Vector3) -> Vector3:
 	var origin := shot.pos
@@ -7066,7 +7066,7 @@ func _hero_arrow(h: GameState.Hero, shot: GameState.Shot, dir: Vector3) -> Vecto
 		var slack := float(Defs.ENEMIES[foe.kind]["r"]) + Defs.SHOT_MARGIN
 		if off.length() > slack:
 			continue
-		if shot.launch >= 0 and not st.sight_at(foe.pos.x, foe.pos.z, 1.0 if st.is_night() else 0.0):
+		if not st.sight_at(foe.pos.x, foe.pos.z, 1.0 if st.is_night() else 0.0):
 			continue
 		best_t = along
 		best = foe

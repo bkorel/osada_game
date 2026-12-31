@@ -377,6 +377,7 @@ func _suite() -> bool:
 	ok = _run("boulder_aim_people", _boulder_aim_people) and ok
 	ok = _run("boulder_aim_flight", _boulder_aim_flight) and ok
 	ok = _run("shot_parapet", _shot_parapet) and ok
+	ok = _run("sight_crossbow", _sight_crossbow) and ok
 	ok = _run("tale_deadline", _tale_deadline) and ok
 	ok = _run("chronicle", _chronicle) and ok
 	ok = _run("epilogue_memory", _epilogue_memory) and ok
@@ -5688,6 +5689,65 @@ func _shot_parapet() -> bool:
 		var blind := sim._hero_arrow(h, probe, Vector3.FORWARD)
 		print("  за туманом: ", hidden, ", направление ", blind)
 		ok = hidden and probe.launch == middle.id and blind == Vector3.FORWARD and ok
+	return ok
+
+
+## Скрытая цель не должна менять направление болта даже на краю полосы захвата.
+func _sight_arrow(sim: Sim, h: GameState.Hero, target: GameState.Enemy = null) -> bool:
+	sim.st.shots.clear()
+	h.shoot_cd = 0.0
+	sim.command(h.id, ["shoot", Vector3.FORWARD])
+	if sim.st.shots.size() != 1:
+		return false
+	var shot: GameState.Shot = sim.st.shots.values()[0]
+	if target == null:
+		return shot.dir == Vector3.FORWARD
+	var at := target.pos + Vector3.UP * (target.lift + 1.0)
+	return shot.dir.is_equal_approx((at - shot.pos).normalized())
+
+
+func _sight_crossbow() -> bool:
+	var st := GameState.new(WorldMap.new(11))
+	var sim := Sim.new(st, 11)
+	var h := sim.add_hero(1)
+	var scout := sim.add_hero(2)
+	_sight_night(st)
+	var ok := true
+	for place in ["земля", "стена", "вышка врага"]:
+		var close: GameState.Enemy
+		if place == "вышка врага":
+			var tower := _of_kind(st, "camp_watch")
+			_sight_raise(tower)
+			sim._post_watch(tower)
+			close = sim._watch_guard(tower)
+			h.pos = tower.pos + Vector3.BACK * 20.0 + Vector3.LEFT * 0.5
+			h.pos.y = st.ground(h.pos.x, h.pos.z)
+		else:
+			if place == "стена":
+				var wall := _struct_near(st, "wall", Vector3(0, 0, -Defs.WALL))
+				h.pos = wall.pos + Vector3.UP * st._wall_deck(wall)
+			else:
+				h.pos = Vector3(0, st.ground(0, 85), 85)
+			close = _plant(sim, "wyvern", h.pos + Vector3.FORWARD * 20.0 + Vector3.RIGHT * 0.5)
+		var far := _plant(sim, "bat", h.pos + Vector3.FORWARD * 25.0 + Vector3.LEFT * 0.5)
+		scout.pos = h.pos
+		var blind := _sight_arrow(sim, h)
+		var hp := close.hp
+		_fly_shots(sim, 1.0)
+		# Туман не мешает уже выпущенному болту задеть летуна на его пути.
+		var damage := hp - close.hp
+		if close.watch_id < 0:
+			ok = is_equal_approx(damage, Defs.BOLT_DMG) and ok
+		# Сначала напарник видит только дальнего нетопыря, затем обе цели.
+		scout.pos = h.pos + Vector3.FORWARD * 38.0
+		var split := not st.sight_at(close.pos.x, close.pos.z, 1.0) and st.sight_at(far.pos.x, far.pos.z, 1.0)
+		var farther := _sight_arrow(sim, h, far)
+		scout.pos = h.pos + Vector3.FORWARD * 12.0
+		var nearer := _sight_arrow(sim, h, close)
+		hp = close.hp
+		_fly_shots(sim, 1.0)
+		print("  арбалет, %s: вслепую %s (урон %.0f), дальняя %s, ближняя %s (урон %.0f)" % [place, blind, damage, farther, nearer, hp - close.hp])
+		ok = blind and split and farther and nearer and is_equal_approx(hp - close.hp, Defs.BOLT_DMG) and ok
 	return ok
 
 
