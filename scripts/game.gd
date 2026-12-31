@@ -27,6 +27,7 @@ var st: GameState
 var sim: Sim
 var net: NetSession
 
+var _ditches := {}
 var terrain: TerrainView
 var nature: NatureView
 var _berry_view: BerryView
@@ -239,10 +240,21 @@ func _append_struct_views() -> void:
 		var s := st.structs[_structs.size()]
 		var view := StructView.new()
 		add_child(view)
+		if s.kind == "rwall":
+			view.water_material = terrain.water_material
 		view.setup(s, st, fx)
 		_structs.append(view)
 		if s.kind == "rwall" and not s.built:
 			_outer_sites.append(view)
+		elif s.kind == "rwall":
+			_clear_moat(s)
+
+
+func _clear_moat(wall: GameState.Struct) -> void:
+	if wall.built and not _ditches.has(wall.id):
+		_ditches[wall.id] = true
+		terrain.clear_moat(st, wall)
+		nature.clear_moat()
 
 
 func _build_view() -> void:
@@ -1165,6 +1177,8 @@ func _on_event(ev: Array, following: Array) -> void:
 		"struct":
 			_append_struct_views()
 			var view := _structs[ev[1]]
+			if view.s.kind == "rwall":
+				_clear_moat(view.s)
 			view.quiet = not fog.known(view.s.pos.x, view.s.pos.z)
 			view.refresh()
 			view.quiet = false

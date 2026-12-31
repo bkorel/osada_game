@@ -92,6 +92,7 @@ var _wall_ghost: Node3D
 var _preview_mat: StandardMaterial3D
 var _wall_mark: MeshInstance3D
 var _mark_craters := -1
+var water_material: ShaderMaterial
 var _moat: Node3D
 var _stair: Node3D
 var _stair_key := -2
@@ -1149,11 +1150,13 @@ func _build_moat() -> void:
 	box.size = size
 	water.mesh = box
 	water.position.y = 0.12
-	var mat := StandardMaterial3D.new()
-	mat.albedo_color = Color(0.16, 0.34, 0.36)
-	mat.roughness = 0.18
-	mat.transparency = BaseMaterial3D.TRANSPARENCY_DISABLED
-	water.material_override = mat
+	if water_material != null:
+		water.material_override = water_material
+	else:
+		var mat := StandardMaterial3D.new()
+		mat.albedo_color = Color(0.16, 0.34, 0.36)
+		mat.roughness = 0.18
+		water.material_override = mat
 	root.add_child(water)
 	_moat = root
 

@@ -16,6 +16,7 @@ var _roads := PackedVector2Array()
 var _plots := PackedByteArray()
 var _mat: ShaderMaterial
 var _tone := FastNoiseLite.new()
+var water_material: ShaderMaterial
 var _grass: Array = []          # по кускам: {"mm": MultiMesh, "pos": PackedVector3Array}
 var _rng := RandomNumberGenerator.new()
 
@@ -247,6 +248,7 @@ func _build_water() -> void:
 	mi.position = Vector3(0, WorldMap.WATER_Y, -62.0)
 	var mat := ShaderMaterial.new()
 	mat.shader = load("res://shaders/water.gdshader")
+	water_material = mat
 	mat.set_shader_parameter("noise_tex", noise_tex)
 	mi.material_override = mat
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
@@ -483,6 +485,25 @@ func crater(x: float, z: float, radius: float, depth: float = 1.0) -> void:
 		for i in pts.size():
 			if absf(pts[i].x - x) < r and absf(pts[i].z - z) < r and Vector2(pts[i].x - x, pts[i].z - z).length() < radius * 1.25:
 				mm.set_instance_transform(i, Transform3D(Basis().scaled(Vector3.ZERO), pts[i]))
+
+
+## Вырытый ров остаётся и после разрушения стены. Убираем растения только
+## при первой покупке секции или при подключении к уже начатой партии.
+func clear_moat(st: GameState, wall: GameState.Struct) -> void:
+	var at := Vector2(wall.pos.x, wall.pos.z) + Vector2.ONE * Defs.HALF
+	var margin := (wall.cells.size() + Defs.RING_MOAT_DEPTH + 1) * Defs.CELL
+	var lo := Vector2i(((at - Vector2.ONE * margin) / GRASS_CHUNK).floor())
+	var hi := Vector2i(((at + Vector2.ONE * margin) / GRASS_CHUNK).floor())
+	for item: Dictionary in _grass:
+		var key: Vector2i = item.key
+		if key.x < lo.x or key.x > hi.x or key.y < lo.y or key.y > hi.y:
+			continue
+		var pts: PackedVector3Array = item.pos
+		var mm: MultiMesh = item.mm
+		for i in pts.size():
+			var p := pts[i]
+			if st.moat_at(WorldMap.cell_of(p.x, p.z)):
+				mm.set_instance_transform(i, Transform3D(Basis().scaled(Vector3.ZERO), p))
 
 
 ## Куда на земле указывает луч из камеры.

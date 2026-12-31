@@ -5,6 +5,7 @@ extends Node3D
 var st: GameState
 var fx: Fx
 
+var _bank: Array[Array] = []
 var _groups := {}       # модель -> {"mm": MultiMesh, "xf": Array}
 var _ref := {}          # id ресурсной точки -> [модель, индекс]
 var _fallback := {}
@@ -53,6 +54,10 @@ func build(p_state: GameState, p_fx: Fx) -> void:
 			_spawn_flies(d["pos"])
 		if not lists.has(model):
 			lists[model] = []
+		var at: Vector3 = d["pos"]
+		if absf(maxf(absf(at.x), absf(at.z)) - Defs.RING) <= Defs.CELL * (Defs.RING_MOAT_DEPTH + 1):
+			if model == "fence" or model.begins_with("bush") or model in LIFE_MODELS:
+				_bank.append([model, lists[model].size(), at])
 		lists[model].append(Transform3D(Basis(Vector3.UP, d["yaw"]).scaled(Vector3.ONE * float(d["scale"])), d["pos"]))
 		_light_for(model, d["pos"])
 	for model in lists:
@@ -90,6 +95,18 @@ func build(p_state: GameState, p_fx: Fx) -> void:
 		elif n.kind == "crystal":
 			_add_vein(n)
 	_sync_planted()
+
+
+## Снимаем только декор. Залежи и ягоды по-прежнему можно собирать.
+func clear_moat() -> void:
+	for i in range(_bank.size() - 1, -1, -1):
+		var item := _bank[i]
+		var pos: Vector3 = item[2]
+		if st.moat_at(WorldMap.cell_of(pos.x, pos.z)):
+			if _groups.has(item[0]):
+				var mm: MultiMesh = _groups[item[0]].mm
+				mm.set_instance_transform(item[1], Transform3D(Basis().scaled(Vector3.ZERO), pos))
+			_bank.remove_at(i)
 
 
 ## Доля видимой мелочи жизни мира — тот же множитель, что у травы в настройках графики.
