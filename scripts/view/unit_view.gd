@@ -16,8 +16,11 @@ static var night := 0.0:
 		night = value
 		if _overlay != null:
 			_overlay.set_shader_parameter("night", night)
+		if _metal != null:
+			_shade_metal()
 # Все фигуры пишут в трафарет один номер. Накладка одна на всех.
 static var _writers := {}
+static var _metal: StandardMaterial3D
 static var _overlay: ShaderMaterial
 const _ShooterTrim := preload("res://scripts/view/shooter_trim.gd")
 var _shooter: _ShooterTrim
@@ -44,6 +47,9 @@ var _shadow_want := false
 var _bar: MeshInstance3D
 var _meshes: Array = []
 var _flash := 0.0
+var _flash_peak := 0.0
+const FLASH_TIME := 0.14
+var _reaction: HitReaction
 var _marks := true             # полоска, силуэт и вспышка; в серой зоне у врага выключены
 var _goal := Vector3.ZERO
 var _goal_yaw := 0.0
@@ -170,8 +176,18 @@ static func _writer_for(src: Material) -> Material:
 	mat.stencil_flags = BaseMaterial3D.STENCIL_FLAG_WRITE
 	mat.stencil_compare = BaseMaterial3D.STENCIL_COMPARE_ALWAYS
 	mat.stencil_reference = 1
+	if src.resource_name == "metal":
+		_metal = mat
+		_shade_metal()
 	_writers[key] = mat
 	return mat
+
+
+## На маленьком шлеме узкое отражение факела теряется между пикселями.
+## Меняем только копию материала фигур, у построек и реквизита свой металл.
+static func _shade_metal() -> void:
+	_metal.roughness = lerpf(0.36, 0.45, night)
+	_metal.metallic = lerpf(0.62, 0.54, night)
 
 
 static func _ensure_overlay() -> void:
@@ -183,6 +199,19 @@ static func _ensure_overlay() -> void:
 	_overlay.shader = load("res://shaders/unit_flash.gdshader")
 	_overlay.set_shader_parameter("night", night)
 	_overlay.next_pass = xray
+
+
+## Общий материал живёт и между партиями. Заставке маска ушедшей карты не нужна.
+static func bind_fog(fog: FogView) -> void:
+	_ensure_overlay()
+	_overlay.set_shader_parameter("half_size", Defs.HALF)
+	_overlay.set_shader_parameter("fog_tex", fog.tex)
+	fog.tree_exiting.connect(_unbind_fog.bind(fog.tex), CONNECT_ONE_SHOT)
+
+
+static func _unbind_fog(texture: Texture2D) -> void:
+	if _overlay.get_shader_parameter("fog_tex") == texture:
+		_overlay.set_shader_parameter("fog_tex", null)
 
 
 ## Базовый проход отмечает видимые пиксели любой фигуры, накладка рисует силуэт в остальных.
@@ -199,9 +228,9 @@ func _bind_shell() -> void:
 			if src == null:
 				continue
 			mi.set_surface_override_material(s, _writer_for(src))
-		mi.material_overlay = _overlay
+		mi.material_overlay = _overlay if _marks else null
 		mi.set_instance_shader_parameter("xray", _xray)
-		mi.set_instance_shader_parameter("flash", 0.0)
+		mi.set_instance_shader_parameter("flash", _flash_peak * smoothstep(0.0, FLASH_TIME, _flash))
 		if moon_rim > 0.0:
 			mi.set_instance_shader_parameter("moon_rim", moon_rim)
 
@@ -792,6 +821,7 @@ func set_offscreen(off: bool) -> void:
 			_fall.play()
 			_fall_hold = false
 	if off:
+		_clear_impact()
 		_quench_light()
 		_breath_set_emit(false)
 		if _breath_light != null:
@@ -879,10 +909,10 @@ func follow(pos: Vector3, yaw: float, moving: bool, dt: float) -> void:
 		if not _is_swing(_busy):
 			_charge_clear()
 	if _flash > 0.0:
-		_flash -= dt
-		if _flash <= 0.0:
-			for mi: MeshInstance3D in _meshes:
-				mi.set_instance_shader_parameter("flash", 0.0)
+		_flash = maxf(0.0, _flash - dt)
+		_show_flash()
+	if _reaction != null and _reaction.active:
+		_reaction.advance(dt, busy())
 
 
 func set_hp(frac: float, show_full: bool = false) -> void:
@@ -899,10 +929,9 @@ func set_marks(on: bool) -> void:
 		if on:
 			_bind_shell()
 		else:
-			_flash = 0.0
+			_clear_impact()
 			for mi: MeshInstance3D in _meshes:
 				mi.material_overlay = null
-				mi.set_instance_shader_parameter("flash", 0.0)
 	if not _marks and _bar != null:
 		_bar.visible = false
 
@@ -1106,6 +1135,7 @@ func die(bury: bool = true, ground_y: float = NAN, settled: bool = false) -> voi
 	if _dead:
 		return
 	_dead = true
+	_clear_impact()
 	if _shooter != null:
 		_shooter.set_glint(-1.0)
 	_frozen = false
@@ -1207,12 +1237,94 @@ func busy() -> bool:
 	return _busy != ""
 
 
-func hit_flash(strength: float = 0.7) -> void:
-	if _dead or not _marks:
+func hit_flash(strength: float = 0.7, push: Vector3 = Vector3.ZERO) -> void:
+	if _dead or not _marks or _offscreen:
 		return
-	_flash = 0.09
+	_flash_peak = maxf(strength, _flash_peak * smoothstep(0.0, FLASH_TIME, _flash))
+	_flash = FLASH_TIME
+	_show_flash()
+	if _reaction != null:
+		push.y = 0.0
+		_reaction.kick(global_basis.z if push.is_zero_approx() else push, busy())
+
+
+func _show_flash() -> void:
+	var amount := _flash_peak * smoothstep(0.0, FLASH_TIME, _flash)
 	for mi: MeshInstance3D in _meshes:
-		mi.set_instance_shader_parameter("flash", strength)
+		mi.set_instance_shader_parameter("flash", amount)
+
+
+func _clear_impact() -> void:
+	if _flash > 0.0:
+		_flash = 0.0
+		_show_flash()
+	if _reaction != null:
+		_reaction.active = false
+
+
+func enable_reaction(rig: Skeleton3D, knight: bool) -> void:
+	_reaction = HitReaction.new()
+	_reaction.active = false
+	_reaction.waist = rig.find_bone("spine_01" if knight else "Spine02")
+	_reaction.chest = rig.find_bone("spine_03" if knight else "Spine")
+	if knight:
+		_reaction.shield = model.find_child("shield_hand", true, false) as MeshInstance3D
+		_reaction.arm = rig.find_bone("upperarm_l")
+		_reaction.hand = rig.find_bone("hand_l")
+	rig.add_child(_reaction)
+
+
+## Скелет даёт модификатору уже смешанный кадр и сам снимает поправки после отрисовки.
+## Направление толчка остаётся в мире, даже если герой во время удара развернулся.
+class HitReaction extends SkeletonModifier3D:
+	var waist: int
+	var chest: int
+	var shield: MeshInstance3D
+	var arm: int
+	var hand: int
+	var _age := 0.0
+	var _scale := 1.0
+	var _axis := Vector3.ZERO
+	var _start := Vector3.ZERO
+	var _bend := Vector3.ZERO
+
+	func kick(push: Vector3, attacking: bool) -> void:
+		_start = _bend if active else Vector3.ZERO
+		_axis = Vector3.UP.cross(push).normalized()
+		_age = 0.0
+		_scale = 0.58 if attacking else 1.0
+		active = true
+
+	func advance(dt: float, attacking: bool) -> void:
+		_age += dt
+		if _age >= 0.28:
+			active = false
+			return
+		_scale = move_toward(_scale, 0.58 if attacking else 1.0, dt * 8.0)
+		_bend = _start.lerp(_axis * _scale, smoothstep(0.0, 0.055, _age))
+		_bend *= 1.0 - smoothstep(0.055, 0.25, _age)
+
+	func _process_modification_with_delta(_delta: float) -> void:
+		var rig := get_skeleton()
+		var local := rig.global_basis.orthonormalized().inverse()
+		var bend := local * _bend
+		_turn(rig, waist, bend, 12.0)
+		_turn(rig, chest, bend, 7.0)
+		# За спиной щит уже едет с позвоночником. В руке он подаётся
+		# с локтем чуть позже корпуса. Обе руки на арбалете остаются в хвате.
+		if shield != null and shield.visible:
+			var lag := smoothstep(0.015, 0.075, _age) * (1.0 - smoothstep(0.075, 0.28, _age))
+			var recoil := local * _axis * lag * _scale
+			_turn(rig, arm, recoil, -13.0)
+			_turn(rig, hand, recoil, 18.0)
+
+	func _turn(rig: Skeleton3D, bone: int, bend: Vector3, degrees: float) -> void:
+		if bone < 0 or bend.is_zero_approx():
+			return
+		var parent := rig.get_bone_global_pose(rig.get_bone_parent(bone))
+		var axis := parent.basis.orthonormalized().inverse() * bend
+		var delta := Quaternion(axis.normalized(), deg_to_rad(degrees) * axis.length())
+		rig.set_bone_pose_rotation(bone, delta * rig.get_bone_pose_rotation(bone))
 
 
 func _play(name: String, speed: float) -> void:

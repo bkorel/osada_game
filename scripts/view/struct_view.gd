@@ -37,6 +37,7 @@ var fx: Fx
 var quiet := true                # пока true — меняем вид без обломков (первичная расстановка, туман)
 
 var _kind_model := ""
+static var _masonry: StandardMaterial3D
 var _whole: MeshInstance3D
 var _set := {}
 var _pieces: Array = []
@@ -452,6 +453,41 @@ func _workshop_boards(root: Node3D) -> void:
 
 # ---------- стены из блоков ----------
 
+## Рисунок в метрах мира совпадает на целой секции и на каждом уцелевшем
+## блоке. Соседние секции из одной модели получают разный крап.
+static func _dress_wall(part: MeshInstance3D) -> void:
+	if part == null or part.mesh == null:
+		return
+	if _masonry == null:
+		var noise := FastNoiseLite.new()
+		noise.seed = 81
+		noise.frequency = 0.085
+		noise.fractal_octaves = 4
+		noise.fractal_gain = 0.58
+		var ramp := Gradient.new()
+		ramp.set_color(0, Color("beb8ae"))
+		ramp.add_point(0.53, Color("eeeae4"))
+		var grain := NoiseTexture2D.new()
+		grain.width = 256
+		grain.height = 256
+		grain.seamless = true
+		grain.color_ramp = ramp
+		grain.noise = noise
+		_masonry = StandardMaterial3D.new()
+		_masonry.vertex_color_use_as_albedo = true
+		_masonry.uv1_triplanar = true
+		_masonry.uv1_world_triplanar = true
+		_masonry.uv1_scale = Vector3.ONE * 0.09
+		_masonry.albedo_texture = grain
+		_masonry.roughness_texture = grain
+		_masonry.roughness = 1.0
+		_masonry.metallic_specular = 0.23
+	for i in part.mesh.get_surface_count():
+		var mat := part.mesh.surface_get_material(i)
+		if mat != null and mat.resource_name == "matte":
+			part.set_surface_override_material(i, _masonry)
+
+
 func _load_chunks(model: String) -> void:
 	var grew := _kind_model != ""
 	_kind_model = model
@@ -464,6 +500,7 @@ func _load_chunks(model: String) -> void:
 		_whole.queue_free()
 	_whole = MeshInstance3D.new()
 	_whole.mesh = _set["whole"]
+	_dress_wall(_whole)
 	add_child(_whole)
 	var chunks: Array = _set["chunks"]
 	_pieces.resize(chunks.size())
@@ -510,6 +547,7 @@ func _apply_chunks() -> void:
 		if keep and node == null:
 			node = MeshInstance3D.new()
 			node.mesh = chunks[i][0]
+			_dress_wall(node)
 			node.transform = chunks[i][1]
 			add_child(node)
 			_pieces[i] = node
@@ -1018,6 +1056,7 @@ func _build_outer_wall(preview: bool = false) -> void:
 				mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			_wall_ghost.add_child(piece)
 		else:
+			_dress_wall(piece.find_child("whole", true, false) as MeshInstance3D)
 			add_child(piece)
 			_outer.append(piece)
 

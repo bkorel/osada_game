@@ -47,6 +47,68 @@ func setup(view: UnitView, knight: bool) -> void:
 	tools.free()
 	view._bind_shell()
 	_install(view.player)
+	view.enable_reaction(_rig, knight)
+
+
+## В hero_hit есть вид врага, но нет его номера. У хоста известны цель
+## и время контакта, клиенту остаются видимые замахи того же вида.
+static func impact_direction(st: GameState, fog: FogView, id: int, by: String, enemies: Dictionary, shots: Dictionary) -> Vector3:
+	var hero: GameState.Hero = st.heroes.get(id)
+	if hero == null or not hero.alive or hero.mount >= 0:
+		return Vector3.ZERO
+	if by.is_empty():
+		return _shot_direction(hero.pos + Vector3.UP, fog, shots, st.shots)
+	var best := INF
+	var push := Vector3.ZERO
+	var spec: Dictionary = Defs.ENEMIES.get(by, {})
+	var hit := float(spec.get("hit", 0.5))
+	var contact := float(spec.get("alen", 0.7)) * hit
+	for e: GameState.Enemy in st.enemies.values():
+		if not e.alive or e.kind != by or not fog.seen(e.pos.x, e.pos.z):
+			continue
+		var offset := hero.pos - e.pos
+		offset.y = 0.0
+		if e.target_hero == id and e.hit_done and absf(e.attack_t - contact) <= Defs.TICK + 0.001:
+			return offset
+		if not is_instance_valid(enemies.get(e.id)) or offset.length() > float(spec.get("reach", 2.0)) + 2.0:
+			continue
+		var view: UnitView = enemies[e.id]
+		if not view.visible or not view.busy() or view.player == null or view.player.current_animation.is_empty():
+			continue
+		var phase := view.player.current_animation_position / maxf(0.001, view.player.current_animation_length)
+		var facing := -view.global_basis.z.dot(offset.normalized())
+		var score := offset.length() - facing + 5.0 * absf(phase - hit)
+		if score < best:
+			best = score
+			push = offset
+	return push
+
+
+## Снаряд уже мог исчезнуть из состояния. До синхронизации вида ещё
+## известен его последний отрезок. Источник за границей обзора не ищем.
+static func _shot_direction(at: Vector3, fog: FogView, shots: Dictionary, flying: Dictionary) -> Vector3:
+	var best := 1.25
+	var push := Vector3.ZERO
+	for node: Node3D in shots.values():
+		if not node.visible or not node.has_meta("incoming") or not fog.seen(node.position.x, node.position.z):
+			continue
+		var shot: GameState.Shot = node.get_meta("incoming")
+		# Хост уже убрал попавший снаряд. У клиента снимок может прийти позже события.
+		if (shot.foe or shot.radius > 0.0) and flying.has(shot.id):
+			continue
+		if not fog.seen(shot.pos.x, shot.pos.z):
+			continue
+		if shot.kind == "boulder":
+			var away := at - shot.pos
+			away.y = 0.0
+			if away.length() <= shot.radius and not away.is_zero_approx():
+				return away
+		var end := shot.pos + shot.dir * 1.5
+		var gap := at.distance_to(Geometry3D.get_closest_point_to_segment(at, node.position, end))
+		if gap < best:
+			best = gap
+			push = shot.dir
+	return push
 
 
 func _install(player: AnimationPlayer) -> void:

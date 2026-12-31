@@ -309,6 +309,7 @@ func _build_view() -> void:
 	_magic.seen = fog.seen
 	add_child(fog)
 	fog.setup(terrain.noise_tex, cam)
+	UnitView.bind_fog(fog)
 	fog.reveal_all = args.has("reveal")
 	castle_torches.build(st, fog)
 	hud = Hud.new()
@@ -1399,14 +1400,14 @@ func _on_fx(kind: String, pos: Vector3, a: Variant, b: Variant, following: Array
 				_wall_combat_until = _clock + _WALL_COMBAT_HOLD
 				hud.hurt()
 				fx.shake = maxf(fx.shake, 0.18)
-			if _heroes.has(a) and is_instance_valid(_heroes[a]):
-				_heroes[a].hit_flash(0.30)
+			if seen and is_instance_valid(_heroes.get(a)):
+				_heroes[a].hit_flash(0.30, HeroTools.impact_direction(st, fog, a, b, _enemies, _shots))
 			if seen and not _armor_contact(kind, pos, a, b):
 				fx.burst(pos, Color(0.7, 0.1, 0.08), 6, 4.5, 0.15, 0.45, -14.0, 80.0)
 		"hero_down":
 			fx.puff(pos + Vector3(0, 0.8, 0), Color(0.5, 0.2, 0.2), 10, 1.6, 0.9)
 		"soldier_hit":
-			if _soldiers.has(a) and is_instance_valid(_soldiers[a]):
+			if seen and is_instance_valid(_soldiers.get(a)):
 				_soldiers[a].hit_flash(0.18)
 			if seen and not _armor_contact(kind, pos, a, b):
 				fx.burst(pos, Color(0.45, 0.55, 0.85), 5, 4.0, 0.12, 0.4, -12.0, 80.0)
@@ -1483,9 +1484,9 @@ func _make_enemy(e: GameState.Enemy, model_name: String) -> UnitView:
 	var d: Dictionary = Defs.ENEMIES[e.kind]
 	var view: UnitView = _DragonView.new(st, e, _structs) if d["role"] == "drake" else UnitView.new()
 	add_child(view)
-	# У чудовищ вся стая идёт без факелов и в тени стены сливается с землёй.
+	# У пехоты без факелов тёмный металл теряется на траве.
 	if not d.has("light"):
-		view.moon_rim = 1.0 if d["faction"] == "beasts" else 0.55
+		view.moon_rim = 1.0 if d["faction"] == "beasts" or e.kind in ["knight", "shieldbearer"] else 0.78
 	var big: bool = float(d.get("h", 1.8)) > 2.4 or float(d["r"]) > 0.7
 	view.setup(model_name, Color(0.7, 0.2, 0.2), Color(0.86, 0.2, 0.15), float(d.get("h", 1.8)), Color(1.0, 0.25, 0.2, 0.0 if big else 0.26), true)
 	view.walk_speed = clampf(float(d["speed"]) / float(d.get("pace", 1.3 * pow(view.height, 0.7))), 0.45, 2.3)
@@ -1584,6 +1585,7 @@ func _sync_heroes(dt: float) -> void:
 				continue
 			view = UnitView.new()
 			add_child(view)
+			view.moon_rim = 0.48
 			view.setup(model_name, Color(0.3, 0.5, 0.9), Color(0.3, 0.8, 0.35), 1.9, Color(0.35, 0.65, 1.0, 0.7) if knight else Color(1.0, 0.45, 0.35, 0.7))
 			if knight or model_name == "hero_red":
 				HeroTools.new().setup(view, knight)
@@ -1811,7 +1813,7 @@ func _sync_soldiers(dt: float) -> void:
 			add_child(view)
 			# В тени стены лунный блик отделяет шлемы и щиты от земли.
 			if u.kind != "worker":
-				view.moon_rim = 0.65
+				view.moon_rim = 0.82
 			# Синий силуэт как у героя, но слабее: за стеной свой строй читается, героя не перекрывает.
 			view.setup(model_name, Color(0.3, 0.5, 0.9), Color(0.35, 0.75, 1.0), float(spec["h"]), Color(0.35, 0.65, 1.0, 0.32), true)
 			view.walk_speed = clampf(float(spec["speed"]) / 2.4, 0.6, 2.2)
@@ -1924,6 +1926,9 @@ func _sync_shots(dt: float) -> void:
 		var node: Node3D = _shots.get(id)
 		if node == null:
 			node = _make_shot(s.kind)
+			# На клиенте в снимке нет стороны выстрела.
+			if s.kind == "boulder" or ((s.foe or sim == null) and s.kind in ["arrow", "fire_arrow", "blob"]):
+				node.set_meta("incoming", s)
 			add_child(node)
 			node.position = s.pos
 			_shots[id] = node
