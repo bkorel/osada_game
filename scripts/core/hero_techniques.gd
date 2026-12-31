@@ -23,7 +23,12 @@ static func cooldown(look: String, slot: int) -> float:
 
 ## При покупке мастерства уже начавшееся восстановление идёт по старому сроку.
 static func cooldown_for(h: GameState.Hero, slot: int) -> float:
-	return cooldown(h.look, slot) / (1.0 + h.mastery_bonus("recovery") / 100.0)
+	var base := cooldown(h.look, slot)
+	if slot == 1:
+		base -= h.relic_bonus("flurry")
+	elif slot == 2:
+		base -= h.relic_bonus("spring")
+	return base / (1.0 + h.mastery_bonus("recovery") / 100.0)
 
 
 static func power(h: GameState.Hero, slot: int) -> float:
@@ -43,7 +48,7 @@ static func ready(h: GameState.Hero, slot: int) -> bool:
 static func pack(h: GameState.Hero) -> Array:
 	return [h.combo, h.combo_left, h.ability_cd.duplicate(), h.ability_lock, h.ability_slot,
 		h.aura_left, h.rain_pos, h.rain_left, h.swing, h.spin_left, h.ability_levels.duplicate(),
-		h.xp, h.ability_points, h.gear, h.mastery_points, h.mastery.duplicate()]
+		h.xp, h.ability_points, h.gear, h.mastery_points, h.mastery.duplicate(), h.relics.duplicate()]
 
 
 static func unpack(h: GameState.Hero, row: Array) -> void:
@@ -69,6 +74,8 @@ static func unpack(h: GameState.Hero, row: Array) -> void:
 	else:
 		h.mastery_points = 0
 		h.mastery.fill(0)
+	if row.size() > 16:
+		h.read_relics(row[16])
 
 
 static func begin_swing(h: GameState.Hero) -> void:
@@ -77,6 +84,8 @@ static func begin_swing(h: GameState.Hero) -> void:
 		return
 	h.combo = h.combo % Defs.COMBO_DAMAGE.size() + 1
 	h.combo_left = Defs.COMBO_WINDOW
+	if h.relics.has("bell"):
+		h.combo_left += Defs.RELIC_COMBO_WINDOW
 
 
 static func _break_combo(h: GameState.Hero) -> void:
@@ -227,10 +236,14 @@ static func sword_hit(sim: Sim, h: GameState.Hero, e: GameState.Enemy, damage: f
 	if not _reachable(sim, h.pos, e):
 		return false
 	# Один маркер перед первым настоящим попаданием. Обычные hit остаются у всех целей.
-	if first_hit and h.combo == Defs.COMBO_DAMAGE.size():
-		sim._fx("combo_hit", e.pos, h.id, e.id)
 	var mul := float(Defs.COMBO_DAMAGE[h.combo - 1]) if h.combo > 0 else 1.0
-	sim._damage_enemy(e, damage * mul, "sword", h.id)
+	var amount := damage * mul
+	if h.combo == Defs.COMBO_DAMAGE.size():
+		amount += h.relic_bonus("anvil")
+		if first_hit:
+			sim._fx("combo_hit", e.pos, h.id, e.id)
+			h.ability_cd[0] = maxf(h.ability_cd[0] - h.relic_bonus("echo"), 0.0)
+	sim._damage_enemy(e, amount, "sword", h.id)
 	if h.enchant != "":
 		HeroMagic.hit(sim, h.id, h.enchant, e)
 	if h.combo == Defs.COMBO_DAMAGE.size():
@@ -252,12 +265,20 @@ static func _reachable(sim: Sim, pos: Vector3, e: GameState.Enemy) -> bool:
 
 static func _spin(sim: Sim, h: GameState.Hero) -> void:
 	var damage := Defs.SPIN_DAMAGE * power(h, 1) * sim._forge()
+	var radius := h.spin_radius()
+	var push := Defs.SPIN_PUSH + h.relic_bonus("repel")
+	var hit := false
 	for e: GameState.Enemy in sim.st.enemies.values():
-		if not e.alive or sim._xz(e.pos, h.pos) > Defs.SPIN_RADIUS + float(Defs.ENEMIES[e.kind]["r"]):
+		if not e.alive or sim._xz(e.pos, h.pos) > radius + float(Defs.ENEMIES[e.kind]["r"]):
 			continue
 		if _reachable(sim, h.pos, e):
+			hit = true
 			sim._damage_enemy(e, damage, "sword", h.id)
-			_push(sim, e, sim._flat(e.pos - h.pos), Defs.SPIN_PUSH)
+			_push(sim, e, sim._flat(e.pos - h.pos), push)
+	if hit and h.relics.has("heart") and h.hp < h.max_hp:
+		var before := h.hp
+		h.hp = minf(h.hp + h.relic_bonus("heart"), h.max_hp)
+		sim._float_heal(sim._num_key("h", h.id), h.hp - before, h.pos + Vector3.UP * 1.2)
 
 
 ## Проверяем капсулу фактически пройденного отрезка, а не круг вокруг конца рывка.
@@ -303,10 +324,13 @@ static func _hasten(st: GameState, h: GameState.Hero, dt: float) -> void:
 
 static func _fan(sim: Sim, h: GameState.Hero, dir: Vector3) -> void:
 	# Общий список попаданий, чтобы вплотную один противник не получил все стрелы.
-	var damage := Defs.FAN_DAMAGE * power(h, 1)
+	var damage := h.fan_damage() * power(h, 1)
 	var hit := {}
-	for i in Defs.FAN_COUNT:
-		var angle := deg_to_rad(Defs.FAN_ANGLE) * (float(i) / (Defs.FAN_COUNT - 1) - 0.5)
+	# Крайние стрелы добавляем с тем же шагом. Старые летят по прежним направлениям.
+	var count := h.fan_count()
+	var spread := deg_to_rad(h.fan_angle())
+	for i in count:
+		var angle := spread * (float(i) / (count - 1) - 0.5)
 		_arrow(sim, h, dir.rotated(Vector3.UP, angle), damage, hit)
 
 
@@ -325,7 +349,8 @@ static func _arrow(sim: Sim, h: GameState.Hero, dir: Vector3, damage: float, hit
 ## Навесной залп проверяет, кто остался в круге в момент падения. Стены и своих не задевает.
 static func _rain(sim: Sim, h: GameState.Hero) -> void:
 	var damage := Defs.RAIN_DAMAGE * power(h, 3) * sim._forge()
+	var radius := h.rain_radius()
 	sim._fx("rain", h.rain_pos, h.id, h.rain_waves)
 	for e: GameState.Enemy in sim.st.enemies.values():
-		if e.alive and sim._xz(e.pos, h.rain_pos) <= Defs.RAIN_RADIUS + float(Defs.ENEMIES[e.kind]["r"]):
+		if e.alive and sim._xz(e.pos, h.rain_pos) <= radius + float(Defs.ENEMIES[e.kind]["r"]):
 			sim._damage_enemy(e, damage, "arrow", h.id)

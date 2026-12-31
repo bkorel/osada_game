@@ -16,6 +16,7 @@ class Trace:
 	var age := 0.0
 	var life := 0.0
 	var step := 0
+	var radius := 0.0
 
 var _traces: Array[Trace] = []
 var _batch := ImmediateMesh.new()
@@ -54,6 +55,7 @@ func cast(fx: Fx, h: GameState.Hero, origin: Vector3, slot: int, target: Vector3
 	var ranger := h.look == "hero_red"
 	if slot == 1 and not ranger:
 		_trace("spin", origin, Vector3.FORWARD, 0.42)
+		_traces.back().radius = h.spin_radius()
 	elif slot == 2:
 		_trace("jump" if ranger else "charge", origin, target, 0.34)
 		fx.puff(origin + Vector3.UP * 0.2, Color(0.7, 0.61, 0.45), 5, 1.0, 0.4)
@@ -103,7 +105,7 @@ func _sweep(item: Trace, t: float) -> void:
 	var col := GOLD if spin or heavy else FROST
 	var arc := PI if spin else acos(Defs.SWORD_ARC)
 	var top := item.a + Vector3.UP * 1.18
-	var reach := Defs.SPIN_RADIUS if spin else Defs.SWORD_RANGE * 0.86
+	var reach := item.radius if spin else Defs.SWORD_RANGE * 0.86
 	var fade := smoothstep(0.0, 0.22, t) * (1.0 - smoothstep(0.62, 1.0, t))
 	var prev := Vector3.ZERO
 	var inside := Vector3.ZERO
@@ -124,14 +126,14 @@ func _sweep(item: Trace, t: float) -> void:
 
 func _rain(st: GameState, fog: FogView, h: GameState.Hero) -> void:
 	var at := h.rain_pos
-	_circle(st, fog, at, Defs.RAIN_RADIUS, 0.19, FIRE, 0.65)
+	_circle(st, fog, at, h.rain_radius(), 0.19, FIRE, 0.65)
 	var elapsed := Defs.RAIN_TIME - h.rain_left
 	var wave := floori(elapsed / Defs.RAIN_INTERVAL)
 	var phase := fmod(elapsed, Defs.RAIN_INTERVAL) / Defs.RAIN_INTERVAL
 	# Рисуем стрелы до прихода залпа. Разброс один для обоих экранов.
 	for i in 13:
 		var dir := Vector3.FORWARD.rotated(Vector3.UP, i * 2.4 + wave)
-		var point := at + dir * sqrt((i + 0.5) / 13.0) * Defs.RAIN_RADIUS
+		var point := at + dir * sqrt((i + 0.5) / 13.0) * h.rain_radius()
 		if not fog.seen(point.x, point.z):
 			continue
 		point.y = st.ground(point.x, point.z) + 0.12

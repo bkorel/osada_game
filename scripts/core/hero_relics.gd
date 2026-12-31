@@ -1,0 +1,138 @@
+class_name HeroRelics
+extends RefCounted
+## У каждого героя две записи. Ключ находки включает постоянный эффект,
+## а ключ выбранного в кузнице дара хранит его силу до конца партии.
+
+const ITEMS := {
+	"hero_meshy": [
+		{"key": "oak", "title": "Дубовый зубец", "gifts": ["repel", "heart"],
+			"lore": "От щита дозорного осталась одна щепка. На ней до сих пор виден след топора."},
+		{"key": "bell", "title": "Язычок переправы", "gifts": ["anvil", "echo"],
+			"lore": "Мостовой сторож бил в колокол трижды. На третий звон опускали решётку."},
+	],
+	"hero_red": [
+		{"key": "feather", "title": "Перо Белокрылки", "gifts": ["barb", "flurry"],
+			"lore": "Соколиха вернулась на пустой пост и до рассвета кружила над дорогой."},
+		{"key": "shuttle", "title": "Челнок Рябинки", "gifts": ["spring", "shower"],
+			"lore": "Рябинка плела у моста рыбацкие сети. Свою первую тетиву я сплела у неё."},
+	],
+}
+
+
+static func _number(value: float) -> String:
+	return String.num(value, 2).replace(".", ",")
+
+
+static func _passive(key: String) -> String:
+	match key:
+		"oak":
+			return "Радиус кругового удара +%s м" % _number(Defs.RELIC_SPIN_RADIUS)
+		"bell":
+			return "На продолжение серии мечом есть ещё %s с" % _number(Defs.RELIC_COMBO_WINDOW)
+		"feather":
+			return "Веер выпускает ещё по %d стреле с каждого края" % Defs.RELIC_FAN_PAIRS
+		"shuttle":
+			return "Базовая перезарядка арбалета короче на %s с" % _number(Defs.RELIC_BOLT_TIME)
+	return ""
+
+
+static func _gift_text(key: String, rank: int) -> String:
+	var gift: Dictionary = Defs.RELIC_GIFTS[key]
+	return gift.text % _number(gift.steps[rank])
+
+
+static func _chosen(h: GameState.Hero, item: Dictionary) -> String:
+	for key: String in item.gifts:
+		if h.relics.has(key):
+			return key
+	return ""
+
+
+static func stage(h: GameState.Hero, slot: int) -> int:
+	var item: Dictionary = ITEMS[h.look][slot]
+	if not h.relics.has(item.key):
+		return 0
+	return 1 + int(h.relics.get(_chosen(h, item), 0))
+
+
+static func _action(key: String, rank: int, title: String, text: String, reason: String) -> Dictionary:
+	return {"title": title, "text": text + " · Бесплатно", "ok": reason == "", "cmd": ["relic", key, rank]}
+
+
+static func entries(st: GameState, h: GameState.Hero, reason: String) -> Array:
+	var rows := []
+	for item: Dictionary in ITEMS[h.look]:
+		var row := {"title": item.title, "stage": "Поиск", "lore": item.lore, "effect": _passive(item.key),
+			"hint": "", "target": Vector3.INF, "actions": []}
+		var gift := _chosen(h, item)
+		if not h.relics.has(item.key):
+			_find(st, h, item, row, reason)
+		elif gift == "":
+			_forge(st, h, item, row, reason)
+		else:
+			_strengthen(st, h, rows.size(), gift, row, reason)
+		rows.append(row)
+	return rows
+
+
+static func _find(st: GameState, h: GameState.Hero, item: Dictionary, row: Dictionary, reason: String) -> void:
+	var first: bool = item.key == "oak" or item.key == "feather"
+	var east := h.look == "hero_red"
+	var place := "Место южной дозорной вышки за воротами" if first else "Ближний край %s моста" % ("восточного" if east else "западного")
+	# Площадка не исчезает после постройки вышки. У моста выбираем сторону замка,
+	# чтобы даже после разрушения находку можно было поднять с берега.
+	for s in st.structs:
+		if first:
+			if s.kind != "watchtower" or s.pos.z <= Defs.WALL or absf(s.pos.x) >= s.pos.z:
+				continue
+		elif s.kind != "bridge" or (s.pos.x > 0.0) != east:
+			continue
+		var p := s.pos
+		if not first:
+			p.z += Defs.RELIC_BRIDGE_OFFSET
+		row.target = Vector3(p.x, st.ground(p.x, p.z), p.z)
+		break
+	if reason == "":
+		if st.phase != "day":
+			reason = "Дождись дня"
+		elif Vector2(h.pos.x - row.target.x, h.pos.z - row.target.z).length() > Defs.REACH:
+			reason = "Подойди днём"
+	row.hint = place + " · " + (reason if reason != "" else "Можно поднять")
+	row.actions.append(_action(item.key, 1, "Подобрать", row.effect, reason))
+
+
+static func _forge(st: GameState, h: GameState.Hero, item: Dictionary, row: Dictionary, reason: String) -> void:
+	row.stage = "I · Находка"
+	var forge := st.forge_in_reach(h)
+	if forge == null:
+		for s in st.structs:
+			if s.kind == "forge":
+				forge = s
+				break
+		if reason == "":
+			if forge == null or not forge.built:
+				reason = "Построй кузницу во дворе"
+			elif not forge.alive():
+				reason = "Восстанови кузницу"
+			else:
+				reason = "Подойди к кузнице"
+	if forge != null:
+		row.target = forge.pos
+	row.hint = (reason + " · " if reason != "" else "") + "Выбери один дар до конца партии"
+	for key: String in item.gifts:
+		row.actions.append(_action(key, 1, Defs.RELIC_GIFTS[key].title, _gift_text(key, 1), reason))
+
+
+static func _strengthen(st: GameState, h: GameState.Hero, slot: int, gift: String, row: Dictionary, reason: String) -> void:
+	var rank: int = h.relics[gift]
+	row.stage = ("II · " if rank == 1 else "III · ") + Defs.RELIC_GIFTS[gift].title
+	row.effect += ". " + _gift_text(gift, rank)
+	if rank == 2:
+		row.hint = "Дар раскрыт до конца партии"
+		return
+	var nights: int = Defs.RELIC_NIGHTS[slot]
+	var level: int = Defs.RELIC_LEVEL[slot]
+	if reason == "" and st.day - 1 < nights and (st.day < nights or h.level < level):
+		reason = "С %d-го дня или с %d-го при уровне %d. Сейчас день %d, уровень %d" % [nights + 1, nights, level, st.day, h.level]
+	row.hint = reason if reason != "" else "Можно усилить дар прямо здесь"
+	row.actions.append(_action(gift, 2, "Усилить дар", _gift_text(gift, 2), reason))

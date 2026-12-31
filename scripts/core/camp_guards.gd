@@ -103,7 +103,7 @@ func step(sim: Sim, e: GameState.Enemy, d: Dictionary, dt: float) -> void:
 ## Приёмы наносят урон в момент попадания, с теми же рангом и кузницей, что по врагам.
 static func area(sim: Sim, h: GameState.Hero, rain: bool) -> void:
 	var at := h.rain_pos if rain else h.pos
-	var radius := Defs.RAIN_RADIUS if rain else Defs.SPIN_RADIUS
+	var radius := h.rain_radius() if rain else h.spin_radius()
 	var damage := Defs.RAIN_DAMAGE if rain else Defs.SPIN_DAMAGE
 	damage *= HeroTechniques.power(h, 3 if rain else 1) * sim._forge()
 	for s in sim.st.structs:

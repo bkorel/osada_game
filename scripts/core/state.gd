@@ -107,6 +107,7 @@ class Hero:
 	var mastery_points := 0
 	var mastery: Array[int] = [0, 0, 0]
 	var gear := ""
+	var relics := {}               # ключ находки → 1, ключ её дара → 1 или 2
 	var enchant := ""
 	var spell := ""
 	var spell_spent := false
@@ -134,7 +135,31 @@ class Hero:
 		return mastery[branch.index] * int(branch.step)
 
 	func shoot_interval() -> float:
-		return Defs.BOLT_CD / (1.0 + Defs.SHOT_HASTE) if gear == "speed" else Defs.BOLT_CD
+		var base := Defs.BOLT_CD - (Defs.RELIC_BOLT_TIME if relics.has("shuttle") else 0.0)
+		return base / (1.0 + Defs.SHOT_HASTE) if gear == "speed" else base
+
+	func relic_bonus(key: String) -> float:
+		return Defs.RELIC_GIFTS[key].steps[relics.get(key, 0)]
+
+	func spin_radius() -> float:
+		return Defs.SPIN_RADIUS + (Defs.RELIC_SPIN_RADIUS if relics.has("oak") else 0.0)
+
+	func rain_radius() -> float:
+		return Defs.RAIN_RADIUS + relic_bonus("shower")
+
+	func fan_count() -> int:
+		return Defs.FAN_COUNT + (2 * Defs.RELIC_FAN_PAIRS if relics.has("feather") else 0)
+
+	func fan_angle() -> float:
+		return Defs.FAN_ANGLE * (fan_count() - 1) / (Defs.FAN_COUNT - 1)
+
+	func fan_damage() -> float:
+		return Defs.FAN_DAMAGE + relic_bonus("barb")
+
+	# Выбор необратим. Запоздалый снимок не может отменить более свежее событие.
+	func read_relics(values: Dictionary) -> void:
+		for key: String in values:
+			relics[key] = maxi(relics.get(key, 0), values[key])
 
 	func carried() -> int:
 		var total := 0
@@ -2362,6 +2387,24 @@ func mastery_offer(h: Hero, key: String) -> Dictionary:
 		"rank": rank, "title": branch.title, "bonus": h.mastery_bonus(key), "step": branch.step}
 
 
+func relic_entries(h: Hero) -> Array:
+	var reason := _growth_reason(h) if h.pos.is_finite() else "Дождись появления героя"
+	return HeroRelics.entries(self, h, reason)
+
+
+## Сервер заново строит журнал отправителя. Клиент передаёт только ключ и ступень.
+func relic_event(h: Hero, cmd: Array) -> Array:
+	if cmd.size() != 3 or not cmd[1] is String or not cmd[2] is int:
+		return []
+	for row: Dictionary in relic_entries(h):
+		for action: Dictionary in row.actions:
+			if action.ok and action.cmd == cmd:
+				var next := h.relics.duplicate()
+				next[cmd[1]] = cmd[2]
+				return ["relic", h.id, h.look, next]
+	return []
+
+
 func hero_gear_offer(h: Hero, key: String) -> Dictionary:
 	if key not in Defs.HERO_GEAR.get(h.look, []):
 		return {}
@@ -3002,6 +3045,10 @@ func apply(ev: Array) -> void:
 				var u: Soldier = soldiers.get(id)
 				if u != null:
 					u.set_volley(ev[5], ev[4], Defs.VOLLEY_TIME if ev[5] != "" else 0.0)
+		"relic":
+			var hero: Hero = heroes.get(ev[1])
+			if hero != null and hero.look == ev[2]:
+				hero.read_relics(ev[3])
 		"bow_order":
 			bow_side = ev[1]
 		"phase":
@@ -3539,6 +3586,8 @@ func _unpack_heroes(list: Array, own_id: int) -> void:
 			h.slow = a[18]
 			h.slow_mul = a[19]
 		if a.size() > 20 and String(a[20]) != "":
+			if h.look != a[20]:
+				h.relics.clear()
 			h.look = String(a[20])
 		if a.size() > 21:
 			HeroTechniques.unpack(h, a[21])

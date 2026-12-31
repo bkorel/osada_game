@@ -13,11 +13,11 @@ static func choose(st: GameState, h: GameState.Hero, mask: int, visible: Array[G
 		var point := Vector3.INF
 		match slot:
 			1:
-				point = _fan(st, h.pos, visible) if ranger else _spin(st, h.pos, visible)
+				point = _fan(st, h, visible) if ranger else _spin(st, h, visible)
 			2:
 				point = _move(st, h.pos, ranger, visible, movement)
 			3:
-				point = _rain(h.pos, visible) if ranger else _cry(st, h.pos, visible)
+				point = _rain(h, visible) if ranger else _cry(st, h.pos, visible)
 		if point.is_finite():
 			return ["ability", slot, point]
 	return []
@@ -27,12 +27,13 @@ static func _flat(d: Vector3) -> Vector2:
 	return Vector2(d.x, d.z)
 
 
-static func _spin(st: GameState, pos: Vector3, visible: Array[GameState.Enemy]) -> Vector3:
+static func _spin(st: GameState, h: GameState.Hero, visible: Array[GameState.Enemy]) -> Vector3:
+	var pos := h.pos
 	var count := 0
 	for e in visible:
 		if not e.alive or absf(e.pos.y + e.lift - pos.y) > Defs.SWORD_LIFT:
 			continue
-		if _flat(e.pos - pos).length() > Defs.SPIN_RADIUS + float(Defs.ENEMIES[e.kind]["r"]):
+		if _flat(e.pos - pos).length() > h.spin_radius() + float(Defs.ENEMIES[e.kind]["r"]):
 			continue
 		var drake: bool = e.lift > Defs.SWORD_LIFT and Defs.ENEMIES[e.kind]["role"] == "drake"
 		var clear := st.sword_along_wall(pos, e) if drake else _clear(st, pos, e.pos)
@@ -55,7 +56,8 @@ static func _cry(st: GameState, pos: Vector3, visible: Array[GameState.Enemy]) -
 	return Vector3.INF
 
 
-static func _fan(st: GameState, pos: Vector3, visible: Array[GameState.Enemy]) -> Vector3:
+static func _fan(st: GameState, h: GameState.Hero, visible: Array[GameState.Enemy]) -> Vector3:
+	var pos := h.pos
 	var angles := PackedFloat64Array()
 	var targets := {}
 	for e in visible:
@@ -75,15 +77,16 @@ static func _fan(st: GameState, pos: Vector3, visible: Array[GameState.Enemy]) -
 		var last := i + Defs.AUTO_FAN_MIN - 1
 		var end := angles[last % angles.size()] + (TAU if last >= angles.size() else 0.0)
 		# Центральную стрелу направляем прямо во врага. От неё до края — пол-веера.
-		if end - angles[i] <= deg_to_rad(Defs.FAN_ANGLE) * 0.5:
+		if end - angles[i] <= deg_to_rad(h.fan_angle()) * 0.5:
 			return targets[angles[i]]
 	return Vector3.INF
 
 
-static func _rain(pos: Vector3, visible: Array[GameState.Enemy]) -> Vector3:
+static func _rain(h: GameState.Hero, visible: Array[GameState.Enemy]) -> Vector3:
+	var pos := h.pos
 	# Диагональ клетки равна радиусу залпа. В плотной клетке сразу есть цель,
 	# иначе в каждой остаётся меньше порога, даже при большой волне.
-	var side := Defs.RAIN_RADIUS / sqrt(2.0)
+	var side := h.rain_radius() / sqrt(2.0)
 	var bins := {}
 	for e in visible:
 		if not e.alive or _flat(e.pos - pos).length() > Defs.RAIN_RANGE:
@@ -99,7 +102,7 @@ static func _rain(pos: Vector3, visible: Array[GameState.Enemy]) -> Vector3:
 			for dx in range(-2, 3):
 				for dz in range(-2, 3):
 					for e: GameState.Enemy in bins.get(cell + Vector2i(dx, dz), []):
-						if _flat(e.pos - center.pos).length() <= Defs.RAIN_RADIUS:
+						if _flat(e.pos - center.pos).length() <= h.rain_radius():
 							count += 1
 							if count >= Defs.AUTO_RAIN_MIN:
 								return center.pos

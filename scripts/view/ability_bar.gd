@@ -419,7 +419,7 @@ func tip_at(h: GameState.Hero, at: Vector2, st: GameState = null) -> PackedStrin
 		var cooldown := "Восстановление %s с" % seconds
 		if _mastery_row.visible and _mastery_offers["recovery"].bonus > 0:
 			cooldown += "   ·   Скорость +%d%%" % _mastery_offers["recovery"].bonus
-		var lines := PackedStringArray([offer.title, _effect(h.look, i + 1, offer), cooldown])
+		var lines := PackedStringArray([offer.title, _effect(h, i + 1, offer), cooldown])
 		if i == 2:
 			if h.enchant == "":
 				lines.append("Купите чары в кузнице, чтобы усилить стрелы союзников.")
@@ -460,7 +460,8 @@ func _number(value: float) -> String:
 	return String.num(value, 2).trim_suffix(".0").replace(".", ",")
 
 
-func _effect(look: String, slot: int, offer: Dictionary) -> String:
+func _effect(h: GameState.Hero, slot: int, offer: Dictionary) -> String:
+	var look := h.look
 	var level: int = offer.level
 	var base: float
 	var action: String
@@ -469,19 +470,19 @@ func _effect(look: String, slot: int, offer: Dictionary) -> String:
 	if look == "hero_red":
 		match slot:
 			1:
-				action = "Веер из %d стрел, одна на цель" % Defs.FAN_COUNT
-				base = Defs.FAN_DAMAGE
+				action = "Веер из %d стрел, одна на цель" % h.fan_count()
+				base = h.fan_damage()
 			2:
 				action = "Отскок на %s м и выстрел" % _number(Defs.BACKSTEP_RANGE)
 				base = Defs.BACKSTEP_DAMAGE
 			3:
-				action = "%d залпов в радиусе %s м" % [Defs.RAIN_WAVES, _number(Defs.RAIN_RADIUS)]
+				action = "%d залпов в радиусе %s м" % [Defs.RAIN_WAVES, _number(h.rain_radius())]
 				base = Defs.RAIN_DAMAGE
 				unit = "Базовый урон за залп"
 	else:
 		match slot:
 			1:
-				action = "Отбрасывает врагов в радиусе %s м" % _number(Defs.SPIN_RADIUS)
+				action = "Отбрасывает врагов в радиусе %s м" % _number(h.spin_radius())
 				base = Defs.SPIN_DAMAGE
 			2:
 				action = "Рывок по ходу движения до %s м, отталкивает врагов" % _number(Defs.SHIELD_RANGE)

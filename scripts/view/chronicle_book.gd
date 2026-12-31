@@ -90,9 +90,8 @@ func refresh(h: GameState.Hero, dt: float) -> void:
 	var tale := st.story_entry(h)
 	var extra := st.encounter_entry(h)
 	_sheets = [tale]
-	if st.has_method("relic_entries"):
-		for relic: Dictionary in st.call("relic_entries", h):
-			_sheets.append(relic)
+	for relic: Dictionary in st.relic_entries(h):
+		_sheets.append(relic)
 	if not extra.is_empty():
 		_sheets.append(extra)
 	_sheets.append({"title": "Летопись", "log": true, "target": Vector3.INF, "actions": []})

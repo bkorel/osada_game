@@ -11,6 +11,7 @@ const _RAISED := 3.35
 class Result:
 	var ending := []
 	var last_choice := 0
+	var keepsakes := {}
 	var nights := Defs.NIGHTS
 	var levels: Dictionary[String, int] = {}
 	var gear: Dictionary[String, String] = {}
@@ -26,6 +27,7 @@ class Result:
 		for h: GameState.Hero in st.heroes.values():
 			levels[h.look] = h.level
 			gear[h.look] = h.gear
+			keepsakes[h.look] = h.relics.duplicate()
 		hp = ceili(st.sanctuary.hp)
 		max_hp = int(st.sanctuary.max_hp)
 
@@ -169,7 +171,10 @@ func _dress(view: UnitView, look: String, energy: float) -> void:
 			"LeftForeArm": Vector3(0, -0.58, 0.15), "RightArm": Vector3(0.24, 0, 0), "hand_r": Vector3(0, 0, -0.25)}
 	_salute(view, pose)
 	view.set_meta("model", String(view.name))
-	HeroGearView.sync(view, result.gear.get(look, ""))
+	var hero := GameState.Hero.new()
+	hero.look = look
+	hero.relics = result.keepsakes.get(look, {})
+	HeroGearView.sync(view, result.gear.get(look, ""), hero)
 	_hero_fill(view, energy)
 	_keep(Vector2(view.position.x, view.position.z))
 

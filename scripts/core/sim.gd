@@ -369,6 +369,7 @@ func add_hero(id: int, look: String = "") -> GameState.Hero:
 		h.hp = h.max_hp
 		h.ability_levels.assign(previous.ability_levels)
 		h.gear = previous.gear
+		h.relics = previous.relics.duplicate()
 		if saved.day == st.day:
 			h.enchant = previous.enchant
 			h.spell = previous.spell
@@ -721,6 +722,10 @@ func command(id: int, cmd: Array) -> void:
 			_mastery(h, cmd)
 		"hero_gear":
 			_hero_gear(h, cmd)
+		"relic":
+			var change := st.relic_event(h, cmd)
+			if not change.is_empty():
+				_emit(change)
 		"magic_buy":
 			HeroMagic.buy(self, h, cmd)
 		"spell":

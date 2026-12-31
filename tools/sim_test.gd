@@ -294,10 +294,16 @@ func _suite() -> bool:
 	ok = _run("magic_net", _magic_net) and ok
 	ok = _run("hero_gear_buy", _hero_gear_buy) and ok
 	ok = _run("hero_gear_effects", _hero_gear_effects) and ok
+	ok = _run("relic_sites", _relic_sites) and ok
+	ok = _run("relic_choices", _relic_choices) and ok
+	ok = _run("relic_combat", _relic_combat) and ok
+	ok = _run("relic_net", _relic_net) and ok
+	ok = _run("relic_gear", _relic_gear) and ok
 	ok = _run("hero_growth_net", _hero_growth_net) and ok
 	ok = _run("hero_snapshot", _hero_snapshot) and ok
 	ok = _run("hero_techniques", _hero_techniques) and ok
 	ok = _run("auto_techniques", _auto_techniques) and ok
+	ok = _run("relic_auto_range", _relic_auto_range) and ok
 	ok = _run("hero_kill_fx", _hero_kill_fx) and ok
 	ok = _run("combo_hit_fx", _combo_hit_fx) and ok
 	ok = _run("bark_pool", _bark_pool) and ok
@@ -24285,3 +24291,386 @@ func _tale_guard() -> bool:
 					print("  путь %d, %s, урон %.1f" % [way, section.kind, damage])
 	ok = initial.chronicle.routes[0] == 0 and ok
 	return ok
+
+
+# Используем готовую команду журнала, в том числе когда кнопка недоступна.
+func _relic_book(st: GameState, h: GameState.Hero) -> Array:
+	return st.call("relic_entries", h) if st.has_method("relic_entries") else []
+
+
+func _relic_click(sim: Sim, h: GameState.Hero, slot: int, choice: int = 0) -> bool:
+	var book := _relic_book(sim.st, h)
+	if book.size() != 2 or book[slot].actions.size() <= choice:
+		return false
+	var action: Dictionary = book[slot].actions[choice]
+	if not action.ok or action.cmd[0] != "relic":
+		return false
+	sim.command(h.id, action.cmd)
+	return _relic_book(sim.st, h)[slot].stage != book[slot].stage
+
+
+# Идём от южных ворот по соседним клеткам. Проверяем и середину каждого шага,
+# иначе между двумя свободными центрами можно пропустить дерево.
+func _relic_paths(st: GameState, goals: Array) -> bool:
+	var queue := PackedInt32Array([WorldMap.cell_of(1, Defs.WALL + 3)])
+	var visited := {queue[0]: true}
+	var cursor := 0
+	while cursor < queue.size():
+		var cell := queue[cursor]
+		cursor += 1
+		var p := WorldMap.cell_center(cell)
+		for i in range(goals.size() - 1, -1, -1):
+			if _xy(p, goals[i]) <= Defs.REACH:
+				goals.remove_at(i)
+		if goals.is_empty():
+			return true
+		for step: int in [1, -1, Defs.GRID, -Defs.GRID]:
+			var next := cell + step
+			if visited.has(next):
+				continue
+			var q := WorldMap.cell_center(next)
+			if not st.hero_fits(q.x, q.z) or not st.hero_fits((q.x + p.x) * 0.5, (q.z + p.z) * 0.5):
+				continue
+			visited[next] = true
+			queue.append(next)
+	return false
+
+
+func _relic_sites() -> bool:
+	for seed_value: int in [1, 7, 42, 113, 2027]:
+		var st := GameState.new(WorldMap.new(seed_value))
+		var sim := Sim.new(st, seed_value)
+		var goals := []
+		var names := {}
+		for look: String in ["hero_red", "hero_meshy"]:
+			var h := sim.add_hero(10 + names.size(), look)
+			var book := _relic_book(st, h)
+			if book.size() != 2 or _xy(book[1].target, Vector3.ZERO) <= _xy(book[0].target, Vector3.ZERO):
+				return false
+			for i in 2:
+				var row: Dictionary = book[i]
+				if names.has(row.title) or row.lore == "" or row.effect == "" or row.hint == "" or row.stage == "":
+					return false
+				names[row.title] = true
+				var target: Vector3 = row.target
+				var found := false
+				for s in st.structs:
+					if i == 0 and s.kind == "watchtower" and s.pos.z > Defs.WALL and absf(s.pos.x) < 3.0:
+						found = _xy(s.pos, target) < 3.0
+					if i == 1 and s.kind == "bridge" and (s.pos.x > 0) == (look == "hero_red"):
+						found = _xy(s.pos, target) <= 8.0
+				if not found or not st.hero_fits(target.x, target.z):
+					return false
+				for e: GameState.Enemy in st.enemies.values():
+					if _xy(e.pos, target) <= Defs.AGGRO_CAMP + Defs.REACH:
+						return false
+				if row.actions.size() != 1 or row.actions[0].ok or row.actions[0].text == "":
+					return false
+				goals.append(target)
+				h.pos = target + Vector3.BACK * (Defs.REACH + 0.1)
+				sim.command(h.id, row.actions[0].cmd)
+				if _relic_book(st, h)[i].stage != row.stage:
+					return false
+				h.pos = target
+				if i == 1:
+					# У разрушенного моста можно встать на ближнем берегу.
+					for s in st.structs:
+						if s.kind == "bridge" and (s.pos.x > 0) == (look == "hero_red"):
+							s.hp = 0.0
+					h.pos.z += Defs.REACH - 0.1
+					h.pos.y = st.ground(h.pos.x, h.pos.z)
+					if not st.hero_fits(h.pos.x, h.pos.z):
+						return false
+				if not _relic_click(sim, h, i):
+					return false
+		for s in st.structs:
+			if s.kind == "bridge":
+				s.hp = s.max_hp
+		if goals[0] != goals[2] or goals[1] == goals[3] or not _relic_paths(st, goals):
+			return false
+		print("  зерно %d — обе личные находки доступны каждому от южных ворот" % seed_value)
+	return true
+
+
+func _relic_choices() -> bool:
+	var pack := _forge_arms_world()
+	var sim: Sim = pack.sim
+	var st: GameState = pack.st
+	var h: GameState.Hero = pack.hero
+	var other := sim.add_hero(22)
+	var stock := st.stock.duplicate()
+	var book := _relic_book(st, h)
+	if book.size() != 2:
+		return false
+	var take: Array = book[0].actions[0].cmd
+	sim.events.clear()
+	sim.command(h.id, take)
+	h.pos = Vector3(NAN, 0, 0)
+	sim.command(h.id, take)
+	h.pos = book[0].target
+	other.pos = h.pos
+	sim.command(other.id, take)
+	sim.command(999, take)
+	st.phase = "night"
+	sim.command(h.id, take)
+	st.phase = "day"
+	h.mount = 7
+	sim.command(h.id, take)
+	h.mount = -1
+	h.alive = false
+	sim.command(h.id, take)
+	h.alive = true
+	st.over = "victory"
+	sim.command(h.id, take)
+	st.over = ""
+	for bad: Array in [["relic"], ["relic", take[1]], ["relic", take[1], 1.0], ["relic", 1, 1],
+			["relic", "fake", 1], ["relic", take[1], 2], ["relic", take[1], 1, other.id]]:
+		sim.command(h.id, bad)
+	if not sim.events.is_empty() or _relic_book(st, other)[0].stage != book[0].stage or not _relic_click(sim, h, 0):
+		return false
+	var item: Dictionary = _relic_book(st, h)[0]
+	if item.actions.size() != 2 or item.target != pack.forge.pos or item.actions[0].ok or item.actions[1].ok:
+		return false
+	var gift: Array = item.actions[0].cmd
+	sim.events.clear()
+	sim.command(h.id, take)
+	sim.command(h.id, gift)
+	h.pos = pack.forge.pos
+	pack.forge.built = false
+	sim.command(h.id, gift)
+	pack.forge.built = true
+	pack.forge.hp = 0
+	sim.command(h.id, gift)
+	pack.forge.hp = pack.forge.max_hp
+	if not sim.events.is_empty() or not _relic_click(sim, h, 0):
+		return false
+	var chosen: Dictionary = _relic_book(st, h)[0]
+	if chosen.actions.size() != 1 or chosen.actions[0].ok or chosen.effect == item.effect:
+		return false
+	sim.events.clear()
+	sim.command(h.id, gift)
+	sim.command(h.id, item.actions[1].cmd)
+	sim.command(h.id, chosen.actions[0].cmd)
+	st.day = 3
+	sim._hero_xp(other, 400)
+	sim.command(h.id, chosen.actions[0].cmd)
+	if not sim.events.is_empty() or _relic_book(st, h)[0].stage != chosen.stage:
+		return false
+	sim._hero_xp(h, 100)
+	if not _relic_click(sim, h, 0):
+		return false
+	sim.events.clear()
+	sim.command(h.id, chosen.actions[0].cmd)
+	var final: Dictionary = _relic_book(st, h)[0]
+	print("  подмена героя, расстояние, ночь, гибель, руины, повтор и личный опыт")
+	return sim.events.is_empty() and final.actions.is_empty() and final.effect != chosen.effect \
+		and final.target == Vector3.INF and st.stock == stock and h.ability_points == 2
+
+
+func _relic_net() -> bool:
+	var pack := _forge_arms_world()
+	var sim: Sim = pack.sim
+	var st: GameState = pack.st
+	var h := sim.add_hero(13, "hero_red")
+	var client := GameState.new(WorldMap.new(7))
+	client.unpack_full(bytes_to_var(var_to_bytes(st.pack_full())))
+	var mine: GameState.Hero = client.heroes[h.id]
+	var old := st.pack_dynamic()
+	var start := _relic_book(st, h)
+	if start.size() != 2 or _relic_book(client, mine) != start:
+		return false
+	sim.events.clear()
+	for i in 2:
+		h.pos = start[i].target
+		if not _relic_click(sim, h, i):
+			return false
+		h.pos = pack.forge.pos
+		if not _relic_click(sim, h, i, i):
+			return false
+	st.day = 6
+	client.day = st.day
+	if not _relic_click(sim, h, 1):
+		return false
+	var expected := _relic_book(st, h)
+	var events: Array = bytes_to_var(var_to_bytes(sim.events))
+	events.reverse()
+	for ev in events:
+		client.apply(ev)
+		client.apply(ev)
+	for packet in old:
+		client.unpack_dynamic(packet, h.id)
+	if _relic_book(client, mine) != expected:
+		return false
+	client = GameState.new(WorldMap.new(7))
+	client.day = st.day
+	for packet in st.pack_dynamic():
+		client.unpack_dynamic(bytes_to_var(var_to_bytes(packet)), -1)
+	if _relic_book(client, client.heroes[h.id]) != expected:
+		return false
+	sim._damage_hero(h, 999.0)
+	client.unpack_full(bytes_to_var(var_to_bytes(st.pack_full())))
+	mine = client.heroes[h.id]
+	if mine.alive or _relic_book(client, mine) != _relic_book(st, h) or _relic_book(st, h)[0].actions[0].ok:
+		return false
+	sim._tick_heroes(h.respawn + Defs.TICK)
+	if not h.alive or _relic_book(st, h) != expected:
+		return false
+	sim.remove_hero(h.id)
+	sim.remove_hero(pack.hero.id)
+	var back := sim.add_hero(77, "hero_red")
+	var knight := sim.add_hero(13, "hero_meshy")
+	client.unpack_full(bytes_to_var(var_to_bytes(st.pack_full())))
+	for ev in events:
+		client.apply(ev)
+	print("  события и старый пакет, полный и подвижный снимки, возрождение, смена места и номера")
+	if back.slot == h.slot or _relic_book(st, back) != expected or _relic_book(client, client.heroes[77]) != expected \
+			or _relic_book(st, knight) != _relic_book(client, client.heroes[13]) or _relic_book(st, knight)[0].stage != start[0].stage:
+		return false
+	for i in 2:
+		knight.pos = _relic_book(st, knight)[i].target
+		if not _relic_click(sim, knight, i):
+			return false
+		knight.pos = pack.forge.pos
+		if not _relic_click(sim, knight, i, 1 - i) or not _relic_click(sim, knight, i):
+			return false
+	var size := var_to_bytes(st.pack_dynamic()[0]).size()
+	print("  снимок с четырьмя находками и дарами — %d байт" % size)
+	return size <= 1280 and _relic_book(st, back) == expected
+
+
+func _relic_combat() -> bool:
+	for choice in 2:
+		var pack := _forge_arms_world()
+		var sim: Sim = pack.sim
+		var st: GameState = pack.st
+		var h: GameState.Hero = pack.hero
+		var r := sim.add_hero(9, "hero_red")
+		if _relic_book(st, h).size() != 2:
+			return false
+		var start := Vector3(1, st.ground(1, 41), 41)
+		for rank in range(1, 4):
+			for hero: GameState.Hero in [h, r]:
+				for i in 2:
+					var row: Dictionary = _relic_book(st, hero)[i]
+					hero.pos = row.target if rank == 1 else pack.forge.pos
+					if rank == 3:
+						st.day = 3 + 2 * i
+						if _relic_book(st, hero)[i].actions[0].ok:
+							return false
+						st.day += 1
+					if not _relic_click(sim, hero, i, choice if rank == 2 else 0):
+						return false
+				hero.pos = start
+				HeroTechniques.cancel(hero)
+				hero.ability_cd.fill(0)
+			pack.forge.hp = 0.0
+			var edge := Defs.SPIN_RADIUS + float(Defs.ENEMIES.orc.r) + 0.4
+			var e := _plant(sim, "orc", start + Vector3.BACK * edge)
+			var f := _plant(sim, "orc", start + Vector3.BACK)
+			h.hp = 60.0
+			sim.command(h.id, ["ability", 1, e.pos])
+			HeroTechniques.tick(sim, h, Defs.SWING_DELAY + 0.01)
+			var push: float = [0.0, 1.0, 1.6][rank - 1] if choice == 0 else 0.0
+			var heal: float = [0, 6, 10][rank - 1] if choice == 1 else 0.0
+			if h.hp != 60.0 + heal or not is_equal_approx(_xy(start, e.pos), edge + Defs.SPIN_PUSH + push):
+				return false
+			h.act = "attack"
+			h.combo = 2
+			HeroTechniques.begin_swing(h)
+			if not is_equal_approx(h.combo_left, Defs.COMBO_WINDOW + 0.35):
+				return false
+			var bonus: float = [0, 10, 16][rank - 1] if choice == 0 else 0.0
+			var refund: float = [0.0, 0.6, 1.0][rank - 1] if choice == 1 else 0.0
+			var cd := h.ability_cd[0]
+			var before := f.hp
+			HeroTechniques.sword_hit(sim, h, f, 10.0)
+			HeroTechniques.sword_hit(sim, h, e, 10.0, false)
+			if before - f.hp != 15.0 + bonus or not is_equal_approx(h.ability_cd[0], cd - refund):
+				return false
+			e.alive = false
+			f.alive = false
+			r.shoot_cd = 0.0
+			r.gear = "speed"
+			sim.command(r.id, ["shoot", Vector3.BACK])
+			if not is_equal_approx(r.shoot_cd, (Defs.BOLT_CD - 0.08) / (1.0 + Defs.SHOT_HASTE)):
+				return false
+			st.shots.clear()
+			sim.command(r.id, ["ability", 1, start + Vector3.BACK])
+			var extra: float = [0, 4, 7][rank - 1] if choice == 0 else 0.0
+			var faster: float = [0.0, 0.8, 1.3][rank - 1] if choice == 1 else 0.0
+			if st.shots.size() != Defs.FAN_COUNT + 2 or not is_equal_approx(r.ability_cd[0], Defs.RANGER_CD[0] - faster):
+				return false
+			for shot: GameState.Shot in st.shots.values():
+				if shot.dmg != Defs.FAN_DAMAGE + extra or shot.owner != r.id:
+					return false
+			r.ability_levels = [1, 1, 1]
+			HeroTechniques.cancel(r)
+			sim.command(r.id, ["ability", 2, start + Vector3.BACK])
+			var leap: float = [0.0, 1.5, 2.5][rank - 1] if choice == 0 else 0.0
+			if not is_equal_approx(r.ability_cd[1], Defs.RANGER_CD[1] - leap):
+				return false
+			HeroTechniques.cancel(r)
+			var rain := Defs.RAIN_RADIUS + float(Defs.ENEMIES.orc.r)
+			var near := _plant(sim, "orc", start + Vector3.BACK * (rain + 0.6))
+			var far := _plant(sim, "orc", start + Vector3.BACK * (rain + 1.1))
+			sim.command(r.id, ["ability", 3, start])
+			HeroTechniques.tick(sim, r, Defs.RAIN_INTERVAL + 0.01)
+			if (near.hp < near.max_hp) != (choice == 1 and rank >= 2) or (far.hp < far.max_hp) != (choice == 1 and rank == 3):
+				return false
+			near.alive = false
+			far.alive = false
+			pack.forge.hp = pack.forge.max_hp
+		print("  четыре предмета в бою — три ступени, вариант дара %d" % (choice + 1))
+	return true
+
+
+func _relic_gear() -> bool:
+	var sync: Callable = HeroGearView.sync
+	if sync.get_argument_count() < 3:
+		return false
+	var pack := _forge_arms_world()
+	var sim: Sim = pack.sim
+	sim.st.day = 6
+	for h: GameState.Hero in [pack.hero, sim.add_hero(12, "hero_red")]:
+		var model := "hero_red" if h.look == "hero_red" else "hero_knight"
+		var view := UnitView.new()
+		view.set_meta("model", model)
+		view.setup(model, Color.WHITE, Color.BLUE)
+		var ok := true
+		for i in 2:
+			for rank in range(1, 4):
+				h.pos = _relic_book(sim.st, h)[i].target if rank == 1 else pack.forge.pos
+				ok = _relic_click(sim, h, i) and ok
+				for repeat in 2:
+					sync.call(view, h.gear, h)
+				var count := 0
+				for part: MeshInstance3D in view._meshes:
+					if part.name.begins_with("relic_") and part.visible:
+						var hold := part.get_parent() as BoneAttachment3D
+						ok = ok and hold != null and hold.bone_idx >= 0 and part.material_overlay != null
+						count += 1
+				ok = ok and count == i * 3 + rank
+			h.gear = "speed" if h.look == "hero_red" else "blade"
+		view.free()
+		if not ok:
+			return false
+		print("  %s — оба наплечника, крепление к скелету и три ступени" % model)
+	return true
+
+
+## Дубовый зубец расширяет и область срабатывания автоматического приёма.
+func _relic_auto_range() -> bool:
+	const Auto := preload("res://scripts/core/auto_techniques.gd")
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	h.pos = Vector3(1, st.ground(1, 41), 41)
+	var length := Defs.SPIN_RADIUS + float(Defs.ENEMIES.orc.r) + Defs.RELIC_SPIN_RADIUS * 0.5
+	var enemies: Array[GameState.Enemy] = []
+	for dir: Vector3 in [Vector3.BACK, Vector3.FORWARD]:
+		enemies.append(_plant(sim, "orc", h.pos + dir * length))
+	var before := Auto.choose(st, h, 1, enemies)
+	h.relics["oak"] = 1
+	var after := Auto.choose(st, h, 1, enemies)
+	print("  автоудар без зубца ", before, ", с зубцом ", after)
+	return before.is_empty() and not after.is_empty()
