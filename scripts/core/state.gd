@@ -237,10 +237,19 @@ class Soldier:
 	var ball := 0.0                # секунд до огненного шара; хост, в снимок не входит
 	var frost := 0.0               # секунд до заморозки
 	var spell := ""                # ball или frost — что выпустит текущий замах
+	var volley := ""               # чары на одну следующую стрелу
+	var volley_owner := -1
+	var volley_left := 0.0
 	var slow := 0.0                # секунд холода; ход считает хост, клиенту едет уже место
 	var slow_mul := 1.0
 	var died := -1.0               # секунда смерти, −1 пока жив; хост
 	var spent := false             # труп уже отдан подъёму; хост
+
+
+	func set_volley(key: String = "", owner: int = -1, left: float = 0.0) -> void:
+		volley = key
+		volley_owner = owner
+		volley_left = left
 
 
 	func veteran() -> bool:
@@ -270,8 +279,8 @@ class Shot:
 	var radius := 0.0
 	var pierce := 1
 	var owner := -1
-	var enchant := ""              # только у обычного болта героя, хранит чары при выстреле
-	var soldier_id := -1           # кто выпустил снаряд, даже если на посту уже сменщик; только хост
+	var enchant := ""              # чары на момент выпуска болта героя или навесной стрелы
+	var soldier_id := -1           # кто выпустил снаряд; клиенту нужен только у зачарованной стрелы
 	var launch := -1               # строение, с площадки которого вылетел; свои клетки его не гасят
 	var target_struct := -1
 	var hit := {}
@@ -2370,16 +2379,35 @@ func hero_gear_offer(h: Hero, key: String) -> Dictionary:
 		"ok": reason == "", "reason": reason, "cmd": ["hero_gear", key]}
 
 
+## Прицел и хост выбирают один и тот же состав у героя, даже если дождь наводят далеко.
+## Заряд напарника не заменяем и не продлеваем.
+func volley_targets(h: Hero) -> Dictionary:
+	var ids := PackedInt32Array()
+	if h.enchant == "" or not h.alive:
+		return {"ids": ids, "near": 0}
+	var bows: Array[Soldier] = []
+	for u: Soldier in soldiers.values():
+		if u.kind in ["archer", "longbow"] and u.volley == "" and HeroTechniques.aura_ally(u, h.pos):
+			bows.append(u)
+	bows.sort_custom(func(a: Soldier, b: Soldier) -> bool:
+		var da := a.pos.distance_squared_to(h.pos)
+		var db := b.pos.distance_squared_to(h.pos)
+		return a.id < b.id if da == db else da < db)
+	for i in mini(bows.size(), Defs.VOLLEY_LIMIT):
+		ids.append(bows[i].id)
+	return {"ids": ids, "near": bows.size()}
+
+
 func magic_offer(h: Hero, key: String) -> Dictionary:
 	var title := ""
 	var text := ""
 	match key:
 		"fire":
 			title = "Огонь"
-			text = "До рассвета обычные попадания мечом и арбалетом вызывают огненный всплеск."
+			text = "Меч и арбалет дают огненный всплеск. Приём 3 зажигает стрелы лучников рядом."
 		"ice":
 			title = "Лёд"
-			text = "До рассвета обычные попадания мечом и арбалетом замедляют врага."
+			text = "Меч и арбалет замедляют врага. Приём 3 даёт лучникам рядом ледяные стрелы."
 		"meteor":
 			title = "Метеоритный удар"
 			text = "Один раз этой ночью ударь по врагам в радиусе %d м." % Defs.SPELL_RADIUS[key]
@@ -2824,6 +2852,12 @@ func magic_event(h: Hero) -> Array:
 	return ["hero_magic", h.id, day, h.enchant, h.spell, h.spell_spent]
 
 
+## Надёжное событие выдаёт или снимает заряд сразу. Более старый снимок не должен
+## вернуть уже выпущенную стрелу или погасить только что полученные чары.
+func volley_event(ids: PackedInt32Array, h: Hero = null, nearby: int = 0) -> Array:
+	return ["volley", day, _snap_seq, ids, h.id if h != null else -1, h.enchant if h != null else "", nearby]
+
+
 ## События покупок и снимки могут обгонять друг друга. За сутки выбор только добавляется,
 ## а потраченный заряд уже не возвращается. Вчерашние пакеты пропускаем целиком.
 func _read_magic(h: Hero, ev: Array) -> void:
@@ -2946,6 +2980,14 @@ func apply(ev: Array) -> void:
 		"hero_magic":
 			if heroes.has(ev[1]):
 				_read_magic(heroes[ev[1]], ev)
+		"volley":
+			if ev[1] != day or ev[2] < _volley_seq:
+				return
+			_volley_seq = ev[2]
+			for id: int in ev[3]:
+				var u: Soldier = soldiers.get(id)
+				if u != null:
+					u.set_volley(ev[5], ev[4], Defs.VOLLEY_TIME if ev[5] != "" else 0.0)
 		"bow_order":
 			bow_side = ev[1]
 		"phase":
@@ -2957,6 +2999,8 @@ func apply(ev: Array) -> void:
 					h.spell_spent = false
 				for shot: Shot in shots.values():
 					shot.enchant = ""
+				for u: Soldier in soldiers.values():
+					u.set_volley()
 			var dusk: bool = phase == "day" and ev[1] == "night"
 			phase = ev[1]
 			day = ev[2]
@@ -3105,6 +3149,7 @@ func _cells_span_mid_x(s: Struct) -> float:
 const SNAP_ENEMIES := 90        # врагов в одном пакете, чтобы пакет помещался в MTU
 
 var _snap_seq := 0
+var _volley_seq := -1
 var _snap_seen := {}
 var _snap_got := {}                 # какие части текущего номера уже пришли
 var _snap_cur := -1
@@ -3152,6 +3197,8 @@ func pack_dynamic() -> Array:
 		# Только облако меняет вид после приземления и продолжает наносить урон.
 		if s.kind == "cloud":
 			ss.append([s.id, s.kind, s.pos, s.dir, s.arc, s.radius, s.t, s.dur])
+		elif s.enchant != "" and s.soldier_id >= 0:
+			ss.append([s.id, s.kind, s.pos, s.dir, s.enchant, day, s.soldier_id])
 		else:
 			ss.append([s.id, s.kind, s.pos, s.dir])
 	var kinds: Array = Defs.ENEMIES.keys()
@@ -3251,6 +3298,9 @@ func _pack_soldiers() -> PackedByteArray:
 			flags |= 16
 			if u.hidden:
 				flags |= 32
+		# У лучников нет замаха мага. Те же биты отмечают чары, хвост есть только с зарядом.
+		elif u.volley != "":
+			flags |= 16 if u.volley == "fire" else 32
 		elif u.spell == "ball":
 			flags |= 16
 		elif u.spell == "frost":
@@ -3272,10 +3322,14 @@ func _pack_soldiers() -> PackedByteArray:
 			buf.put_u8(u.cart_wood)
 			buf.put_u8(u.cart_stone)
 			buf.put_u8(u.cart_iron)
+		elif u.volley != "":
+			buf.put_u8(day)
+			buf.put_u32(u.volley_owner)
+			buf.put_u8(ceili(u.volley_left * 10.0))
 	return buf.data_array
 
 
-func _unpack_soldiers(raw: PackedByteArray) -> void:
+func _unpack_soldiers(raw: PackedByteArray, seq: int = -1) -> void:
 	var kinds: Array = Defs.SOLDIERS.keys()
 	var buf := StreamPeerBuffer.new()
 	buf.data_array = raw
@@ -3326,12 +3380,24 @@ func _unpack_soldiers(raw: PackedByteArray) -> void:
 		u.attack_t = 0.0 if (flags & 8) != 0 else -1.0
 		if cart:
 			continue
+		if kind in ["archer", "longbow"]:
+			var fresh := seq < 0 or seq > _volley_seq
+			if flags & 48:
+				var issued := buf.get_u8()
+				var owner := buf.get_u32()
+				var left := buf.get_u8() / 10.0
+				if fresh and issued == day:
+					u.set_volley("fire" if flags & 16 else "ice", owner, left)
+			elif fresh:
+				u.set_volley()
+			continue
 		if (flags & 16) != 0:
 			u.spell = "ball"
 		elif (flags & 32) != 0:
 			u.spell = "frost"
 		elif u.kind == "mage":
 			u.spell = ""
+	_volley_seq = maxi(_volley_seq, seq)
 	for id in soldiers.keys():
 		if not seen.has(id):
 			soldiers.erase(id)
@@ -3361,7 +3427,7 @@ func unpack_dynamic(data: Array, own_id: int) -> void:
 		# здоровье уже с прибавкой получит её дважды или вернёт снятый утром излишек.
 		var boosted := data.size() > 11 and bool(data[11])
 		if data.size() > 9 and boosted == _hearty_active():
-			_unpack_soldiers(data[9])
+			_unpack_soldiers(data[9], seq)
 		if data.size() > 10:
 			_unpack_trains(data[10])
 	var kinds: Array = Defs.ENEMIES.keys()
@@ -3479,6 +3545,9 @@ func _unpack_shots(list: Array) -> void:
 		seen[s.id] = true
 		s.pos = a[2]
 		s.dir = a[3]
+		if s.kind == "arrow":
+			s.enchant = a[4] if a.size() >= 7 and a[5] == day else ""
+			s.soldier_id = a[6] if s.enchant != "" else -1
 		if s.kind == "cloud" and a.size() >= 8:
 			s.arc = a[4]
 			s.radius = a[5]
@@ -3567,6 +3636,8 @@ func unpack_full(data: Dictionary) -> void:
 	workshop_upgrades.assign(data.get("workshop", []))
 	specialties.assign(data.get("specialties", []))
 	meal = data.get("meal", "")
+	# В полном снимке номер последнего пакета уже едет с отсчётом обхода.
+	_volley_seq = _flank_seq
 	if data.has("soldiers"):
 		_unpack_soldiers(data["soldiers"])
 	if data.has("trains"):

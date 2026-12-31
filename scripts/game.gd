@@ -425,9 +425,9 @@ func ready_view() -> void:
 	_update_fog(0.0)
 	_sync_heroes(0.0)
 	_sync_enemies(0.0)
-	_hero_effects.sync(st, fog, 0.0, _enemies, cam.global_basis)
 	_sync_soldiers(0.0)
 	_sync_shots(0.0)
+	_sync_hero_effects(0.0)
 	_sync_bags()
 	_sync_burn()
 	_preview_outer_wall()
@@ -515,7 +515,7 @@ func _process(dt: float) -> void:
 	_update_camera(dt)
 	_update_fog(dt)
 	_berry_view.sync(st.berries, fog)
-	_hero_effects.sync(st, fog, dt, _enemies, cam.global_basis)
+	_sync_hero_effects(dt)
 	_numbers.advance(dt, cam, _heroes, fog, _soldiers)
 	_sync_burn()
 	_preview_outer_wall()
@@ -1158,6 +1158,16 @@ func _on_event(ev: Array, following: Array) -> void:
 		"bow_order":
 			hud.plan.queue_redraw()
 			hud.toast(hud.plan.order_label(ev[1]))
+		"volley":
+			if ev[1] != st.day or ev[5] == "":
+				return
+			if ev[4] == my_id:
+				hud.volley_notice(ev[5], ev[3].size(), ev[6])
+			# Готовый к выстрелу лучник может потратить заряд в тот же тик.
+			for id: int in ev[3]:
+				var u: GameState.Soldier = st.soldiers.get(id)
+				if u != null and u.alive and not u.hidden and u.crew < 0 and fog.seen(u.pos.x, u.pos.z):
+					_magic.play(ev[5], u.pos + Vector3.UP * 0.65, 0.5)
 		"say":
 			if ev[1] == my_id:
 				hud.toast(ev[2])
@@ -1775,6 +1785,13 @@ func _sync_enemies(dt: float) -> void:
 		_rising.erase(int(id))
 
 
+func _sync_hero_effects(dt: float) -> void:
+	var aim: GameState.Hero = null
+	if hud != null and hud.abilities.selected == 3 and not _look and st.over == "":
+		aim = st.heroes.get(my_id)
+	_hero_effects.sync(st, fog, dt, _enemies, cam.global_basis, _soldiers, _shots, aim)
+
+
 func _sync_soldiers(dt: float) -> void:
 	for id in st.soldiers:
 		var u: GameState.Soldier = st.soldiers[id]
@@ -2388,7 +2405,7 @@ func _update_hover() -> void:
 		return
 	if hud.abilities.visible and hud.abilities.get_global_rect().has_point(mouse):
 		_hover_ring.visible = false
-		hud.hover_tip(hud.abilities.tip_at(st.heroes.get(my_id), mouse), mouse)
+		hud.hover_tip(hud.abilities.tip_at(st.heroes.get(my_id), mouse, st), mouse)
 		return
 	var blocked := hud.choice_open() or hud.abilities.selected != 0 or hud.over_panel(mouse)
 	var pick := {} if blocked else _hover_pick()
@@ -2662,6 +2679,9 @@ func _soldier_lines(u: GameState.Soldier) -> PackedStringArray:
 	else:
 		lines.append("%s · %s" % [info["name"], "Ветеран" if u.veteran() else "Новичок"])
 	lines.append("Здоровье %d / %d" % [maxi(int(ceil(u.hp)), 0), maxi(int(ceil(u.max_hp)), 1)])
+	if u.volley != "":
+		var key := "Огонь" if u.volley == "fire" else "Лёд"
+		lines.append("%s на следующую стрелу  ·  %d с" % [key, ceili(u.volley_left)])
 	# У стрелков урон в выстреле, у работяги и доктора атаки нет вовсе — строки не будет.
 	var dmg := float(info.get("dmg", 0.0))
 	if dmg <= 0.0 and info.has("shot"):

@@ -1354,10 +1354,27 @@ func _refresh_enchant(h: GameState.Hero) -> void:
 	if not _enchant.visible:
 		return
 	var fire := h.enchant == "fire"
-	_enchant.text = ("Огонь" if fire else "Лёд") + "   ·   До рассвета"
+	var name_text := "Огонь" if fire else "Лёд"
+	_enchant.text = name_text + "   ·   До рассвета"
+	var count := 0
+	var left := 0.0
+	for u: GameState.Soldier in st.soldiers.values():
+		if u.volley_owner == h.id:
+			count += 1
+			left = maxf(left, u.volley_left)
+	if count > 0:
+		_enchant.text = "%s   ·   Стрел осталось %d   ·   %d с" % [name_text, count, ceili(left)]
 	_enchant.modulate = Color("ffab6c") if fire else Color("93deff")
 	var effect := "Огненный всплеск" if fire else "Замедление врагов"
-	_enchant.tooltip_text = effect + " при обычных попаданиях мечом и арбалетом."
+	_enchant.tooltip_text = effect + " при обычных попаданиях мечом и арбалетом.\nПриём 3 усиливает следующую стрелу ближайших лучников."
+
+
+func volley_notice(key: String, count: int, nearby: int) -> void:
+	var title := "Огонь" if key == "fire" else "Лёд"
+	if count == 0:
+		toast("%s  ·  В %d м от вас нет свободных лучников" % [title, Defs.AURA_RADIUS])
+	else:
+		toast("%s  ·  Лучники с чарами — %d из %d  ·  По одной стреле за %d с" % [title, count, nearby, Defs.VOLLEY_TIME])
 
 
 func _draw_goal_flag() -> void:
@@ -1516,6 +1533,11 @@ func _process(dt: float) -> void:
 			_help.text = "ЛКМ по видимой земле — применить заклинание · Esc / ПКМ — отменить"
 		elif abilities.selected != 0:
 			_help.text = "ЛКМ по земле — применить приём · Esc / ПКМ — отменить"
+			if abilities.selected == 3 and h.enchant != "":
+				var title := "Огонь" if h.enchant == "fire" else "Лёд"
+				var group := st.volley_targets(h)
+				_help.text = "%s  ·  Свободных лучников в %d м от вас — %d  ·  Получат чары — %d  ·  По одной стреле за %d с\n%s" % [
+					title, Defs.AURA_RADIUS, group.near, group.ids.size(), Defs.VOLLEY_TIME, _help.text]
 		elif h != null and h.mount >= 0:
 			_help.text = "ЛКМ / P — выстрел из орудия · E — отойти от орудия"
 		else:

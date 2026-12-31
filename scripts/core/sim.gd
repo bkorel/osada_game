@@ -401,6 +401,7 @@ func remove_hero(id: int) -> void:
 		_struct_changed(st.structs[h.mount])
 	# Первый приём доступен ещё до первого очка опыта.
 	_away_heroes[h.look] = {"hero": h, "left_at": st.time, "day": st.day}
+	HeroMagic.cancel_volley(self, id)
 	st.heroes.erase(id)
 	players = maxi(st.heroes.size(), 1)
 
@@ -1313,6 +1314,7 @@ func _bind_crew(tower: GameState.Struct, u: GameState.Soldier) -> void:
 		if old.crew == u.id:
 			old.crew = -1
 			_struct_changed(old)
+	HeroMagic.release(self, u)
 	u.crew = tower.id
 	tower.crew = u.id
 	tower.post_kind = u.kind
@@ -3045,6 +3047,7 @@ func _damage_hero(h: GameState.Hero, amount: float, by: String = "", tone: Strin
 	if h.hp > 0.0:
 		return
 	h.alive = false
+	HeroMagic.cancel_volley(self, h.id)
 	HeroTechniques.cancel(h)
 	h.hp = 0.0
 	h.respawn = Defs.HERO_RESPAWN * (Defs.INFIRMARY_RESPAWN_MUL if st.has_building("infirmary") else 1.0)
@@ -3076,6 +3079,7 @@ func _damage_soldier(u: GameState.Soldier, amount: float, by: String = "", tone:
 	if u.hp > 0.0:
 		return
 	u.alive = false
+	HeroMagic.release(self, u)
 	if st.meal == "hearty":
 		u.max_hp = st.soldier_max_hp(u)
 	u.hp = 0.0
@@ -7396,6 +7400,10 @@ func _tick_soldiers(dt: float) -> void:
 	var lead: Array[GameState.Soldier] = []
 	var rest: Array[GameState.Soldier] = []
 	for u: GameState.Soldier in st.soldiers.values():
+		if u.volley != "":
+			u.volley_left -= dt
+			if u.volley_left <= 0.0 or not u.alive or u.hidden or u.crew >= 0:
+				HeroMagic.release(self, u)
 		if not u.alive:
 			if u.died < 0.0:
 				u.died = st.time
@@ -9733,6 +9741,7 @@ func _loose_archer(u: GameState.Soldier, spec: Dictionary) -> void:
 	shot.arc = Defs.ARCHER_ARC + dist * Defs.ARCHER_ARC_M
 	shot.dmg = float(spec["shot"]) * _arms_mul(u.kind)
 	shot.foe = false
+	HeroMagic.release(self, u, shot)
 	_fx("combat_sound", origin, "ally_bow")
 
 
@@ -10013,14 +10022,24 @@ func _musket_rank(u: GameState.Soldier, band: Band) -> Vector3:
 ## Высота летуна здесь не режет: это уже решило _shot_hits.
 func _land_archer(s: GameState.Shot) -> void:
 	var hit := false
+	var primary: GameState.Enemy = null
+	var nearest := INF
 	for e in st.enemies.values():
 		var foe: GameState.Enemy = e
 		if not foe.alive or not _shot_hits(foe, s.kind):
 			continue
-		if _xz(foe.pos, s.to) > Defs.ARCHER_HIT:
+		var dist := _xz(foe.pos, s.to)
+		if dist > Defs.ARCHER_HIT:
 			continue
+		if s.enchant != "" and dist < nearest:
+			primary = foe
+			nearest = dist
 		_garrison_hit(foe, s.dmg, "arrow", s.soldier_id)
 		hit = true
+	# В круг попадания могут войти несколько врагов. Чары срабатывают один раз,
+	# после обычного урона по всем, чтобы не отнять у лучника добивание.
+	if primary != null:
+		HeroMagic.hit(self, s.owner, s.enchant, primary, true)
 	if not hit:
 		_fx("stick", s.to, "arrow")
 

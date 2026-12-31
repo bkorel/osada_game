@@ -382,7 +382,7 @@ func refresh(st: GameState, h: GameState.Hero, blocked: bool) -> void:
 		_states[i].text = "Ур. %d  ·  %s" % [offer.level, status]
 
 
-func tip_at(h: GameState.Hero, at: Vector2) -> PackedStringArray:
+func tip_at(h: GameState.Hero, at: Vector2, st: GameState = null) -> PackedStringArray:
 	if not visible or h == null or not get_global_rect().has_point(at):
 		return []
 	if _spell.visible and _spell.get_global_rect().has_point(at):
@@ -420,6 +420,20 @@ func tip_at(h: GameState.Hero, at: Vector2) -> PackedStringArray:
 		if _mastery_row.visible and _mastery_offers["recovery"].bonus > 0:
 			cooldown += "   ·   Скорость +%d%%" % _mastery_offers["recovery"].bonus
 		var lines := PackedStringArray([offer.title, _effect(h.look, i + 1, offer), cooldown])
+		if i == 2:
+			if h.enchant == "":
+				lines.append("Купите чары в кузнице, чтобы усилить стрелы союзников.")
+			else:
+				var effect := "Огонь  ·  %s урона в радиусе %s м" % [
+					_number(Defs.ENCHANT_FIRE_DAMAGE * Defs.VOLLEY_POWER), _number(Defs.ENCHANT_FIRE_RADIUS)]
+				if h.enchant == "ice":
+					effect = "Лёд  ·  Замедление на %s с" % _number(Defs.ENCHANT_ICE_TIME * Defs.VOLLEY_POWER)
+				if st != null and HeroTechniques.ready(h, 3):
+					var group := st.volley_targets(h)
+					effect += "  ·  Получат чары — %d из %d" % [group.ids.size(), group.near]
+				lines.append(effect)
+			lines.append("До %d ближайших лучников в %d м от вас, кроме расчётов.\nУ каждого усилен первый выстрел за %d с. Промах тратит заряд." % [
+				Defs.VOLLEY_LIMIT, Defs.AURA_RADIUS, Defs.VOLLEY_TIME])
 		lines.append(offer.text if offer.max else "[+]  " + offer.text)
 		if not offer.max and not offer.ok:
 			lines.append(offer.reason)

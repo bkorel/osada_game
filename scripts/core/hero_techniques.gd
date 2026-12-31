@@ -161,6 +161,10 @@ static func cast(sim: Sim, h: GameState.Hero, cmd: Array) -> void:
 	h.act = "shoot" if ranger else "attack"
 	h.act_seq += 1
 	sim._fx("ability", origin, h.id, [slot, target])
+	# Только при применении. Тики ауры и следующие волны дождя заряд не возвращают.
+	if slot == 3 and h.enchant != "":
+		var group := sim.st.volley_targets(h)
+		sim._emit(sim.st.volley_event(group.ids, h, group.near))
 	if slot == 2 and target != origin:
 		h.pos = target
 		h.mark = target

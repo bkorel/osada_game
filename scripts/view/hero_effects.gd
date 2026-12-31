@@ -189,11 +189,69 @@ func _enemy_guards(st: GameState, fog: FogView, views: Dictionary, camera: Basis
 			_shield(view, fog, camera, BANNER)
 
 
-func sync(st: GameState, fog: FogView, dt: float, views: Dictionary, camera: Basis) -> void:
+## Над полоской здоровья сначала виден контур наконечника. После клича или дождя
+## он заполняется, а длина светящегося древка показывает остаток времени.
+func _bow_mark(view: UnitView, camera: Basis, color: Color, left: float) -> void:
+	var at := view.position + Vector3.UP * (view.height + 0.45) + camera.y * 0.28
+	var side := camera.x * 0.32
+	var high := at + camera.y * 0.35
+	var inner := at + camera.y * 0.13
+	for sign_x: float in [-1.0, 1.0]:
+		var edge := high + side * sign_x
+		_quad(at, edge, edge - side * sign_x * 0.37, inner, color, 1.0, 0.82)
+	if left <= 0.0:
+		return
+	_vertex(inner, color, 1.0)
+	_vertex(high + side * 0.68, color, 0.8)
+	_vertex(high - side * 0.68, color, 0.8)
+	var tip := high + camera.y * (0.52 * left / Defs.VOLLEY_TIME)
+	var width := camera.x * 0.075
+	_quad(high - width, high + width, tip + width, tip - width, color, 1.0, 0.9)
+
+
+func _volley(st: GameState, fog: FogView, camera: Basis, soldiers: Dictionary, shots: Dictionary, aim: GameState.Hero) -> void:
+	var preview := PackedInt32Array()
+	if aim != null and aim.enchant != "" and HeroTechniques.ready(aim, 3):
+		preview = st.volley_targets(aim).ids
+		_circle(st, fog, aim.pos, Defs.AURA_RADIUS, 0.18, FIRE if aim.enchant == "fire" else FROST, 0.62)
+	for u: GameState.Soldier in st.soldiers.values():
+		if u.volley == "" and not preview.has(u.id):
+			continue
+		var view: UnitView = soldiers.get(u.id)
+		if not u.alive or u.hidden or u.crew >= 0 or not is_instance_valid(view) or not view.visible:
+			continue
+		if not fog.seen(u.pos.x, u.pos.z) or not fog.seen(view.position.x, view.position.z):
+			continue
+		var key := u.volley if u.volley != "" else aim.enchant
+		_bow_mark(view, camera, FIRE if key == "fire" else FROST, u.volley_left)
+	for s: GameState.Shot in st.shots.values():
+		if s.enchant == "" or s.soldier_id < 0 or not fog.seen(s.pos.x, s.pos.z):
+			continue
+		var node: Node3D = shots.get(s.id)
+		if node == null or not node.visible or not fog.seen(node.position.x, node.position.z):
+			continue
+		var tint := MagicEffects.EMBER if s.enchant == "fire" else MagicEffects.FROST
+		var side := s.dir.cross(camera.z).normalized() * 0.155
+		var head := node.position
+		_quad(head - camera.x * 0.16, head + camera.y * 0.22, head + camera.x * 0.16, head - camera.y * 0.22, tint, 1.0, 0.9)
+		# У границы обзора обрываем хвост, даже если само остриё уже видно.
+		for i in 5:
+			var end := head - s.dir * 0.48
+			if not fog.seen(end.x, end.z):
+				break
+			var narrow := side * 0.78
+			_quad(head - side, head + side, end + narrow, end - narrow, tint, 1.0 - i * 0.2, 0.8 - i * 0.2)
+			head = end
+			side = narrow
+
+
+func sync(st: GameState, fog: FogView, dt: float, views: Dictionary, camera: Basis,
+		soldiers: Dictionary, shots: Dictionary, aim: GameState.Hero) -> void:
 	if _batch.get_surface_count() > 0:
 		_batch.clear_surfaces()
 	_drawing = false
 	_enemy_guards(st, fog, views, camera)
+	_volley(st, fog, camera, soldiers, shots, aim)
 	for h: GameState.Hero in st.heroes.values():
 		if not h.alive:
 			continue

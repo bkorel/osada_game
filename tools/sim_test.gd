@@ -280,6 +280,15 @@ func _suite() -> bool:
 	ok = _run("magic_buy", _magic_buy) and ok
 	ok = _run("magic_buy_blocked", _magic_buy_blocked) and ok
 	ok = _run("magic_hits", _magic_hits) and ok
+	ok = _run("volley_fire", _volley_fire) and ok
+	ok = _run("volley_ice", _volley_ice) and ok
+	ok = _run("volley_heroes", _volley_heroes) and ok
+	ok = _run("volley_targets", _volley_targets) and ok
+	ok = _run("volley_spend", _volley_spend) and ok
+	ok = _run("volley_expiry", _volley_expiry) and ok
+	ok = _run("volley_loss", _volley_loss) and ok
+	ok = _run("volley_net", _volley_net) and ok
+	ok = _run("volley_dawn", _volley_dawn) and ok
 	ok = _run("magic_meteor", _magic_meteor) and ok
 	ok = _run("magic_heal", _magic_heal) and ok
 	ok = _run("magic_net", _magic_net) and ok
@@ -23855,3 +23864,276 @@ func _bag_remainder() -> bool:
 			return false
 		print("  %s: при полной ноше 10 без событий, со свободным местом осталось 9" % ("россыпь" if kind == "crystal" else "мешок кристаллов"))
 	return true
+
+
+## Оба героя покупают свои чары. С запада цель видна со стены даже ночью.
+func _volley_world(kind: String = "archer", swap: bool = false) -> Dictionary:
+	var p := _forge_arms_world()
+	var sim: Sim = p.sim
+	var st: GameState = p.st
+	var h: GameState.Hero = p.hero
+	var r := sim.add_hero(123456789, "hero_red")
+	r.pos = h.pos
+	st.stock.crystal = 10
+	sim.command(h.id, ["magic_buy", "ice" if swap else "fire", st.day])
+	sim.command(r.id, ["magic_buy", "fire" if swap else "ice", st.day])
+	h.ability_levels[2] = 1
+	r.ability_levels[2] = 1
+	h.pos = Vector3(-Defs.WALL, Defs.WALL_TOP, 6)
+	r.pos = h.pos
+	var u := sim._spawn_soldier(_bow_arm(st), kind)
+	u.pos = h.pos + Vector3.BACK
+	var e := _plant(sim, "orc", u.pos + Vector3.LEFT * 10.0)
+	u.target = e.id
+	st.apply(["phase", "night", st.day, 0.0])
+	sim.events.clear()
+	p.ranger = r
+	p.bow = u
+	p.foe = e
+	return p
+
+
+func _volley_fire() -> bool:
+	var p := _volley_world()
+	var sim: Sim = p.sim
+	var u: GameState.Soldier = p.bow
+	var e: GameState.Enemy = p.foe
+	var second := _plant(sim, "orc", e.pos + Vector3.BACK * 0.8)
+	var near := _plant(sim, "orc", e.pos + Vector3.RIGHT * 2.0)
+	var far := _plant(sim, "orc", e.pos + Vector3.RIGHT * 4.0)
+	e.hp = 12.0
+	sim.command(p.hero.id, ["ability", 3, e.pos])
+	sim._loose_archer(u, Defs.SOLDIERS[u.kind])
+	sim._tick_shots(3.0)
+	var rows: Dictionary = sim._tally.finish(sim.st).rows
+	print("  огонь со стены, урон луков и рыцаря ", rows.archer.damage, " / ", rows.hero_meshy.damage)
+	# Стрела задевает двоих, всплеск один. Добивание чарами оставляет помощь лучнику.
+	return not e.alive and near.max_hp - near.hp == 6.0 and second.max_hp - second.hp == 15.0 \
+		and far.hp == far.max_hp and rows.archer.damage == 18.0 and rows.archer.assists == 1 \
+		and rows.hero_meshy.damage == 15.0 and rows.hero_meshy.kills == 1 and rows.hero_red.damage == 0.0 \
+		and p.hero.xp == Defs.HERO_XP_KILL and u.kills == 0 and u.xp == 18 + Defs.XP_ASSIST
+
+
+func _volley_ice() -> bool:
+	var p := _volley_world("longbow")
+	var sim: Sim = p.sim
+	var e: GameState.Enemy = p.foe
+	var other := _plant(sim, "orc", e.pos + Vector3.BACK * 0.7)
+	sim.command(p.ranger.id, ["ability", 3, p.ranger.pos])
+	sim._loose_archer(p.bow, Defs.SOLDIERS.longbow)
+	sim._tick_shots(3.0)
+	print("  лёд длинного лука, замедление ", e.slow, " с")
+	if not is_equal_approx(e.slow, 1.2) or sim._slow_mul(e) >= 1.0 or other.slow > 0.0 or e.max_hp - e.hp != 24.0:
+		return false
+	# Следующий выстрел после попадания уже не продлевает холод.
+	e.slow = 0.2
+	sim._loose_archer(p.bow, Defs.SOLDIERS.longbow)
+	sim._tick_shots(3.0)
+	if e.slow != 0.2 or e.max_hp - e.hp != 48.0:
+		return false
+	sim._damage_enemy(e, 999.0, "sword", p.hero.id)
+	print("  вторая стрела без чар, опыт следопытки за помощь ", p.ranger.xp)
+	return p.ranger.xp == Defs.HERO_XP_ASSIST and p.hero.xp == Defs.HERO_XP_KILL
+
+
+func _volley_heroes() -> bool:
+	for ranger in [false, true]:
+		var p := _volley_world("archer", true)
+		var sim: Sim = p.sim
+		var h: GameState.Hero = p.ranger if ranger else p.hero
+		var u: GameState.Soldier = p.bow
+		var target := h.pos + Vector3.LEFT * 19.0
+		var far := sim._spawn_soldier(_bow_arm(sim.st), "archer")
+		far.pos = target
+		sim.command(h.id, ["ability", 1, target])
+		sim._tick_heroes(1.0)
+		if u.get("volley") != "":
+			return false
+		var key := h.enchant
+		h.enchant = ""
+		sim.command(h.id, ["ability", 3, target])
+		sim._tick_heroes(25.0)
+		if u.get("volley") != "":
+			return false
+		h.enchant = key
+		sim.command(h.id, ["ability", 3, target])
+		if u.get("volley") != key or far.get("volley") != "" or (h.rain_left > 0.0) != ranger or (h.aura_left > 0.0) == ranger:
+			return false
+		# Залпы дождя и тики ауры не заряжают пришедших позже.
+		far.pos = h.pos
+		sim._tick_heroes(1.0)
+		sim.command(h.id, ["ability", 3, target])
+		if far.get("volley") != "":
+			return false
+	print("  клич и дождь берут лучников у героя только в момент применения")
+	return true
+
+
+func _volley_targets() -> bool:
+	var p := _volley_world()
+	var sim: Sim = p.sim
+	var h: GameState.Hero = p.hero
+	var yard := _bow_arm(sim.st)
+	var skip: Array[GameState.Soldier] = []
+	for kind: String in ["archer", "longbow", "archer", "musketeer", "swordsman", "mage", "archer"]:
+		var u := sim._spawn_soldier(yard, kind)
+		u.pos = h.pos
+		skip.append(u)
+	skip[0].hidden = true
+	skip[1].alive = false
+	skip[2].crew = 1
+	skip[6].pos += Vector3.UP * (Defs.AURA_RADIUS + 0.1)
+	# Дальний добавлен первым. При одинаковом расстоянии остаётся меньший номер.
+	var line: Array[GameState.Soldier] = []
+	for z: float in [8.0, 4.0, -4.0, 2.0]:
+		var u := sim._spawn_soldier(yard, "longbow")
+		u.pos = h.pos + Vector3.BACK * z
+		line.append(u)
+	if not sim.st.has_method("volley_targets"):
+		return false
+	var preview: Dictionary = sim.st.call("volley_targets", h)
+	if preview.near != 5 or preview.ids != PackedInt32Array([p.bow.id, line[3].id, line[1].id]):
+		return false
+	print("  в зоне ", preview.near, ", получат чары ", preview.ids.size())
+	sim.command(h.id, ["ability", 3, h.pos])
+	skip.append_array([line[0], line[2]])
+	for u in skip:
+		if u.get("volley") != "":
+			return false
+	for u: GameState.Soldier in [p.bow, line[3], line[1]]:
+		if u.get("volley") != "fire":
+			return false
+	sim.command(p.ranger.id, ["ability", 3, h.pos])
+	print("  три ближайших свободных, второй герой не меняет уже выданные чары")
+	return line[1].get("volley") == "fire" and line[2].get("volley") == "ice"
+
+
+func _volley_spend() -> bool:
+	var p := _volley_world()
+	var sim: Sim = p.sim
+	var u: GameState.Soldier = p.bow
+	var e: GameState.Enemy = p.foe
+	var spec: Dictionary = Defs.SOLDIERS.archer
+	sim.command(p.ranger.id, ["ability", 3, p.ranger.pos])
+	# Пока лучник натягивал тетиву, цель пропала. Пауза после замаха остаётся штатной.
+	u.target = -1
+	sim._begin_soldier(u)
+	sim._move_soldier(u, spec.alen)
+	if u.get("volley") != "ice" or u.cd != spec.cd or not sim.st.shots.is_empty():
+		return false
+	sim._tick_soldiers(spec.cd)
+	u.target = e.id
+	sim._begin_soldier(u)
+	sim._move_soldier(u, spec.alen)
+	if u.cd != spec.cd or sim.st.shots.size() != 1:
+		return false
+	e.pos += Vector3.BACK * 3.0
+	sim._tick_shots(3.0)
+	if e.hp != e.max_hp or u.get("volley") != "" or e.slow > 0.0:
+		return false
+	sim._tick_heroes(1.0)
+	sim.command(p.ranger.id, ["ability", 3, e.pos])
+	sim._loose_archer(u, Defs.SOLDIERS.archer)
+	sim._tick_shots(3.0)
+	print("  отмена сохраняет заряд, промах тратит, следующая стрела обычная")
+	return e.max_hp - e.hp == 9.0 and e.slow == 0.0
+
+
+func _volley_expiry() -> bool:
+	var p := _volley_world()
+	var sim: Sim = p.sim
+	var u: GameState.Soldier = p.bow
+	u.cd = 10.0
+	sim.command(p.hero.id, ["ability", 3, p.hero.pos])
+	sim._tick_soldiers(4.9)
+	if u.get("volley") != "fire":
+		return false
+	sim._tick_soldiers(0.2)
+	print("  срок истёк во время перезарядки")
+	return u.get("volley") == "" and u.cd > 0.0
+
+
+func _volley_loss() -> bool:
+	var p := _volley_world()
+	var sim: Sim = p.sim
+	var h: GameState.Hero = p.hero
+	var guard := sim._spawn_soldier(_bow_arm(sim.st), "archer")
+	var last := sim._spawn_soldier(_bow_arm(sim.st), "archer")
+	guard.pos = h.pos
+	last.pos = h.pos
+	sim.command(h.id, ["ability", 3, h.pos])
+	if last.get("volley") != "fire":
+		return false
+	sim._damage_soldier(p.bow, 999.0)
+	sim._bind_crew(_of_kind(sim.st, "gatetower"), guard)
+	if p.bow.get("volley") != "" or guard.get("volley") != "" or last.get("volley") != "fire":
+		return false
+	sim._damage_hero(h, 999.0)
+	print("  смерть бойца, назначение в расчёт и гибель героя снимают заряды")
+	return last.get("volley") == ""
+
+
+func _volley_net() -> bool:
+	var p := _volley_world()
+	var sim: Sim = p.sim
+	var st := sim.st
+	var u: GameState.Soldier = p.bow
+	var live := GameState.new(st.map)
+	live.unpack_full(bytes_to_var(var_to_bytes(st.pack_full())))
+	var plain := st.pack_dynamic()
+	sim.command(p.ranger.id, ["ability", 3, p.foe.pos])
+	var issued := sim.events.duplicate(true)
+	for ev: Array in sim.events:
+		live.apply(bytes_to_var(var_to_bytes(ev)))
+	if live.soldiers[u.id].get("volley") != "ice":
+		return false
+	live.unpack_dynamic(plain[0], -1)
+	sim.events.clear()
+	var late := GameState.new(st.map)
+	late.unpack_full(bytes_to_var(var_to_bytes(st.pack_full())))
+	var charged := st.pack_dynamic()
+	print("  пакет солдат без заряда и с зарядом ", plain[0][9].size(), " / ", charged[0][9].size(), " байт")
+	if charged[0][9].size() - plain[0][9].size() != 6:
+		return false
+	for copy: GameState in [live, late]:
+		var bow: GameState.Soldier = copy.soldiers[u.id]
+		if bow.get("volley") != "ice" or bow.get("volley_owner") != p.ranger.id or bow.get("volley_left") != 5.0:
+			return false
+	sim._loose_archer(u, Defs.SOLDIERS.archer)
+	for ev: Array in sim.events:
+		live.apply(bytes_to_var(var_to_bytes(ev)))
+	live.unpack_dynamic(charged[0], -1)
+	if live.soldiers[u.id].get("volley") != "":
+		return false
+	var flight: Array = bytes_to_var(var_to_bytes(st.pack_dynamic()[0]))
+	late.unpack_dynamic(flight, -1)
+	for ev: Array in issued:
+		late.apply(ev)
+	print("  события, полный снимок, опоздавший снимок и цвет летящей стрелы")
+	return late.soldiers[u.id].get("volley") == "" and late.shots.size() == 1 \
+		and late.shots.values()[0].enchant == "ice" and flight[9].size() == plain[0][9].size()
+
+
+func _volley_dawn() -> bool:
+	var p := _volley_world()
+	var sim: Sim = p.sim
+	var st := sim.st
+	var reserve := sim._spawn_soldier(_bow_arm(st), "archer")
+	reserve.pos = p.hero.pos
+	sim.command(p.hero.id, ["ability", 3, p.hero.pos])
+	sim._loose_archer(p.bow, Defs.SOLDIERS.archer)
+	if reserve.get("volley") != "fire":
+		return false
+	var late := GameState.new(st.map)
+	late.unpack_full(st.pack_full())
+	var old := st.pack_dynamic()
+	var dawn := ["phase", "day", st.day + 1, Defs.DAY_LEN]
+	st.apply(dawn)
+	late.apply(dawn)
+	late.unpack_dynamic(old[0], -1)
+	for copy: GameState in [st, late]:
+		if copy.soldiers[reserve.id].get("volley") != "" or copy.shots.values()[0].enchant != "":
+			return false
+	sim._tick_shots(3.0)
+	print("  рассвет гасит чары у лучника и на летящей стреле")
+	return p.foe.max_hp - p.foe.hp == 9.0

@@ -34,15 +34,40 @@ static func cast(sim: Sim, h: GameState.Hero, cmd: Array) -> void:
 	sim._fx("magic", pos, h.spell, radius)
 
 
-## Обычный удар уже прошёл проверку попадания. Даже добивание даёт всплеск у цели.
-static func hit(sim: Sim, owner: int, key: String, e: GameState.Enemy) -> void:
+## Погибший или вышедший герой теряет только ещё не выпущенные стрелы.
+static func cancel_volley(sim: Sim, owner: int) -> void:
+	var ids := PackedInt32Array()
+	for u: GameState.Soldier in sim.st.soldiers.values():
+		if u.volley_owner == owner:
+			ids.append(u.id)
+	if not ids.is_empty():
+		sim._emit(sim.st.volley_event(ids))
+
+
+## До выпуска можно потерять цель без расхода. После выпуска промах заряд не вернёт.
+static func release(sim: Sim, u: GameState.Soldier, shot: GameState.Shot = null) -> void:
+	if u.volley == "":
+		return
+	if shot != null and u.volley_left > 0.0 and u.alive and not u.hidden and u.crew < 0:
+		shot.owner = u.volley_owner
+		shot.enchant = u.volley
+	sim._emit(sim.st.volley_event(PackedInt32Array([u.id])))
+
+
+## Попадание уже проверено. Даже добивание даёт всплеск у цели.
+static func hit(sim: Sim, owner: int, key: String, e: GameState.Enemy, volley := false) -> void:
+	var power := Defs.VOLLEY_POWER if volley else 1.0
 	match key:
 		"fire":
-			_burst(sim, owner, e.pos, Defs.ENCHANT_FIRE_RADIUS, Defs.ENCHANT_FIRE_DAMAGE, key)
+			_burst(sim, owner, e.pos, Defs.ENCHANT_FIRE_RADIUS, Defs.ENCHANT_FIRE_DAMAGE * power, key)
 			sim._fx("magic", e.pos, key, Defs.ENCHANT_FIRE_RADIUS)
 		"ice":
-			if e.alive:
-				e.slow = maxf(e.slow, Defs.ENCHANT_ICE_TIME)
+			var duration := Defs.ENCHANT_ICE_TIME * power
+			if e.alive and e.slow < duration:
+				e.slow = duration
+				# За настоящее замедление — помощь герою. Урон самой стрелы остаётся бойцу.
+				if volley and sim.st.heroes.has(owner):
+					e.hero_helpers[sim.st.heroes[owner].look] = true
 			sim._fx("magic", e.pos, key, float(Defs.ENEMIES[e.kind]["r"]))
 
 
