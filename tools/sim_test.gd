@@ -282,6 +282,7 @@ func _suite() -> bool:
 	ok = _run("magic_hits", _magic_hits) and ok
 	ok = _run("volley_fire", _volley_fire) and ok
 	ok = _run("volley_ice", _volley_ice) and ok
+	ok = _run("volley_ice_tally", _volley_ice_tally) and ok
 	ok = _run("volley_heroes", _volley_heroes) and ok
 	ok = _run("volley_targets", _volley_targets) and ok
 	ok = _run("volley_spend", _volley_spend) and ok
@@ -25418,3 +25419,34 @@ func _camp_notes() -> bool:
 	var restored := st.camp_notes()[0]
 	late.unpack_full(hidden)
 	return restored.contains("4/4") and not restored.contains("потеря") and late.camp_notes().is_empty()
+
+
+## Лёд принадлежит следопытке, урон стрелы — лучнику. Помощь решается при добивании.
+func _volley_ice_tally() -> bool:
+	for mode: String in ["только лёд", "ещё и удар", "сама добила", "без продления"]:
+		var p := _volley_world("longbow")
+		var sim: Sim = p.sim
+		var e: GameState.Enemy = p.foe
+		var r: GameState.Hero = p.ranger
+		if mode == "ещё и удар":
+			sim._damage_enemy(e, 1.0, "sword", r.id)
+		if mode == "без продления":
+			e.slow = Defs.ENCHANT_ICE_TIME
+		sim.command(r.id, ["ability", 3, r.pos])
+		sim._loose_archer(p.bow, Defs.SOLDIERS.longbow)
+		sim._tick_shots(3.0)
+		var rows: Dictionary = sim._tally.finish(sim.st).rows
+		if e.slow <= 0.0 or rows[r.look].assists != 0 or rows.archer.damage != 24.0:
+			return false
+		var own := mode == "сама добила"
+		var damage := e.hp if own else float(mode == "ещё и удар")
+		sim._damage_enemy(e, e.hp, "sword", r.id if own else p.hero.id)
+		var assists := 0 if own or mode == "без продления" else 1
+		rows = sim._tally.finish(sim.st).rows
+		var row: Dictionary = rows[r.look]
+		print("  %s, помощь следопытки %d, добивания %d, урон %.0f, опыт %d" % [mode, row.assists, row.kills, row.damage, r.xp])
+		if row.assists != assists or row.kills != int(own) or row.damage != damage or rows.archer.assists != 1:
+			return false
+		if r.xp != (Defs.HERO_XP_KILL if own else assists * Defs.HERO_XP_ASSIST):
+			return false
+	return true

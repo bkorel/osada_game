@@ -13,6 +13,14 @@ func _row(table: Dictionary, key: String) -> Dictionary:
 	return table[key]
 
 
+func ice_assist(e: GameState.Enemy, look: String) -> void:
+	if e.camp >= 0 or e.retreat:
+		return
+	# Лёд без урона не меняет источник уже записанной помощи, в том числе у орудия.
+	var helpers: Dictionary = _hits.get_or_add(e.id, {})
+	helpers.get_or_add(look, [look, ""])
+
+
 func hit(e: GameState.Enemy, lost: float, how: String, hero: GameState.Hero, soldier: GameState.Soldier, watch: bool) -> void:
 	if lost <= 0.0 or e.camp >= 0 or e.retreat or how in ["siege", "collapse"]:
 		return

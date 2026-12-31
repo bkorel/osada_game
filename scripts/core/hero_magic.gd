@@ -67,7 +67,10 @@ static func hit(sim: Sim, owner: int, key: String, e: GameState.Enemy, volley :=
 				e.slow = duration
 				# За настоящее замедление — помощь герою. Урон самой стрелы остаётся бойцу.
 				if volley and sim.st.heroes.has(owner):
-					e.hero_helpers[sim.st.heroes[owner].look] = true
+					var hero: GameState.Hero = sim.st.heroes[owner]
+					e.hero_helpers[hero.look] = true
+					if sim.st.is_night():
+						sim._tally.ice_assist(e, hero.look)
 			sim._fx("magic", e.pos, key, float(Defs.ENEMIES[e.kind]["r"]))
 
 
