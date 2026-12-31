@@ -1653,7 +1653,7 @@ func _process(dt: float) -> void:
 	# Предупреждение видно весь отсчёт, даже если на экране уже есть сообщение о бое.
 	_scout_alert.visible = st.is_night() and st.flank_dir >= 0 and st.flank_dir < Defs.BASES.size() and st.flank_left > 0.0 and st.over == ""
 	if _scout_alert.visible:
-		_scout_line.text = "Дозор  ·  Обход %s через %d с" % [Minimap.gate_side(st.flank_dir), ceili(st.flank_left)]
+		_scout_line.text = "Обход %s  ·  До выхода резерва %d с" % [Minimap.gate_side(st.flank_dir), ceili(st.flank_left)]
 		_scout_line.modulate = Color("ff9c77") if st.flank_left <= 5.0 else Color.WHITE
 	var soul := st.sanctuary
 	_set_bar(_soul_fill, soul.hp / soul.max_hp)
