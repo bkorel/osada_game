@@ -31,6 +31,7 @@ var _cooldown := 0.0
 var _day := 0
 var _target := Vector3.INF
 var _alt := Vector3.INF
+var _visit_pin := -1
 
 
 func setup(state: GameState, player: int, line: Label, mini: Minimap) -> void:
@@ -88,6 +89,7 @@ func refresh(h: GameState.Hero, dt: float) -> void:
 	var tab := ""
 	if _day != st.day and Chronicle.chapter(_day) != Chronicle.chapter(st.day):
 		_index = 0
+		_visit_pin = -1
 	elif _index < _sheets.size():
 		tab = _sheets[_index].get("tab", "")
 	_day = st.day
@@ -112,11 +114,18 @@ func refresh(h: GameState.Hero, dt: float) -> void:
 	var page: Dictionary = _sheets[_index]
 	_target = page.target
 	_alt = page.get("other", Vector3.INF)
+	# Путник может идти к одному из двух мест. Выбор указателя не расходует общий груз.
+	var follows: bool = tab == "visit" and _visit_pin >= 0 and _visit_pin < page.actions.size()
+	if follows:
+		_target = page.actions[_visit_pin].target
+		_alt = Vector3.INF
 	_mark.visible = not st.is_night() and _target.is_finite()
 	_mark.queue_redraw()
 	var active := false
 	for action: Dictionary in page.actions:
 		active = active or action.ok
+	if follows:
+		active = page.actions[_visit_pin].ok
 	var text := "Дневник"
 	if not st.is_night():
 		if _target.is_finite():
@@ -183,6 +192,8 @@ func _gui_input(event: InputEvent) -> void:
 		var i := _hot - 10
 		if i < actions.size() and actions[i].ok:
 			requested.emit(actions[i].cmd)
+		elif i < actions.size() and _sheets[_index].get("tab") == "visit" and not st.is_night():
+			_visit_pin = -1 if _visit_pin == i else i
 	_cooldown = 0.0
 	queue_redraw()
 
@@ -262,14 +273,20 @@ func _draw() -> void:
 	draw_line(Vector2(x, 114), Vector2(PAGE.x - 30, 114), EDGE)
 	_wrap(Vector2(x, 152), page.lore, 21, PAPER, w, 4)
 	_wrap(Vector2(x, 264), page.effect, 18, JADE, w, 3)
-	_wrap(Vector2(x, 340), page.hint, 17, HONEY, w, 2)
+	var visit: bool = page.get("tab") == "visit" and not page.actions.is_empty() and not st.is_night()
+	var guidance := String(page.hint)
+	if visit:
+		guidance += "\nЩелчок вдали ставит метку. На месте ты забираешь груз."
+	_wrap(Vector2(x, 340), guidance, 17, HONEY, w, 2)
 	for i in page.actions.size():
 		var action: Dictionary = page.actions[i]
 		var span: float = (w + 12) / page.actions.size()
 		var r := Rect2(x + span * i, 389, span - 12, 88)
 		_buttons.append(r)
-		var hover: bool = _hot == 10 + i and action.ok
+		var marked: bool = visit and _visit_pin == i
+		var hover: bool = _hot == 10 + i and (action.ok or visit)
 		draw_rect(r, Color("#446258") if hover else Color("#29443f") if action.ok else Color("#1b2b36"))
-		draw_rect(r, JADE if action.ok else Color("#58646a"), false, 1.5)
-		_line(r.position + Vector2(14, 30), action.title, 18, PAPER, r.size.x - 24)
+		draw_rect(r, HONEY if marked else JADE if action.ok else Color("#58646a"), false, 1.5)
+		var prefix := "◆  " if marked else ""
+		_line(r.position + Vector2(14, 30), prefix + String(action.title), 18, HONEY if marked else PAPER, r.size.x - 24)
 		_wrap(r.position + Vector2(14, 56), action.text, 15, JADE if action.ok else ASH, r.size.x - 24, 2)

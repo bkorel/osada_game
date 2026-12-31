@@ -92,7 +92,8 @@ static func memory(st: GameState, n: int) -> String:
 	var route: int = st.chronicle.routes[n]
 	if route < 0:
 		return RESULT[n][-route - 1]
-	return LOST[n] if chapter(st.day) > n or st.over != "" else "Дело ещё открыто."
+	var final_night := st.is_night() and st.day == (n + 1) * Defs.CHAPTER_DAYS
+	return LOST[n] if final_night or chapter(st.day) > n or st.over != "" else "Дело ещё открыто."
 
 
 static func _echo(st: GameState, n: int, h: GameState.Hero) -> String:
@@ -171,7 +172,7 @@ static func entry(st: GameState, h: GameState.Hero, visit: bool) -> Dictionary:
 		if not visit:
 			info += "\nНочь %d · %s" % [upto, _support(choice)]
 		var ok := close and h.alive and h.mount < 0 and st.phase == "day" and st.over == ""
-		row.actions.append({"title": labels[i], "text": info, "ok": ok, "cmd": ["chronicle", st.day, visit, route, choice]})
+		row.actions.append({"title": labels[i], "target": target, "text": info, "ok": ok, "cmd": ["chronicle", st.day, visit, route, choice]})
 	var where: String = "Выбери место встречи" if visit else String(PLACES[site]).left(1).to_upper() + String(PLACES[site]).substr(1)
 	if near:
 		where = "Выбери действие" if h.mount < 0 and h.alive else "Нужен герой на ногах"
@@ -219,7 +220,7 @@ static func guard(st: GameState, kind: String) -> float:
 
 
 static func _support(choice: int) -> String:
-	return "стены −%d%% урона" % Defs.TALE_WALL_GUARD if choice == 0 else "ворота −%d%% урона" % Defs.TALE_GATE_GUARD
+	return "стены двора −%d%%" % Defs.TALE_WALL_GUARD if choice == 0 else "ворота двора −%d%%" % Defs.TALE_GATE_GUARD
 
 
 static func ending(st: GameState) -> Array:

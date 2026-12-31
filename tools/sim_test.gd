@@ -368,6 +368,7 @@ func _suite() -> bool:
 	ok = _run("boulder_aim_people", _boulder_aim_people) and ok
 	ok = _run("boulder_aim_flight", _boulder_aim_flight) and ok
 	ok = _run("shot_parapet", _shot_parapet) and ok
+	ok = _run("tale_deadline", _tale_deadline) and ok
 	ok = _run("chronicle", _chronicle) and ok
 	ok = _run("tale_guard", _tale_guard) and ok
 	ok = _run("shot_wall", _shot_wall) and ok
@@ -25071,4 +25072,21 @@ func _sabotage_mixed(map: WorldMap) -> bool:
 	if not base_wave.is_empty():
 		return false
 	print("  ночь 20 вдвоём, основной набор %d, мастерские ничего не добавили" % st.wave_total)
+	return true
+
+
+## В ночь общего штурма по обе стороны дневника один и тот же срок.
+func _tale_deadline() -> bool:
+	var st := GameState.new(WorldMap.new(11))
+	var sim := Sim.new(st, 11)
+	var h := sim.add_hero(1)
+	for n in 4:
+		st.day = (n + 1) * Defs.CHAPTER_DAYS
+		st.phase = "day"
+		if Chronicle.memory(st, n) == Chronicle.LOST[n]:
+			return false
+		st.phase = "night"
+		if st.story_entry(h).stage != "Упущено" or Chronicle.memory(st, n) != Chronicle.LOST[n]:
+			return false
+	print("  четыре крайних срока совпадают с летописью")
 	return true
