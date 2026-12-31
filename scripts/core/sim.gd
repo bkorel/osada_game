@@ -1206,6 +1206,15 @@ func _repair_rate(s: GameState.Struct) -> float:
 	return Defs.REPAIR_RATE * (1.0 + bonus)
 
 
+## Если слабый участок снова требует полного усилия для штурма, меняется и путь
+## соседних колонн. На каждом шаге обычной починки пересчитывать поле не нужно.
+func _mend_hp(s: GameState.Struct, amount: float) -> void:
+	var before := _penalty(s)
+	s.hp = minf(s.hp + amount, s.max_hp)
+	if s.kind != "farm" and _penalty(s) != before:
+		_dirty = true
+
+
 func _repair(h: GameState.Hero, dt: float) -> void:
 	var s: GameState.Struct = st.options_for(h).get("repair")
 	if s == null:
@@ -1232,7 +1241,7 @@ func _repair(h: GameState.Hero, dt: float) -> void:
 		stock[res] = int(stock[res]) - 1
 		_emit(["stock", stock])
 	var was_down := s.hp <= 0.0
-	s.hp = minf(s.hp + amount, s.max_hp)
+	_mend_hp(s, amount)
 	h.working = true
 	if was_down:
 		_dirty = true
@@ -8153,7 +8162,7 @@ func _worker_mend(u: GameState.Soldier, s: GameState.Struct, dt: float) -> void:
 		stock[res] = int(stock[res]) - 1
 		_emit(["stock", stock])
 	var was_down := s.hp <= 0.0
-	s.hp = minf(s.hp + amount, s.max_hp)
+	_mend_hp(s, amount)
 	u.working = true
 	u.moving = false
 	_face_soldier(u, s.pos, dt)

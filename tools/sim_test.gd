@@ -714,6 +714,7 @@ func _suite() -> bool:
 	ok = _run("hero_reconnect_cd", _hero_reconnect_cd) and ok
 	ok = _run("ring_moat", _ring_moat) and ok
 	ok = _run("ring_paths", _ring_paths) and ok
+	ok = _run("repair_paths", _repair_paths) and ok
 	ok = _run("ring_dry", _ring_dry) and ok
 	ok = _run("music_pool", _music_pool) and ok
 	ok = _run("amb_bed", _amb_bed) and ok
@@ -25090,3 +25091,44 @@ func _tale_deadline() -> bool:
 			return false
 	print("  четыре крайних срока совпадают с летописью")
 	return true
+
+
+## Уязвимый участок снова цел. Следующая пересборка не должна ждать новой стройки.
+func _repair_paths() -> bool:
+	var st := GameState.new(WorldMap.new(11))
+	var sim := Sim.new(st, 11)
+	var h := sim.add_hero(1)
+	var wall := _struct_near(st, "wall", Vector3(-16, 0, -Defs.WALL))
+	h.pos = wall.pos + Vector3.BACK * 2.0
+	st.stock.stone = 80
+	var worker := GameState.Soldier.new()
+	worker.pos = h.pos
+	var cell := WorldMap.cell_of(wall.pos.x, wall.pos.z - Defs.CELL)
+	var ok := true
+	for helper in [false, true]:
+		wall.hp = wall.max_hp * 0.41
+		sim._rebuild_fields()
+		var initial := sim._field.duplicate()
+		var full := initial[cell]
+		sim._damage_struct(wall, wall.max_hp * 0.02, wall.pos)
+		if not sim._dirty or st.options_for(h).get("repair") != wall:
+			return false
+		sim._rebuild_fields()
+		var weak := sim._field[cell]
+		var changed := 0
+		for at in initial.size():
+			changed += int(initial[at] > sim._field[at])
+		print("  клеток с новым маршрутом ", changed)
+		var span := wall.max_hp * 0.02 / sim._repair_rate(wall)
+		if helper:
+			sim._worker_mend(worker, wall, span / Defs.WORKER_REPAIR_MUL)
+		else:
+			sim._repair(h, span)
+		var fresh := sim._dirty
+		if fresh:
+			sim._rebuild_fields()
+		print("  ремонт ", "рабочий" if helper else "герой", ", стоимость ", full, " → ", weak, " → ", sim._field[cell])
+		ok = ok and fresh and changed > 0 and initial == sim._field
+		sim._repair(h, Defs.TICK)
+		ok = ok and not sim._dirty
+	return ok
