@@ -415,6 +415,7 @@ func _suite() -> bool:
 	ok = _run("army_ring_yard", _army_ring_yard) and ok
 	ok = _run("army_busy", _army_busy) and ok
 	ok = _run("bow_order", _bow_order) and ok
+	ok = _run("hud_battle", _hud_battle) and ok
 	ok = _run("army_march_switch", _army_march_switch) and ok
 	ok = _run("army_post_switch", _army_post_switch) and ok
 	ok = _run("guardian_cover", _guardian_cover) and ok
@@ -25450,3 +25451,58 @@ func _volley_ice_tally() -> bool:
 		if r.xp != (Defs.HERO_XP_KILL if own else assists * Defs.HERO_XP_ASSIST):
 			return false
 	return true
+
+
+## Без отрисовки кадра. Раскладка у северной стены в координатах холста 1600 × 900.
+func _hud_battle() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	sim.add_hero(1)
+	sim.fill_army2()
+	var roster := Hud.Roster.new()
+	roster.st = st
+	roster.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	roster._layout(900, Vector2.ZERO, 0.1)
+	var day := roster.size
+	st.phase = "night"
+	roster._layout(900, Vector2.ZERO, 0.1)
+	var night := roster.size
+	# До первого кадра правая привязка отсчитывается от нуля.
+	var folded := roster.get_global_rect()
+	var mouse := folded.get_center()
+	roster._layout(900, mouse, 0.1)
+	var ok := roster.size == night
+	roster._layout(900, mouse, 0.11)
+	var expanded := roster.size
+	roster._layout(900, folded.position + Vector2(-64, 96), 0.1)
+	ok = ok and roster.size == expanded
+	roster._layout(900, Vector2.ZERO, 0.1)
+	ok = ok and roster.size == night
+	st.bow_side = 1
+	roster._layout(900, Vector2.ZERO, 0.1)
+	var ordered := roster.size
+	ok = ok and roster.visible and night.x <= 216 and night.y < day.y * 0.5 and ordered.y > night.y and expanded == day
+	ok = ok and roster._order == "Приказ · Север"
+	print("  гарнизон днём %s, ночью %s, по наведению %s, с приказом %s" % [day, night, expanded, ordered])
+	st.phase = "day"
+	st.bow_side = -1
+	roster._layout(900, Vector2.ZERO, 0.1)
+	ok = ok and roster.size == day
+	roster.free()
+	var bounds := Rect2(12, 12, 1576, 876)
+	var prompts := Rect2(313, 725, 975, 26)
+	var taken: Array[Rect2] = [Rect2(313, 757, 975, 103), Rect2(1352, 6, 240, 240),
+		Rect2(16, 178, 520, 102), prompts, Rect2(Vector2(1580 - ordered.x, 244), ordered),
+		Rect2(1486, 788, 96, 96), Rect2(16, 790, 288, 94), Rect2(730, 310, 140, 176)]
+	for at: Vector2 in [Vector2(428, 668), Vector2(1340, 242), Vector2(530, 135),
+			Vector2(700, 360), Vector2(1420, 765), Vector2(4, 896), Vector2(1598, 898)]:
+		var size := Vector2(206, 74)
+		var tip := Rect2(Hud._tip_position(bounds, at, size, taken), size)
+		if not bounds.encloses(tip) or tip.intersects(Rect2(at, Vector2.ZERO).grow(16.0)):
+			print("  подсказка %s вышла за край или закрыла курсор %s" % [tip, at])
+			ok = false
+		for panel in taken:
+			if panel.intersects(tip):
+				print("  подсказка %s закрыла %s при наведении на %s" % [tip, panel, at])
+				ok = false
+	return ok

@@ -26,7 +26,8 @@ const ArmyPanel := preload("res://scripts/view/army_panel.gd")
 const HeroPanel := preload("res://scripts/view/hero_panel.gd")
 const AbilityBar := preload("res://scripts/view/ability_bar.gd")
 const PrimaryWeaponButton := preload("res://scripts/view/primary_weapon_button.gd")
-const HELP := "WASD — идти · ЛКМ / P — %s · ПКМ / O — выстрел · V — оружие · Пробел — рывок · Q — рог · Колесо / − / = — масштаб"
+const BATTLE_HELP := "ЛКМ / P — %s · ПКМ / O — выстрел · V — оружие · Пробел — рывок"
+const HELP := "WASD — идти · " + BATTLE_HELP + " · Q — рог · Колесо / − / = — масштаб"
 
 var abilities: AbilityBar
 var primary_button: PrimaryWeaponButton
@@ -34,6 +35,8 @@ var ranged_primary := false
 var gather_dir := Vector3.ZERO
 var _gather_mark: Control
 var _weapon_help: String
+var _battle_help: String
+var hero_rects: Array[Rect2] = []
 var _fog: FogView
 var _gear: HeroPanel
 var _army: ArmyPanel
@@ -148,6 +151,8 @@ class Roster:
 	const COMPACT_W := 348.0
 	const COMPACT_ROW := 23.0
 	const COLUMNS := 3
+	const BATTLE_W := 216.0
+	const BATTLE_COLUMNS := 4
 	const ICON := 22.0
 	const TEXT_X := PAD_X + ICON + 8.0
 	## Справа ромб «готовят»: текст до него не доезжает.
@@ -166,6 +171,9 @@ class Roster:
 	var _box: StyleBoxFlat
 	var _show: Array = []
 	var _compact := false
+	var _battle := false
+	var _hover_time := 0.0
+	var _order := ""
 	var _archers := PackedStringArray()
 	var _choices := 0
 	var _t := 0.0
@@ -183,26 +191,39 @@ class Roster:
 		if st == null:
 			visible = false
 			return
+		_layout(get_viewport_rect().size.y, get_global_mouse_position(), dt)
+		queue_redraw()
+
+	func _layout(screen_height: float, mouse: Vector2, dt: float) -> void:
+		# Проверяем текущую рамку: после раскрытия можно вести мышь по всему списку.
+		# Короткое пересечение прицелом не должно раскрывать панель.
+		if visible and st.is_night() and get_global_rect().has_point(mouse):
+			_hover_time += dt
+		else:
+			_hover_time = 0.0
 		_choices = st.specialty_points() if st.phase == "day" and st.over == "" else 0
+		# Приказ действует до рассвета, даже если последнего лучника уже убили.
+		_order = "Приказ · " + CastlePlan.SIDES[st.bow_side] if st.bow_side >= 0 else ""
 		_show = _collect()
-		visible = not _show.is_empty() or _choices > 0
-		var h := PAD_Y * 2.0
+		var header := (int(_choices > 0) + int(not _order.is_empty())) * COMPACT_ROW
+		visible = not _show.is_empty() or header > 0
+		var h := PAD_Y * 2.0 + header
 		for row: Dictionary in _show:
 			h += _row_span(row.lines)
-		if _choices > 0:
-			h += COMPACT_ROW
 		# На низком экране под списком должны помещаться приёмы и мастерство.
-		_compact = PANEL_TOP + h + 220.0 > get_viewport_rect().size.y
+		_battle = st.is_night() and st.over == "" and _hover_time < 0.2
+		_compact = _battle or PANEL_TOP + h + 220.0 > screen_height
+		var width := PANEL_W
 		if _compact:
-			h = 10.0 + ceilf(float(_show.size()) / COLUMNS) * COMPACT_ROW
-			h += 20.0 * _archers.size()
-			if _choices > 0:
-				h += COMPACT_ROW
-		offset_left = -20.0 - (COMPACT_W if _compact else PANEL_W)
+			width = BATTLE_W if _battle else COMPACT_W
+			var columns := BATTLE_COLUMNS if _battle else COLUMNS
+			h = 10.0 + header + ceilf(float(_show.size()) / columns) * COMPACT_ROW
+			if not _battle:
+				h += 20.0 * _archers.size()
+		offset_left = -20.0 - width
 		offset_right = -20.0
 		offset_top = PANEL_TOP
 		offset_bottom = offset_top + h
-		queue_redraw()
 
 	func _draw() -> void:
 		if _box == null or size.x < 2.0:
@@ -213,6 +234,10 @@ class Roster:
 		if _choices > 0:
 			var hint := "Специализации  +%d   ·   E у казармы" % _choices
 			draw_string(font, Vector2(0, y + 17), hint, HORIZONTAL_ALIGNMENT_CENTER, size.x, 15, GOLD)
+			y += COMPACT_ROW
+		if not _order.is_empty():
+			_icon_archer(Vector2(17, y + COMPACT_ROW * 0.5))
+			draw_string(font, Vector2(33, y + 17), _order, HORIZONTAL_ALIGNMENT_LEFT, -1, 16, GOLD)
 			y += COMPACT_ROW
 		if _compact:
 			_draw_compact(font, y)
@@ -237,19 +262,20 @@ class Roster:
 			y += span
 
 	func _draw_compact(font: Font, y: float) -> void:
-		var width := size.x / COLUMNS
+		var columns := BATTLE_COLUMNS if _battle else COLUMNS
+		var width := size.x / columns
 		for i in _show.size():
 			var row: Dictionary = _show[i]
-			var x := float(i % COLUMNS) * width
+			var x := float(i % columns) * width
 			var mid := y + COMPACT_ROW * 0.5
 			_draw_role(row.kind, Vector2(x + 17, mid))
-			var line := "%d / %d" % [row.n, row.cap]
-			draw_string(font, Vector2(x + 33, mid + 5), line, HORIZONTAL_ALIGNMENT_LEFT, -1, 15, INK)
-			if row.training:
+			var line := str(row.n) if _battle else "%d / %d" % [row.n, row.cap]
+			draw_string(font, Vector2(x + 30, mid + 5), line, HORIZONTAL_ALIGNMENT_LEFT, -1, 15, INK)
+			if not _battle and row.training:
 				_draw_mark(Vector2(x + width - 10, mid), 1.0 + 0.16 * sin(_t * 5.0))
-			if i % COLUMNS == COLUMNS - 1 or i == _show.size() - 1:
+			if i % columns == columns - 1 or i == _show.size() - 1:
 				y += COMPACT_ROW
-		if not _archers.is_empty():
+		if not _battle and not _archers.is_empty():
 			_icon_archer(Vector2(17, y + 10 * _archers.size()))
 			for line in _archers:
 				draw_string(font, Vector2(33, y + 15), line, HORIZONTAL_ALIGNMENT_LEFT, size.x - 38, 14, INK)
@@ -309,8 +335,6 @@ class Roster:
 		if st.has_building("watchtower"):
 			posts += " · Вышки %d" % caps.archer_tower
 		lines.append(posts)
-		if st.bow_side >= 0:
-			lines.append("Приказ · " + CastlePlan.SIDES[st.bow_side])
 		return lines
 
 	## Живая постройка важнее руин: предел и таймер читаем у той, что стоит.
@@ -767,6 +791,7 @@ func setup(p_state: GameState, p_fog: FogView, p_id: int) -> void:
 	_refresh_primary()
 	_panels = [res_panel, _dawn, top, minimap, _roster, hero_panel, abilities, primary_button, _prompts, _depot_panel]
 	_help = _label(14, DIM)
+	_help.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	_help.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_help.text = _weapon_help
 	_shadow(_help)
@@ -816,6 +841,7 @@ func setup(p_state: GameState, p_fog: FogView, p_id: int) -> void:
 	content.add_child(_tip_repair)
 	# При смене текста контейнер может уточнить размер уже после hover_tip.
 	_tip.resized.connect(_place_tip)
+	bottom.sort_children.connect(_place_tip)
 
 	_setup_choice(root)
 	_gear = HeroPanel.new()
@@ -904,6 +930,7 @@ func _refresh_primary() -> void:
 	var current := "Арбалет" if ranged_primary else "Меч"
 	var other := "меч" if ranged_primary else "арбалет"
 	_weapon_help = HELP % current.to_lower()
+	_battle_help = BATTLE_HELP % current.to_lower()
 	primary_button.tooltip_text = "%s  ·  ЛКМ / P\nЩелчок или V — выбрать %s\nПКМ / O — всегда арбалет" % [current, other]
 	if ranged_primary:
 		primary_button.tooltip_text += "\nУ ресурса без врага на линии выстрела ЛКМ добывает."
@@ -1235,27 +1262,61 @@ func _place_tip() -> void:
 	if not _tip.visible:
 		return
 	var bounds := get_viewport().get_visible_rect().grow(-12.0)
-	var sz := _tip.size
-	var pos := _tip_at + Vector2(18, 20)
-	if pos.x + sz.x > bounds.end.x:
-		pos.x = _tip_at.x - sz.x - 18.0
-	if pos.y + sz.y > bounds.end.y:
-		pos.y = _tip_at.y - sz.y - 20.0
-	var limit := (bounds.end - sz).max(bounds.position)
-	pos = pos.clamp(bounds.position, limit)
-	if abilities.visible and Rect2(pos, sz).intersects(abilities.get_global_rect()):
-		pos.y = abilities.get_global_rect().position.y - sz.y - 8.0
-	# У миникарты рамка выступает за границы самого Control.
-	var map_rect := minimap.get_global_rect().grow(12.0)
-	if Rect2(pos, sz).intersects(map_rect):
-		var left := minf(_tip_at.x - 18.0, map_rect.position.x) - sz.x
-		if left >= bounds.position.x:
-			pos.x = left
-		else:
-			pos.y = map_rect.end.y
-	if _dawn.visible and Rect2(pos, sz).intersects(_dawn.get_global_rect().grow(8.0)):
-		pos.y = _dawn.get_global_rect().end.y + 8.0
-	_tip.position = pos.clamp(bounds.position, limit)
+	var taken: Array[Rect2] = hero_rects.duplicate()
+	for panel in number_panels():
+		if panel == _tip or not panel.is_visible_in_tree() or panel.modulate.a <= 0.0:
+			continue
+		if panel is Label and panel.text.is_empty():
+			continue
+		# Рамка миникарты выступает за границы самого Control.
+		if panel.size.x > 0 and panel.size.y > 0:
+			taken.append(panel.get_global_rect().grow(12.0 if panel == minimap else 8.0))
+	var mouse := get_viewport().get_mouse_position()
+	if mouse != _tip_at:
+		taken.append(Rect2(mouse, Vector2.ZERO).grow(16.0))
+	var pos := _tip_position(bounds, _tip_at, _tip.size, taken)
+	if pos == Vector2.INF:
+		_tip.hide()
+	else:
+		_tip.position = pos
+
+
+static func _tip_position(bounds: Rect2, at: Vector2, sz: Vector2, taken: Array[Rect2]) -> Vector2:
+	# Сначала четыре угла у курсора. Если тесно, сдвигаем к ближайшему
+	# свободному краю панели или экрана и снова учитываем все препятствия.
+	var gap := Vector2(18, 20)
+	var cursor := Rect2(at - gap, gap * 2.0)
+	var xs: Array[float] = [cursor.end.x, cursor.position.x - sz.x, bounds.position.x, bounds.end.x - sz.x]
+	var ys: Array[float] = [cursor.end.y, cursor.position.y - sz.y, bounds.position.y, bounds.end.y - sz.y]
+	for panel in taken:
+		xs.append(panel.position.x - sz.x)
+		xs.append(panel.end.x)
+		ys.append(panel.position.y - sz.y)
+		ys.append(panel.end.y)
+	var best := Vector2.INF
+	var distance := INF
+	for x in xs:
+		if x < bounds.position.x or x + sz.x > bounds.end.x:
+			continue
+		for y in ys:
+			if y < bounds.position.y or y + sz.y > bounds.end.y:
+				continue
+			var box := Rect2(Vector2(x, y), sz)
+			var shift := (box.get_center() - at).abs() - sz * 0.5 - gap
+			var cost := shift.length_squared()
+			if cost >= distance or box.intersects(cursor):
+				continue
+			var free := true
+			for panel in taken:
+				if box.intersects(panel):
+					free = false
+					break
+			if free:
+				if cost == 0.0:
+					return box.position
+				best = box.position
+				distance = cost
+	return best
 
 
 ## Между верхней строкой, боковыми панелями и сообщением над подсказками.
@@ -1572,6 +1633,8 @@ func _process(dt: float) -> void:
 					title, Defs.AURA_RADIUS, group.near, group.ids.size(), Defs.VOLLEY_TIME, _help.text]
 		elif h != null and h.mount >= 0:
 			_help.text = "ЛКМ / P — выстрел из орудия · E — отойти от орудия"
+		elif st.is_night() and st.day > 1 and not _help.get_global_rect().has_point(get_viewport().get_mouse_position()):
+			_help.text = _battle_help
 		else:
 			_help.text = _weapon_help
 	_place_repair_mark()

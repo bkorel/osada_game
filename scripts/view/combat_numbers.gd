@@ -37,6 +37,7 @@ class Pop:
 
 
 var panels: Array[Control] = []
+var hero_rects: Array[Rect2] = []
 var _active: Array[Pop] = []
 var _by_id := {}
 var _font := FontVariation.new()
@@ -152,6 +153,14 @@ func _caption(n: int) -> String:
 
 func advance(dt: float, cam: Camera3D, heroes: Dictionary, fog: FogView, soldiers: Dictionary) -> void:
 	_by_id.clear()
+	# Подсказке нужны те же границы фигур и в кадрах без попаданий.
+	hero_rects.clear()
+	for view: UnitView in heroes.values():
+		if not view.visible or cam.is_position_behind(view.global_position):
+			continue
+		var feet := cam.unproject_position(view.global_position)
+		var head := cam.unproject_position(view.global_position + Vector3.UP * 2.45)
+		hero_rects.append(Rect2(head, Vector2.ZERO).expand(feet).grow(maxf(28.0, head.distance_to(feet) * 0.62)))
 	if _active.is_empty():
 		return
 	queue_redraw()
@@ -164,14 +173,8 @@ func advance(dt: float, cam: Camera3D, heroes: Dictionary, fog: FogView, soldier
 				pop.pos = figure.global_position + Vector3.UP * 1.2
 		if pop.age >= pop.life or not fog.seen(pop.pos.x, pop.pos.z):
 			_active.remove_at(i)
-	_taken.clear()
+	_taken.assign(hero_rects)
 	_scale = clampf(1280.0 / maxf(get_window().size.x, 1.0), 1.0, 1.20)
-	for view: UnitView in heroes.values():
-		if not view.visible or cam.is_position_behind(view.global_position):
-			continue
-		var feet := cam.unproject_position(view.global_position)
-		var head := cam.unproject_position(view.global_position + Vector3.UP * 2.45)
-		_taken.append(Rect2(head, Vector2.ZERO).expand(feet).grow(maxf(28.0, head.distance_to(feet) * 0.62)))
 
 
 func _free(box: Rect2, area: Rect2) -> bool:

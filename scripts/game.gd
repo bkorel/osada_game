@@ -329,6 +329,7 @@ func _build_view() -> void:
 	add_child(hud)
 	hud.setup(st, fog, my_id)
 	_numbers.panels = hud.number_panels()
+	hud.hero_rects = _numbers.hero_rects
 	if args.has("plan"):
 		hud.plan.open_plan()
 	get_window().focus_exited.connect(hud.plan.hide)
@@ -2614,27 +2615,8 @@ func _soldier_tip(u: GameState.Soldier, follow_mouse: bool) -> Dictionary:
 		"at": Vector3(u.pos.x, 0.0, u.pos.z),
 		"radius": radius,
 		"lines": _soldier_lines(u),
-		"anchor": _soldier_anchor(_tip_anchor(focus, follow_mouse)),
+		"anchor": _tip_anchor(focus, follow_mouse),
 	}
-
-
-## Оставляем место под часы, нижние подсказки и правую колонку с составом.
-func _soldier_anchor(at: Vector2) -> Vector2:
-	var screen := get_viewport().get_visible_rect().size
-	# Шесть строк с отступом от курсора, включая длинное «Командир · Новичок».
-	var room := Vector2(300, 210)
-	var right := screen.x - Hud.Roster.PANEL_W - 32.0
-	var bottom := minf(screen.y - 130.0, hud._prompts.get_parent_control().global_position.y)
-	if at.x + room.x > right:
-		at.x = minf(at.x, right) - room.x
-	if at.y + room.y > bottom:
-		at.y = minf(at.y, bottom) - room.y
-	at.y = maxf(at.y, 110.0)
-	if hud._banner_t > 0.0 or hud._dead.text != "":
-		var banner := hud._banner.get_parent_control().get_global_rect()
-		if banner.intersects(Rect2(at, room)):
-			at.y = banner.end.y
-	return at
 
 
 func _tip_anchor(focus: Vector3, follow_mouse: bool) -> Vector2:
