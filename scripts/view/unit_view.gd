@@ -1327,8 +1327,12 @@ func hit_flash(strength: float = 0.7, push: Vector3 = Vector3.ZERO) -> void:
 	_flash_peak = maxf(strength, _flash_peak * smoothstep(0.0, FLASH_TIME, _flash))
 	_flash = FLASH_TIME
 	_show_flash()
+	if _reaction == null:
+		_enable_infantry_reaction()
 	if _reaction != null:
 		push.y = 0.0
+		# В событии удара по врагу нет направления. Отшатываемся назад
+		# относительно стойки в момент контакта, в том числе при развороте.
 		_reaction.kick(global_basis.z if push.is_zero_approx() else push, busy())
 
 
@@ -1358,42 +1362,90 @@ func enable_reaction(rig: Skeleton3D, knight: bool) -> void:
 	rig.add_child(_reaction)
 
 
+## Создаём модификатор только при первом видимом попадании в бою.
+## Модель в метаданных задаёт Game. На заставке есть своя вспышка без урона.
+func _enable_infantry_reaction() -> void:
+	var weight: float
+	match String(get_meta("model", "")):
+		"goblin", "torchbearer", "crossbowman", "fire_archer", "restyle_necro/skeleton_meshy", "restyle_necro/skel_archer_meshy":
+			weight = 0.0
+		"orc", "banner_orc", "sapper", "vurdalak":
+			weight = 0.5
+		"knight", "shieldbearer", "zombie_meshy":
+			weight = 1.0
+		_:
+			return
+	# Обе цепочки начинаются выше таза. Шаг и опора остаются у клипа.
+	for rig: Skeleton3D in model.find_children("*", "Skeleton3D", true, false):
+		var waist := rig.find_bone("spine")
+		var chest := rig.find_bone("chest")
+		if waist < 0:
+			waist = rig.find_bone("Spine02")
+			chest = rig.find_bone("Spine")
+		if waist < 0 or chest < 0:
+			continue
+		_reaction = HitReaction.new()
+		_reaction.active = false
+		_reaction.waist = waist
+		_reaction.chest = chest
+		_reaction.amplitude = lerpf(1.45, 0.85, weight)
+		_reaction.peak = lerpf(0.05, 0.08, weight)
+		_reaction.settle = lerpf(0.26, 0.38, weight)
+		_reaction.lead = 0.02
+		rig.add_child(_reaction)
+		return
+
+
 ## Скелет даёт модификатору уже смешанный кадр и сам снимает поправки после отрисовки.
-## Направление толчка остаётся в мире, даже если герой во время удара развернулся.
+## Направление толчка остаётся в мире, даже если фигура во время удара развернулась.
 class HitReaction extends SkeletonModifier3D:
 	var waist: int
 	var chest: int
 	var shield: MeshInstance3D
 	var arm: int
 	var hand: int
+	var amplitude := 1.0
+	var peak := 0.055
+	var settle := 0.25
+	var lead := 0.0
 	var _age := 0.0
 	var _scale := 1.0
 	var _axis := Vector3.ZERO
 	var _start := Vector3.ZERO
 	var _bend := Vector3.ZERO
+	var _chest_start := Vector3.ZERO
+	var _chest_bend := Vector3.ZERO
 
 	func kick(push: Vector3, attacking: bool) -> void:
+		# Несколько стрел одного залпа не должны каждый кадр сбрасывать разгон.
+		if lead > 0.0 and active and _age < peak:
+			return
 		_start = _bend if active else Vector3.ZERO
-		_axis = Vector3.UP.cross(push).normalized()
+		_chest_start = _chest_bend if active else Vector3.ZERO
+		_axis = Vector3.UP.cross(push).normalized() * amplitude
 		_age = 0.0
 		_scale = 0.58 if attacking else 1.0
 		active = true
 
 	func advance(dt: float, attacking: bool) -> void:
 		_age += dt
-		if _age >= 0.28:
+		if _age >= maxf(0.28, settle):
 			active = false
 			return
 		_scale = move_toward(_scale, 0.58 if attacking else 1.0, dt * 8.0)
-		_bend = _start.lerp(_axis * _scale, smoothstep(0.0, 0.055, _age))
-		_bend *= 1.0 - smoothstep(0.055, 0.25, _age)
+		# Грудь принимает удар первой, поясница догоняет и дольше держит вес.
+		_bend = _deflection(_start, peak, settle)
+		_chest_bend = _deflection(_chest_start, peak - lead, settle - lead)
+
+	func _deflection(start: Vector3, rise: float, end: float) -> Vector3:
+		var bend := start.lerp(_axis * _scale, smoothstep(0.0, rise, _age))
+		return bend * (1.0 - smoothstep(rise + lead, end, _age))
 
 	func _process_modification_with_delta(_delta: float) -> void:
 		var rig := get_skeleton()
 		var local := rig.global_basis.orthonormalized().inverse()
-		var bend := local * _bend
-		_turn(rig, waist, bend, 12.0)
-		_turn(rig, chest, bend, 7.0)
+		_turn(rig, waist, local * _bend, 12.0)
+		_turn(rig, chest, local * _chest_bend, 7.0)
 		# За спиной щит уже едет с позвоночником. В руке он подаётся
 		# с локтем чуть позже корпуса. Обе руки на арбалете остаются в хвате.
 		if shield != null and shield.visible:
