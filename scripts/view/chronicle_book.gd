@@ -14,6 +14,22 @@ const JADE := Color("#8edec1")
 const PAGE := Vector2(956, 502)
 const LEFT := 282.0
 
+# Главы и оба пути в том же порядке, что в Chronicle.RESULT.
+const HERO_NOTES := {
+	"hero_meshy": [
+		["Шестеро да Лада. Семь. А я всё считаю их заново", "Вот и последний ушёл с хутора. Можно выдохнуть"],
+		["За тех, кто сорвал печати, отвечаю я", "Читаю список. По привычке жду ответа"],
+		["Сверяю имена. Никого бы не забыть", "Этот звон я слушаю стоя. В память о каждом"],
+		["На переправе для меня нет чужих семей", "За Камень отвечает стража. За стражу — я"],
+	],
+	"hero_red": [
+		["Я учила Ладу читать следы. А она вела шестерых", "В окнах ни огонька. Всё прислушиваюсь к дороге"],
+		["От телеги осталась колея. От мастера — стружка в сургуче", "У моста и я бы поверила ложному следу"],
+		["Слушаю ветер над полем. Ни одного имени", "Различаю голоса в звоне, как шаги на дороге"],
+		["На воде следов не остаётся. Хорошо, что есть огни", "На стене всё жду, что окликнут родным голосом"],
+	],
+}
+
 var st: GameState
 var owner_id: int
 var hint: Label
@@ -361,12 +377,17 @@ func _draw() -> void:
 		return
 	if page.get("tab") == "log":
 		_line(Vector2(x, 52), "Судьба долины", 27, PAPER)
+		var h: GameState.Hero = st.heroes.get(owner_id)
 		for i in Chronicle.chapter(st.day) + 1:
 			var y := 105 + i * 98
 			_line(Vector2(x, y), "Глава %d   ·   %s" % [i + 1, Chronicle.TITLES[i]], 19, HONEY)
 			if st.rescued[i] > 0:
 				_line(Vector2(x + w - 151, y), "Обоз спасён", 17, JADE)
-			_wrap(Vector2(x, y + 31), Chronicle.memory(st, i), 18, PAPER, w, 2)
+			_wrap(Vector2(x, y + 31), Chronicle.memory(st, i), 18, PAPER, w, 1)
+			var route: int = st.chronicle.routes[i]
+			if h != null and route < 0:
+				var note: String = HERO_NOTES[h.look][i][-route - 1]
+				_wrap(Vector2(x, y + 58), "«%s»." % note, 17, JADE, w, 1)
 		return
 	_line(Vector2(x, 43), String(page.stage).to_upper(), 16, HONEY, w - 110)
 	if _index in [1, 2]:
