@@ -117,6 +117,7 @@ func start(p_mode: String, seed_value: int, lobby: bool = false) -> void:
 	map = WorldMap.new(seed_value)
 	st = GameState.new(map)
 	sim = Sim.new(st, seed_value)
+	sim.require_horn_day = true
 	if args.has("army2"):
 		sim.fill_army2()
 	elif args.has("army"):
@@ -599,7 +600,7 @@ func _auto() -> void:
 		# Один раз через две секунды — для снимка перехода от рога.
 		if _clock >= 2.0 and not has_meta("horn_done"):
 			set_meta("horn_done", true)
-			sim.command(my_id, ["horn"])
+			_press_horn()
 	elif what == "die":
 		# Гибель через секунду после старта и ещё раз через секунду после первого возрождения.
 		if not has_meta("die_n"):
@@ -684,6 +685,12 @@ func _cmd(cmd: Array) -> void:
 
 
 # ---------- управление ----------
+
+func _press_horn() -> void:
+	var cmd: Array = st.horn_offer(my_id).cmd
+	if not cmd.is_empty():
+		_cmd(cmd)
+
 
 func _key(code: Key) -> bool:
 	return code not in _held_in_menu and Input.is_physical_key_pressed(code)
@@ -1136,7 +1143,7 @@ func _unhandled_input(event: InputEvent) -> void:
 				if h != null and st.upgrade_offer(h).get("what", "") != "forge":
 					_cmd(["upgrade"])
 			KEY_Q:
-				_cmd(["horn"])
+				_press_horn()
 			KEY_MINUS:
 				_zoom = minf(_zoom + 2.5, 52.0)
 			KEY_EQUAL:

@@ -98,6 +98,7 @@ const FIRST_DAY := 100.0
 const DAY_LEN := 130.0
 const SCOUT_REPORT := 28.0     # доклад дозора: когда до конца дня осталось столько секунд
 const BELL_BEFORE := 20.0      # колокол, когда до ночи осталось столько секунд
+const HORN_BEFORE := 6.0       # столько секунд остаётся до ночи после рога
 const NIGHT_MIN := 25.0
 const NIGHT_MAX := 300.0       # предел ночи: неубитые отступают на базу и вернутся завтра
 const NIGHTS := 20

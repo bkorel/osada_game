@@ -680,6 +680,7 @@ func _suite() -> bool:
 	ok = _run("wave_pace_index", _wave_pace_index) and ok
 	ok = _run("wave_pace_radius", _wave_pace_radius) and ok
 	ok = _run("bell_once", _bell_once) and ok
+	ok = _run("horn_vote", _horn_vote) and ok
 	ok = _run("wave_tail", _wave_tail) and ok
 	ok = _run("revive_near", _revive_near) and ok
 	ok = _run("revive_solo", _revive_solo) and ok
@@ -24674,3 +24675,114 @@ func _relic_auto_range() -> bool:
 	var after := Auto.choose(st, h, 1, enemies)
 	print("  автоудар без зубца ", before, ", с зубцом ", after)
 	return before.is_empty() and not after.is_empty()
+
+
+## Два нажатия одного героя не заменяют согласие напарника. Между нажатиями
+## клиент знает о предложении только из надёжного события или полного снимка.
+func _horn_vote() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	sim.require_horn_day = true
+	sim.add_hero(1)
+	sim.add_hero(37)
+	var client := GameState.new(st.map)
+	client.unpack_full(st.pack_full())
+	var left := st.phase_left
+	sim.events.clear()
+	sim.command(37, ["horn", st.day, "offer"])
+	if st.phase_left != left or _fx_has(sim, "horn") or _fx_has(sim, "bell"):
+		print("  первое предложение изменило время до заката: ", left, " → ", st.phase_left)
+		return false
+	for ev in sim.events:
+		client.apply(ev)
+	var joined := GameState.new(st.map)
+	joined.unpack_full(st.pack_full())
+	for side: GameState in [st, client, joined]:
+		if side.horn_by != 37 or side.phase_left != left:
+			return false
+		var mine := side.horn_offer(37)
+		var other := side.horn_offer(1)
+		if mine.cmd != ["horn", st.day, "cancel"] or not "Q — отменить" in mine.text:
+			return false
+		if other.cmd != ["horn", st.day, "confirm"] or not "Q — подтвердить" in other.text:
+			return false
+	sim.events.clear()
+	sim.command(1, ["horn"])
+	sim.command(37, ["horn", st.day, "solo"])
+	sim.command(37, ["horn", st.day, "offer"])
+	sim.command(37, ["horn", st.day, "confirm"])
+	if st.horn_by != 37 or st.phase_left != left or not sim.events.is_empty():
+		return false
+	sim.command(37, client.horn_offer(37).cmd)
+	sim.command(1, joined.horn_offer(1).cmd)
+	for ev in sim.events:
+		client.apply(ev)
+	if st.horn_by != 0 or client.horn_by != 0 or st.phase_left != left:
+		return false
+	# Уходит тот, кто ещё не ответил. Даже если вернётся с новым номером, голос сброшен.
+	sim.events.clear()
+	sim.command(1, st.horn_offer(1).cmd)
+	if st.horn_by != 1:
+		return false
+	sim.remove_hero(37)
+	sim.add_hero(53)
+	for ev in sim.events:
+		client.apply(ev)
+	if st.horn_by != 0 or client.horn_by != 0 or st.phase_left != left:
+		return false
+	sim.command(53, st.horn_offer(53).cmd)
+	var orphan: Array = st.horn_offer(1).cmd
+	sim.remove_hero(53)
+	sim.command(1, orphan)
+	if st.horn_by != 0 or st.phase_left != left:
+		return false
+	sim.add_hero(37)
+	# Обычный закат без ответа и запоздалое подтверждение уже на следующий день.
+	sim.events.clear()
+	sim.command(1, st.horn_offer(1).cmd)
+	var late: Array = st.horn_offer(37).cmd
+	st.phase_left = 6.1
+	sim._tick_phase(0.2)
+	for ev in sim.events:
+		client.apply(ev)
+	if st.horn_by != 0 or client.horn_by != 0 or _fx_has(sim, "horn") or not st.horn_offer(1).cmd.is_empty():
+		return false
+	sim._tick_phase(6.0)
+	if not st.is_night() or st.horn_by != 0:
+		return false
+	sim._tick_phase(Defs.NIGHT_MAX)
+	if st.is_night() or st.day != 2 or st.phase_left != Defs.DAY_LEN:
+		return false
+	client.unpack_full(st.pack_full())
+	sim.events.clear()
+	sim.command(1, st.horn_offer(1).cmd)
+	sim.command(37, late)
+	for ev in sim.events:
+		client.apply(ev)
+	if st.horn_by != 1 or client.horn_by != 1 or st.phase_left != Defs.DAY_LEN:
+		return false
+	sim.events.clear()
+	var confirm: Array = client.horn_offer(37).cmd
+	sim.command(37, confirm)
+	sim.command(37, confirm)
+	for ev in sim.events:
+		client.apply(ev)
+	if st.horn_by != 0 or client.horn_by != 0 or st.phase_left != 6.0 or client.phase_left != 6.0:
+		return false
+	sim._tick_phase(Defs.TICK)
+	sim._tick_phase(Defs.TICK)
+	var horns := 0
+	var bells := 0
+	for ev in sim.events:
+		if ev[0] == "fx" and ev[1] == "horn":
+			horns += 1
+		if ev[0] == "fx" and ev[1] == "bell":
+			bells += 1
+	print("  совместный закат: день %d, рог %d, колокол %d" % [st.day, horns, bells])
+	if horns != 1 or bells != 1 or st.day != 2:
+		return false
+	sim.remove_hero(37)
+	sim._emit(["phase", "day", 3, Defs.DAY_LEN])
+	sim.events.clear()
+	sim.command(1, st.horn_offer(1).cmd)
+	return st.phase_left == 6.0 and st.horn_by == 0 and _fx_has(sim, "horn")

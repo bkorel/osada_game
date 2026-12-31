@@ -332,6 +332,7 @@ var time := 0.0
 var day := 1
 var phase := "day"                 # day | night
 var phase_left := Defs.FIRST_DAY
+var horn_by := 0                    # кто предложил закат, 0 — никто
 var night_time := 0.0
 var stock := {}
 var base_stock: Array = []        # склады четырёх баз: дерево, камень, железо. Ночь не тратит
@@ -2059,6 +2060,24 @@ func is_night() -> bool:
 	return phase == "night"
 
 
+func can_horn() -> bool:
+	return phase == "day" and over == "" and phase_left > Defs.HORN_BEFORE
+
+
+## Посылаем именно действие с экрана. После отмены или ухода напарника
+## запоздалое подтверждение не должно стать новым предложением или одиночным рогом.
+func horn_offer(id: int) -> Dictionary:
+	if not can_horn() or not heroes.has(id):
+		return {"cmd": [], "text": ""}
+	if heroes.size() == 1:
+		return {"cmd": ["horn", day, "solo"], "text": ""}
+	if horn_by == 0:
+		return {"cmd": ["horn", day, "offer"], "text": "Q — предложить ранний закат"}
+	if horn_by == id:
+		return {"cmd": ["horn", day, "cancel"], "text": "Ждём согласия на закат · Q — отменить"}
+	return {"cmd": ["horn", day, "confirm"], "text": "Напарник предлагает закат · Q — подтвердить"}
+
+
 ## Кэш источников на один тик. Вне тика каждый запрос собирает список заново.
 var _sight_src := PackedVector3Array()
 var _sight_lock := false
@@ -3051,7 +3070,11 @@ func apply(ev: Array) -> void:
 				hero.read_relics(ev[3])
 		"bow_order":
 			bow_side = ev[1]
+		"horn_vote":
+			if ev[1] == day and phase == "day":
+				horn_by = ev[2]
 		"phase":
+			horn_by = 0
 			if day != ev[2]:
 				bow_side = -1
 				for h: Hero in heroes.values():
@@ -3086,6 +3109,7 @@ func apply(ev: Array) -> void:
 				_set_flank(ev[1], ev[2], ev[3])
 		"over":
 			over = ev[1]
+			horn_by = 0
 			flank_dir = -1
 			flank_left = 0.0
 		"bag":
@@ -3646,7 +3670,7 @@ func pack_full() -> Dictionary:
 		if String(bags[id].kind) != "":
 			row.append(bags[id].kind)
 		bs.append(row)
-	return {"seed": map.seed_value, "chronicle": chronicle.duplicate(true), "structs": ss, "workshop": workshop_upgrades.duplicate(), "berries": berries, "depot_known": depots.known.duplicate(), "nodes": ns, "plants": plants, "craters": craters, "orders": crater_orders.duplicate(), "stock": stock, "bases": base_stock.duplicate(true), "phase": ["phase", phase, day, phase_left], "wave": ["wave", wave_faction, wave_dirs, wave_total], "wave_left": wave_left, "bow_side": bow_side, "flank": flank_event(flank_dir, flank_left), "over": over, "bags": bs, "heroes": hero_rows, "soldiers": _pack_soldiers(), "trains": _pack_trains(), "army_orders": _army_orders.duplicate(), "specialties": specialties.duplicate(), "meal": meal, "forge_arms": forge_arms_event(), "castle_paths": castle_paths_event(), "torches": ["torches", torch_lit.duplicate()], "night_report": night_report.duplicate(true)}
+	return {"seed": map.seed_value, "chronicle": chronicle.duplicate(true), "structs": ss, "workshop": workshop_upgrades.duplicate(), "berries": berries, "depot_known": depots.known.duplicate(), "nodes": ns, "plants": plants, "craters": craters, "orders": crater_orders.duplicate(), "stock": stock, "bases": base_stock.duplicate(true), "phase": ["phase", phase, day, phase_left], "wave": ["wave", wave_faction, wave_dirs, wave_total], "wave_left": wave_left, "horn_by": horn_by, "bow_side": bow_side, "flank": flank_event(flank_dir, flank_left), "over": over, "bags": bs, "heroes": hero_rows, "soldiers": _pack_soldiers(), "trains": _pack_trains(), "army_orders": _army_orders.duplicate(), "specialties": specialties.duplicate(), "meal": meal, "forge_arms": forge_arms_event(), "castle_paths": castle_paths_event(), "torches": ["torches", torch_lit.duplicate()], "night_report": night_report.duplicate(true)}
 
 
 func unpack_full(data: Dictionary) -> void:
@@ -3683,6 +3707,7 @@ func unpack_full(data: Dictionary) -> void:
 			var row: Dictionary = rows[i]
 			base_stock[i] = row.duplicate()
 	apply(data["phase"])
+	horn_by = data.get("horn_by", 0)
 	bow_side = data.get("bow_side", -1)
 	apply(data["wave"])
 	night_report = data.get("night_report", {}).duplicate(true)

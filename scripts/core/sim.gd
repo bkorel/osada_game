@@ -68,6 +68,7 @@ var map: WorldMap
 var rng := RandomNumberGenerator.new()
 var events: Array = []
 var players := 1
+var require_horn_day := false     # в партии включено, старые автономные сценарии вызывают ["horn"]
 var _away_heroes := {}             # развитие в этой партии по облику, сетевой id при возврате меняется
 
 var _field := PackedInt32Array()
@@ -346,6 +347,7 @@ func _spend(cost: Dictionary) -> bool:
 # ---------- игроки ----------
 
 func add_hero(id: int, look: String = "") -> GameState.Hero:
+	_clear_horn_vote()
 	var h := GameState.Hero.new()
 	h.id = id
 	var used := {}
@@ -398,6 +400,7 @@ func remove_hero(id: int) -> void:
 	var h: GameState.Hero = st.heroes.get(id)
 	if h == null:
 		return
+	_clear_horn_vote()
 	if h.mount >= 0:
 		st.structs[h.mount].user = -1
 		_struct_changed(st.structs[h.mount])
@@ -843,11 +846,32 @@ func command(id: int, cmd: Array) -> void:
 		"fire":
 			_fire(h, cmd[1])
 		"horn":
-			if st.phase == "day" and st.phase_left > 6.0:
-				_emit(["phase", "day", st.day, 6.0])
-				_fx("horn", h.pos)
+			_horn(h, cmd)
 		"crew":
 			_crew(h)
+
+
+func _clear_horn_vote() -> void:
+	if st.horn_by != 0:
+		_emit(["horn_vote", st.day, 0])
+
+
+func _horn(h: GameState.Hero, cmd: Array) -> void:
+	var offer := st.horn_offer(h.id)
+	if offer.cmd.is_empty():
+		return
+	if require_horn_day or cmd.size() != 1:
+		if cmd.size() != 3 or not cmd[1] is int or not cmd[2] is String or cmd != offer.cmd:
+			return
+		match cmd[2]:
+			"offer":
+				_emit(["horn_vote", st.day, h.id])
+				return
+			"cancel":
+				_clear_horn_vote()
+				return
+	_emit(["phase", "day", st.day, Defs.HORN_BEFORE])
+	_fx("horn", h.pos)
 
 
 func _flat(v: Vector3) -> Vector3:
@@ -1580,6 +1604,8 @@ func _tick_soup(dt: float) -> void:
 func _tick_phase(dt: float) -> void:
 	if st.phase == "day":
 		st.phase_left -= dt
+		if st.horn_by != 0 and not st.can_horn():
+			_clear_horn_vote()
 		_camp_raise(dt)
 		_scout_report_tick()
 		_check_bell()

@@ -457,6 +457,7 @@ var journal := ChronicleBook.new()
 var plan: CastlePlan
 var _clock: Label
 var _sub: Label
+var _horn: Label
 var _scout_alert: PanelContainer
 var _scout_line: Label
 var _soul_fill: ColorRect
@@ -634,6 +635,11 @@ func setup(p_state: GameState, p_fog: FogView, p_id: int) -> void:
 	_sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_shadow(_sub)
 	top.add_child(_sub)
+	_horn = _label(16, Color("ffdb88"))
+	_horn.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_shadow(_horn)
+	_horn.hide()
+	top.add_child(_horn)
 	var soul := _bar(Vector2(300, 14), Color(0.35, 0.85, 1.0))
 	_soul_fill = soul[1]
 	var soul_wrap := CenterContainer.new()
@@ -1566,6 +1572,8 @@ func _process(dt: float) -> void:
 		var left := int(ceil(st.phase_left))
 		_sub.text = "до заката %d:%02d" % [left / 60, left % 60]
 		_clock.add_theme_color_override("font_color", INK if left > Defs.BELL_BEFORE else Color(1.0, 0.7, 0.4))
+	_horn.text = st.horn_offer(my_id).text
+	_horn.visible = _horn.text != ""
 	# Предупреждение видно весь отсчёт, даже если на экране уже есть сообщение о бое.
 	_scout_alert.visible = st.is_night() and st.flank_dir >= 0 and st.flank_dir < Defs.BASES.size() and st.flank_left > 0.0 and st.over == ""
 	if _scout_alert.visible:
