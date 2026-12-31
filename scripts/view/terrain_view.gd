@@ -21,12 +21,11 @@ var _grass: Array = []          # по кускам: {"mm": MultiMesh, "pos": Pa
 var _rng := RandomNumberGenerator.new()
 
 
-func build(p_map: WorldMap) -> void:
+func prepare_grass(p_map: WorldMap) -> void:
 	map = p_map
 	_rng.seed = map.seed_value + 99
 	_tone.seed = map.seed_value + 3
 	_tone.frequency = 0.02
-	_scorch.resize(WorldMap.N * WorldMap.N)
 	var noise := FastNoiseLite.new()
 	noise.seed = 4
 	noise.frequency = 0.012
@@ -36,18 +35,26 @@ func build(p_map: WorldMap) -> void:
 	noise_tex.height = 512
 	noise_tex.seamless = true
 	noise_tex.noise = noise
+	_mark_roads()
+	_build_grass()
+
+
+func build_ground(craters: Array) -> void:
+	_scorch.resize(WorldMap.N * WorldMap.N)
+	# Высоты уже восстановлены в GameState. До сборки кусков crater только
+	# убирает траву и наносит или смывает гарь в порядке событий.
+	for c: Array in craters:
+		crater(c[0], c[1], c[2], c[3])
 	_mat = ShaderMaterial.new()
 	_mat.shader = load("res://shaders/terrain.gdshader")
 	_mat.set_shader_parameter("noise_tex", noise_tex)
 	_mat.set_shader_parameter("field_offset", Vector2(map.seed_value % 101, map.seed_value % 137) * 0.071)
-	_mark_roads()
 	var count := int(ceil((WorldMap.N - 1) / float(CHUNK)))
 	for cz in count:
 		for cx in count:
 			_build_chunk(cx, cz)
 	_build_outer()
 	_build_water()
-	_build_grass()
 
 
 ## Земля за игровым полем: грубая сетка гор и леса. По ней никто не ходит,

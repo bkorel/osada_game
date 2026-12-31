@@ -212,6 +212,9 @@ func start_client(full: Dictionary, id: int, lobby: bool = false) -> void:
 	my_id = id
 	map = WorldMap.new(int(full["seed"]))
 	st = GameState.new(map)
+	# Склоны влияют на посев и следующие выборы генератора. У хоста трава
+	# выросла до первой воронки, а распаковка уже изменит высоты.
+	_prepare_terrain()
 	st.unpack_full(full)
 	if lobby:
 		_live = false
@@ -262,6 +265,13 @@ func _clear_moat(wall: GameState.Struct) -> void:
 		nature.clear_moat()
 
 
+func _prepare_terrain() -> void:
+	terrain = TerrainView.new()
+	terrain.hide()  # Клиент ещё может выбирать героя.
+	add_child(terrain)
+	terrain.prepare_grass(map)
+
+
 func _build_view() -> void:
 	env = Environment.new()
 	sky_mat = ProceduralSkyMaterial.new()
@@ -298,9 +308,10 @@ func _build_view() -> void:
 	cam.current = true
 	add_child(cam)
 
-	terrain = TerrainView.new()
-	add_child(terrain)
-	terrain.build(map)
+	if terrain == null:
+		_prepare_terrain()
+	terrain.build_ground(st.craters)
+	terrain.show()
 	fx = Fx.new()
 	fx.ground = st.ground
 	add_child(fx)
@@ -1197,7 +1208,9 @@ func _on_event(ev: Array, following: Array) -> void:
 			var n := st.nodes[ev[1]]
 			nature.node_changed(ev[1], fog.known(n.pos.x, n.pos.z))
 		"crater":
-			terrain.crater(ev[1], ev[2], ev[3], ev[4])
+			# До входа в партию событие уже попало в st.craters.
+			if _shown:
+				terrain.crater(ev[1], ev[2], ev[3], ev[4])
 		"bow_order":
 			hud.plan.queue_redraw()
 			hud.toast(hud.plan.order_label(ev[1]))
