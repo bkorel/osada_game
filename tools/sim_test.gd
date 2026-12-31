@@ -642,6 +642,11 @@ func _suite() -> bool:
 	ok = _run("camp_builds", _camp_builds) and ok
 	ok = _run("camp_wave", _camp_wave) and ok
 	ok = _run("camp_sabotage", _camp_sabotage) and ok
+	ok = _run("camp_industry", _camp_industry) and ok
+	ok = _run("camp_specialties", _camp_specialties) and ok
+	ok = _run("camp_supplies", _camp_supplies) and ok
+	ok = _run("camp_reserve", _camp_reserve) and ok
+	ok = _run("camp_notes", _camp_notes) and ok
 	ok = _run("camp_raid", _camp_raid) and ok
 	ok = _run("camp_alarm", _camp_alarm) and ok
 	ok = _run("camp_attacks", _camp_attacks) and ok
@@ -25160,3 +25165,256 @@ func _ring_visible() -> bool:
 		ok = ok and visible == (total if sec.alive() else 0)
 	view.free()
 	return ok
+
+
+## Как в camp_tempo, без штурмов. Проверяем, что до специализаций можно дорасти
+## на настоящих залежах, без выданного вручную железа и готовых мастерских.
+func _camp_industry() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var dt := 0.2
+	var trained := [false, false, false, false]
+	var shops := [0, 0, 0, 0]
+	while st.day < Defs.NIGHTS and st.over == "":
+		var day := st.day
+		st.time += dt
+		sim._tick_phase(dt)
+		sim._queue.clear()
+		sim._hash.clear()
+		var carriers: Array[GameState.Enemy] = []
+		for e: GameState.Enemy in st.enemies.values():
+			if e.kind == "hauler" and e.alive:
+				carriers.append(e)
+				var cell := WorldMap.cell_of(e.pos.x, e.pos.z)
+				sim._hash.get_or_add(cell, []).append(e)
+		for e in carriers:
+			sim._tick_enemy(e, dt)
+		sim.events.clear()
+		if st.day == day:
+			continue
+		shops.fill(0)
+		for shop in st.camp_workshops:
+			if shop.alive():
+				shops[shop.camp] += 1
+		for i in Defs.BASES.size():
+			if sim._camp_training.level(st, i) > 0:
+				trained[i] = true
+		if st.day in [8, 12, 16, 20] or not trained.has(false):
+			print("  день %d, мастерские %s, развитие %s, склад %s" % [st.day, shops, trained, _haul_text(_haul_rows(st))])
+		if not trained.has(false):
+			return true
+	return false
+
+
+func _camp_mature(map: WorldMap) -> Sim:
+	var st := GameState.new(map)
+	var sim := Sim.new(st, 7)
+	for s in st.structs:
+		if s.camp >= 0:
+			_camp_up(s)
+	for i in Defs.BASES.size():
+		st.base_stock[i] = {"wood": 240, "stone": 120, "iron": 30}
+	_camp_morning(sim)
+	_camp_morning(sim)
+	return sim
+
+
+func _camp_morning(sim: Sim) -> void:
+	sim.st.phase = "night"
+	sim.st.night_time = Defs.NIGHT_MIN
+	sim._tick_phase(Defs.TICK)
+
+
+## Измеряем путь настоящего стражника и гружёного носильщика, прирост
+## прочности стройки за 12 с и починку повреждённой казармы на рассвете.
+func _camp_effects(sim: Sim) -> Array[float]:
+	var st := sim.st
+	var h := sim.add_hero(1)
+	var gate := sim._base_gate(0)
+	h.pos = gate - gate.normalized() * 8.0
+	var bar := _camp_of(st, 0, "camp_barracks")
+	sim._damage_struct(bar, 1.0, bar.pos, "arrow", h.id)
+	var chase := 0.0
+	var haul := 0.0
+	for e: GameState.Enemy in st.enemies.values():
+		if e.guard_post == bar.id and chase == 0.0:
+			e.pos = gate
+			sim._tick_enemy(e, 0.1)
+			chase = _xy(gate, e.pos)
+		if e.camp == 1 and e.kind == "hauler" and haul == 0.0:
+			e.pos = sim._base_gate(1)
+			e.haul_res = "wood"
+			e.haul_n = Defs.HAUL_CARRY
+			sim._tick_enemy(e, 0.1)
+			haul = _xy(sim._base_gate(1), e.pos)
+	var tower := _camp_of(st, 2, "camp_watch")
+	sim._camp_raise_base(2, Defs.TICK)
+	sim._camp_raise_base(2, 12.0)
+	var north := _camp_of(st, 3, "camp_barracks")
+	return [chase, haul, tower.hp - Defs.CAMP_SITE_HP, north.hp - 100.0]
+
+
+func _camp_specialties() -> bool:
+	var map := WorldMap.new(7)
+	var whole := _camp_mature(map)
+	var raid := _camp_mature(map)
+	for i in Defs.BASES.size():
+		var shop := _camp_of(raid.st, i, "camp_workshop")
+		raid._damage_struct(shop, shop.hp, shop.pos)
+	for sim in [whole, raid]:
+		var saved: int = sim.rng.state
+		_camp_morning(sim)
+		for i in Defs.BASES.size():
+			if not _camp_of(sim.st, i, "camp_workshop").alive():
+				return false
+			if sim == raid and sim.st.base_stock[i] != {"wood": 210, "stone": 100, "iron": 15}:
+				return false
+		var bar := _camp_of(sim.st, 3, "camp_barracks")
+		sim._damage_struct(bar, bar.hp - 100.0, bar.pos)
+		var tower := _camp_of(sim.st, 2, "camp_watch")
+		sim._damage_struct(tower, tower.hp, tower.pos)
+		_camp_morning(sim)
+		if sim.rng.state != saved:
+			return false
+	var rich := _camp_effects(whole)
+	var delayed := _camp_effects(raid)
+	print("  два рассвета после диверсии, охрана / доставка / стройка / ремонт: %s против %s" % [delayed, rich])
+	for i in Defs.BASES.size():
+		if delayed[i] <= 0.0 or delayed[i] >= rich[i]:
+			return false
+	return true
+
+
+## На востоке обе мастерские снесены. До утра развалины не закрывают дорогу.
+## Избытка дерева и камня хватит ровно на железо и полную цену одного ремонта.
+func _camp_supplies() -> bool:
+	var sim := _camp_mature(WorldMap.new(7))
+	var st := sim.st
+	for shop in st.camp_workshops:
+		if shop.camp == 2:
+			sim._damage_struct(shop, shop.hp, shop.pos)
+	var first := _camp_of(st, 2, "camp_workshop")
+	st.base_stock[2] = {"wood": 120, "stone": 20, "iron": 0}
+	var mirror := GameState.new(st.map)
+	mirror.unpack_full(st.pack_full())
+	sim.events.clear()
+	for n in range(1, 4):
+		sim._camp_raise_base(2, Defs.TICK)
+		sim._camp_raise_base(2, Defs.TICK)
+		var bag: Dictionary = st.base_stock[2]
+		if first.alive() or bag.iron != n * 5 or bag.wood != 120 - n * 30 or bag.stone != 20:
+			print("  день обмена %d, остаток %s" % [n, bag])
+			return false
+		_camp_morning(sim)
+		if first.alive() != (n == 3):
+			return false
+	for ev in sim.events:
+		mirror.apply(ev)
+	print("  отстройка из запаса за три дня, склад ", st.base_stock[2])
+	return st.base_stock[2] == {"wood": 0, "stone": 0, "iron": 0} and mirror.base_stock[2] == st.base_stock[2] \
+		and mirror.structs[first.id].alive() and mirror.structs[first.id].blocks
+
+
+## На складе ровно одна цена. Вторая мастерская и пустой частокол
+## не могут перехватить её ни днём, ни на рассвете перед дальними руинами.
+func _camp_reserve() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var far: GameState.Struct
+	for shop in st.camp_workshops:
+		if shop.camp == 0:
+			far = shop
+	_camp_up(far)
+	sim._damage_struct(far, far.hp, far.pos)
+	st.base_stock[0] = Defs.STRUCT.camp_workshop.cost.duplicate()
+	sim._camp_raise_base(0, Defs.TICK)
+	_camp_morning(sim)
+	print("  после дневных заявок на рассвете восстановлена дальняя мастерская ", far.alive())
+	return far.alive() and st.base_stock[0] == {"wood": 0, "stone": 0, "iron": 0}
+
+
+func _camp_notes() -> bool:
+	var sim := _camp_mature(WorldMap.new(7))
+	var st := sim.st
+	var h := sim.add_hero(1)
+	var mate := sim.add_hero(2)
+	var mirror := GameState.new(st.map)
+	var hidden := st.pack_full()
+	mirror.unpack_full(hidden)
+	sim.events.clear()
+	var gate := sim._base_gate(0)
+	h.pos = gate - gate.normalized() * 20.0
+	mate.pos = sim._base_gate(1)
+	mate.alive = false
+	mate.respawn = 10.0
+	sim.tick(Defs.TICK)
+	if not st.camp_notes().is_empty() or not mirror.camp_notes().is_empty():
+		return false
+	# Две базы за один день, третью и четвёртую разведаем позже.
+	h.pos = gate - gate.normalized() * 8.0
+	mate.alive = true
+	sim.tick(Defs.TICK)
+	sim.tick(Defs.TICK)
+	var notices := 0
+	var reports := 0
+	for ev: Array in sim.events:
+		if ev[0] == "say" and "J" in ev[2]:
+			notices += 1
+		if ev[0] == "camp_intel":
+			reports += 1
+	if notices != 2 or reports != 2:
+		print("  подход с дороги: подсказки %d, донесения %d" % [notices, reports])
+		return false
+	var seen: Array = st.camp_notes()
+	if seen.size() != 2 or not seen[0].begins_with("Юг") or not seen[1].begins_with("Запад"):
+		return false
+	h.pos = Vector3.ZERO
+	mate.pos = Vector3.ZERO
+	var shop := _camp_of(st, 0, "camp_workshop")
+	sim._damage_struct(shop, shop.hp, shop.pos)
+	sim.tick(Defs.TICK)
+	if st.camp_notes() != seen:
+		return false
+	h.pos = shop.pos + Vector3.RIGHT * 3.0
+	sim.tick(Defs.TICK)
+	var lost: Array = st.camp_notes()
+	if not lost[0].contains("2/4") or not lost[0].contains("потеря 2") or lost[1] != seen[1]:
+		return false
+	h.pos = sim._base_gate(2)
+	mate.pos = sim._base_gate(3)
+	st.phase = "night"
+	st.night_time = 0.0
+	sim.tick(Defs.TICK)
+	if st.camp_notes() != lost:
+		return false
+	_camp_morning(sim)
+	sim.tick(Defs.TICK)
+	var all: Array = st.camp_notes()
+	for ev in sim.events:
+		mirror.apply(ev)
+	var late := GameState.new(st.map)
+	late.unpack_full(st.pack_full())
+	if all.size() != 4 or all[0] != lost[0] or mirror.camp_notes() != all or late.camp_notes() != all:
+		return false
+	for i in all.size():
+		var line: String = all[i]
+		if line.length() > 80 or not line.begins_with(["Юг", "Запад", "Восток", "Север"][i]) or not line.contains("мастерск"):
+			return false
+		print("  ", line)
+	# Слабый склад и недостроенный барак не дают сохранить высшую ступень.
+	st.base_stock[2] = {"wood": 0, "stone": 0, "iron": 0}
+	for s in st.structs:
+		if s.camp == 3 and s.kind == "camp_hauler":
+			s.built = false
+			s.hp = Defs.CAMP_SITE_HP
+	_camp_morning(sim)
+	_camp_morning(sim)
+	sim.tick(Defs.TICK)
+	var poor: Array = st.camp_notes()
+	if poor[0] != lost[0] or not poor[2].contains("0/4") or not poor[3].contains("0/4"):
+		return false
+	h.pos = gate
+	sim.tick(Defs.TICK)
+	var restored := st.camp_notes()[0]
+	late.unpack_full(hidden)
+	return restored.contains("4/4") and not restored.contains("потеря") and late.camp_notes().is_empty()

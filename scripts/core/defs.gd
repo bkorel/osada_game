@@ -907,6 +907,20 @@ const CAMP_BUILD_EXTRA := 1
 const CAMP_RAISE_SEC := 36.0
 const CAMP_SITE_HP := 70.0
 
+# Две мастерские готовятся независимо. Запас на рассвете открывает ступень,
+# но не списывается: за постройки и восстановление платят по прежним ценам.
+const CAMP_RESERVES := [{"wood": 8, "stone": 4}, {"wood": 16, "stone": 8}]
+const CAMP_SIDES := ["Юг", "Запад", "Восток", "Север"]
+const CAMP_TRAINING := {
+	"horde": {"step": 10, "effect": "бег стражи +%d%%"},
+	"beasts": {"step": 12, "effect": "доставка +%d%%"},
+	"humans": {"step": 15, "effect": "стройка +%d%%"},
+	"necropolis": {"step": 25, "effect": "ремонт +%d за утро"},
+}
+# Вдали от руды дом строителя выменивает недостающее железо за лишнее дерево.
+const CAMP_IRON_DAILY := 5
+const CAMP_WOOD_PER_IRON := 6
+
 # На вышке все четыре дозорных стреляют с помоста. Здоровье, урон и замах — от своей фигуры.
 const CAMP_WATCH_GUARD := {"horde": "shaman", "beasts": "spider", "humans": "crossbowman", "necropolis": "skel_archer"}
 const CAMP_WATCH_RANGE := 22.0

@@ -64,6 +64,7 @@ const STEP_Z := [0, 0, 1, -1, 1, -1, 1, -1]
 
 var st: GameState
 var _camp_guards := CampGuards.new()
+var _camp_training := CampTraining.new()
 var map: WorldMap
 var rng := RandomNumberGenerator.new()
 var events: Array = []
@@ -1594,6 +1595,7 @@ func tick(dt: float) -> void:
 		_emit(["depot_known", explored])
 	if st.phase == "day":
 		_tick_reinforcements()
+		_camp_training.observe(self)
 	st.sight_close()
 
 
@@ -2301,6 +2303,7 @@ func _haul_fill_all() -> void:
 ## детерминирован, ночной набор не сдвигается. Днём параллельно растут дома — `_camp_raise`.
 func _camp_build_all() -> void:
 	for i in Defs.BASES.size():
+		_camp_training.dawn(self, i)
 		_camp_build(i)
 		for s: GameState.Struct in _camp_sites[i]:
 			if s.kind == "camp_watch" and s.alive() and _watch_guard(s) == null:
@@ -2311,6 +2314,12 @@ func _camp_build_all() -> void:
 ## Не хватает — слот пропускаем: дешёвый частокол не ждёт, пока копят на казарму.
 ## Уже оплаченный недострой пропускаем: рассвет не платит за него второй раз.
 func _camp_build(base_i: int) -> void:
+	# Дальняя мастерская на карте идёт после частокола. Если на ремонт
+	# уже накопили, пустая секция забора не должна его опередить.
+	for shop in st.camp_workshops:
+		if shop.camp == base_i and shop.built and not shop.alive() and _camp_pay(base_i, Defs.STRUCT.camp_workshop.cost):
+			_camp_finish(shop)
+			return
 	for s: GameState.Struct in st.structs:
 		if s.camp != base_i or s.kind == "camp_watch" or (s.built and s.alive()):
 			continue
@@ -2348,10 +2357,17 @@ func _camp_raise(dt: float) -> void:
 
 func _camp_raise_base(base_i: int, dt: float) -> void:
 	var cap := _camp_parallel(base_i)
+	var missing := false
+	var ruined := false
 	var raising: Array[GameState.Struct] = []
 	for s: GameState.Struct in _camp_sites[base_i]:
 		if _camp_raising(s):
 			raising.append(s)
+		elif s.kind == "camp_workshop" and not s.alive():
+			missing = true
+			ruined = ruined or s.built
+	if missing:
+		_camp_training.trade(self, base_i)
 	for site: GameState.Struct in raising:
 		_camp_work(site, dt)
 	var room := cap - raising.size()
@@ -2370,7 +2386,7 @@ func _camp_raise_base(base_i: int, dt: float) -> void:
 			continue
 		var info: Dictionary = Defs.STRUCT[s.kind]
 		var cost: Dictionary = info["cost"]
-		if not _camp_pay(base_i, cost):
+		if not _camp_pay(base_i, cost, ruined):
 			continue
 		s.built = false
 		s.blocks = false
@@ -2397,6 +2413,7 @@ func _camp_parallel(base_i: int) -> int:
 
 func _camp_work(s: GameState.Struct, dt: float) -> void:
 	var gain := (s.max_hp - Defs.CAMP_SITE_HP) / Defs.CAMP_RAISE_SEC * dt
+	gain *= _camp_training.speed(st, s.camp, "humans")
 	s.hp = minf(s.hp + gain, s.max_hp)
 	# Как только площадка вышла из недостроя, она должна стать домом в тот же тик.
 	# Иначе на следующем шаге склад снова оплатит её как пустую.
@@ -2408,13 +2425,17 @@ func _camp_work(s: GameState.Struct, dt: float) -> void:
 		_struct_changed(s)
 
 
-func _camp_pay(base_i: int, cost: Dictionary) -> bool:
+func _camp_pay(base_i: int, cost: Dictionary, keep_shop: bool = false) -> bool:
 	var bag: Dictionary = st.base_stock[base_i]
 	if not Defs.can_pay(bag, cost):
 		return false
 	var next: Dictionary = bag.duplicate()
 	for key in cost:
 		next[key] = int(next[key]) - int(cost[key])
+	if keep_shop:
+		var repair: Dictionary = Defs.STRUCT.camp_workshop.cost
+		if Defs.can_pay(bag, repair) and not Defs.can_pay(next, repair):
+			return false
 	_emit(["base_stock", base_i, next])
 	return true
 
@@ -2598,7 +2619,7 @@ func _haul_to_stock(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
 		e.moving = false
 		_haul_stuck.erase(e.id)
 		return
-	_haul_go(e, d, stock_at, dt, false)
+	_haul_go(e, d, stock_at, dt * _camp_training.speed(st, e.camp, "beasts"), false)
 
 
 func _haul_drop(e: GameState.Enemy) -> void:
@@ -3356,6 +3377,8 @@ func _damage_struct(s: GameState.Struct, amount: float, at: Vector3, by: String 
 	# Проверяем казармы после снятия прочности: уже разрушенная охрану не выпускает.
 	var hp := s.hp
 	s.hp = maxf(hp - amount, 0.0)
+	if s.kind == "camp_workshop" and s.hp <= 0.0:
+		_camp_training.ruin(s)
 	if s.camp >= 0 and s.hp < hp and st.heroes.has(hero_id):
 		_camp_guards.alarm(self, s.camp, hero_id)
 	# Недострой ещё не преграда. Слом возвращает пустую площадку: склад уже потрачен,

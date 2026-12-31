@@ -97,7 +97,7 @@ func step(sim: Sim, e: GameState.Enemy, d: Dictionary, dt: float) -> void:
 	else:
 		e.next_cell = -1
 		e.repath = 0.0
-	sim._steer(e, d, goal, dt, 1.0)
+	sim._steer(e, d, goal, dt, sim._camp_training.speed(sim.st, e.camp, "horde"))
 
 
 ## Приёмы наносят урон в момент попадания, с теми же рангом и кузницей, что по врагам.
