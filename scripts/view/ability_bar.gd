@@ -488,7 +488,8 @@ func _effect(h: GameState.Hero, slot: int, offer: Dictionary) -> String:
 				action = "Рывок по ходу движения до %s м, отталкивает врагов" % _number(Defs.SHIELD_RANGE)
 				base = Defs.SHIELD_DAMAGE
 			3:
-				action = "Ускоряет отряд в радиусе %s м на %s с" % [_number(Defs.AURA_RADIUS), _number(Defs.AURA_TIME)]
+				action = "В течение %s с в радиусе %s м от вас чаще атакуют\nмечники, командиры, щитники, двуручники, лучники,\nстрелки и мушкетёры. Клич не действует на расчёты и дозор." % [
+					_number(Defs.AURA_TIME), _number(Defs.AURA_RADIUS)]
 				base = Defs.AURA_HASTE * 100.0
 				unit = "Скорость атак"
 				suffix = "%"

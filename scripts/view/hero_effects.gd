@@ -22,9 +22,12 @@ var _traces: Array[Trace] = []
 var _batch := ImmediateMesh.new()
 var _drawing := false
 var _banners: Array[GameState.Enemy] = []
+var _directions: Array[Vector3] = []
 
 
 func _ready() -> void:
+	for i in 65:
+		_directions.append(Vector3.FORWARD.rotated(Vector3.UP, TAU * i / 64.0))
 	mesh = _batch
 	cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	var mat := StandardMaterial3D.new()
@@ -81,17 +84,48 @@ func _quad(a: Vector3, b: Vector3, c: Vector3, d: Vector3, color: Color, bright:
 	_vertex(a, color, bright)
 
 
+## Клич измеряет расстояние по прямой. Землю и каждый настил обводим отдельно,
+## чтобы на краю стены лента не срезала угол между уровнями.
+func _cry_circle(st: GameState, fog: FogView, at: Vector3, radius: float, width: float, color: Color, alpha: float) -> void:
+	_circle(st, fog, at, radius, width, color, alpha, true)
+	if absf(maxf(absf(at.x), absf(at.z)) - Defs.WALL) > radius + Defs.CELL * 0.5:
+		return
+	for deck: float in [Defs.WALL_TOP, Defs.WALL2_TOP]:
+		var dy := at.y - deck
+		if absf(dy) < radius:
+			_circle(st, fog, at, sqrt(radius * radius - dy * dy), width, color, alpha, false, deck)
+
+
 ## Лента повторяет рельеф. Вне открытой части карты её сегменты не видны.
-func _circle(st: GameState, fog: FogView, at: Vector3, radius: float, width: float, color: Color, alpha: float) -> void:
+func _circle(st: GameState, fog: FogView, at: Vector3, radius: float, width: float, color: Color, alpha: float,
+		spherical: bool = false, deck: float = 0.0) -> void:
 	var prev := Vector3.ZERO
 	var inside := Vector3.ZERO
 	var visible_prev := false
-	for i in 65:
-		var dir := Vector3.FORWARD.rotated(Vector3.UP, TAU * i / 64.0)
+	for dir in _directions:
 		var point := at + dir * radius
+		if deck > 0.0:
+			var wall := st._outer_wall_at(point.x, point.z)
+			if wall == null or st._wall_deck(wall) != deck:
+				visible_prev = false
+				continue
+			point.y = deck
+		else:
+			point.y = st.ground(point.x, point.z)
+			if spherical:
+				# На ровном месте хватает первой высоты. На склоне уточняем её у новой границы.
+				for step in 2:
+					if absf(point.distance_squared_to(at) - radius * radius) < 0.01:
+						break
+					var dy := point.y - at.y
+					point = at + dir * sqrt(maxf(0.0, radius * radius - dy * dy))
+					point.y = st.ground(point.x, point.z)
+				if absf(point.distance_to(at) - radius) > 0.12:
+					visible_prev = false
+					continue
 		var shown := fog.seen(point.x, point.z)
-		point.y = st.ground(point.x, point.z) + 0.12
-		var inner := point - dir * width
+		point.y += 0.12
+		var inner := point - dir * minf(width, radius)
 		if shown and visible_prev:
 			_quad(prev, point, inner, inside, color, alpha, 0.0)
 		prev = point
@@ -211,21 +245,44 @@ func _bow_mark(view: UnitView, camera: Basis, color: Color, left: float) -> void
 	_quad(high - width, high + width, tip + width, tip - width, color, 1.0, 0.9)
 
 
-func _volley(st: GameState, fog: FogView, camera: Basis, soldiers: Dictionary, shots: Dictionary, aim: GameState.Hero) -> void:
+## Два штриха у ног оставляют над головой место для личной метки стрелы.
+func _haste_mark(view: UnitView, camera: Basis) -> void:
+	var at := view.position + Vector3.UP * 0.18 + camera.x * 0.29
+	var stroke := camera.x * 0.15 + camera.y * 0.32
+	var width := camera.x * 0.11
+	for i in 2:
+		_quad(at + stroke, at + stroke + width, at + width, at, GOLD, 1.0, 0.55)
+		at += camera.x * 0.21
+
+
+func _allies(st: GameState, fog: FogView, camera: Basis, soldiers: Dictionary, shots: Dictionary,
+		aim: GameState.Hero, aura: GameState.Hero) -> void:
 	var preview := PackedInt32Array()
-	if aim != null and aim.enchant != "" and HeroTechniques.ready(aim, 3):
-		preview = st.volley_targets(aim).ids
-		_circle(st, fog, aim.pos, Defs.AURA_RADIUS, 0.18, FIRE if aim.enchant == "fire" else FROST, 0.62)
+	if aim != null and HeroTechniques.ready(aim, 3):
+		var tint := GOLD
+		if aim.enchant != "":
+			preview = st.volley_targets(aim).ids
+			tint = FIRE if aim.enchant == "fire" else FROST
+		if aim.look == "hero_meshy":
+			aura = aim
+			_cry_circle(st, fog, aim.pos, Defs.AURA_RADIUS, 0.18, tint, 0.62)
+		elif aim.enchant != "":
+			_circle(st, fog, aim.pos, Defs.AURA_RADIUS, 0.18, tint, 0.62)
 	for u: GameState.Soldier in st.soldiers.values():
-		if u.volley == "" and not preview.has(u.id):
+		var haste := aura != null and HeroTechniques.aura_ally(u, aura.pos)
+		var bow := u.volley != "" or preview.has(u.id)
+		if not haste and not bow:
 			continue
 		var view: UnitView = soldiers.get(u.id)
 		if not u.alive or u.hidden or u.crew >= 0 or not is_instance_valid(view) or not view.visible:
 			continue
 		if not fog.seen(u.pos.x, u.pos.z) or not fog.seen(view.position.x, view.position.z):
 			continue
-		var key := u.volley if u.volley != "" else aim.enchant
-		_bow_mark(view, camera, FIRE if key == "fire" else FROST, u.volley_left)
+		if haste:
+			_haste_mark(view, camera)
+		if bow:
+			var key := u.volley if u.volley != "" else aim.enchant
+			_bow_mark(view, camera, FIRE if key == "fire" else FROST, u.volley_left)
 	for s: GameState.Shot in st.shots.values():
 		if s.enchant == "" or s.soldier_id < 0 or not fog.seen(s.pos.x, s.pos.z):
 			continue
@@ -253,15 +310,17 @@ func sync(st: GameState, fog: FogView, dt: float, views: Dictionary, camera: Bas
 		_batch.clear_surfaces()
 	_drawing = false
 	_enemy_guards(st, fog, views, camera)
-	_volley(st, fog, camera, soldiers, shots, aim)
+	var aura: GameState.Hero = null
 	for h: GameState.Hero in st.heroes.values():
 		if not h.alive:
 			continue
 		if h.aura_left > 0.0:
+			aura = h
 			var pulse := 0.52 + 0.17 * sin(h.aura_left * 4.0)
-			_circle(st, fog, h.pos, Defs.AURA_RADIUS, 0.28, GOLD, pulse * minf(h.aura_left * 2.0, 1.0))
+			_cry_circle(st, fog, h.pos, Defs.AURA_RADIUS, 0.28, GOLD, pulse * minf(h.aura_left * 2.0, 1.0))
 		if h.rain_left > 0.0:
 			_rain(st, fog, h)
+	_allies(st, fog, camera, soldiers, shots, aim, aura)
 	for i in range(_traces.size() - 1, -1, -1):
 		var item := _traces[i]
 		item.age += dt
@@ -275,7 +334,7 @@ func sync(st: GameState, fog: FogView, dt: float, views: Dictionary, camera: Bas
 			"blade", "spin":
 				_sweep(item, t)
 			"cry":
-				_circle(st, fog, item.a, Defs.AURA_RADIUS * t, 0.64, GOLD, 1.0 - t)
+				_cry_circle(st, fog, item.a, Defs.AURA_RADIUS * t, 0.64, GOLD, 1.0 - t)
 			"jump", "charge":
 				if not fog.seen(item.b.x, item.b.z):
 					continue
