@@ -68,7 +68,7 @@ static func entries(st: GameState, h: GameState.Hero, reason: String) -> Array:
 		if not h.relics.has(item.key):
 			_find(st, h, item, row, reason)
 		elif gift == "":
-			_forge(st, h, item, row, reason)
+			_forge(st, h, rows.size(), item, row, reason)
 		else:
 			_strengthen(st, h, rows.size(), gift, row, reason)
 		rows.append(row)
@@ -99,7 +99,17 @@ static func _find(st: GameState, h: GameState.Hero, item: Dictionary, row: Dicti
 	row.actions.append(_action(item.key, 1, "Подобрать", row.effect, reason))
 
 
-static func _forge(st: GameState, h: GameState.Hero, item: Dictionary, row: Dictionary, reason: String) -> void:
+## До выбора показываем тот же срок, по которому затем разрешим усиление.
+static func _upgrade_wait(st: GameState, h: GameState.Hero, slot: int) -> String:
+	var nights: int = Defs.RELIC_NIGHTS[slot]
+	var level: int = Defs.RELIC_LEVEL[slot]
+	if st.day - 1 >= nights or (st.day >= nights and h.level >= level):
+		return ""
+	return "Усиление с %d-го дня или с %d-го при уровне %d (%d опыта)" % [
+		nights + 1, nights, level, Defs.HERO_LEVEL_XP[level - 1]]
+
+
+static func _forge(st: GameState, h: GameState.Hero, slot: int, item: Dictionary, row: Dictionary, reason: String) -> void:
 	row.stage = "I · Находка"
 	var forge := st.forge_in_reach(h)
 	if forge == null:
@@ -117,8 +127,13 @@ static func _forge(st: GameState, h: GameState.Hero, item: Dictionary, row: Dict
 	if forge != null:
 		row.target = forge.pos
 	row.hint = (reason + " · " if reason != "" else "") + "Выбери один дар до конца партии"
+	var wait := _upgrade_wait(st, h, slot)
+	row.upgrade = wait if wait != "" else "Можно усилить сразу после выбора"
+	row.progress = "Уровень %d · Опыт %d" % [h.level, h.xp]
 	for key: String in item.gifts:
-		row.actions.append(_action(key, 1, Defs.RELIC_GIFTS[key].title, _gift_text(key, 1), reason))
+		var action := _action(key, 1, Defs.RELIC_GIFTS[key].title, _gift_text(key, 1), reason)
+		action.upgraded = _gift_text(key, 2)
+		row.actions.append(action)
 
 
 static func _strengthen(st: GameState, h: GameState.Hero, slot: int, gift: String, row: Dictionary, reason: String) -> void:
@@ -128,9 +143,9 @@ static func _strengthen(st: GameState, h: GameState.Hero, slot: int, gift: Strin
 	if rank == 2:
 		row.hint = "Дар раскрыт до конца партии"
 		return
-	var nights: int = Defs.RELIC_NIGHTS[slot]
-	var level: int = Defs.RELIC_LEVEL[slot]
-	if reason == "" and st.day - 1 < nights and (st.day < nights or h.level < level):
-		reason = "С %d-го дня или с %d-го при уровне %d. Сейчас день %d, уровень %d" % [nights + 1, nights, level, st.day, h.level]
+	if reason == "":
+		reason = _upgrade_wait(st, h, slot)
+		if reason != "":
+			reason += ". Сейчас день %d, уровень %d (%d опыта)" % [st.day, h.level, h.xp]
 	row.hint = reason if reason != "" else "Можно усилить дар прямо здесь"
 	row.actions.append(_action(gift, 2, "Усилить дар", _gift_text(gift, 2), reason))

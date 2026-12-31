@@ -298,6 +298,7 @@ func _suite() -> bool:
 	ok = _run("hero_gear_effects", _hero_gear_effects) and ok
 	ok = _run("relic_sites", _relic_sites) and ok
 	ok = _run("relic_choices", _relic_choices) and ok
+	ok = _run("relic_preview", _relic_preview) and ok
 	ok = _run("relic_combat", _relic_combat) and ok
 	ok = _run("relic_net", _relic_net) and ok
 	ok = _run("relic_gear", _relic_gear) and ok
@@ -26417,3 +26418,69 @@ func _epilogue_memory() -> bool:
 		print("  ", before[0], " · ", before[2], " ", before[3])
 	print("  ширина строк эпилога %.0f из 1194, снимок клиента совпал" % widest)
 	return widest <= 1194.0
+
+
+## Сравниваем обещание до выбора с действием, которое затем разрешит сервер.
+func _relic_preview() -> bool:
+	var pack := _forge_arms_world()
+	var st: GameState = pack.st
+	var sim: Sim = pack.sim
+	for h: GameState.Hero in [pack.hero, sim.add_hero(2, "hero_red")]:
+		h.pos = pack.forge.pos
+		for slot in HeroRelics.ITEMS[h.look].size():
+			var item: Dictionary = HeroRelics.ITEMS[h.look][slot]
+			var early: int = Defs.RELIC_NIGHTS[slot]
+			var level: int = Defs.RELIC_LEVEL[slot]
+			var xp: int = Defs.HERO_LEVEL_XP[level - 1]
+			var wait := "Усиление с %d-го дня или с %d-го при уровне %d (%d опыта)" % [early + 1, early, level, xp]
+			for entry: Array in [[early - 1, xp, false], [early, xp - 1, false], [early, xp, true], [early + 1, 0, true]]:
+				st.day = entry[0]
+				h.xp = entry[1]
+				var ready: bool = entry[2]
+				var timing := "Можно усилить сразу после выбора" if ready else wait
+				for choice in item.gifts.size():
+					h.relics = {item.key: 1}
+					var row: Dictionary = st.relic_entries(h)[slot]
+					if row.get("upgrade", "") != timing or row.actions.size() != 2:
+						print("  ", item.title, ", день ", st.day, ", опыт ", h.xp, ", ожидалось: ", timing)
+						return false
+					if row.progress != "Уровень %d · Опыт %d" % [h.level, h.xp] or not _relic_preview_fits(row):
+						return false
+					var key: String = item.gifts[choice]
+					var gift: Dictionary = Defs.RELIC_GIFTS[key]
+					var action: Dictionary = row.actions[choice]
+					var now: String = gift.text % String.num(gift.steps[1], 2).replace(".", ",")
+					var later: String = gift.text % String.num(gift.steps[2], 2).replace(".", ",")
+					if row.title != item.title or row.lore != item.lore or action.title != gift.title \
+							or not action.text.begins_with(now) or action.get("upgraded", "") != later \
+							or h.relics.size() != 1 or not _relic_click(sim, h, slot, choice):
+						return false
+					var chosen: Dictionary = st.relic_entries(h)[slot]
+					if (not ready and not chosen.hint.begins_with(wait)) or not chosen.effect.ends_with(now) \
+							or not chosen.actions[0].text.begins_with(later) \
+							or chosen.actions[0].ok != ready or _relic_click(sim, h, slot) != ready:
+						return false
+					if h.relic_bonus(key) != gift.steps[2 if ready else 1]:
+						return false
+			print("  ", item.title, " · оба дара · дни ", early, "/", early + 1, " · порог опыта ", xp)
+	return true
+
+
+## При 1280 × 720 вся страница масштабируется вместе со шрифтом. Считаем строки в координатах дневника.
+func _relic_preview_fits(row: Dictionary) -> bool:
+	var font := ThemeDB.fallback_font
+	var w := ChronicleBook.PAGE.x - ChronicleBook.LEFT - 62
+	var column := (w - 12) * 0.5 - 28
+	var blocks := [[row.title, 34, w - 240, 1], [row.title, 17, ChronicleBook.LEFT - 77, 1],
+		[row.progress, 16, w - 387, 1], [row.lore, 20, w, 2], [row.effect, 18, w, 1],
+		[row.hint, 17, w, 1], [row.upgrade, 17, w, 1]]
+	for action: Dictionary in row.actions:
+		blocks.append([action.title, 18, column, 1])
+		blocks.append([action.text, 16, column, 3])
+		blocks.append([action.upgraded, 16, column, 3])
+	for block: Array in blocks:
+		var size := font.get_multiline_string_size(block[0], HORIZONTAL_ALIGNMENT_LEFT, block[2], block[1])
+		if size.x > block[2] or size.y > font.get_height(block[1]) * block[3] + 2.0:
+			print("  Не помещается в дневнике: ", block[0], " ", size)
+			return false
+	return true

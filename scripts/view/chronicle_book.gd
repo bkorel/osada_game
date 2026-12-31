@@ -376,6 +376,9 @@ func _draw() -> void:
 		_relic(at - Vector2(0, 5), _index - 1, 2.1, HONEY)
 	_line(Vector2(x, 92), page.title, 34, PAPER, w)
 	draw_line(Vector2(x, 114), Vector2(PAGE.x - 30, 114), EDGE)
+	if page.has("upgrade"):
+		_gifts(page, x, w)
+		return
 	_wrap(Vector2(x, 152), page.lore, 21, PAPER, w, 4)
 	var road_choice := page.has("paths")
 	if road_choice:
@@ -397,13 +400,7 @@ func _draw() -> void:
 		var r := Rect2(x + span * i, 389, span - 12, 88)
 		if road_choice:
 			r = r.grow_side(SIDE_TOP, 26)
-		_buttons.append(r)
-		var marked: bool = visit and _visit_pin == i
-		var hover: bool = _hot == 10 + i and (action.ok or visit)
-		draw_rect(r, Color("#446258") if hover else Color("#29443f") if action.ok else Color("#1b2b36"))
-		draw_rect(r, HONEY if marked else JADE if action.ok else Color("#58646a"), false, 1.5)
-		var prefix := "◆  " if marked else ""
-		_line(r.position + Vector2(14, 30), prefix + String(action.title), 18, HONEY if marked else PAPER, r.size.x - 24)
+		_action_frame(r, action, i, visit)
 		if road_choice:
 			draw_rect(Rect2(r.position + Vector2(4, 6), Vector2(4, r.size.y - 12)), HONEY if i == 0 else JADE)
 			if action.has("seconds"):
@@ -413,6 +410,35 @@ func _draw() -> void:
 					draw_string(get_theme_default_font(), at, "Не успеем!", HORIZONTAL_ALIGNMENT_RIGHT,
 						r.size.x - 28, 16, Color("#ffb698"))
 		_wrap(r.position + Vector2(14, 56), action.text, 15, JADE if action.ok else ASH, r.size.x - 24, 2)
+
+
+func _action_frame(r: Rect2, action: Dictionary, i: int, visit: bool = false) -> void:
+	_buttons.append(r)
+	var marked := visit and _visit_pin == i
+	var hover: bool = _hot == 10 + i and (action.ok or visit)
+	draw_rect(r, Color("#446258") if hover else Color("#29443f") if action.ok else Color("#1b2b36"))
+	draw_rect(r, HONEY if marked else JADE if action.ok else Color("#58646a"), false, 1.5)
+	var prefix := "◆  " if marked else ""
+	_line(r.position + Vector2(14, 30), prefix + String(action.title), 18, HONEY if marked else PAPER, r.size.x - 24)
+
+
+## У обоих даров один срок. Нынешний и будущий эффекты стоят на одной высоте в обеих колонках.
+func _gifts(page: Dictionary, x: float, w: float) -> void:
+	_line(Vector2(x + 147, 43), page.progress, 16, ASH)
+	_wrap(Vector2(x, 144), page.lore, 20, PAPER, w, 2)
+	_wrap(Vector2(x, 203), page.effect, 18, JADE, w, 1)
+	_wrap(Vector2(x, 233), page.hint, 17, HONEY, w, 1)
+	_wrap(Vector2(x, 258), page.upgrade, 17, PAPER, w, 1)
+	var span := (w + 12) * 0.5
+	for i in page.actions.size():
+		var action: Dictionary = page.actions[i]
+		var r := Rect2(x + span * i, 276, span - 12, 208)
+		_action_frame(r, action, i)
+		var width := r.size.x - 28
+		_wrap(r.position + Vector2(14, 55), action.text, 16, PAPER, width, 3)
+		draw_line(r.position + Vector2(14, 110), r.position + Vector2(r.size.x - 14, 110), EDGE)
+		_line(r.position + Vector2(14, 133), "После усиления", 16, HONEY)
+		_wrap(r.position + Vector2(14, 156), action.upgraded, 16, JADE, width, 3)
 
 
 ## Общий масштаб и север сверху. Подсвечиваем дорогу под указателем.
