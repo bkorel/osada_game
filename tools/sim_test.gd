@@ -715,6 +715,7 @@ func _suite() -> bool:
 	ok = _run("ring_moat", _ring_moat) and ok
 	ok = _run("ring_paths", _ring_paths) and ok
 	ok = _run("repair_paths", _repair_paths) and ok
+	ok = _run("ring_visible", _ring_visible) and ok
 	ok = _run("ring_dry", _ring_dry) and ok
 	ok = _run("music_pool", _music_pool) and ok
 	ok = _run("amb_bed", _amb_bed) and ok
@@ -25131,4 +25132,31 @@ func _repair_paths() -> bool:
 		ok = ok and fresh and changed > 0 and initial == sim._field
 		sim._repair(h, Defs.TICK)
 		ok = ok and not sim._dirty
+	return ok
+
+
+## До настоящего пролома под каждым видимым отрезком остаётся преграда и наоборот.
+func _ring_visible() -> bool:
+	var st := GameState.new(WorldMap.new(11))
+	var sim := Sim.new(st, 11)
+	var sec := _struct_near(st, "rwall", Vector3(12, 0, Defs.RING))
+	var hero := sim.add_hero(1)
+	hero.pos = sec.pos + Vector3.BACK * 5.2
+	st.stock.stone = 200
+	st.stock.wood = 200
+	sim.command(hero.id, ["use"])
+	var view := StructView.new()
+	view.quiet = true
+	view.setup(sec, st, null)
+	var total := view._outer.size()
+	var ok := total > 1 and sec.alive()
+	for pct in [100, 39, 1, 0, 100]:
+		sec.hp = sec.max_hp * pct / 100.0
+		view.refresh()
+		var visible := 0
+		for part in view._outer:
+			visible += int(part.visible)
+		print("  кольцо ", pct, "%, видно ", visible, " из ", total)
+		ok = ok and visible == (total if sec.alive() else 0)
+	view.free()
 	return ok

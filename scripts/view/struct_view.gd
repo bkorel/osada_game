@@ -38,6 +38,7 @@ var quiet := true                # пока true — меняем вид без 
 
 var _kind_model := ""
 static var _masonry: StandardMaterial3D
+static var _scars: Array[StandardMaterial3D] = []
 var _whole: MeshInstance3D
 var _set := {}
 var _pieces: Array = []
@@ -1073,13 +1074,29 @@ func _show_outer_hp() -> void:
 	var frac := 1.0
 	if s.max_hp > 0.0:
 		frac = clampf(s.hp / s.max_hp, 0.0, 1.0)
-	var show := _outer.size()
-	if not s.alive():
-		show = 0
-	else:
-		show = mini(_outer.size(), maxi(1, int(round(frac * float(_outer.size())))))
+	# Все клетки секции закрыты до последнего очка. Сквозные щели обещали
+	# игроку проход там, где даже побитая стена ещё держит пехоту.
 	for i in _outer.size():
-		_outer[i].visible = i < show
+		var piece := _outer[i]
+		piece.visible = s.alive()
+		if not piece.visible:
+			continue
+		var stone := piece.find_child("whole", true, false) as MeshInstance3D
+		if stone == null or _masonry == null:
+			continue
+		if _scars.is_empty():
+			_scars.append(_masonry)
+			for tint in [Color("d1c5b4"), Color("ad9680"), Color("80695c"), Color("59473f")]:
+				var scar := _masonry.duplicate() as StandardMaterial3D
+				scar.albedo_color = tint
+				_scars.append(scar)
+		# Потемнение расползается от нескольких очагов и уходит при починке.
+		var offset := float((i * 7 + s.id) % 5) / 5.0
+		var level := clampi(floori((1.0 - frac) * 4.0 + offset), 0, 4)
+		for j in stone.mesh.get_surface_count():
+			var mat := stone.mesh.surface_get_material(j)
+			if mat != null and mat.resource_name == "matte":
+				stone.set_surface_override_material(j, _scars[level])
 
 
 func _build_moat() -> void:
