@@ -22,6 +22,9 @@ const SIGHT := Color("89f1ff")
 const OUTLINE := Color("181617")
 var watch_points: Array[Vector3] = []
 var watch_index := 0
+var road_post: GameState.Struct
+var _post_at := Vector3.INF
+var _road_cells := PackedInt32Array()
 var weapon_kind := ""
 var weapon_pos := Vector3.ZERO
 
@@ -159,20 +162,45 @@ func _draw_ranges() -> void:
 	if weapon_kind != "":
 		center = _to_map(weapon_pos)
 		reach = st.weapon_range(weapon_kind) * scale_m
-	elif not watch_points.is_empty():
-		center = _to_map(watch_points[watch_index])
+	elif road_post != null or not watch_points.is_empty():
+		center = _to_map(road_post.pos if road_post != null else watch_points[watch_index])
 		reach = float(Defs.SOLDIERS.archer.range) * scale_m
-		var sight := Defs.WATCH_SIGHT * scale_m
+		var sight := (Defs.WATCH_BOW_SIGHT if road_post != null else Defs.WATCH_SIGHT) * scale_m
 		for i in 12:
 			var start := TAU * i / 12.0
 			var end := start + TAU / 20.0
 			draw_arc(center, sight, start, end, 5, OUTLINE, 3.0, true)
 			draw_arc(center, sight, start, end, 5, SIGHT, 1.6, true)
+		if road_post != null:
+			_draw_watch_road()
+			return
 	else:
 		return
 	draw_circle(center, reach, Color(FIRE, 0.13))
 	draw_arc(center, reach, 0, TAU, 64, OUTLINE, 3.4, true)
 	draw_arc(center, reach, 0, TAU, 64, FIRE, 1.8, true)
+
+
+## Самострел стреляет только вдоль одной дороги. Запоминаем её клетки,
+## а разведанность сверяем всякий раз, в том числе до покупки улучшения.
+func _draw_watch_road() -> void:
+	if _post_at != road_post.pos:
+		_post_at = road_post.pos
+		_road_cells.clear()
+		var span := ceili(Defs.WATCH_BOW_RANGE / Defs.CELL)
+		for z in range(-span, span + 1):
+			for x in range(-span, span + 1):
+				var offset := Vector2(x, z) * Defs.CELL
+				if offset.length() > Defs.WATCH_BOW_RANGE:
+					continue
+				var at := Vector2(_post_at.x, _post_at.z) + offset
+				if st.on_watch_road(road_post, at.x, at.y):
+					_road_cells.append(WorldMap.cell_of(at.x, at.y))
+	var step := size / float(Defs.GRID)
+	for cell in _road_cells:
+		if fog.known_cell(cell):
+			var at := Vector2(cell % Defs.GRID, floorf(float(cell) / Defs.GRID)) * step
+			draw_rect(Rect2(at, step), FIRE)
 
 
 func _draw_watch_points() -> void:

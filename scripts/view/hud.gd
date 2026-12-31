@@ -1595,6 +1595,7 @@ func _process(dt: float) -> void:
 	var h: GameState.Hero = st.heroes.get(my_id)
 	journal.refresh(h, dt)
 	_show_danger(h, dt)
+	minimap.road_post = null
 	if not minimap.watch_points.is_empty():
 		minimap.watch_points = []
 	var gather := _gather_hint(h)
@@ -1788,6 +1789,8 @@ func _update_prompts(h: GameState.Hero, got: Dictionary, room: int) -> void:
 	if opts.has("crew"):
 		var crew: Dictionary = opts["crew"]
 		lines.append([String(crew["key"]), _crew_hint(crew), crew["key"] != ""])
+		if st.watch_bow(crew.s):
+			minimap.road_post = crew.s
 	if opts.has("train") and not opts.has("army"):
 		var train: Dictionary = opts["train"]
 		var line := String(train["text"])
@@ -1842,6 +1845,11 @@ func _update_prompts(h: GameState.Hero, got: Dictionary, room: int) -> void:
 		if offer.s.kind != "forge" and (what != "wall" or st.has_building("forge")):
 			var cost: Dictionary = offer.get("cost", {})
 			lines.append(["F", String(offer.get("text", "")), Defs.can_pay(st.stock, cost)])
+			if what == "watch":
+				minimap.road_post = offer.s
+	if minimap.road_post != null:
+		lines.append(["", "Самострел с лучником до %d м по дороге   ·   Обзор %d м (пунктир)" % [
+				Defs.WATCH_BOW_RANGE, Defs.WATCH_BOW_SIGHT], true])
 	# Когда уже есть действие рядом или только что сработал приём, не
 	# перекрываем его подсказкой дальней вышки. Стройка под ногами выше.
 	if lines.is_empty() and _toast_t <= 0.0:
