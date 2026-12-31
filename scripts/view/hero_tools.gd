@@ -341,6 +341,16 @@ func _shot_legs(player: AnimationPlayer) -> void:
 		_rig.set_bone_pose_position(_root, _gait.position_track_interpolate(_hip_track, _time))
 
 
+## Остриё меча в системе правой кисти обоих ригов. Точки сняты с дальней
+## вершины sword_hand в позе привязки. Клинок жёстко следует за этой костью.
+func blade_segment() -> PackedVector3Array:
+	if _rig == null or not _rig.is_inside_tree():
+		return []
+	var tip := Vector3(0.613, 0.153, 0.839) if _knight else Vector3(0, 0.809, 0.214)
+	var wrist := _rig.global_transform * _rig.get_bone_global_pose(_rig.find_bone("hand_r"))
+	return [wrist * tip, wrist * (tip * 0.62)]
+
+
 func reset_stride() -> void:
 	_elapsed = 0.0
 	_rate = 0.0

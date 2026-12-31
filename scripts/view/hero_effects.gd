@@ -18,6 +18,9 @@ class Trace:
 	var step := 0
 	var radius := 0.0
 	var hero_id := -1
+	var blade: UnitView
+	var edges: Array[PackedVector3Array] = []
+	var times: Array[float] = []
 
 var _traces: Array[Trace] = []
 var _batch := ImmediateMesh.new()
@@ -50,10 +53,11 @@ func _trace(kind: String, a: Vector3, b: Vector3, life: float, step: int = 0) ->
 	_traces.append(item)
 
 
-func swing(h: GameState.Hero) -> void:
+func swing(h: GameState.Hero, view: UnitView) -> void:
 	if h.ability_slot == 0 and h.combo > 0:
 		_trace("blade", h.pos, Vector3.FORWARD.rotated(Vector3.UP, h.yaw), 0.29, h.combo)
 		_traces.back().hero_id = h.id
+		_traces.back().blade = view
 
 
 func cast(fx: Fx, h: GameState.Hero, origin: Vector3, slot: int, target: Vector3) -> void:
@@ -135,29 +139,49 @@ func _circle(st: GameState, fog: FogView, at: Vector3, radius: float, width: flo
 		visible_prev = shown
 
 
+## Узкий след тянется за остриём, включая обратный взмах и удар сверху.
+## Короткая история в мировых координатах сохраняет длину следа при смене FPS.
+func _blade(item: Trace, fog: FogView) -> void:
+	const TRAIL := 0.075
+	if not is_instance_valid(item.blade):
+		return
+	var v := item.blade
+	if not v.visible or v.is_dead() or v.hero_tools == null:
+		return
+	while not item.times.is_empty() and item.age - item.times[0] > TRAIL:
+		item.times.pop_front()
+		item.edges.pop_front()
+	if v.player.current_animation.begins_with("attack") and item.age < Defs.SWING_DELAY + TRAIL:
+		var edge := v.hero_tools.blade_segment()
+		if not edge.is_empty() and fog.seen(edge[0].x, edge[0].z):
+			item.edges.append(edge)
+			item.times.append(item.age)
+	var col := GOLD if item.step == 3 else FROST
+	for i in range(1, item.edges.size()):
+		var prev := item.edges[i - 1]
+		var next := item.edges[i]
+		if not fog.seen(prev[0].x, prev[0].z) or not fog.seen(next[0].x, next[0].z):
+			continue
+		var fade := smoothstep(0.045, 0.12, item.times[i]) * (1.0 - smoothstep(0.17, 0.22, item.times[i]))
+		var alpha := fade * (1.0 - smoothstep(0.0, TRAIL, item.age - item.times[i]))
+		_quad(prev[0], next[0], next[1], prev[1], col, alpha * 0.8, 0.0)
+
+
 func _sweep(item: Trace, t: float) -> void:
-	var spin := item.kind == "spin"
-	var heavy := item.step == 3
-	var col := GOLD if spin or heavy else FROST
-	var arc := PI if spin else acos(Defs.SWORD_ARC)
 	var top := item.a + Vector3.UP * 1.18
-	var reach := item.radius if spin else Defs.SWORD_RANGE * 0.86
 	var fade := smoothstep(0.0, 0.22, t) * (1.0 - smoothstep(0.62, 1.0, t))
-	# Яркая кромка пересекает направление удара в момент контакта.
-	var front := t * 1.6 if spin else 0.5 + (item.age - Defs.SWING_DELAY) * 1.6 / item.life
+	var front := t * 1.6
 	var prev := Vector3.ZERO
 	var inside := Vector3.ZERO
 	for i in 33:
 		var u := i / 32.0
 		var phase := clampf(front - (1.0 - u) * 0.69, 0.0, 1.0)
-		var angle := lerpf(arc, -arc, phase) * (-1.0 if item.step == 2 else 1.0)
+		var angle := lerpf(PI, -PI, phase)
 		var dir := item.b.rotated(Vector3.UP, angle)
-		if heavy:
-			dir = item.b * cos(angle * 0.7) + Vector3.UP * sin(angle * 0.7) * 0.52
-		var point := top + dir * reach
-		var inner := point - dir * u * (0.72 if spin else 0.48)
+		var point := top + dir * item.radius
+		var inner := point - dir * u * 0.72
 		if i > 0:
-			_quad(prev, point, inner, inside, col, fade * u * 0.92, 0.0)
+			_quad(prev, point, inner, inside, GOLD, fade * u * 0.92, 0.0)
 		prev = point
 		inside = inner
 
@@ -355,7 +379,9 @@ func sync(st: GameState, fog: FogView, dt: float, views: Dictionary, camera: Bas
 			continue
 		var t := item.age / item.life
 		match item.kind:
-			"blade", "spin":
+			"blade":
+				_blade(item, fog)
+			"spin":
 				_sweep(item, t)
 			"cry":
 				_cry_circle(st, fog, item.a, Defs.AURA_RADIUS * t, 0.64, GOLD, 1.0 - t)

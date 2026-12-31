@@ -1628,7 +1628,7 @@ func _hero_action(view: UnitView, h: GameState.Hero, knight: bool, changes: int)
 	var slash := h.act == "attack" or (pair and h.act == "shoot" and h.attack_cd > Defs.SWORD_CD - HeroTools.SWING_TIME)
 	var shot := h.act == "shoot" or (pair and h.act == "attack" and h.shoot_cd > h.shoot_interval() - HeroTools.OFFHAND_TIME)
 	if slash:
-		_hero_effects.swing(h)
+		_hero_effects.swing(h, view)
 		if knight and h.ability_slot > 0:
 			view.act(["spin", "charge", "shout"][h.ability_slot - 1], Defs.ABILITY_LOCK, true)
 		elif knight and h.combo > 0:
