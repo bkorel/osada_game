@@ -113,6 +113,7 @@ static func apply_render() -> void:
 		else RenderingServer.SHADOW_QUALITY_SOFT_MEDIUM
 	)
 	RenderingServer.directional_soft_shadow_filter_set_quality(quality)
+	RenderingServer.positional_soft_shadow_filter_set_quality(quality)
 
 
 ## SSAO и bloom/glow окружения: на низком выключены и в партии, и на заставке.

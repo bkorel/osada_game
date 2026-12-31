@@ -261,6 +261,18 @@ func add_light(spec: Dictionary) -> void:
 	_light_shadow = bool(spec.get("shadow", true))
 	var off: Vector3 = spec["off"]
 	_light_off = off
+	var bone: String = spec["bone"]
+	if _light_shadow:
+		# Вплотную к древку и объёмному пламени их грани заслоняют целые
+		# секторы земли. Выносим только свет, искры остаются на наконечнике.
+		if bone == "hand_l":
+			_light_off += Vector3(-0.22, 0.18, 0.10)
+		elif bone == "hand_r":
+			_light_off += Vector3(0.0, 0.16, -0.15)
+		# У пламени есть ширина: рядом с ногами тень плотнее, вдали расплывается.
+		_light.light_size = 0.16
+		_light.shadow_blur = 1.2
+		_light.shadow_opacity = 0.58
 	_light_day = float(spec["day"])
 	_light_night = float(spec["night"])
 	var flick: Dictionary = spec["flick"]
@@ -272,7 +284,6 @@ func add_light(spec: Dictionary) -> void:
 	_light_phase = randf() * TAU
 	_light.position = Vector3(0, height * 0.95, 0)
 	add_child(_light)
-	var bone: String = spec["bone"]
 	if model == null:
 		return
 	for item in model.find_children("*", "Skeleton3D", true, false):
@@ -788,6 +799,14 @@ func can_shadow() -> bool:
 
 func has_light() -> bool:
 	return _light != null
+
+
+func light_active() -> bool:
+	return _light_active
+
+
+func light_shadow_active() -> bool:
+	return _shadow_want
 
 
 func set_light_shadow(on: bool) -> void:

@@ -109,6 +109,8 @@ var _victory_veil: ColorRect
 
 # Сколько огоньков врагов одновременно бросают тень. Ближе к герою — важнее.
 const ENEMY_SHADOW_LIGHTS := 4
+## Чтобы огни не мигали на границе отбора, новичок должен быть на метр ближе.
+const _LIGHT_MARGIN := 1.0
 ## Запас вокруг вьюпорта, px: фигура у кромки не щёлкает, пока камера догоняет.
 const _FRAME_PAD := 160.0
 ## Не возвращаем стену между соседними ударами.
@@ -1547,6 +1549,9 @@ func _make_enemy(e: GameState.Enemy, model_name: String) -> UnitView:
 	if d.has("light"):
 		var light: Dictionary = d["light"]
 		view.add_light(light)
+		# На низком новый факел ждёт отбора, иначе на четверть секунды он сверх лимита.
+		if UnitView.night >= 0.5 and st.heroes.has(my_id) and GfxSettings.night_lights() >= 0:
+			view.set_light_active(false)
 	view.place(e.pos + Vector3(0, e.lift, 0), e.yaw)
 	return view
 
@@ -2935,9 +2940,11 @@ func _update_light(dt: float) -> void:
 	# на другую сторону, и в начале ночи тени бежали обратно по полю.
 	sun.light_energy = lerpf(lerpf(1.08, 0.85, dusk), 0.52, n)
 	sun.rotation_degrees = Vector3(lerpf(lerpf(-54.0, -30.0, dusk), -18.0, n), lerpf(lerpf(-34.0, -62.0, dusk), -78.0, n), 0)
+	# У низкой луны длинные тени. Дальние концы смягчаем, сохраняя направление заката.
+	sun.light_angular_distance = 1.8 * n
+	sun.shadow_opacity = lerpf(1.0, 0.60, n)
 	# В тени зубцов бойцы и трава раньше проваливались в чёрный.
 	# Небо оставляет блики на металле, рассеянный свет возвращает цвет в тени.
-	sun.shadow_opacity = lerpf(1.0, 0.80, n)
 	env.ambient_light_energy = lerpf(0.42, 0.65, n)
 	env.ambient_light_sky_contribution = lerpf(1.0, 0.45, n)
 	env.adjustment_saturation = lerpf(1.12, 1.03, n)
@@ -2981,28 +2988,31 @@ func _update_enemy_shadows(dt: float) -> void:
 	# Днём огонёк слабый, проходы тени ничего не дают. На слабых машинах их выключают настройки.
 	var allow_shadow := night_on and GfxSettings.enemy_shadow()
 	var light_cap := GfxSettings.night_lights()
-	var allow_light := night_on and light_cap != 0
+	var limit_lights := night_on and light_cap > 0
 	var shadow_picked: Array[UnitView] = []
 	var shadow_dists: Array[float] = []
 	var light_picked: Array[UnitView] = []
 	var light_dists: Array[float] = []
-	if allow_shadow or allow_light:
+	if allow_shadow or limit_lights:
 		for id in _enemies:
 			var view: UnitView = _enemies[id]
 			# Слот огня не отдаём фигуре за кадром: иначе ближний таран гасит факелы в кадре.
-			if not view.visible:
+			if not view.visible or not view.has_light() or view.is_dead():
 				continue
 			var e: GameState.Enemy = st.enemies[id]
 			if not fog.seen(e.pos.x, e.pos.z):
 				continue
-			var dist := hero.pos.distance_squared_to(e.pos)
+			var dist := hero.pos.distance_to(e.pos)
 			if allow_shadow and view.can_shadow():
-				_insert_nearest(shadow_picked, shadow_dists, view, dist, ENEMY_SHADOW_LIGHTS)
-			if allow_light and view.has_light():
-				var cap := light_picked.size() + 1 if light_cap < 0 else light_cap
-				_insert_nearest(light_picked, light_dists, view, dist, cap)
+				var shadow_dist := dist - _LIGHT_MARGIN if view.light_shadow_active() else dist
+				_insert_nearest(shadow_picked, shadow_dists, view, shadow_dist, ENEMY_SHADOW_LIGHTS)
+			if limit_lights:
+				var light_dist := dist - _LIGHT_MARGIN if view.light_active() else dist
+				_insert_nearest(light_picked, light_dists, view, light_dist, light_cap)
 	for id in _enemies:
 		var view: UnitView = _enemies[id]
+		if not view.has_light():
+			continue
 		view.set_light_shadow(shadow_picked.has(view))
 		# Днём все огни на месте (слабые). Ночью на низком — только ближайшие, с искрами.
 		var lit := not night_on or light_cap < 0 or light_picked.has(view)
