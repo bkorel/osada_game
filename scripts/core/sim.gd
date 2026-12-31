@@ -3370,7 +3370,20 @@ func _crystal_ground(at: Vector3) -> Vector3:
 	return Vector3(at.x, st.ground(at.x, at.z), at.z)
 
 
-func _damage_struct(s: GameState.Struct, amount: float, at: Vector3, by: String = "", hero_id: int = -1) -> void:
+func _stone_hit(before: float, source: String) -> void:
+	var lost := before - st.sanctuary.hp
+	if lost <= 0.0:
+		return
+	if source == "":
+		source = "unknown"
+	if st.is_night():
+		_tally.stone_hit(source, lost, st.night_time)
+	if st.sanctuary.hp <= 0.0:
+		_emit(["over", "defeat", _tally.fall(st, source)])
+
+
+## Для сводки источник бывает известен и у удара без отдельного звука (дыхание, взрыв).
+func _damage_struct(s: GameState.Struct, amount: float, at: Vector3, by: String = "", hero_id: int = -1, source: String = "") -> void:
 	# Пустой вид оставляет в событии число урона. Имя нужно звуку поверх треска.
 	if s.kind in ["wall", "gate"] and s.camp < 0:
 		amount *= Chronicle.guard(st, s.kind)
@@ -3414,8 +3427,8 @@ func _damage_struct(s: GameState.Struct, amount: float, at: Vector3, by: String 
 		_fx("collapse", s.pos, s.id)
 		if s.slot:
 			_drop_crew(s)
-		if s.kind == "sanctuary":
-			_emit(["over", "defeat"])
+	if s.kind == "sanctuary":
+		_stone_hit(hp, source if source != "" else by)
 
 
 func _tick_enemy(e: GameState.Enemy, dt: float) -> void:
@@ -4279,6 +4292,7 @@ func _strike(e: GameState.Enemy, d: Dictionary) -> void:
 			_loose_lob(e, d, s.pos, s.id)
 			return
 		var shot := _shot("boulder", e.pos + Vector3(0, 3.2 if e.kind == "troll" else 6.0, 0))
+		shot.foe_kind = e.kind
 		shot.from = shot.pos
 		shot.to = s.pos + Vector3(rng.randf_range(-1.4, 1.4), 1.5, rng.randf_range(-1.4, 1.4))
 		var dist := _xz(shot.from, shot.to)
@@ -4292,7 +4306,7 @@ func _strike(e: GameState.Enemy, d: Dictionary) -> void:
 		return
 	var hit_at := (e.pos + s.pos) * 0.5 + Vector3(0, 1.2, 0)
 	if role == "bomber":
-		_blast(s.pos, float(d["splash"]), float(d["dmg"]), float(d["struct"]), s.id)
+		_blast(s.pos, float(d["splash"]), float(d["dmg"]), float(d["struct"]), s.id, false, null, e.kind)
 		var before := e.hp
 		e.alive = false
 		e.hp = 0.0
@@ -4310,12 +4324,14 @@ func _strike(e: GameState.Enemy, d: Dictionary) -> void:
 
 
 ## Взрыв вражеского снаряда или бочки: бьёт строения и героев.
-func _blast(at: Vector3, radius: float, hero_dmg: float, struct_dmg: float, main_id: int, aloft: bool = false, shot: GameState.Shot = null) -> void:
+func _blast(at: Vector3, radius: float, hero_dmg: float, struct_dmg: float, main_id: int, aloft: bool = false, shot: GameState.Shot = null, source: String = "blast") -> void:
 	for s in st.structs:
 		if not s.breakable() or not s.alive() or s.camp >= 0 or s.kind == "sanctuary" and s.id != main_id:
 			continue
 		if s.id == main_id:
-			_damage_struct(s, struct_dmg, at)
+			if shot != null and shot.kind == "boulder":
+				source = "boulder" if shot.foe_kind == "" else "boulder_" + shot.foe_kind
+			_damage_struct(s, struct_dmg, at, "", -1, source)
 		elif _xz(s.pos, at) <= radius + 1.0:
 			_damage_struct(s, struct_dmg * 0.4, s.pos + Vector3(0, 1.5, 0))
 	for h: GameState.Hero in st.heroes.values():
@@ -4751,7 +4767,7 @@ func _drake_breath(e: GameState.Enemy, d: Dictionary, job: Dictionary) -> void:
 			continue
 		if _wood_target(s):
 			_ignite(s, burn)
-		_damage_struct(s, amount, s.pos + Vector3(0, 1.5, 0))
+		_damage_struct(s, amount, s.pos + Vector3(0, 1.5, 0), "", -1, e.kind)
 	for h: GameState.Hero in st.heroes.values():
 		if h.alive and _xz(h.pos, at) <= radius:
 			_note_torch_hit(h.pos)
@@ -5874,6 +5890,7 @@ func _loose_lob(e: GameState.Enemy, d: Dictionary, aim: Vector3, struct_id: int)
 		if top > 1.0:
 			land.y = top
 	var shot := _shot(String(d["shot"]), origin)
+	shot.foe_kind = e.kind
 	shot.from = origin
 	shot.to = land
 	var flat := land - origin
@@ -6463,7 +6480,7 @@ func _chill_soldier(u: GameState.Soldier, frost: Dictionary) -> void:
 
 
 ## То же пятно, что у огня, но дерево не загорается: холод только ранит и тормозит людей.
-func _frost_breath(_e: GameState.Enemy, d: Dictionary, job: Dictionary) -> void:
+func _frost_breath(e: GameState.Enemy, d: Dictionary, job: Dictionary) -> void:
 	var at: Vector3 = job["at"]
 	var radius := float(d["scorch"])
 	var frost: Dictionary = d["frost"]
@@ -6474,7 +6491,7 @@ func _frost_breath(_e: GameState.Enemy, d: Dictionary, job: Dictionary) -> void:
 			continue
 		if _xz(s.pos, at) > radius:
 			continue
-		_damage_struct(s, amount, s.pos + Vector3(0, 1.5, 0))
+		_damage_struct(s, amount, s.pos + Vector3(0, 1.5, 0), "", -1, e.kind)
 	for h: GameState.Hero in st.heroes.values():
 		if not h.alive or _xz(h.pos, at) > radius:
 			continue
@@ -7196,8 +7213,9 @@ func _tick_burn(dt: float) -> void:
 			dps = float(_burn_rate[s.id])
 		var step := minf(dt, s.burn)
 		s.burn -= step
-		var before := s.hp / s.max_hp
-		s.hp = maxf(s.hp - dps * step, 0.0)
+		var hp := s.hp
+		var before := hp / s.max_hp
+		s.hp = maxf(hp - dps * step, 0.0)
 		var after := s.hp / s.max_hp
 		if s.hp <= 0.0:
 			s.burn = 0.0
@@ -7206,8 +7224,9 @@ func _tick_burn(dt: float) -> void:
 				_dirty = true
 			_struct_changed(s)
 			_fx("collapse", s.pos, s.id)
-			if s.kind == "sanctuary":
-				_emit(["over", "defeat"])
+		if s.kind == "sanctuary":
+			_stone_hit(hp, "burn")
+		if s.hp <= 0.0:
 			continue
 		var crossed := before >= 0.4 and after < 0.4
 		if crossed and s.kind != "farm":
@@ -7378,7 +7397,7 @@ func _land_fire(s: GameState.Shot) -> void:
 			return
 		var spec: Dictionary = Defs.ENEMIES["fire_archer"]["burn"]
 		_ignite(b, spec)
-		_damage_struct(b, s.struct_dmg, s.to)
+		_damage_struct(b, s.struct_dmg, s.to, "", -1, s.kind)
 		return
 	for h: GameState.Hero in st.heroes.values():
 		if h.alive and _xz(h.pos, s.to) <= 1.15:

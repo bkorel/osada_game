@@ -269,6 +269,7 @@ func _suite() -> bool:
 		ok = _run("night_flow(%d)" % night, _night_flow.bind(night)) and ok
 	ok = _run("late_nights", _late_nights) and ok
 	ok = _run("dawn_tally", _dawn_tally) and ok
+	ok = _run("fall_tally", _fall_tally) and ok
 	ok = _run("hero_xp", _hero_xp) and ok
 	ok = _run("hero_training", _hero_training) and ok
 	ok = _run("mastery_levels", _mastery_levels) and ok
@@ -3900,6 +3901,139 @@ func _dawn_tally() -> bool:
 		return false
 	sim._start_night()
 	return st.get("night_report").is_empty() and not late.get("night_report").is_empty()
+
+
+## После лечения сумма потерь больше начального запаса. Добивание попадает в остаток.
+func _fall_tally() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var stone := st.sanctuary
+	st.apply(["phase", "night", 1, 0.0])
+	sim._damage_struct(stone, 50.0, stone.pos, "ogre")
+	st.night_time = Defs.NIGHT_MIN + 1.0
+	sim._tick_phase(Defs.TICK)
+	if st.is_night() or st.night_report.get("night") != 1:
+		return false
+	sim._start_night()
+	sim.events.clear()
+	stone.hp = 418.5
+	sim._damage_struct(_of_kind(st, "gate"), 10.0, stone.pos, "goblin")
+	sim._damage_struct(stone, 0.0, stone.pos, "goblin")
+	sim._ignite(stone, Defs.ENEMIES.fire_archer.burn)
+	sim._tick_burn(1.0)
+	if stone.burn > 0.0 or stone.hp != 418.5:
+		return false
+	st.night_time = 65.25
+	var orc := _plant(sim, "orc", stone.pos)
+	orc.target_struct = stone.id
+	sim._strike(orc, Defs.ENEMIES.orc)
+	# Вошёл в середине ночи. Итог придёт только с поражением, в том числе за пропущенный удар.
+	var client := GameState.new(WorldMap.new(7))
+	var partial := st.pack_full()
+	if not partial.get("fall_report", {}).is_empty():
+		return false
+	partial.erase("fall_report")
+	client.unpack_full(partial)
+	sim.events.clear()
+	stone.hp += 11.0
+	st.night_time = 67.0
+	sim._strike(orc, Defs.ENEMIES.orc)
+	for kind: String in ["dragon", "ice_dragon"]:
+		var dragon := _plant(sim, kind, stone.pos)
+		sim._drake_breath(dragon, Defs.ENEMIES[kind], {"at": stone.pos})
+	var troll := _plant(sim, "troll", stone.pos + Vector3(12, 0, 0))
+	troll.target_struct = stone.id
+	sim._strike(troll, Defs.ENEMIES.troll)
+	sim._forget_enemy(troll)
+	sim._tick_shots(5.0)
+	# Валун без сведений о стрелке и взрыв без снаряда.
+	var rock := GameState.Shot.new()
+	rock.kind = "boulder"
+	rock.foe = true
+	rock.to = stone.pos
+	rock.target_struct = stone.id
+	rock.struct_dmg = 12.0
+	sim._land(rock)
+	sim._blast(stone.pos, 1.0, 0.0, 6.0, stone.id)
+	var sapper := _plant(sim, "sapper", stone.pos)
+	sapper.target_struct = stone.id
+	sim._strike(sapper, Defs.ENEMIES.sapper)
+	if stone.hp != 3.5 or st.over != "":
+		print("  перед последним ударом осталось ", stone.hp)
+		return false
+	sim._damage_struct(stone, 99.0, stone.pos, "wyvern")
+	sim._damage_struct(stone, 20.0, stone.pos, "orc")
+	var report: Dictionary = st.pack_full().get("fall_report", {})
+	print("  падение Камня: ", st.over, ", осталось ", stone.hp, ", сводка ", report)
+	var damage := {"orc": 32.0, "dragon": 40.0, "ice_dragon": 36.0, "boulder_troll": 60.0,
+		"boulder": 12.0, "blast": 6.0, "sapper": 240.0, "wyvern": 3.5}
+	if st.over != "defeat" or not st.night_report.is_empty() or report.get("damage") != damage \
+			or report.first != 65.25 or report.last != "wyvern" or report.night != 2:
+		return false
+	var count := 0
+	for ev: Array in sim.events:
+		client.apply(ev.duplicate(true))
+		if ev[0] == "over":
+			count += 1
+		if ev[0] == "fx" and ev[1] == "struct_hit" and ev[3] == stone.id and ev[4] is String \
+				and ev[4] not in ["orc", "wyvern"]:
+			return false
+	var late := GameState.new(WorldMap.new(7))
+	late.unpack_full(st.pack_full())
+	if count != 1 or client.over != "defeat" or late.over != "defeat" or client.sanctuary.hp != 0.0 \
+			or client.get("fall_report") != report or late.get("fall_report") != report:
+		return false
+	client.apply(["over", "defeat"])
+	if not client.get("fall_report").is_empty():
+		return false
+	var lines := _fall_lines(late)
+	return lines.slice(2) == ["Урон по Камню за ночь", "429,5",
+		"Взрыв сапёра", "240", "Тролль (валун)", "60", "Огненный дракон", "40", "Ледяной дракон", "36",
+		"Остальные", "53,5", "Последний удар · Виверна"] and "1:05" in lines[1] and _fall_after_dawn(rock)
+
+
+func _fall_lines(state: GameState) -> Array[String]:
+	# До первого кадра нет viewport. Собираем только саму сводку и меряем текст шрифтом игры.
+	var view: Script = Hud
+	var box: VBoxContainer = view.call("fall_summary", state)
+	var lines: Array[String] = []
+	var width := 0.0
+	var height := 0.0
+	var column := 0.0
+	for label: Label in box.find_children("*", "Label", true, false):
+		lines.append(label.text)
+		var font_size := label.get_theme_font_size("font_size")
+		var size := ThemeDB.fallback_font.get_string_size(label.text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size)
+		if label.get_parent() is GridContainer and label.get_index() % 2 == 1:
+			width = maxf(width, column + 8 + size.x)
+		else:
+			column = size.x
+			width = maxf(width, size.x)
+			height += size.y
+	box.free()
+	print("  сводка, текст %.0f × %.0f " % [width, height], lines)
+	if width > 450 or height > 300:
+		return []
+	return lines
+
+
+## Последнее попадание днём не меняет ночную сумму и не затирает уже розданный отчёт рассвета.
+func _fall_after_dawn(rock: GameState.Shot) -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var stone := st.sanctuary
+	st.apply(["phase", "night", 1, 0.0])
+	stone.hp = 10.0
+	sim._damage_struct(stone, 3.334, stone.pos, "orc")
+	sim._damage_struct(stone, 1.334, stone.pos, "goblin")
+	st.night_time = Defs.NIGHT_MIN + 1.0
+	sim._tick_phase(Defs.TICK)
+	var dawn := st.night_report.duplicate(true)
+	sim._land(rock)
+	var lines := _fall_lines(st)
+	return st.over == "defeat" and not dawn.is_empty() and dawn == st.night_report \
+		and lines.slice(2) == ["Урон по Камню за ночь 1", "4,67", "Орк", "3,33", "Гоблин", "1,34",
+			"Последний удар · Вражеский валун"]
 
 
 ## Добивание и помощь считаются по разным героям, даже если номера бойца и героя совпали.

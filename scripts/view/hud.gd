@@ -537,8 +537,6 @@ var _hurt: ColorRect
 var _danger: ColorRect
 var _pulse := 0.0
 var _end: PanelContainer
-var _end_title: Label
-var _end_text: Label
 var _help: Label
 var _dead: Label
 var _tip: PanelContainer
@@ -913,21 +911,12 @@ func setup(p_state: GameState, p_fog: FogView, p_id: int) -> void:
 	_end.grow_vertical = Control.GROW_DIRECTION_BOTH
 	_end.visible = false
 	root.add_child(_end)
-	var end_box := VBoxContainer.new()
-	end_box.add_theme_constant_override("separation", 14)
-	end_box.custom_minimum_size = Vector2(420, 0)
-	_end.add_child(end_box)
-	_end_title = _label(40, INK)
-	_end_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	end_box.add_child(_end_title)
-	_end_text = _label(18, DIM)
-	_end_text.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	end_box.add_child(_end_text)
-	var again := Button.new()
-	again.text = "Сыграть ещё раз"
-	again.add_theme_font_size_override("font_size", 20)
-	again.pressed.connect(func() -> void: restart_pressed.emit())
-	end_box.add_child(again)
+	var end_style := _end.get_theme_stylebox("panel") as StyleBoxFlat
+	end_style.bg_color = Color("201b17fa")
+	end_style.set_content_margin_all(18)
+	# При позднем входе исход уже в полном снимке, повторного события over не будет.
+	if st.over == "defeat":
+		show_end(st.over)
 
 
 func _setup_choice(root: Control) -> void:
@@ -1258,7 +1247,7 @@ func _panel() -> PanelContainer:
 	return panel
 
 
-func _label(size: int, color: Color) -> Label:
+static func _label(size: int, color: Color) -> Label:
 	var label := Label.new()
 	label.add_theme_font_size_override("font_size", size)
 	label.add_theme_color_override("font_color", color)
@@ -1526,11 +1515,98 @@ func _draw_deposit() -> void:
 
 func show_end(result: String) -> void:
 	# Победа уходит в живую сцену, панель здесь только мешала бы ей.
-	if result == "victory":
+	if result != "defeat" or _end.visible:
 		return
-	_end.visible = true
-	_end_title.text = "Камень души разрушен"
-	_end_text.text = "Замок пал в ночь %d из %d." % [st.day, Defs.NIGHTS]
+	var box := fall_summary(st)
+	_end.add_child(box)
+	var again := Button.new()
+	again.text = "Сыграть ещё раз"
+	again.add_theme_font_size_override("font_size", 20)
+	again.pressed.connect(func() -> void: restart_pressed.emit())
+	box.add_child(again)
+	_end.show()
+
+
+static func fall_summary(state: GameState) -> VBoxContainer:
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 10)
+	box.custom_minimum_size = Vector2(450, 0)
+	var heading := _label(34, INK)
+	heading.text = "Камень души разрушен"
+	heading.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	box.add_child(heading)
+	var time := _label(18, DIM)
+	time.text = ("Ночь %d из %d" if state.is_night() else "День %d из %d") % [state.day, Defs.NIGHTS]
+	time.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	box.add_child(time)
+	var report := state.fall_report
+	if report.is_empty():
+		return box
+	if report.first >= 0.0:
+		var seconds := floori(report.first + 0.000001)
+		time.text += "   ·   Первый урон на закате" if seconds == 0 else "   ·   Первый урон через %d:%02d" % [seconds / 60, seconds % 60]
+	if report.night > 0:
+		var title := "Урон по Камню за ночь" if state.is_night() else "Урон по Камню за ночь %d" % report.night
+		box.add_child(_fall_table(title, report.damage))
+	var last := _label(20, Color("ffb18d"))
+	last.text = "Последний удар · " + _fall_source(report.last)
+	last.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	box.add_child(last)
+	return box
+
+
+static func _fall_table(title: String, damage: Dictionary) -> GridContainer:
+	var table := GridContainer.new()
+	table.columns = 2
+	table.add_theme_constant_override("v_separation", 3)
+	var sources := damage.keys()
+	sources.sort_custom(func(a: String, b: String) -> bool:
+		return a < b if damage[a] == damage[b] else damage[a] > damage[b])
+	var total := 0.0
+	for key: String in sources:
+		total += float(damage[key])
+	_fall_row(table, title, roundi(total * 100), Color("ffdb88"))
+	# Округляем накопленную сумму, чтобы строки сошлись с итогом даже при дробном уроне.
+	var sum := 0.0
+	var shown := 0
+	var count := sources.size() if sources.size() <= 5 else 4
+	for i in count:
+		var source: String = sources[i]
+		sum += float(damage[source])
+		var current := roundi(sum * 100)
+		_fall_row(table, _fall_source(source), current - shown, INK)
+		shown = current
+	if sources.size() > count:
+		_fall_row(table, "Остальные", roundi(total * 100) - shown, DIM)
+	return table
+
+
+static func _fall_row(table: GridContainer, title: String, hundredths: int, color: Color) -> void:
+	var label := _label(18, color)
+	label.text = title
+	label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	table.add_child(label)
+	var value := _label(18, color)
+	value.text = String.num(hundredths / 100.0, 2).trim_suffix(".0").replace(".", ",")
+	value.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	table.add_child(value)
+
+
+static func _fall_source(source: String) -> String:
+	if source.begins_with("boulder_"):
+		var kind := source.trim_prefix("boulder_")
+		if Defs.ENEMIES.has(kind):
+			return "%s (валун)" % Defs.ENEMIES[kind].name
+		return "Вражеский валун"
+	match source:
+		"boulder": return "Вражеский валун"
+		"blast": return "Взрыв"
+		"sapper": return "Взрыв сапёра"
+		"dragon": return "Огненный дракон"
+		"burn": return "Горение"
+		"fire_arrow": return "Огненная стрела"
+		"arrow": return "Стрела"
+	return Defs.ENEMIES[source].name if Defs.ENEMIES.has(source) else "Неизвестный источник"
 
 
 func _food_tip() -> String:

@@ -1,10 +1,12 @@
 extends RefCounted
-## Хост считает эффективный урон по волне и расход чар лучников. В сеть уходит один итог за ночь.
+## Хост считает потери Камня, эффективный урон по волне и расход чар лучников.
 ## Личные строки артиллеристов поясняют итоги орудий и не прибавляются к ним.
 var _rows := {}
 var _gunners := {}
 var _hits := {}
 var _kills := 0
+var _stone_damage := {}
+var _stone_first := -1.0
 var _volleys := {
 	"fire": {"issued": 0, "fired": 0, "hits": 0, "misses": 0},
 	"ice": {"issued": 0, "fired": 0, "hits": 0, "misses": 0},
@@ -90,6 +92,18 @@ func hit(e: GameState.Enemy, lost: float, how: String, hero: GameState.Hero, sol
 		if hit_by[1] != "":
 			_row(_gunners, hit_by[1]).assists += 1
 	_hits.erase(e.id)
+
+
+func stone_hit(source: String, lost: float, night_time: float) -> void:
+	if _stone_damage.is_empty():
+		_stone_first = night_time
+	_stone_damage[source] = float(_stone_damage.get(source, 0.0)) + lost
+
+
+## Валун может долететь уже после рассвета. Тогда показываем виновника и отдельно потери минувшей ночи.
+func fall(st: GameState, last: String) -> Dictionary:
+	return {"night": st.day if st.is_night() else st.day - 1, "damage": _stone_damage.duplicate(),
+		"first": _stone_first, "last": last}
 
 
 func finish(st: GameState) -> Dictionary:
