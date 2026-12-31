@@ -10,7 +10,9 @@ var plan: CastlePlan
 ## Стороны из доклада дозора (день). Клиент получает их событием scout, не из sim.
 var scout_dirs: Array = []
 
+var _land := PackedByteArray()
 var _base := PackedByteArray()
+var _resources_dirty := true
 var _data := PackedByteArray()
 var _img: Image
 var _tex: ImageTexture
@@ -36,7 +38,7 @@ func setup(p_state: GameState, p_fog: FogView, p_id: int) -> void:
 	fog = p_fog
 	my_id = p_id
 	var g := Defs.GRID
-	_base.resize(g * g * 3)
+	_land.resize(g * g * 3)
 	_data.resize(g * g * 3)
 	_img = Image.create_from_data(g, g, false, Image.FORMAT_RGB8, _data)
 	_tex = ImageTexture.create_from_image(_img)
@@ -60,17 +62,24 @@ func _paint_base() -> void:
 			c = Color(0.42, 0.4, 0.38)
 		if maxf(absf(p.x), absf(p.z)) < 24.0:
 			c = Color(0.52, 0.5, 0.46)
-		var s := st.struct_at(cell)
-		if s != null and s.blocks:
-			c = Color(0.86, 0.84, 0.78) if s.kind != "sanctuary" else Color(0.4, 0.9, 1.0)
-		elif s != null and s.kind == "quarry":
-			c = Color(0.86, 0.84, 0.78) if s.built else Color(0.68, 0.66, 0.6)
-		elif s != null and s.kind == "mine":
-			c = Color(0.85, 0.5, 0.3) if s.built else Color(0.62, 0.38, 0.24)
-		_base[cell * 3] = int(c.r * 255)
-		_base[cell * 3 + 1] = int(c.g * 255)
-		_base[cell * 3 + 2] = int(c.b * 255)
+		_land[cell * 3] = int(c.r * 255)
+		_land[cell * 3 + 1] = int(c.g * 255)
+		_land[cell * 3 + 2] = int(c.b * 255)
+	_resources_dirty = true
+
+
+## В клетке могут быть два дерева. При рубке проявится второе, а после
+## последнего — прежняя дорога или поляна. Не пересчитываем расстояние до дорог.
+func resources_changed() -> void:
+	_resources_dirty = true
+
+
+func _paint_resources() -> void:
+	_resources_dirty = false
+	_base = _land.duplicate()
 	for n in st.nodes:
+		if n.left <= 0:
+			continue
 		var cell := WorldMap.cell_of(n.pos.x, n.pos.z)
 		var c := Color(0.2, 0.36, 0.2)
 		if n.kind == "rock":
@@ -88,19 +97,42 @@ func _paint_base() -> void:
 		_base[cell * 3 + 2] = int(c.b * 255)
 
 
+## Сначала обнажаем прежние клетки (в том числе при выборе второй
+## площадки вышки), затем наносим целые строения на текущих местах.
+func _paint_buildings() -> void:
+	if _resources_dirty:
+		_paint_resources()
+	_data = _base.duplicate()
+	for s in st.structs:
+		var c: Color
+		if s.blocks and s.alive():
+			c = Color(0.86, 0.84, 0.78) if s.kind != "sanctuary" else Color(0.4, 0.9, 1.0)
+		elif s.kind == "quarry":
+			c = Color(0.68, 0.66, 0.6)
+		elif s.kind == "mine":
+			c = Color(0.62, 0.38, 0.24)
+		else:
+			continue
+		for cell in s.cells:
+			_data[cell * 3] = int(c.r * 255)
+			_data[cell * 3 + 1] = int(c.g * 255)
+			_data[cell * 3 + 2] = int(c.b * 255)
+
+
 func _process(dt: float) -> void:
 	_wait -= dt
 	if _wait <= 0.0 and fog != null:
 		_wait = 0.4
+		_paint_buildings()
 		var g := Defs.GRID
-		for cell in g * g:
-			var k := 0.0
-			if fog.known_cell(cell):
-				k = 1.0 if fog.seen_cell(cell) else 0.62
-			var i := cell * 3
-			_data[i] = int(_base[i] * k) if k > 0.0 else 22
-			_data[i + 1] = int(_base[i + 1] * k) if k > 0.0 else 25
-			_data[i + 2] = int(_base[i + 2] * k) if k > 0.0 else 32
+		# Учитываем только непроходимые клетки. После засыпки
+		# мелкая яма всё ещё может повышать цену пути.
+		for cell: int in st.map.crater_cost:
+			if st.map.crater_blocks(cell):
+				_data[cell * 3] = 76
+				_data[cell * 3 + 1] = 44
+				_data[cell * 3 + 2] = 34
+		fog.shade_minimap(_data)
 		_img.set_data(g, g, false, Image.FORMAT_RGB8, _data)
 		_tex.update(_img)
 	queue_redraw()
@@ -293,8 +325,11 @@ func _draw() -> void:
 	var pulse := 1.0 + 0.12 * sin(t * 5.0)
 	_draw_gates(pulse)
 	for s in st.structs:
-		if s.kind == "watchtower" and s.built:
-			draw_circle(_to_map(s.pos), 3.0, Color(0.95, 0.85, 0.4))
+		if s.kind == "watchtower" and s.built and fog.known(s.pos.x, s.pos.z):
+			if s.alive():
+				draw_circle(_to_map(s.pos), 3.0, Color(0.95, 0.85, 0.4))
+			else:
+				draw_arc(_to_map(s.pos), 3.0, 0, TAU, 12, CastlePlan.BAD, 1.5, true)
 		elif s.kind == "quarry":
 			var q := Color(0.9, 0.88, 0.8) if s.built else Color(0.72, 0.7, 0.64)
 			draw_circle(_to_map(s.pos), 5.2, Color(0.32, 0.3, 0.28))

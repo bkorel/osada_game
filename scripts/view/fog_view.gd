@@ -67,3 +67,20 @@ func known_cell(cell: int) -> bool:
 
 func seen_cell(cell: int) -> bool:
 	return _mask.target[cell] > 0
+
+
+## За обновление миникарты читаем обе маски целиком без вызовов
+## known_cell и seen_cell для каждого пикселя. Формат изображения RGB8.
+func shade_minimap(rgb: PackedByteArray) -> void:
+	var explored := _mask.known
+	var lit := _mask.target
+	for cell in explored.size():
+		var i := cell * 3
+		if explored[cell] == 0:
+			rgb[i] = 22
+			rgb[i + 1] = 25
+			rgb[i + 2] = 32
+		elif lit[cell] == 0:
+			rgb[i] = int(rgb[i] * 0.62)
+			rgb[i + 1] = int(rgb[i + 1] * 0.62)
+			rgb[i + 2] = int(rgb[i + 2] * 0.62)

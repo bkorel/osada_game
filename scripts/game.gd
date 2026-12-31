@@ -1204,8 +1204,13 @@ func _on_event(ev: Array, following: Array) -> void:
 			view.quiet = not fog.known(view.s.pos.x, view.s.pos.z)
 			view.refresh()
 			view.quiet = false
+		"sprout":
+			if _shown:
+				hud.minimap.resources_changed()
 		"node":
 			var n := st.nodes[ev[1]]
+			if _shown and n.left <= 0:
+				hud.minimap.resources_changed()
 			nature.node_changed(ev[1], fog.known(n.pos.x, n.pos.z))
 		"crater":
 			# До входа в партию событие уже попало в st.craters.
