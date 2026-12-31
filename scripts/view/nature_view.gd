@@ -6,6 +6,7 @@ var st: GameState
 var fx: Fx
 
 var _bank: Array[Array] = []
+var _roadside := {}     # кусок земли -> индексы статичного декора в MultiMesh
 var _groups := {}       # модель -> {"mm": MultiMesh, "xf": Array}
 var _ref := {}          # id ресурсной точки -> [модель, индекс]
 var _fallback := {}
@@ -55,6 +56,12 @@ func build(p_state: GameState, p_fx: Fx) -> void:
 		if not lists.has(model):
 			lists[model] = []
 		var at: Vector3 = d["pos"]
+		# Вода, источники света, крупные строения и точки добычи живут отдельно.
+		if model in ["signpost", "barrel", "crate", "haystack", "sack_pile", "fence", "fence_jug"] or model.begins_with("bush") or (model in LIFE_MODELS and model not in ["lily_pad", "lotus"]):
+			var key := _tile(at.x, at.z)
+			if not _roadside.has(key):
+				_roadside[key] = []
+			_roadside[key].append([model, lists[model].size()])
 		if absf(maxf(absf(at.x), absf(at.z)) - Defs.RING) <= Defs.CELL * (Defs.RING_MOAT_DEPTH + 1):
 			if model == "fence" or model.begins_with("bush") or model in LIFE_MODELS:
 				_bank.append([model, lists[model].size(), at])
@@ -95,7 +102,42 @@ func build(p_state: GameState, p_fx: Fx) -> void:
 			node_changed(n.id, false)
 		elif n.kind == "crystal":
 			_add_vein(n)
+	# У позднего клиента в карте уже лежит итог перекрывающихся воронок.
+	if not st.craters.is_empty():
+		for key: Vector2i in _roadside:
+			_ground_decor(key)
 	_sync_planted()
+
+
+func _tile(x: float, z: float) -> Vector2i:
+	return Vector2i((Vector2(x, z) / TerrainView.CHUNK).floor())
+
+
+func crater(x: float, z: float, radius: float) -> void:
+	# Включаем валик и вершины, от которых зависит высота на границе.
+	var r := radius + 2.5
+	var lo := _tile(x - r, z - r)
+	var hi := _tile(x + r, z + r)
+	for iz in range(lo.y, hi.y + 1):
+		for ix in range(lo.x, hi.x + 1):
+			_ground_decor(Vector2i(ix, iz))
+
+
+func _ground_decor(key: Vector2i) -> void:
+	for item: Array in _roadside.get(key, []):
+		var model: String = item[0]
+		if not _groups.has(model):
+			continue
+		var group: Dictionary = _groups[model]
+		var i: int = item[1]
+		var at: Vector3 = group.raw[i].origin
+		if st.moat_at(WorldMap.cell_of(at.x, at.z)):
+			continue  # Не возвращать выкорчеванный при прокладке рва куст.
+		# От исходной опоры, чтобы повторная засыпка не сдвигала модель дважды.
+		var xf: Transform3D = group.xf[i]
+		xf.origin.y += st.map.height(at.x, at.z) - at.y
+		var mm: MultiMesh = group.mm
+		mm.set_instance_transform(i, xf)
 
 
 ## Снимаем только декор. Залежи и ягоды по-прежнему можно собирать.

@@ -1216,6 +1216,7 @@ func _on_event(ev: Array, following: Array) -> void:
 			# До входа в партию событие уже попало в st.craters.
 			if _shown:
 				terrain.crater(ev[1], ev[2], ev[3], ev[4])
+				nature.crater(ev[1], ev[2], ev[3])
 		"bow_order":
 			hud.plan.queue_redraw()
 			hud.toast(hud.plan.order_label(ev[1]))
