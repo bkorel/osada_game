@@ -759,7 +759,7 @@ func command(id: int, cmd: Array) -> void:
 				h.act_seq += 1
 				var origin := h.pos + Vector3(0, 1.3, 0) + dir * 0.6
 				var s := _shot("arrow", origin)
-				s.dir = _bolt_at_flyer(origin, dir, Defs.BOLT_RANGE)
+				s.dir = _hero_arrow(h, s, dir)
 				s.speed = Defs.BOLT_SPEED
 				var span := Vector2(s.dir.x, s.dir.z).length()
 				s.dur = Defs.BOLT_RANGE / (Defs.BOLT_SPEED * maxf(span, 0.05))
@@ -6876,19 +6876,22 @@ func _flyer_under(at: Vector3) -> GameState.Enemy:
 	return best
 
 
-## Болт арбалета поднимается к груди летуна или стрелка на помосте.
-func _bolt_at_flyer(origin: Vector3, dir: Vector3, reach: float) -> Vector3:
-	if not Defs.shot_air("arrow"):
-		return dir
+## У болта со стены есть уклон к видимой цели. Свой парапет, как площадка
+## орудия, не перехватывает выстрел. Дальше все преграды проверяет _shot_line.
+func _hero_arrow(h: GameState.Hero, shot: GameState.Shot, dir: Vector3) -> Vector3:
+	var origin := shot.pos
+	var wall := st._outer_wall_at(h.pos.x, h.pos.z)
+	if wall != null and st.on_wall_walk(h.pos):
+		shot.launch = wall.id
 	var flat := Vector3(dir.x, 0.0, dir.z)
 	if flat.length() < 0.001:
 		return dir
 	flat = flat.normalized()
 	var best: GameState.Enemy = null
-	var best_t := reach
+	var best_t := Defs.BOLT_RANGE
 	for e in st.enemies.values():
 		var foe: GameState.Enemy = e
-		if not foe.alive or (foe.watch_id < 0 and not _flies(foe)):
+		if not foe.alive or (shot.launch < 0 and foe.watch_id < 0 and not _flies(foe)):
 			continue
 		var rel := Vector3(foe.pos.x - origin.x, 0.0, foe.pos.z - origin.z)
 		var along := rel.dot(flat)
@@ -6898,11 +6901,16 @@ func _bolt_at_flyer(origin: Vector3, dir: Vector3, reach: float) -> Vector3:
 		var slack := float(Defs.ENEMIES[foe.kind]["r"]) + Defs.SHOT_MARGIN
 		if off.length() > slack:
 			continue
+		if shot.launch >= 0 and not st.sight_at(foe.pos.x, foe.pos.z, 1.0 if st.is_night() else 0.0):
+			continue
 		best_t = along
 		best = foe
 	if best == null:
 		return dir
 	var to := best.pos + Vector3(0.0, 1.0 + best.lift, 0.0) - origin
+	# Для наземных целей сохраняем азимут игрока и раскрытие веера.
+	if best.watch_id < 0 and not _flies(best):
+		to = flat * best_t + Vector3.UP * to.y
 	if to.length() < 0.05:
 		return dir
 	return to.normalized()

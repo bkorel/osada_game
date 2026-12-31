@@ -352,6 +352,7 @@ func _suite() -> bool:
 	ok = _run("boulder_aim_structs", _boulder_aim_structs) and ok
 	ok = _run("boulder_aim_people", _boulder_aim_people) and ok
 	ok = _run("boulder_aim_flight", _boulder_aim_flight) and ok
+	ok = _run("shot_parapet", _shot_parapet) and ok
 	ok = _run("shot_wall", _shot_wall) and ok
 	ok = _run("shot_ballista_over", _shot_ballista_over) and ok
 	ok = _run("shot_ballista_tower", _shot_ballista_tower) and ok
@@ -5451,6 +5452,58 @@ func _combat_magic_fx() -> bool:
 	var ice := _plant(sim, "ice_dragon", foe.pos)
 	sim._drake_breath(ice, Defs.ENEMIES["ice_dragon"], {"at": Vector3(0, 0, 100)})
 	ok = _expect_combat_cues(sim, "дыхание ледяного дракона", ["ice_breath"]) and ok
+	return ok
+
+
+## Из двора через стену стрелять нельзя. С боевого хода берём высоту видимой цели,
+## но не доворачиваем веер к врагу сбоку и не пробиваем второе укрепление.
+func _shot_parapet() -> bool:
+	var ok := true
+	for tier in [1, 2]:
+		var st := GameState.new(WorldMap.new(11))
+		var sim := Sim.new(st, 11)
+		var h := sim.add_hero(1)
+		var wall := _struct_near(st, "wall", Vector3(-16, 0, -Defs.WALL))
+		wall.tier = tier
+		h.pos = Vector3(wall.pos.x, st.ground(wall.pos.x, wall.pos.z) + st._wall_deck(wall), wall.pos.z)
+		var foe := _plant(sim, "skeleton", h.pos + Vector3.FORWARD * 10.0)
+		var full := foe.hp
+		sim.command(1, ["shoot", Vector3.FORWARD])
+		_fly_shots(sim, 1.0)
+		var damage := full - foe.hp
+		ok = is_equal_approx(damage, Defs.BOLT_DMG) and ok
+		foe.pos.x += 3.0
+		h.shoot_cd = 0.0
+		sim.command(1, ["shoot", Vector3.FORWARD])
+		_fly_shots(sim, 1.0)
+		ok = is_equal_approx(foe.hp, full - damage) and ok
+		foe.pos.x -= 3.0
+		foe.hp = full
+		HeroTechniques._arrow(sim, h, Vector3.FORWARD, Defs.BOLT_DMG, {})
+		_fly_shots(sim, 1.0)
+		var fan := full - foe.hp
+		ok = is_equal_approx(fan, Defs.BOLT_DMG) and ok
+		var ring := _struct_near(st, "rwall", foe.pos)
+		ring.built = true
+		ring.blocks = true
+		ring.hp = ring.max_hp
+		foe.pos = Vector3(h.pos.x, 0.0, ring.pos.z - 2.0)
+		foe.hp = full
+		h.shoot_cd = 0.0
+		sim.command(1, ["shoot", Vector3.FORWARD])
+		_fly_shots(sim, 1.0)
+		print("  арбалет с яруса %d: болт %.1f, веер %.1f, за внешней стеной %.1f" % [tier, damage, fan, full - foe.hp])
+		ok = ring.alive() and ring.blocks and foe.hp == full and ok
+		var middle := _struct_near(st, "wall", Vector3(0, 0, -Defs.WALL))
+		h.pos = Vector3(middle.pos.x, st.ground(middle.pos.x, middle.pos.z) + st._wall_deck(middle), middle.pos.z)
+		foe.pos = Vector3(h.pos.x, 0.0, h.pos.z - Defs.BOLT_RANGE + 1.0)
+		st.phase = "night"
+		var probe := GameState.Shot.new()
+		probe.pos = h.pos + Vector3.UP
+		var hidden := not st.sight_at(foe.pos.x, foe.pos.z, 1.0)
+		var blind := sim._hero_arrow(h, probe, Vector3.FORWARD)
+		print("  за туманом: ", hidden, ", направление ", blind)
+		ok = hidden and probe.launch == middle.id and blind == Vector3.FORWARD and ok
 	return ok
 
 

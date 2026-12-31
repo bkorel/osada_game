@@ -311,7 +311,7 @@ static func _arrow(sim: Sim, h: GameState.Hero, dir: Vector3, damage: float, hit
 	var origin := h.pos + Vector3.UP * 1.3
 	var shot := sim._shot("arrow", origin)
 	shot.owner = h.id
-	shot.dir = sim._bolt_at_flyer(origin, dir, Defs.BOLT_RANGE)
+	shot.dir = sim._hero_arrow(h, shot, dir)
 	shot.speed = Defs.BOLT_SPEED
 	shot.dur = Defs.BOLT_RANGE / (shot.speed * maxf(Vector2(shot.dir.x, shot.dir.z).length(), 0.05))
 	shot.dmg = damage * sim._forge()
