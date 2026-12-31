@@ -321,6 +321,53 @@ func _seal(p: Vector2, ink: Color, i: int) -> void:
 		draw_circle(p, 3.0, ink, true, -1, true)
 
 
+## Сплошная заклёпка — ступень в день наблюдения, перечёркнутая — утраченная.
+## В сером тумане ничего не пересчитываем по стоящим сейчас постройкам.
+func _camp_row(p: Vector2, width: float, base: int, text: String) -> void:
+	var report: Array = st.camp_intel[base]
+	var faction: String = Defs.BASES[base].faction
+	var tint: Color = {"horde": Color("eea175"), "beasts": Color("a9cc8a"),
+			"humans": Color("92bce1"), "necropolis": Color("c7a6e3")}[faction]
+	draw_line(p, p + Vector2.RIGHT * width, EDGE)
+	var at := p + Vector2(20, 34)
+	var cloth := PackedVector2Array([at + Vector2(-16, -22), at + Vector2(16, -22),
+			at + Vector2(16, 13), at + Vector2(0, 25), at + Vector2(-16, 13)])
+	draw_colored_polygon(cloth, tint.darkened(0.66))
+	cloth.append(cloth[0])
+	draw_polyline(cloth, tint, 1.5, true)
+	match faction:
+		"horde":
+			for side in [-1, 1]:
+				var d := Vector2(side * 8, -10)
+				draw_line(at - d, at + d, tint, 2.0, true)
+				draw_line(at + d, at + d + Vector2(-side * 6, 0), tint, 3.5, true)
+		"beasts":
+			for j in 3:
+				var paw := at + Vector2((j - 1) * 7, abs(j - 1) * 3 - 7)
+				draw_circle(paw, 2.6, tint, true, -1.0, true)
+			draw_circle(at + Vector2.DOWN * 5, 5.5, tint, true, -1.0, true)
+		"humans":
+			draw_rect(Rect2(at + Vector2(-7, -5), Vector2(14, 15)), tint)
+			for j in 3:
+				draw_rect(Rect2(at + Vector2(-8 + 6 * j, -10), Vector2(4, 6)), tint)
+			draw_rect(Rect2(at + Vector2(-2, 4), Vector2(4, 6)), INK)
+		"necropolis":
+			draw_circle(at + Vector2.UP * 2, 9.0, tint, true, -1.0, true)
+			draw_rect(Rect2(at + Vector2(-5, 4), Vector2(10, 6)), tint)
+			for side in [-1, 1]:
+				draw_circle(at + Vector2(side * 4, -2), 2.8, INK, true, -1.0, true)
+	_line(p + Vector2(52, 26), Defs.FACTION_NAME[faction], 18, tint)
+	var old: bool = report[0] != st.day
+	_line(p + Vector2(229, 26), "Старая сводка" if old else "Сегодня", 16, ASH if old else JADE)
+	_line(p + Vector2(380, 26), "Мастерских %d" % report[4], 16, ASH)
+	for j in int(report[2]):
+		var pin := p + Vector2(width - 86 + j * 22, 20)
+		draw_circle(pin, 6.5, tint if j < report[1] else EDGE, j < report[1], -1.0 if j < report[1] else 1.6, true)
+		if j >= report[1] and j < report[1] + report[3]:
+			draw_line(pin + Vector2(-5, 5), pin + Vector2(5, -5), JADE, 2.5, true)
+	_wrap(p + Vector2(52, 50), text, 17, ASH if old else PAPER, width - 52, 2)
+
+
 func _draw() -> void:
 	if _sheets.is_empty():
 		return
@@ -358,10 +405,11 @@ func _draw() -> void:
 		_wrap(Vector2(x, 96), "Запасы, носильщики и строители усиливают мастерские на рассвете. Снесённый дом теряет все ступени.", 18, ASH, w, 2)
 		if reports.is_empty():
 			_wrap(Vector2(x, 205), "Подойди днём к воротам лагеря, чтобы увидеть обе мастерские. Дозорные на вышках видят отряды, но не запасы.", 21, HONEY, w, 4)
-		for i in reports.size():
-			var y := 146 + 84 * i
-			draw_line(Vector2(x, y), Vector2(x + w, y), EDGE)
-			_wrap(Vector2(x, y + 32), reports[i], 18, PAPER, w, 2)
+		var i := 0
+		for base in Defs.BASES.size():
+			if st.camp_intel.has(base):
+				_camp_row(Vector2(x, 141 + 85 * i), w, base, reports[i])
+				i += 1
 		return
 	if page.get("tab") == "scout":
 		_line(Vector2(x, 52), "Дозор   ·   ночь %d" % st.day, 27, PAPER)
