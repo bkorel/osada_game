@@ -6,8 +6,7 @@ const CartView := preload("res://scripts/view/cart_view.gd")
 const ChronicleView := preload("res://scripts/view/chronicle_view.gd")
 const COATS := [Color("#d99736"), Color("#438b89"), Color("#b36247"), Color("#8376b2")]
 const LOADS := [["sack_pile", "barrel"], ["crate", "sack_pile"], ["sack_pile", "crate"], ["barrel", "crate"]]
-const FAMILY := [Vector2(0, -0.65), Vector2(-1.15, -0.4), Vector2(1.08, -0.3),
-	Vector2(-1.26, 0.58), Vector2(1.06, 0.72), Vector2(-0.62, 1.35), Vector2(0.3, 1.44)]
+const GROUP := [Vector2(0, -0.65), Vector2(-1.15, -0.4), Vector2(1.08, -0.3), Vector2(-1.26, 0.58)]
 
 static var _clothes := {}
 var _game: Game
@@ -20,6 +19,7 @@ var _last := Vector3.ZERO
 var _yaw := 0.0
 var _pace := 1.0
 var _home := [0, 0, 0, 0]
+var _family: Node3D
 var _groups: Dictionary[int, Node3D] = {}
 var _chronicle := ChronicleView.new()
 
@@ -65,7 +65,7 @@ func _depart(e: Dictionary) -> void:
 	_yaw = atan2(_last.x - next.x, _last.z - next.z)
 	# Кто едет и что везёт, определяет выбор в главе. Дорога меняет засаду.
 	var branch: int = -_game.st.chronicle.routes[e.chapter]
-	for i in _count(e.chapter, branch):
+	for i in _count(branch):
 		_people.append(resident(_game, e.chapter, branch, i))
 	var driver := _people[0]
 	_cart = CartView.new()
@@ -170,13 +170,12 @@ func _follow(person: UnitView, p: Vector3, yaw: float, moving: bool, seen: bool,
 	person.visible = shown
 
 
-static func _count(chapter: int, route: int) -> int:
-	return 7 if chapter == 0 and route == 1 else 4 if route == 1 else 3
+static func _count(route: int) -> int:
+	return 4 if route == 1 else 3
 
 
 ## Тот же человек в дороге, в цитадели и у знамени на рассвете.
-static func resident(parent: Node, chapter: int, route: int, i: int) -> UnitView:
-	var family := chapter == 0 and route == 1
+static func resident(parent: Node, chapter: int, route: int, i: int, family := false) -> UnitView:
 	var model := "hauler"
 	if i == 0:
 		model = "hero_red" if family else Models.soldier_model("worker")
@@ -232,6 +231,22 @@ static func _prop(parent: Node3D, model: String, at: Vector3, yaw: float, size: 
 
 
 func _courtyard(rescued: Array, dt: float) -> void:
+	# Лада с детьми уже добралась до Камня. За мукой идут подмастерья.
+	if _game.st.chronicle.routes[0] == -1:
+		if _family == null:
+			_family = Node3D.new()
+			_game.add_child(_family)
+			for i in 7:
+				var person := resident(_family, 0, 1, i, true)
+				var x := (i - 1.5) * 1.14 if i < 4 else (i - 5) * 1.14
+				var z := -0.52 if i < 4 else 0.52
+				person.place(Vector3(7.0 + x, 0, -3.56 + z), atan2(x * 0.45, z))
+				person.set_marks(false)
+		_show_group(_family, dt)
+	elif _family != null:
+		_family.hide()
+		_family.queue_free()
+		_family = null
 	for chapter in rescued.size():
 		var route: int = rescued[chapter]
 		if route != _home[chapter]:
@@ -244,15 +259,19 @@ func _courtyard(rescued: Array, dt: float) -> void:
 				_settle(chapter, -_game.st.chronicle.routes[chapter])
 		if route == 0:
 			continue
-		for node: Node3D in _groups[chapter].get_children():
-			var p := node.position
-			p.y = _game.st.ground(p.x, p.z)
-			node.position = p
-			node.visible = _seen(p) and _free(p) and _game._point_in_frame(p)
-			if node is UnitView:
-				node.set_offscreen(not node.visible)
-				if node.visible:
-					node.follow(p, node.rotation.y, false, dt)
+		_show_group(_groups[chapter], dt)
+
+
+func _show_group(group: Node3D, dt: float) -> void:
+	for node: Node3D in group.get_children():
+		var p := node.position
+		p.y = _game.st.ground(p.x, p.z)
+		node.position = p
+		node.visible = _seen(p) and _free(p) and _game._point_in_frame(p)
+		if node is UnitView:
+			node.set_offscreen(not node.visible)
+			if node.visible:
+				node.follow(p, node.rotation.y, false, dt)
 
 
 ## Четыре кармана между цоколем святилища и стенами. Проход от дверей,
@@ -263,9 +282,9 @@ func _settle(chapter: int, route: int) -> void:
 	_groups[chapter] = group
 	var side := -1.0 if chapter % 2 == 0 else 1.0
 	var center := Vector3(side * 5.7, 0, 3.0 if chapter < 2 else -1.35)
-	for i in _count(chapter, route):
+	for i in _count(route):
 		var person := resident(group, chapter, route, i)
-		var offset := Vector3(side * FAMILY[i].x, 0, FAMILY[i].y)
+		var offset := Vector3(side * GROUP[i].x, 0, GROUP[i].y)
 		person.place(center + offset, atan2(offset.x, offset.z))
 		person.set_marks(false)
 	if chapter < 2:
