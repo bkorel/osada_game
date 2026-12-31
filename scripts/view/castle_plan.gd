@@ -237,35 +237,50 @@ func _incoming() -> Dictionary:
 	return {"wood": total.x, "stone": total.y, "iron": total.z}
 
 
-func _remaining(cost: Dictionary, repair: bool, show_total := false) -> PackedStringArray:
+## Каждый источник покрывает только остаток цены. Для оплаты доступен лишь запас замка.
+func _cost_breakdown(cost: Dictionary) -> Dictionary:
 	var h: GameState.Hero = _st.heroes.get(_my_id)
 	var carts := _incoming()
-	var need := {}
+	var stock := {}
+	var bag := {}
 	var hauling := {}
-	var deliver := false
+	var need := {}
 	for res in cost:
-		var lack := int(cost[res]) - int(_st.stock.get(res, 0))
-		if lack <= 0:
-			continue
-		var bag := int(h.carry.get(res, 0)) if h != null else 0
-		deliver = deliver or bag > 0
-		lack -= bag
-		if lack <= 0:
-			continue
-		var incoming := mini(lack, int(carts.get(res, 0)))
+		var left := int(cost[res])
+		var stored := mini(left, int(_st.stock.get(res, 0)))
+		if stored > 0:
+			stock[res] = stored
+			left -= stored
+		var carried := mini(left, int(h.carry.get(res, 0))) if h != null else 0
+		if carried > 0:
+			bag[res] = carried
+			left -= carried
+		var incoming := mini(left, int(carts.get(res, 0)))
 		if incoming > 0:
 			hauling[res] = incoming
-		if lack > incoming:
-			need[res] = lack - incoming
+			left -= incoming
+		if left > 0:
+			need[res] = left
+	return {"stock": stock, "bag": bag, "hauling": hauling, "need": need}
+
+
+func _delivery_hint(parts: Dictionary) -> String:
+	if not parts.bag.is_empty():
+		return "Отнеси добычу в замок"
+	if not parts.hauling.is_empty():
+		return "Дождись разгрузки"
+	return "На складе хватает"
+
+
+func _remaining(cost: Dictionary, repair: bool, show_total := false) -> PackedStringArray:
+	var parts := _cost_breakdown(cost)
+	var need: Dictionary = parts.need
+	var hauling: Dictionary = parts.hauling
 	var lines := PackedStringArray()
 	if not need.is_empty():
 		lines.append("Добыть · " + (_repair_text(need) if repair else Defs.cost_text(need)))
 	else:
-		var action := "На складе хватает"
-		if deliver:
-			action = "Отнеси добычу в замок"
-		elif not hauling.is_empty():
-			action = "Дождись разгрузки"
+		var action := _delivery_hint(parts)
 		if repair and show_total:
 			action = _repair_text(cost) + " · " + action.to_lower()
 		lines.append(action)
@@ -490,19 +505,46 @@ func _draw_details(s: GameState.Struct) -> void:
 		if s.kind == "rgate" and not s.built:
 			_text(Vector2(751, 228), 380, "Появятся с первой секцией стороны", 17, MUTED)
 		return
+	# На починку нужен один материал, на стройку до трёх. Низ таблицы оставляем на месте.
+	var y := 268 - 26 * (cost.size() - 1)
 	var label := "Полная починка · округлено вверх" if s.built else "Постройка"
-	_text(Vector2(751, 269), 380, label, 17, MUTED)
-	_text(Vector2(751, 299), 380, _repair_text(cost) if s.built else Defs.cost_text(cost), 18, PAPER)
-	var lines := _remaining(cost, s.built)
-	for i in lines.size():
-		_text(Vector2(751, 331 + 24 * i), 380, lines[i], 16, MINT)
+	_text(Vector2(751, y), 380, label, 17, MUTED)
+	_text(Vector2(751, y + 28), 380, _repair_text(cost) if s.built else Defs.cost_text(cost), 18, PAPER)
+	_draw_cost_breakdown(cost, s.built, y + 58)
 	if not s.built and s.kind.begins_with("barracks_"):
 		var recruit := String(info.train[0])
-		_text(Vector2(751, 383), 380, "%s · %s" % [Defs.SOLDIERS[recruit].name, Defs.cost_text(_st.recruit_cost(recruit))], 17, MUTED)
+		_text(Vector2(751, 411), 380, "%s · %s" % [Defs.SOLDIERS[recruit].name, Defs.cost_text(_st.recruit_cost(recruit))], 17, MUTED)
 	var action := "Закрепить ремонт" if s.built else "Закрепить стройку"
 	if s == target:
 		action = "Снять цель"
-	_text(Vector2(751, 415), 380, "ЛКМ   ·   " + action, 20, GOLD)
+	_text(Vector2(751, 442), 380, "ЛКМ   ·   " + action, 20, GOLD)
+
+
+func _draw_cost_breakdown(cost: Dictionary, repair: bool, y: int) -> void:
+	var parts := _cost_breakdown(cost)
+	var columns := [parts.stock, parts.bag, parts.hauling, parts.need]
+	for i in columns.size():
+		var title: String = ["Склад", "Мешок", "Везут", "Добыть"][i]
+		_text(Vector2(856 + 68 * i, y), 68, title, 17, MUTED, HORIZONTAL_ALIGNMENT_CENTER)
+	draw_line(Vector2(751, y + 8), Vector2(1128, y + 8), LINE)
+	y += 30
+	for res in Defs.RES:
+		if not cost.has(res):
+			continue
+		_text(Vector2(751, y), 105, Defs.RES_NAME[res], 18, PAPER)
+		for i in columns.size():
+			var amount := int(columns[i].get(res, 0))
+			var text := "до %d" % amount if repair and i == 3 and amount > 0 else str(amount)
+			var tone := MINT if i == 3 else PAPER
+			_text(Vector2(856 + 68 * i, y), 68, text, 18, tone if amount > 0 else MUTED, HORIZONTAL_ALIGNMENT_CENTER)
+		y += 26
+	if not parts.need.is_empty():
+		_text(Vector2(751, y + 3), 377, "На оплату идёт только запас замка", 17, MUTED)
+		return
+	var prompt := _delivery_hint(parts)
+	if not parts.bag.is_empty() and not parts.hauling.is_empty():
+		prompt = "Сдай добычу и дождись разгрузки"
+	_text(Vector2(751, y + 3), 377, prompt, 17, MINT)
 
 
 func _known_depots() -> Array[GameState.Struct]:
