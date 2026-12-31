@@ -536,7 +536,7 @@ var _banner_t := 0.0
 var _hurt: ColorRect
 var _danger: ColorRect
 var _pulse := 0.0
-var _end: PanelContainer
+var _play: Control
 var _help: Label
 var _dead: Label
 var _tip: PanelContainer
@@ -570,7 +570,8 @@ func setup(p_state: GameState, p_fog: FogView, p_id: int) -> void:
 	st = p_state
 	_fog = p_fog
 	my_id = p_id
-	var root := Control.new()
+	_play = Control.new()
+	var root := _play
 	root.set_anchors_preset(Control.PRESET_FULL_RECT)
 	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(root)
@@ -904,20 +905,6 @@ func setup(p_state: GameState, p_fog: FogView, p_id: int) -> void:
 	_army.requested.connect(army_requested.emit)
 	_army.closed.connect(close_choice)
 
-	# итог
-	_end = _panel()
-	_end.set_anchors_preset(Control.PRESET_CENTER)
-	_end.grow_horizontal = Control.GROW_DIRECTION_BOTH
-	_end.grow_vertical = Control.GROW_DIRECTION_BOTH
-	_end.visible = false
-	root.add_child(_end)
-	var end_style := _end.get_theme_stylebox("panel") as StyleBoxFlat
-	end_style.bg_color = Color("201b17fa")
-	end_style.set_content_margin_all(18)
-	# При позднем входе исход уже в полном снимке, повторного события over не будет.
-	if st.over == "defeat":
-		show_end(st.over)
-
 
 func _setup_choice(root: Control) -> void:
 	_choice = _panel()
@@ -1083,7 +1070,7 @@ func battle_roster() -> Roster:
 
 ## Временные надписи пропускают мышь, но место под ними для цифр занято.
 func number_panels() -> Array[Control]:
-	var panels: Array[Control] = [_banner, _banner_sub, _toast, _dead, _tip, _reload, plan, journal, _choice, _gear, _army, _end]
+	var panels: Array[Control] = [_banner, _banner_sub, _toast, _dead, _tip, _reload, plan, journal, _choice, _gear, _army]
 	panels.append_array(_panels)
 	return panels
 
@@ -1542,18 +1529,44 @@ func _draw_deposit() -> void:
 		_carry.draw_rect(icon, dot.color.lightened(0.55), false, 1.0)
 
 
-func show_end(result: String) -> void:
-	# Победа уходит в живую сцену, панель здесь только мешала бы ей.
-	if result != "defeat" or _end.visible:
+func show_end(result: String, button_text: String = "В меню") -> void:
+	if not _play.visible or result not in ["victory", "defeat"]:
 		return
+	# План и дневник лежат поверх общего корня. Закрываем и выбор места на карте.
+	plan.hide()
+	if choice_open():
+		close_choice()
+	abilities.selected = 0
+	_play.hide()
+	_play.process_mode = Node.PROCESS_MODE_DISABLED
+	set_process(false)
+	if result == "victory":
+		return
+
+	# Мир остаётся виден по краям, вспышки боя не просвечивают сквозь сводку.
+	var shade := ColorRect.new()
+	shade.set_anchors_preset(Control.PRESET_FULL_RECT)
+	shade.color = Color("090c1580")
+	shade.mouse_filter = Control.MOUSE_FILTER_STOP
+	add_child(shade)
+	var panel := _panel()
+	panel.set_anchors_preset(Control.PRESET_CENTER)
+	panel.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	panel.grow_vertical = Control.GROW_DIRECTION_BOTH
+	var style := panel.get_theme_stylebox("panel") as StyleBoxFlat
+	style.bg_color = Color("201b17")
+	style.set_content_margin_all(18)
+	style.shadow_color = Color("00000066")
+	style.shadow_size = 16
+	shade.add_child(panel)
 	var box := fall_summary(st)
-	_end.add_child(box)
+	panel.add_child(box)
 	var again := Button.new()
-	again.text = "Сыграть ещё раз"
+	again.text = button_text
 	again.add_theme_font_size_override("font_size", 20)
 	again.pressed.connect(func() -> void: restart_pressed.emit())
 	box.add_child(again)
-	_end.show()
+	again.grab_focus()
 
 
 static func fall_summary(state: GameState) -> VBoxContainer:

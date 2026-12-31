@@ -450,6 +450,9 @@ func _build_view() -> void:
 	_update_camera(0.0)
 	_update_fog(0.0)
 	_shown = true
+	# При позднем входе исход уже в полном снимке, повторного события over не будет.
+	if st.over != "":
+		_show_end()
 
 ## Поле уже на экране, а симуляция ещё не шагнула.
 ## Ключ pause ставит дерево на паузу сразу после сборки, и _process не придёт:
@@ -554,13 +557,20 @@ func _process(dt: float) -> void:
 	_update_fog(dt)
 	_escort_view.sync(dt)
 	_berry_view.sync(st.berries, fog)
-	_sync_hero_effects(dt)
-	_numbers.advance(dt, cam, _heroes, fog, _soldiers, _enemies)
+	if st.over == "":
+		_sync_hero_effects(dt)
+		_numbers.advance(dt, cam, _heroes, fog, _soldiers, _enemies)
+	elif _numbers.visible:
+		_numbers.hide()
+		_hero_effects.hide()
+		# Метки на поле могут появиться в том же кадре, что и итог партии.
+		_hide_world_hints.call_deferred()
 	_sync_burn()
 	_preview_outer_wall()
 	_update_light(dt)
 	_update_enemy_shadows(dt)
-	_update_hover()
+	if st.over == "":
+		_update_hover()
 	_watch_victory(dt)
 	if args.has("nettest") and not _shot_done and _clock >= 9.0:
 		_shot_done = true
@@ -853,7 +863,7 @@ func _combat_point(mouse: Vector2) -> Variant:
 
 func _input_frame(dt: float) -> void:
 	var h: GameState.Hero = st.heroes.get(my_id)
-	if h == null:
+	if h == null or st.over != "":
 		return
 	if not hud.placing_depot() and hud.abilities.selected == 0 and (_key(KEY_P) or _key(KEY_O)):
 		_kb_aim = true
@@ -869,8 +879,6 @@ func _input_frame(dt: float) -> void:
 				_aim = hit
 				if hold_target:
 					_catapult_mouse = mouse
-	if st.over != "":
-		return
 	var dir := _movement_input()
 	if hud.placing_depot():
 		_cam_at = DepotPlacement.pan(_cam_at, dir, _cam_yaw, _zoom, dt, st)
@@ -1273,7 +1281,8 @@ func _on_event(ev: Array, following: Array) -> void:
 				names.append(Minimap.gate_side(int(d)))
 			hud.banner("Ночь %d: %s" % [st.day, Defs.FACTION_NAME.get(ev[1], "")], "Враг идёт %s. Числом: %d" % [" и ".join(names), int(ev[3])], 6.0)
 		"over":
-			hud.show_end(ev[1])
+			if _shown:
+				_show_end()
 		"rise":
 			_queue_rise(int(ev[1]))
 		"fx":
@@ -1761,7 +1770,7 @@ func _sync_heroes(dt: float) -> void:
 			else:
 				view.place(pos, yaw)
 			if h.alive:
-				view.set_hp(h.hp / h.max_hp if id != my_id else 1.0)
+				view.set_hp(h.hp / h.max_hp if id != my_id and st.over == "" else 1.0)
 				var fired := false
 				var changes := h.act_seq - int(view.get_meta("seq"))
 				if changes != 0:
@@ -1884,7 +1893,7 @@ func _sync_enemies(dt: float) -> void:
 		if shown:
 			# В серой зоне фигура есть, но полоска и силуэт поверх тумана не рисуются. Факел остаётся.
 			var seen := fog.seen(e.pos.x, e.pos.z)
-			view.set_marks(seen)
+			view.set_marks(seen and st.over == "")
 			if e.kind == "shieldbearer":
 				view.shield_down = e.shield_down
 			var spec: Dictionary = Defs.ENEMIES[e.kind]
@@ -1983,7 +1992,7 @@ func _sync_soldiers(dt: float) -> void:
 			_soldiers[id] = view
 		var shown := fog.known(u.pos.x, u.pos.z) and _unit_in_frame(view, u.pos)
 		if not veteran_model and (veteran or view.has_meta("veteran_mark")):
-			_soldier_mark(view, veteran and u.alive and shown and fog.seen(u.pos.x, u.pos.z))
+			_soldier_mark(view, st.over == "" and veteran and u.alive and shown and fog.seen(u.pos.x, u.pos.z))
 		if not u.alive:
 			if not view.is_dead():
 				if u.kind == "worker":
@@ -2009,7 +2018,7 @@ func _sync_soldiers(dt: float) -> void:
 			view.follow(u.pos, u.yaw, u.moving, dt)
 		else:
 			view.place(u.pos, u.yaw)
-		view.set_hp(u.hp / u.max_hp)
+		view.set_hp(u.hp / u.max_hp if st.over == "" else 1.0)
 		if u.kind == "worker":
 			_sync_cart(view, u, dt, shown)
 			if u.act_seq != int(view.get_meta("seq")):
@@ -2382,7 +2391,7 @@ func _update_camera(dt: float) -> void:
 	# метка прицела у орудия: видно, куда упадёт снаряд, и можно целиться без мыши
 	var show_reload := false
 	var risk := false
-	_aim_mark.visible = mounted and h.alive
+	_aim_mark.visible = mounted and h.alive and st.over == ""
 	if _aim_mark.visible:
 		var weapon: String = st.structs[h.mount].weapon
 		var spread := float(Defs.WEAPONS[weapon].get("radius", 1.2)) if weapon != "" else 1.2
@@ -3130,12 +3139,56 @@ func _insert_nearest(picked: Array[UnitView], dists: Array[float], view: UnitVie
 		dists.resize(cap)
 
 
+func _show_end() -> void:
+	# Обзор и открытый план не должны перехватить мышь у кнопки выхода.
+	drop_look()
+	set_process_input(false)
+	set_process_unhandled_input(false)
+	_hover_ring.hide()
+	_aim_mark.hide()
+	hud.show_end(st.over, _restart_caption())
+
+
+func _restart_caption() -> String:
+	# Main._restart перезагружает сцену с теми же ключами запуска.
+	var caption := "В меню"
+	if args.has("pick"):
+		caption = "К выбору героя"
+	elif not args.has("menu"):
+		if args.has("join"):
+			caption = "Подключиться снова"
+		elif args.has("solo") or args.has("host") or args.has("shot"):
+			caption = "Сыграть ещё раз"
+	return caption
+
+
+func _hide_world_hints() -> void:
+	for mark in _boulder_marks.values():
+		mark.hide()
+	for node in fx.get_children():
+		if node is Label3D:
+			node.hide()
+	# Камень может пасть и днём, пока обоз ещё в пути.
+	if is_instance_valid(_escort_view._mark):
+		_escort_view._mark.hide()
+		for person in _escort_view._people:
+			person.set_marks(false)
+	for icon: Sprite3D in _berry_view.find_children("*", "Sprite3D", true, false):
+		icon.hide()
+	# Строения сами включают кольцо каждый кадр. Прячем только его графику и подпись.
+	for view in _structs:
+		if view._ring != null:
+			for part: Node3D in view._ring.get_children():
+				part.hide()
+
+
 ## Победа: пара секунд на поле, затемнение и живая сцена. У клиента тот же st.over.
 func _watch_victory(dt: float) -> void:
 	if _victory_cut or st.over != "victory":
 		return
 	if _victory_wait < 0.0:
 		_victory_result = VictoryScene.Result.new(st)
+		_victory_result.restart_caption = _restart_caption()
 		_victory_wait = 0.0
 	_victory_wait += dt
 	if _victory_veil != null or _victory_wait < 2.0:

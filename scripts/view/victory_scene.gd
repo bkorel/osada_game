@@ -10,6 +10,7 @@ const EscortView := preload("res://scripts/view/escort_view.gd")
 
 ## Снимок до затемнения. Выход напарника уже не меняет состав строя и итоги.
 class Result:
+	var restart_caption := "В меню"
 	var ending := []
 	var last_choice := 0
 	var rescued: Array[int] = []
@@ -401,8 +402,8 @@ class Honours extends Control:
 		shade.gradient.colors = PackedColorArray([
 			Color("#091428ee"), Color("#09142800"), Color("#09142800"),
 			Color("#091428b5"), Color("#081224ff")])
-		back.text = "В меню"
-		back.add_theme_font_size_override("font_size", 25)
+		back.text = result.restart_caption
+		back.add_theme_font_size_override("font_size", 20 if back.text.length() > 12 else 25)
 		for state: String in ["normal", "hover", "pressed"]:
 			var style := StyleBoxFlat.new()
 			style.bg_color = {"normal": Color("#e6b365"), "hover": CREAM, "pressed": Color("#bc8445")}[state]

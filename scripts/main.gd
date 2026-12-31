@@ -355,7 +355,7 @@ func _unhandled_input(event: InputEvent) -> void:
 ## Дерево на паузе: партия, свет суток, ролики и ввод в игру стоят.
 ## Само меню — PROCESS_MODE_ALWAYS, иначе кнопки тоже замрут.
 func _open_pause() -> void:
-	if _pause != null or _game == null or _victory != null or _game.mode != "solo":
+	if _pause != null or _game == null or _victory != null or _game.mode != "solo" or _game.st.over != "":
 		return
 	var menu := PauseMenu.new()
 	menu.name = "Pause"
