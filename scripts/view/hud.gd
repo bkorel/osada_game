@@ -493,11 +493,18 @@ class Roster:
 
 const DEPOSIT_FLIGHT := 0.46
 const DEPOSIT_GLOW := 0.16
+const BAG_HINT_TIME := 6.0
 var _res_labels := {}
 var _res_dots: Dictionary[String, ColorRect] = {}
 var _deposit_t: Dictionary[String, float] = {}
 var _harvest: Label
 var _carry: Label
+var _bag_row := HBoxContainer.new()
+var _bag_hint: Label
+var _load_stage := 0
+var _load_t := 0.0
+var _last_bag := -1
+var _bag_t := 0.0
 var journal := ChronicleBook.new()
 var plan: CastlePlan
 var _clock: Label
@@ -645,6 +652,16 @@ func setup(p_state: GameState, p_fog: FogView, p_id: int) -> void:
 	res_box.add_child(_harvest)
 	_carry = _label(15, DIM)
 	res_box.add_child(_carry)
+	_bag_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_bag_row.hide()
+	res_box.add_child(_bag_row)
+	var icon := Control.new()
+	icon.custom_minimum_size = Vector2(16, 18)
+	icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	icon.draw.connect(Minimap.draw_bag_icon.bind(icon, Vector2(8, 12), true))
+	_bag_row.add_child(icon)
+	_bag_hint = _label(15, Color("ffda8b"))
+	_bag_row.add_child(_bag_hint)
 	var goal := _label(16, CastlePlan.GOLD)
 	res_box.add_child(goal)
 	plan = CastlePlan.new()
@@ -1410,6 +1427,48 @@ func hurt() -> void:
 	_hurt.color.a = 0.16
 
 
+## Предупреждаем при заполнении на три четверти и доверху.
+## Подбор важнее предупреждения, его отсчёт начинается после возрождения.
+func _refresh_bag_hint(h: GameState.Hero, carried: int, capacity: int, dt: float) -> void:
+	minimap.highlighted_bag = -1
+	if h == null or st.over != "" or choice_open() or plan.visible or h.mount >= 0:
+		_bag_row.hide()
+		return
+	var stage := 0
+	if h.alive and carried * 4 >= capacity * 3 and not st.hero_sheltered(h.pos):
+		stage = 2 if carried >= capacity else 1
+	if stage > _load_stage:
+		_load_t = BAG_HINT_TIME
+	_load_stage = stage
+
+	# В событии нет владельца. При частичном подборе сохраняется номер,
+	# поэтому обновление остатка не должно заново включать подсказку.
+	for id in st.bags:
+		var bag: GameState.Bag = st.bags[id]
+		if bag.id > _last_bag and minimap.marks_loot(bag):
+			_last_bag = bag.id
+			_bag_t = BAG_HINT_TIME
+	if not minimap.marks_loot(st.bags.get(_last_bag)):
+		_bag_t = 0.0
+	elif h.alive:
+		_bag_t = maxf(0.0, _bag_t - dt)
+	if _bag_t > 0.0:
+		minimap.highlighted_bag = _last_bag
+		if not h.alive:
+			_bag_hint.text = "Мешок на карте · Подберёт любой герой"
+		elif carried >= capacity:
+			_bag_hint.text = "Мешок на карте · Сначала освободи место"
+		else:
+			_bag_hint.text = "Подойди к мешку — возьмёшь, сколько влезет"
+	elif stage > 0 and _load_t > 0.0:
+		_load_t = maxf(0.0, _load_t - dt)
+		_bag_hint.text = "Весь груз останется на месте гибели"
+	else:
+		_bag_row.hide()
+		return
+	_bag_row.show()
+
+
 ## По одному значку на вид добычи. Сдачи на соседних тиках не размножают значки.
 func deposit(cargo: Dictionary) -> void:
 	var delay := 0.0
@@ -1625,15 +1684,14 @@ func _process(dt: float) -> void:
 	if not minimap.watch_points.is_empty():
 		minimap.watch_points = []
 	var gather := _gather_hint(h)
-	var room := 0
+	var carried := h.carried() if h != null else 0
+	var capacity := st.carry_cap()
+	var room := capacity - carried
 	if h != null:
 		var parts: Array[String] = []
 		for key in Defs.RES:
 			if int(h.carry[key]) > 0:
 				parts.append("%s %d" % [String(Defs.RES_NAME[key]).to_lower(), int(h.carry[key])])
-		var carried := h.carried()
-		var capacity := st.carry_cap()
-		room = capacity - carried
 		_carry.text = "Мешок %d/%d%s" % [carried, capacity, (": " + ", ".join(parts)) if not parts.is_empty() else " — пусто"]
 		_hp_text.text = "Здоровье %d / %d" % [ceili(h.hp), ceili(h.max_hp)]
 		_set_bar(_hp_fill, h.hp / h.max_hp)
@@ -1644,6 +1702,7 @@ func _process(dt: float) -> void:
 		_update_prompts(h, gather, room)
 	elif choice_open():
 		close_choice()
+	_refresh_bag_hint(h, carried, capacity, dt)
 	_place_gather_mark(gather, room)
 	_refresh_enchant(h)
 	primary_button.visible = _can_switch_primary(h)

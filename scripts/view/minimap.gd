@@ -27,6 +27,7 @@ var _post_at := Vector3.INF
 var _road_cells := PackedInt32Array()
 var weapon_kind := ""
 var weapon_pos := Vector3.ZERO
+var highlighted_bag := -1
 
 
 func setup(p_state: GameState, p_fog: FogView, p_id: int) -> void:
@@ -108,19 +109,31 @@ func _to_map(p: Vector3) -> Vector2:
 	return Vector2((p.x + Defs.HALF) / (Defs.HALF * 2.0), (p.z + Defs.HALF) / (Defs.HALF * 2.0)) * size
 
 
-func _draw_loot_bag(pos: Vector3) -> void:
-	if not fog.known(pos.x, pos.z):
-		return
-	var at := _to_map(pos)
-	# В точке падения ещё может лежать герой. Выносим значок за его кружок.
-	var center := at + Vector2(0, -8 if at.y >= 15 else 8)
+func marks_loot(bag: GameState.Bag) -> bool:
+	return bag != null and bag.kind == "" and fog != null and fog.known(bag.pos.x, bag.pos.z)
+
+
+## Один и тот же знак у строки груза и в точке потери на карте.
+static func draw_bag_icon(canvas: CanvasItem, center: Vector2, seen: bool) -> void:
 	var edge := Color("302014")
-	var cloth := Color("ffca64") if fog.seen(pos.x, pos.z) else Color("b6935b")
-	draw_line(at, center, edge, 2.0, true)
-	draw_circle(center, 4.5, edge, true, -1.0, true)
-	draw_rect(Rect2(center + Vector2(-3, -7), Vector2(6, 4)), edge)
-	draw_rect(Rect2(center + Vector2(-2, -6), Vector2(4, 2)), cloth)
-	draw_circle(center, 3.0, cloth, true, -1.0, true)
+	var cloth := Color("ffca64") if seen else Color("b6935b")
+	canvas.draw_circle(center, 5.5, edge, true, -1.0, true)
+	canvas.draw_rect(Rect2(center + Vector2(-4, -9), Vector2(8, 5)), edge)
+	canvas.draw_rect(Rect2(center + Vector2(-3, -8), Vector2(6, 2)), cloth)
+	canvas.draw_circle(center, 4.0, cloth, true, -1.0, true)
+
+
+func _draw_loot_bag(bag: GameState.Bag, pulse: float) -> void:
+	var at := _to_map(bag.pos)
+	# В точке падения ещё может лежать герой. Выносим значок за его кружок.
+	var center := at + Vector2(0, -13 if at.y >= 26 else 16)
+	center.x = clampf(center.x, 11.0, size.x - 11.0)
+	var seen := fog.seen(bag.pos.x, bag.pos.z)
+	draw_line(at, center, Color("302014"), 2.0, true)
+	if bag.id == highlighted_bag:
+		draw_arc(center + Vector2.UP * 1.5, 9.0 * pulse, 0, TAU, 24,
+				Color("fff1ac") if seen else Color("c9ac76"), 1.5, true)
+	draw_bag_icon(self, center, seen)
 
 
 ## В scout, wave и flank приходят индексы баз. У старых точек SPAWNS
@@ -302,8 +315,8 @@ func _draw() -> void:
 		var bag: GameState.Bag = st.bags[id]
 		if bag.kind == "crystal":
 			draw_circle(_to_map(bag.pos), 1.4, Defs.RES_COLOR["crystal"])
-		else:
-			_draw_loot_bag(bag.pos)
+		elif marks_loot(bag):
+			_draw_loot_bag(bag, pulse)
 	if plan != null:
 		for wall in plan.urgent:
 			var spot := _to_map(wall.pos)
