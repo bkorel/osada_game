@@ -23,6 +23,7 @@ const OUTLINE := Color("181617")
 var watch_points: Array[Vector3] = []
 var watch_index := 0
 var road_post: GameState.Struct
+var preview_road := false
 var _post_at := Vector3.INF
 var _road_cells := PackedInt32Array()
 var weapon_kind := ""
@@ -185,8 +186,10 @@ func _draw_ranges() -> void:
 			draw_arc(center, sight, start, end, 5, OUTLINE, 3.0, true)
 			draw_arc(center, sight, start, end, 5, SIGHT, 1.6, true)
 		if road_post != null:
-			_draw_watch_road()
+			_draw_watch_road(road_post.pos)
 			return
+		if preview_road:
+			_draw_watch_road(watch_points[watch_index])
 	else:
 		return
 	draw_circle(center, reach, Color(FIRE, 0.13))
@@ -196,9 +199,14 @@ func _draw_ranges() -> void:
 
 ## Самострел стреляет только вдоль одной дороги. Запоминаем её клетки,
 ## а разведанность сверяем всякий раз, в том числе до покупки улучшения.
-func _draw_watch_road() -> void:
-	if _post_at != road_post.pos:
-		_post_at = road_post.pos
+func _draw_watch_road(pos: Vector3) -> void:
+	if _post_at != pos:
+		_post_at = pos
+		# Для непостроенной вышки её настоящая позиция ещё всегда А.
+		# Временная вышка нужна только для проверки тех же клеток на месте Б.
+		var post := GameState.Struct.new()
+		post.kind = "watchtower"
+		post.pos = pos
 		_road_cells.clear()
 		var span := ceili(Defs.WATCH_BOW_RANGE / Defs.CELL)
 		for z in range(-span, span + 1):
@@ -207,7 +215,7 @@ func _draw_watch_road() -> void:
 				if offset.length() > Defs.WATCH_BOW_RANGE:
 					continue
 				var at := Vector2(_post_at.x, _post_at.z) + offset
-				if st.on_watch_road(road_post, at.x, at.y):
+				if st.on_watch_road(post, at.x, at.y):
 					_road_cells.append(WorldMap.cell_of(at.x, at.y))
 	var step := size / float(Defs.GRID)
 	for cell in _road_cells:

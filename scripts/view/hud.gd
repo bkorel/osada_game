@@ -1681,6 +1681,7 @@ func _process(dt: float) -> void:
 	journal.refresh(h, dt)
 	_show_danger(h, dt)
 	minimap.road_post = null
+	minimap.preview_road = false
 	if not minimap.watch_points.is_empty():
 		minimap.watch_points = []
 	var gather := _gather_hint(h)
@@ -1778,6 +1779,14 @@ func _crew_hint(crew: Dictionary) -> String:
 	return "%s   ·   %s" % [target, action]
 
 
+## Номер дороги берём у выбранной площадки. На развилке даже соседняя
+## площадка той же вышки может охранять другую ветку.
+func _watch_road_name(at: Vector3) -> String:
+	const NAMES := ["южная", "западная", "восточная", "северо-западная", "северо-восточная"]
+	var index := st.watch_road_index(at.x, at.z)
+	return NAMES[index] if index >= 0 and index < NAMES.size() else "ближайшая"
+
+
 ## На подходе сравниваем места до самого края обзора героя. В пределах стройки
 ## группу задаёт действие E из GameState, а букву — ближайшая точка этой группы.
 func _watch_prompt(h: GameState.Hero, lines: Array, offer: Dictionary = {}) -> void:
@@ -1817,8 +1826,16 @@ func _watch_prompt(h: GameState.Hero, lines: Array, offer: Dictionary = {}) -> v
 		var p := minimap.watch_points[i]
 		places += "   ·   До %s %d м" % [Minimap.WATCH_LABELS[i], roundi(hero.distance_to(Vector2(p.x, p.z)))]
 	lines.append(["E" if site != null else "", places, Defs.can_pay(st.stock, cost)])
-	lines.append(["", "На карте — место %s   ·   Огонь с лучником %d м   ·   Обзор %d м (пунктир)" % [
+	lines.append(["", "Место %s   ·   Лучник %d м   ·   Обзор %d м (пунктир)" % [
 			selected, Defs.SOLDIERS.archer.range, Defs.WATCH_SIGHT], true])
+	if site != null:
+		var roads := "Дорога для самострела после улучшения"
+		for i in minimap.watch_points.size():
+			var at := minimap.watch_points[i]
+			if _fog.known(at.x, at.z):
+				roads += "   ·   %s — %s" % [Minimap.WATCH_LABELS[i], _watch_road_name(at)]
+		lines.append(["", roads, true])
+		minimap.preview_road = true
 
 
 func _update_prompts(h: GameState.Hero, got: Dictionary, room: int) -> void:
@@ -1933,8 +1950,8 @@ func _update_prompts(h: GameState.Hero, got: Dictionary, room: int) -> void:
 			if what == "watch":
 				minimap.road_post = offer.s
 	if minimap.road_post != null:
-		lines.append(["", "Самострел с лучником до %d м по дороге   ·   Обзор %d м (пунктир)" % [
-				Defs.WATCH_BOW_RANGE, Defs.WATCH_BOW_SIGHT], true])
+		lines.append(["", "Самострел с лучником до %d м   ·   %s дорога   ·   Обзор %d м (пунктир)" % [
+				Defs.WATCH_BOW_RANGE, _watch_road_name(minimap.road_post.pos), Defs.WATCH_BOW_SIGHT], true])
 	# Когда уже есть действие рядом или только что сработал приём, не
 	# перекрываем его подсказкой дальней вышки. Стройка под ногами выше.
 	if lines.is_empty() and _toast_t <= 0.0:
