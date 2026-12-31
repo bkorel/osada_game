@@ -3082,6 +3082,25 @@ func crater_offer(h: Hero) -> Dictionary:
 			continue
 		best = d
 		at = Vector3(x, 0.0, z)
+	# Между ударами центр клетки бывает глубже обеих точек попадания.
+	# Если обычной цели нет, ищем преграду в пределах досягаемости от края клетки.
+	if best > Defs.CRATER_ORDER_REACH and map.deep_cells > 0:
+		var half := Defs.CELL * 0.5
+		var reach := Defs.CRATER_ORDER_REACH + half
+		var lo := WorldMap.cell_of(h.pos.x - reach, h.pos.z - reach)
+		var hi := WorldMap.cell_of(h.pos.x + reach, h.pos.z + reach)
+		for cz in range(lo / Defs.GRID, hi / Defs.GRID + 1):
+			for cx in range(lo % Defs.GRID, hi % Defs.GRID + 1):
+				var cell := cz * Defs.GRID + cx
+				if not map.crater_blocks(cell):
+					continue
+				var center := WorldMap.cell_center(cell)
+				var delta := Vector2(h.pos.x - center.x, h.pos.z - center.z).abs() - Vector2.ONE * half
+				var d := delta.max(Vector2.ZERO).length()
+				if d > Defs.CRATER_ORDER_REACH or d >= best or crater_order_near(center.x, center.z):
+					continue
+				best = d
+				at = center
 	if best > Defs.CRATER_ORDER_REACH:
 		return {}
 	return {"what": "crater", "pos": at, "d": best, "text": "Велеть засыпать воронку"}

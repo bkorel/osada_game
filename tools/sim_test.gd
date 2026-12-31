@@ -618,6 +618,7 @@ func _suite() -> bool:
 	ok = _run("gate_crater_route", _gate_crater_route) and ok
 	ok = _run("crater_block", _crater_block) and ok
 	ok = _run("crater_fill", _crater_fill) and ok
+	ok = _run("crater_overlap", _crater_overlap) and ok
 	ok = _run("crater_walk", _crater_walk) and ok
 	ok = _run("crater_detour", _crater_detour) and ok
 	ok = _run("crater_only_path", _crater_only_path) and ok
@@ -26215,3 +26216,65 @@ func _lead_ice() -> bool:
 			ice, shot.dur, _xy(shot.to, e.pos), hp - e.hp])
 		ok = ok and e.hp < hp and st.shots.is_empty()
 	return ok
+
+
+## Две серии попаданий перекрыли проход между ними. Сами точки ударов мельче порога.
+func _crater_overlap() -> bool:
+	var pack := _worker_world()
+	var st: GameState = pack["st"]
+	var sim: Sim = pack["sim"]
+	var hero: GameState.Hero = pack["hero"]
+	var cell := _crater_spot(st)
+	if cell < 0:
+		return false
+	var at := WorldMap.cell_center(cell)
+	for dx: float in [-1.0, 1.0]:
+		for _i in 4:
+			sim._emit(["crater", at.x + dx, at.z, 2.7, 0.85])
+	var left := st.map.dug_at(at.x - 1.0, at.z)
+	var right := st.map.dug_at(at.x + 1.0, at.z)
+	var depth := st.map.dug_at(at.x, at.z)
+	var blocked := not st.hero_can_enter(cell) and not sim._enemy_can_enter(cell, false)
+	hero.pos = at + Vector3(0, 0, -8)
+	if not st.crater_offer(hero).is_empty():
+		return false
+	hero.pos = at + Vector3(0, 0, -4)
+	var client := GameState.new(WorldMap.new(st.map.seed_value))
+	client.unpack_full(st.pack_full())
+	var peer: GameState.Hero = client.heroes[hero.id]
+	var offer: Dictionary = st.options_for(hero).get("use", {})
+	var remote: Dictionary = client.options_for(peer).get("use", {})
+	print("  перекрытие: удары %.2f/%.2f, центр %.2f, проход закрыт %s, цель хоста/клиента %s/%s" % [left, right, depth, blocked, offer.get("pos"), remote.get("pos")])
+	if not blocked or client.hero_can_enter(cell) or depth < Defs.CRATER_DEEP or maxf(left, right) >= Defs.CRATER_DEEP:
+		return false
+	sim.events.clear()
+	sim.command(hero.id, ["use"])
+	sim.command(hero.id, ["use"])
+	var orders := 0
+	for ev: Array in sim.events:
+		if ev[0] == "crater_order":
+			client.apply(ev)
+			orders += 1
+	print("  два нажатия: приказов %d" % orders)
+	if offer.get("what") != "crater" or offer.get("pos") != at or remote != offer or orders != 1:
+		return false
+	if st.crater_orders != [[at.x, at.z]] or client.crater_orders != st.crater_orders:
+		return false
+	if not st.crater_offer(hero).is_empty() or not client.crater_offer(peer).is_empty():
+		return false
+	sim.fill_hut()
+	for _i in int(80.0 / Defs.TICK):
+		sim.events.clear()
+		sim.tick(Defs.TICK)
+		for ev: Array in sim.events:
+			if ev[0] in ["crater", "crater_order"]:
+				client.apply(ev)
+		if st.crater_orders.is_empty():
+			break
+	var after := st.map.dug_at(at.x, at.z)
+	var open := st.hero_can_enter(cell) and sim._enemy_can_enter(cell, false) and sim._field[cell] < Sim.INF
+	print("  после засыпки: центр %.2f, проход героя и врага %s, клиента %s" % [after, open, client.hero_can_enter(cell)])
+	return open and client.hero_can_enter(cell) and after < Defs.CRATER_FILL_TO \
+		and is_equal_approx(after, client.map.dug_at(at.x, at.z)) \
+		and st.crater_orders.is_empty() and client.crater_orders.is_empty() \
+		and st.crater_offer(hero).is_empty() and client.crater_offer(peer).is_empty()
