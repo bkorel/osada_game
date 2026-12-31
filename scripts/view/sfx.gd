@@ -131,6 +131,17 @@ func _process(_dt: float) -> void:
 		_flush_combat(name, now)
 
 
+## Оставляем выбор двух ближайших, дальность и варианты общему микшеру шагов.
+## Он сам прибавит dt. У героев порог должен сработать только в кадре касания.
+func tick_voices(heroes: Dictionary, dt: float) -> void:
+	SfxVoices._bind(self)
+	for id in st.heroes:
+		var view: UnitView = heroes.get(id)
+		var step := view != null and view.visible and view.hero_tools != null and view.hero_tools.stepped
+		SfxVoices._step_acc["h:%d" % id] = SfxVoices.HERO_STEP_GAP if step else -dt
+	SfxVoices.tick(self, hear_id, dt)
+
+
 ## У каждого варианта сначала ищем wav, затем mp3. Отсутствие тоже запоминаем.
 func _load_clip(name: String) -> AudioStream:
 	if _streams.has(name):

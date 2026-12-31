@@ -27,6 +27,7 @@ var _shooter: _ShooterTrim
 
 var model: Node3D
 var player: AnimationPlayer
+var hero_tools: HeroTools
 var height := 2.0
 var walk_speed := 1.0
 var run_on_move := false
@@ -857,11 +858,21 @@ func _relight() -> void:
 
 
 func place(pos: Vector3, yaw: float) -> void:
+	if hero_tools != null:
+		hero_tools.reset_stride()
 	_goal = pos
 	_goal_yaw = yaw
 	position = pos
 	rotation.y = yaw
 	_placed = true
+
+
+func follow_hero(pos: Vector3, yaw: float, walking: bool, remote: bool, dt: float) -> void:
+	if hero_tools != null:
+		# Берём две позиции из состояния. Сглаженный хвост у стены не добавит шага.
+		walk_speed = hero_tools.pace(pos - _goal, walking and _placed, remote, dt)
+		walking = walk_speed > 0.0
+	follow(pos, yaw, walking, dt)
 
 
 ## Каждый кадр: подтянуть фигуру к положению из состояния и выбрать анимацию.
@@ -1064,7 +1075,12 @@ func act(name: String, seconds: float = -1.0, exact: bool = false) -> void:
 	# Между взмахами сохраняем последнюю позу для смешивания с новой.
 	if not exact or player.current_animation == name:
 		player.stop()
-	player.play(name, 0.06, speed)
+	if hero_tools != null and name.begins_with("shoot"):
+		# Снаряд уже в этом кадре. Смешивание с предыдущей позой снова опустило бы руки.
+		player.play(name, 0.0, speed)
+		player.advance(0.0)
+	else:
+		player.play(name, 0.06, speed)
 
 
 ## Сразу простой. Экран выбора сбрасывает удар, когда курсор ушёл; бой сюда не зовёт.

@@ -4,6 +4,7 @@ extends RefCounted
 
 const SHOTS := ["shoot", "shoot_fan", "shoot_jump", "shoot_rain"]
 const FRAMES := 20
+const RELEASE := .35
 const RIGHT := Basis(Vector3.FORWARD, Vector3.RIGHT, Vector3.DOWN)
 const LEFT := Basis(Vector3.BACK, Vector3.LEFT, Vector3.DOWN)
 static var _clips := {}
@@ -14,6 +15,16 @@ var _frame: Basis
 var _knight: bool
 var _right: Transform3D
 var _left: Transform3D
+var _gait: Animation
+var _root: int
+var _spine: int
+var _hip_track: int
+var _legs := {}
+var _elapsed := 0.0
+var _rate := 0.0
+var _time := 0.0
+var _shooting := false
+var stepped := false
 
 
 func setup(view: UnitView, knight: bool) -> void:
@@ -121,14 +132,13 @@ func _install(player: AnimationPlayer) -> void:
 		var key: String = "knight" if _knight else SHOTS[slot]
 		if not _clips.has(key):
 			_clips[key] = _bake(player, slot)
-			_clips[key + "_move"] = _moving(player, _clips[key])
 		lib.add_animation(SHOTS[slot], _clips[key])
-		lib.add_animation(SHOTS[slot] + "_move", _clips[key + "_move"])
 	player.stop()
 	player.remove_animation_library("")
 	player.add_animation_library("", lib)
 	player.play("idle")
 	player.advance(0.0)
+	_prepare_legs(player)
 
 
 ## Страж сохраняет родные шаг, плащ и наклон shoot. У следопытки опора и
@@ -145,9 +155,10 @@ func _bake(player: AnimationPlayer, slot: int) -> Animation:
 	clip.track_set_path(clip.add_track(Animation.TYPE_POSITION_3D), clip.track_get_path(root))
 	player.play("shoot" if _knight else "idle", 0.0)
 	for frame in FRAMES + 1:
-		var t := float(frame) / FRAMES
-		var time := t * clip.length
-		player.seek(time, true)
+		# Начало клипа совпадает с выпуском. Длительность и возврат оружия прежние.
+		var time := clip.length * frame / FRAMES
+		var t := lerpf(RELEASE, 1.0, float(frame) / FRAMES)
+		player.seek(t * clip.length, true)
 		_pose(t, slot)
 		for i in count:
 			clip.rotation_track_insert_key(i, time, _rig.get_bone_pose_rotation(i))
@@ -155,34 +166,95 @@ func _bake(player: AnimationPlayer, slot: int) -> Animation:
 	return clip
 
 
-## На бегу берём шаг с родной скоростью. Поворот таза компенсируем
-## первым позвонком, иначе раскачка ног сбивает обе кисти с траектории.
-func _moving(player: AnimationPlayer, source: Animation) -> Animation:
-	var clip := source.duplicate() as Animation
-	var root := _rig.find_bone("pelvis" if _knight else "Hips")
-	var spine := _rig.find_bone("spine_01" if _knight else "Spine02")
-	var legs := PackedInt32Array([root])
+## Ноги на выстреле идут в той же фазе, что до него, даже в замедлении.
+func _prepare_legs(player: AnimationPlayer) -> void:
+	_gait = player.get_animation("run" if _knight else "walk")
+	_root = _rig.find_bone("pelvis" if _knight else "Hips")
+	_spine = _rig.find_bone("spine_01" if _knight else "Spine02")
+	var shot := player.get_animation("shoot")
+	_hip_track = _gait.find_track(shot.track_get_path(_root), Animation.TYPE_POSITION_3D)
+	var legs := PackedInt32Array([_root])
 	var index := 0
 	while index < legs.size():
-		for child in _rig.get_bone_children(legs[index]):
-			if child != spine:
+		var bone := legs[index]
+		var track := _gait.find_track(shot.track_get_path(bone), Animation.TYPE_ROTATION_3D)
+		if track >= 0:
+			_legs[bone] = track
+		for child in _rig.get_bone_children(bone):
+			if child != _spine:
 				legs.append(child)
 		index += 1
-	player.play("run" if _knight else "walk", 0.0)
-	for frame in FRAMES + 1:
-		var time := frame * clip.length / FRAMES
-		player.seek(time * (1.0 if _knight else 2.0), true)
-		var torso: Quaternion = source.track_get_key_value(root, frame) * source.track_get_key_value(spine, frame)
-		clip.track_set_key_value(spine, frame, _rig.get_bone_pose_rotation(root).inverse() * torso)
-		for i in legs:
-			clip.track_set_key_value(i, frame, _rig.get_bone_pose_rotation(i))
-		clip.track_set_key_value(_rig.get_bone_count(), frame, _rig.get_bone_pose_position(root))
-	return clip
+	player.mixer_applied.connect(_shot_legs.bind(player))
+
+
+func _shot_legs(player: AnimationPlayer) -> void:
+	if _rate <= 0.0 or not player.current_animation.begins_with("shoot"):
+		return
+	# Компенсируем поворот таза первым позвонком, чтобы не сбивать прицел.
+	var torso := _rig.get_bone_pose_rotation(_root) * _rig.get_bone_pose_rotation(_spine)
+	for bone: int in _legs:
+		_rig.set_bone_pose_rotation(bone, _gait.rotation_track_interpolate(_legs[bone], _time))
+	_rig.set_bone_pose_rotation(_spine, _rig.get_bone_pose_rotation(_root).inverse() * torso)
+	if _hip_track >= 0:
+		_rig.set_bone_pose_position(_root, _gait.position_track_interpolate(_hip_track, _time))
+
+
+func reset_stride() -> void:
+	_elapsed = 0.0
+	_rate = 0.0
+	_time = 0.0
+	_shooting = false
+	stepped = false
+
+
+func pace(delta: Vector3, walking: bool, remote: bool, dt: float) -> float:
+	if not walking or dt <= 0.0 or dt > 0.25 or _gait == null:
+		reset_stride()
+		return 0.0
+	_elapsed += dt
+	var distance := Vector2(delta.x, delta.z).length()
+	# Между снимками напарника скорость держим, затем гасим при потере связи.
+	if remote and distance == 0.0 and _elapsed < 2.5 * NetSession.SNAP_EVERY:
+		return _rate
+	var normal := Defs.HERO_SPEED * _elapsed
+	var limit := maxf(normal, Defs.HERO_SPEED * NetSession.SNAP_EVERY) if remote else normal
+	if distance == 0.0 or distance > limit * 1.5:
+		reset_stride()
+		return 0.0
+	var rate := minf(distance / normal, 1.0) * (1.0 if _knight else 2.0)
+	_rate = lerpf(_rate, rate, 0.5) if remote and _rate > 0.0 else rate
+	_elapsed = 0.0
+	return _rate
+
+
+func stride(player: AnimationPlayer, dt: float) -> void:
+	stepped = false
+	if _rate <= 0.0 or player == null:
+		return
+	var speed := _rate
+	var shooting := player.current_animation.begins_with("shoot")
+	if not shooting:
+		if player.current_animation != ("run" if _knight else "walk"):
+			_time = 0.0
+			_shooting = false
+			return
+		if _shooting:
+			player.seek(_time)
+		else:
+			_time = player.current_animation_position
+		speed = player.get_playing_speed()
+	_shooting = shooting
+	# Касания стоп в run рыцаря и walk следопытки, два за оборот.
+	var contact := (0.30 if _knight else 0.475) * _gait.length
+	var half := _gait.length * 0.5
+	var next := _time + dt * speed
+	stepped = floori((_time - contact) / half) != floori((next - contact) / half)
+	_time = fposmod(next, _gait.length)
 
 
 func _pose(t: float, slot: int) -> void:
-	var lift := smoothstep(0.0, .29, t) * (1.0 - smoothstep(.63, 1.0, t))
-	var kick := smoothstep(.35, .46, t) * (1.0 - smoothstep(.46, .71, t))
+	var lift := 1.0 - smoothstep(.63, 1.0, t)
+	var kick := smoothstep(RELEASE, .46, t) * (1.0 - smoothstep(.46, .71, t))
 	var arc := 33.0 * lift if slot == 3 else 0.0
 	var sweep := 11.0 * sin(TAU * t) * lift if slot == 1 else 0.0
 	if not _knight:

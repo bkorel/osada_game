@@ -509,7 +509,7 @@ func _process(dt: float) -> void:
 	_sync_soldiers(dt)
 	# Удара, шага и крыла в fx нет: они уже в снимке фигур.
 	if sfx != null:
-		SfxVoices.tick(sfx, my_id, dt)
+		sfx.tick_voices(_heroes, dt)
 	_sync_shots(dt)
 	_sync_bags()
 	_update_camera(dt)
@@ -868,12 +868,13 @@ func _input_frame(dt: float) -> void:
 		var from := h.pos
 		var pos := _slide(from, move * dt, dodging)
 		h.pos = Vector3(pos.x, st.hero_surface_y(pos.x, pos.z, from), pos.z)
-		h.moving = move.length() > 0.1
+		# Для ног важен пройденный путь. Поворачиваться к стене можно и на месте.
+		h.moving = not dodging and not Vector2(pos.x - from.x, pos.z - from.z).is_zero_approx()
 		_face_lock -= dt
 		var yaw := h.yaw
 		if _face_lock > 0.0:
 			yaw = atan2(-aim_dir.x, -aim_dir.z)
-		elif h.moving:
+		elif move.length() > 0.1:
 			yaw = atan2(-move.x, -move.z)
 		h.yaw = lerp_angle(h.yaw, yaw, minf(dt * 16.0, 1.0))
 	h.aim = _aim
@@ -1598,7 +1599,8 @@ func _sync_heroes(dt: float) -> void:
 			view.moon_rim = 0.48
 			view.setup(model_name, Color(0.3, 0.5, 0.9), Color(0.3, 0.8, 0.35), 1.9, Color(0.35, 0.65, 1.0, 0.7) if knight else Color(1.0, 0.45, 0.35, 0.7))
 			if knight or model_name == "hero_red":
-				HeroTools.new().setup(view, knight)
+				view.hero_tools = HeroTools.new()
+				view.hero_tools.setup(view, knight)
 			view.run_on_move = knight
 			view.walk_speed = 1.0 if knight else 2.0
 			view.set_meta("seq", h.act_seq)
@@ -1632,7 +1634,8 @@ func _sync_heroes(dt: float) -> void:
 			view.visible = shown
 			view.set_offscreen(not shown)
 			if shown:
-				view.follow(pos, yaw, h.moving, dt)
+				var walking := h.moving and h.alive and h.mount < 0 and h.dodge_left <= 0.0 and st.over == ""
+				view.follow_hero(pos, yaw, walking, id != my_id, dt)
 			else:
 				view.place(pos, yaw)
 			if h.alive:
@@ -1650,12 +1653,14 @@ func _sync_heroes(dt: float) -> void:
 								view.act("attack", 0.36)
 						elif h.act == "shoot":
 							var shot: String = HeroTools.SHOTS[h.ability_slot] if h.look == "hero_red" else "shoot"
-							view.act(shot + "_move" if h.moving and (knight or model_name == "hero_red") else shot, 0.4)
+							view.act(shot, 0.4)
 						elif h.act == "work":
 							# Удар кирки — кадр 17 из 32. Рубка через 0.14 с, весь клип подогнан под эту долю.
 							view.act("work", 0.14 * 32.0 / 17.0)
 				if shown and h.working and not view.busy():
 					view.act("work", 0.55)
+				if shown and view.hero_tools != null:
+					view.hero_tools.stride(view.player, dt)
 				# Снаряжение показываем, только пока играет её анимация: меч — в замахе,
 				# арбалет — при выстреле, кирка — в работе (и между ударами).
 				var gear := "stow"
