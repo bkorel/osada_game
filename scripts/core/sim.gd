@@ -2915,25 +2915,31 @@ func _tick_heroes(dt: float) -> void:
 			if Vector2(bag.pos.x - h.pos.x, bag.pos.z - h.pos.z).length() >= 1.8:
 				continue
 			var room := st.carry_cap() - h.carried()
-			if bag.kind == "crystal":
-				var have := int(bag.carry.get("crystal", 0))
-				var take := mini(have, room)
-				# Полный карман россыпь не трогает: иначе кристалл пропал бы, как лишнее из мешка.
-				if take <= 0:
-					continue
-				h.carry["crystal"] = int(h.carry.get("crystal", 0)) + take
-				if have - take > 0:
-					_emit(["bag", bag.id, bag.pos, {"crystal": have - take}, "crystal"])
-				else:
-					_emit(["bag", bag.id, null, null])
-				_fx("crystal", h.pos, take)
+			if room <= 0:
 				break
+			# Исходный словарь ещё может уйти клиенту в событии выпадения.
+			var left := {}
+			var taken := 0
 			for key in bag.carry:
-				var got := mini(int(bag.carry[key]), room)
-				h.carry[key] = int(h.carry[key]) + got
+				var have := int(bag.carry[key])
+				var got := mini(have, room)
+				h.carry[key] = int(h.carry.get(key, 0)) + got
 				room -= got
-			_emit(["bag", bag.id, null, null])
-			_fx("deposit", h.pos)
+				taken += got
+				if have > got:
+					left[key] = have - got
+			if taken == 0:
+				continue
+			if left.is_empty():
+				_emit(["bag", bag.id, null, null])
+			elif bag.kind == "crystal":
+				_emit(["bag", bag.id, bag.pos, left, bag.kind])
+			else:
+				_emit(["bag", bag.id, bag.pos, left])
+			if bag.kind == "crystal":
+				_fx("crystal", h.pos, taken)
+			else:
+				_fx("deposit", h.pos)
 			break
 
 

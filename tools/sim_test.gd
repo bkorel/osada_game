@@ -475,6 +475,7 @@ func _suite() -> bool:
 	ok = _run("crystal_pair", _crystal_pair) and ok
 	ok = _run("crystal_net", _crystal_net) and ok
 	ok = _run("crystal_bag", _crystal_bag) and ok
+	ok = _run("bag_remainder", _bag_remainder) and ok
 	ok = _run("hero_deposit_fx", _hero_deposit_fx) and ok
 	ok = _run("crystal_waves", _crystal_waves) and ok
 	ok = _run("bow_produce", _bow_produce) and ok
@@ -23775,4 +23776,82 @@ func _camp_pursuit() -> bool:
 				print("  охрана %d не вернулась: %s к %s" % [base, e.pos, e.home])
 				return false
 	print("  все четыре базы: к нападавшим и обратно через застроенный лагерь")
+	return true
+
+
+## Один герой уносит последнюю свободную единицу, напарник возвращается за остатком.
+func _bag_remainder() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	var other := sim.add_hero(42)
+	var at := _crystal_fit(st, Vector3(44.0, 0.0, 18.0))
+	h.pos = at
+	other.pos = at
+	other.carry = {"wood": 2, "stone": 3, "iron": 1, "crystal": 2, "food": 2}
+	sim._damage_hero(other, other.hp)
+	var dropped: GameState.Bag = st.bags.values()[0]
+	var client := GameState.new(WorldMap.new(7))
+	client.apply(["bag", dropped.id, at, dropped.carry.duplicate()])
+	h.carry.stone = st.carry_cap() - 1
+	sim.events.clear()
+	sim._tick_heroes(Defs.TICK)
+	var left := {"wood": 1, "stone": 3, "iron": 1, "crystal": 2, "food": 2}
+	print("  мешок, одно место: взято %d, на земле %s" % [h.carry.wood, st.bags[dropped.id].carry if st.bags.has(dropped.id) else {}])
+	if h.carried() != st.carry_cap() or h.carry.wood != 1 or dropped.carry.wood != 2 \
+			or sim.events != [["bag", dropped.id, at, left], ["fx", "deposit", at, null, null]]:
+		return false
+	client.apply(sim.events[0].duplicate(true))
+	for packet: Array in st.pack_dynamic():
+		client.unpack_dynamic(packet, h.id)
+	var fresh := GameState.new(WorldMap.new(7))
+	fresh.unpack_full(st.pack_full())
+	for world: GameState in [st, client, fresh]:
+		var bag: GameState.Bag = world.bags.get(dropped.id)
+		if bag == null or bag.pos != at or bag.kind != "" or bag.carry != left:
+			return false
+	if client.heroes[h.id].carry != h.carry:
+		return false
+	print("  остаток в событии и полном снимке совпал, ноша героя дошла в динамическом")
+	sim.events.clear()
+	for i in 3:
+		sim._tick_heroes(Defs.TICK)
+	if not sim.events.is_empty() or st.bags[dropped.id].carry != left:
+		return false
+	other.alive = true
+	other.hp = other.max_hp
+	other.respawn = 0.0
+	sim._tick_heroes(Defs.TICK)
+	if other.carry != left or not st.bags.is_empty() \
+			or sim.events != [["bag", dropped.id, null, null], ["fx", "deposit", at, null, null]]:
+		return false
+	client.apply(sim.events[0])
+	if not client.bags.is_empty():
+		return false
+	print("  напарник забрал %d, мешок исчез у обоих" % other.carried())
+
+	# Десять кристаллов в мешке героя и такие же на земле после гибели чудовища.
+	other.pos = at + Vector3(6, 0, 0)
+	for kind: String in ["", "crystal"]:
+		var row := ["bag", 7001, at, {"crystal": 10}]
+		var fx := ["fx", "deposit", at, null, null]
+		if kind == "crystal":
+			row.append(kind)
+			fx = ["fx", "crystal", at, 1, null]
+		st.apply(row)
+		sim.events.clear()
+		for i in 3:
+			sim._tick_heroes(Defs.TICK)
+		if not sim.events.is_empty() or not st.bags.has(7001) or st.bags[7001].carry.crystal != 10:
+			return false
+		var before := int(h.carry.crystal)
+		h.carry.stone -= 1
+		sim._tick_heroes(Defs.TICK)
+		var rest: GameState.Bag = st.bags.get(7001)
+		if rest == null or rest.kind != kind or rest.carry.crystal != 9 or h.carry.crystal != before + 1:
+			return false
+		row[3] = {"crystal": 9}
+		if sim.events != [row, fx]:
+			return false
+		print("  %s: при полной ноше 10 без событий, со свободным местом осталось 9" % ("россыпь" if kind == "crystal" else "мешок кристаллов"))
 	return true

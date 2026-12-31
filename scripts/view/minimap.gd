@@ -96,6 +96,21 @@ func _to_map(p: Vector3) -> Vector2:
 	return Vector2((p.x + Defs.HALF) / (Defs.HALF * 2.0), (p.z + Defs.HALF) / (Defs.HALF * 2.0)) * size
 
 
+func _draw_loot_bag(pos: Vector3) -> void:
+	if not fog.known(pos.x, pos.z):
+		return
+	var at := _to_map(pos)
+	# В точке падения ещё может лежать герой. Выносим значок за его кружок.
+	var center := at + Vector2(0, -8 if at.y >= 15 else 8)
+	var edge := Color("302014")
+	var cloth := Color("ffca64") if fog.seen(pos.x, pos.z) else Color("b6935b")
+	draw_line(at, center, edge, 2.0, true)
+	draw_circle(center, 4.5, edge, true, -1.0, true)
+	draw_rect(Rect2(center + Vector2(-3, -7), Vector2(6, 4)), edge)
+	draw_rect(Rect2(center + Vector2(-2, -6), Vector2(4, 2)), cloth)
+	draw_circle(center, 3.0, cloth, true, -1.0, true)
+
+
 ## Красная стрелка на каждого живого участника штурма, пока остаток 1–4.
 ## Туман не проверяем: иначе метку на карте не найти. Кружки сторон у SPAWNS
 ## и стрелки дозора рисуются своим кодом и этой меткой не подменяются.
@@ -178,9 +193,10 @@ func _draw() -> void:
 			draw_circle(_to_map(soldier.pos), 2.2, Color(0.35, 0.6, 1.0))
 	for id in st.bags:
 		var bag: GameState.Bag = st.bags[id]
-		if bag.kind != "crystal":
-			continue
-		draw_circle(_to_map(bag.pos), 1.4, Defs.RES_COLOR["crystal"])
+		if bag.kind == "crystal":
+			draw_circle(_to_map(bag.pos), 1.4, Defs.RES_COLOR["crystal"])
+		else:
+			_draw_loot_bag(bag.pos)
 	if plan != null:
 		for wall in plan.urgent:
 			var spot := _to_map(wall.pos)
