@@ -514,6 +514,8 @@ var _scout_alert: PanelContainer
 var _scout_line: Label
 var _soul_fill: ColorRect
 var _soul_text: Label
+var _soul_scan := 0.0
+var _soul_alarm := ""
 var _hp_fill: ColorRect
 var _hp_text: Label
 var _enchant: Label
@@ -1661,6 +1663,53 @@ func _show_danger(h: GameState.Hero, dt: float) -> void:
 	_danger.visible = not plan.visible and not choice_open()
 
 
+## Пауки попадают во двор и при целой стене. Сначала предупреждаем, где
+## замечен подъём, затем о дворе. Опасность у самого Камня всегда важнее.
+func _soul_warning() -> String:
+	var climber := ""
+	var inside := false
+	for id in st.enemies:
+		var e: GameState.Enemy = st.enemies[id]
+		if not e.alive:
+			continue
+		var spider := e.kind == "spider"
+		var yard := st.inside_walls(e.pos)
+		if not yard and not (spider and e.lift > 0.0):
+			continue
+		if not _fog.seen(e.pos.x, e.pos.z):
+			continue
+		# Для подсказки берём десять метров до фигуры, включая высоту полёта.
+		var pos := e.pos + Vector3.UP * e.lift
+		if pos.distance_squared_to(Defs.SANCTUARY) <= 10.0 * 10.0:
+			return "Враг у Камня!"
+		if not spider:
+			continue
+		if yard:
+			inside = true
+		elif climber.is_empty():
+			var side := "с севера" if e.pos.z < 0.0 else "с юга"
+			if absf(e.pos.x) > absf(e.pos.z):
+				side = "с запада" if e.pos.x < 0.0 else "с востока"
+			climber = "Паук на стене " + side
+	return "Паук во дворе!" if inside else climber
+
+
+func _update_soul_text(soul: GameState.Struct, dt: float) -> void:
+	_soul_scan -= dt
+	if not st.is_night() or st.over != "":
+		_soul_alarm = ""
+		_soul_scan = 0.0
+	elif _soul_scan <= 0.0:
+		_soul_alarm = _soul_warning()
+		_soul_scan = 0.15
+	var line := "Камень души %d / %d" % [ceili(soul.hp), ceili(soul.max_hp)]
+	if not _soul_alarm.is_empty():
+		line += "   ·   " + _soul_alarm
+	if _soul_text.text != line:
+		_soul_text.text = line
+		_soul_text.add_theme_color_override("font_color", DIM if _soul_alarm.is_empty() else Color("ffb15a"))
+
+
 func _process(dt: float) -> void:
 	if st == null:
 		return
@@ -1746,7 +1795,7 @@ func _process(dt: float) -> void:
 	var soul := st.sanctuary
 	_set_bar(_soul_fill, soul.hp / soul.max_hp)
 	_soul_fill.color = Color(1.0, 0.3, 0.25).lerp(Color(0.35, 0.85, 1.0), smoothstep(0.15, 0.7, soul.hp / soul.max_hp))
-	_soul_text.text = "Камень души %d / %d" % [int(ceil(soul.hp)), int(soul.max_hp)]
+	_update_soul_text(soul, dt)
 	_toast_t -= dt
 	if _bell:
 		if st.is_night() or st.over != "" or _toast_t <= 0.0:
