@@ -154,6 +154,8 @@ class Roster:
 	const COLUMNS := 3
 	const BATTLE_W := 216.0
 	const BATTLE_COLUMNS := 4
+	const HOVER_DELAY := 0.2
+	const FADED_ALPHA := 0.22
 	const ICON := 22.0
 	const TEXT_X := PAD_X + ICON + 8.0
 	## Справа ромб «готовят»: текст до него не доезжает.
@@ -174,6 +176,7 @@ class Roster:
 	var _compact := false
 	var _battle := false
 	var _hover_time := 0.0
+	var _overlap_left := 0.0
 	var _order := ""
 	var _archers := PackedStringArray()
 	var _choices := 0
@@ -212,7 +215,7 @@ class Roster:
 		for row: Dictionary in _show:
 			h += _row_span(row.lines)
 		# На низком экране под списком должны помещаться приёмы и мастерство.
-		_battle = st.is_night() and st.over == "" and _hover_time < 0.2
+		_battle = st.is_night() and st.over == "" and _hover_time < HOVER_DELAY
 		_compact = _battle or PANEL_TOP + h + 220.0 > screen_height
 		var width := PANEL_W
 		if _compact:
@@ -225,6 +228,23 @@ class Roster:
 		offset_right = -20.0
 		offset_top = PANEL_TOP
 		offset_bottom = offset_top + h
+		_update_opacity(dt)
+
+	func mark_enemy_overlap() -> void:
+		# При тряске камеры или шаге врага у края строки подложка не мигает.
+		_overlap_left = 0.18
+
+	func _update_opacity(dt: float) -> void:
+		if not visible or not _battle:
+			_overlap_left = 0.0
+			self_modulate.a = 1.0
+			return
+		var fade := _overlap_left > 0.0
+		var target := FADED_ALPHA if fade else 1.0
+		var alpha := move_toward(self_modulate.a, target, dt * (7.0 if fade else 4.0))
+		# Быстрый проход прицела не высветляет строку, к раскрытию контраст уже полный.
+		self_modulate.a = maxf(alpha, smoothstep(0.0, HOVER_DELAY, _hover_time))
+		_overlap_left = maxf(0.0, _overlap_left - dt)
 
 	func _draw() -> void:
 		if _box == null or size.x < 2.0:
@@ -1005,6 +1025,12 @@ func _place_gather_mark(got: Dictionary, room: int) -> void:
 	var pixels := clampf(_gather_mark.position.distance_to(edge), 19.0, 48.0)
 	_gather_mark.scale = Vector2(1.0, cam.global_basis.z.y) * (pixels / 26.0)
 	_gather_mark.show()
+
+
+func battle_roster() -> Roster:
+	if _roster == null or not _roster._battle or not _roster.is_visible_in_tree():
+		return null
+	return _roster
 
 
 ## Временные надписи пропускают мышь, но место под ними для цифр занято.

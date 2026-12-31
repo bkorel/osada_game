@@ -1750,7 +1750,23 @@ func _sync_heroes(dt: float) -> void:
 			_heroes.erase(id)
 
 
+## У правого края макушка проецируется правее ног. Берём обе границы
+## фигуры после сглаживания движения, даже если ноги уже ниже строки.
+func _under_roster(view: UnitView, radius: float, rect: Rect2) -> bool:
+	if not view.is_visible_in_tree() or view.is_dead():
+		return false
+	var feet := view.global_position
+	var up := Vector3.UP * view.height
+	var side := cam.global_basis.x * radius
+	var low := cam.unproject_position(feet - side)
+	var high := cam.unproject_position(feet + up + side)
+	# _unit_in_frame допускает запас за краем экрана. Здесь нужен сам кадр.
+	return rect.intersects(Rect2(low, high - low).abs()) and cam.is_position_in_frustum(feet + up * 0.5)
+
+
 func _sync_enemies(dt: float) -> void:
+	var roster: Hud.Roster = hud.battle_roster() if hud != null and cam != null else null
+	var roster_rect := roster.get_global_rect() if roster != null else Rect2()
 	for id in st.enemies:
 		var e: GameState.Enemy = st.enemies[id]
 		var model_name := _enemy_model(e)
@@ -1816,7 +1832,8 @@ func _sync_enemies(dt: float) -> void:
 		view.set_offscreen(not shown)
 		if shown:
 			# В серой зоне фигура есть, но полоска и силуэт поверх тумана не рисуются. Факел остаётся.
-			view.set_marks(fog.seen(e.pos.x, e.pos.z))
+			var seen := fog.seen(e.pos.x, e.pos.z)
+			view.set_marks(seen)
 			if e.kind == "shieldbearer":
 				view.shield_down = e.shield_down
 			var spec: Dictionary = Defs.ENEMIES[e.kind]
@@ -1824,6 +1841,9 @@ func _sync_enemies(dt: float) -> void:
 				view.follow(pos, e.yaw, e.moving, dt)
 			else:
 				view.follow_ground(pos, e.yaw, e.moving, dt, st.time, spec)
+			if seen and roster != null and _under_roster(view, float(spec["r"]), roster_rect):
+				roster.mark_enemy_overlap()
+				roster = null # Для всей сводки достаточно одного пересечения за кадр.
 			var show_bar: bool = spec.get("bar", false)
 			view.set_hp(e.hp / e.max_hp, show_bar)
 		else:
