@@ -3106,19 +3106,13 @@ func _sword_hit(h: GameState.Hero) -> void:
 		if got.has("room_hint"):
 			_say(h.id, got["room_hint"])
 			return
-		var room := st.carry_cap() - h.carried()
-		if room <= 0:
-			_say(h.id, "Мешок полон — отнеси добычу в замок")
-			return
 		var res := String(got["res"])
-		var gain := mini(int(got["gain"]), room)
+		var gain := int(got["gain"])
+		var gain2 := int(got.get("gain2", 0))
 		h.carry[res] = int(h.carry[res]) + gain
-		# Второй ресурс залежи (домики хутора): сначала основной, на остаток места — второй.
-		if got.has("res2"):
-			var room2 := st.carry_cap() - h.carried()
-			if room2 > 0:
-				var res2 := String(got["res2"])
-				h.carry[res2] = int(h.carry[res2]) + mini(int(got["gain2"]), room2)
+		if gain2 > 0:
+			var res2 := String(got["res2"])
+			h.carry[res2] = int(h.carry[res2]) + gain2
 		if got["what"] == "berry":
 			# Не меняем массив на месте: его может ещё ждать отправка второму игроку.
 			var bushes := st.berries.duplicate()
@@ -3127,8 +3121,11 @@ func _sword_hit(h: GameState.Hero) -> void:
 			_fx("berry", got["pos"], gain)
 		elif String(got["what"]) == "node":
 			var best: GameState.ResNode = got["node"]
-			_emit(["node", best.id, best.left - 1])
-			_fx("chop", best.pos, best.id, gain)
+			_emit(["node", best.id, got["left_after"]])
+			if gain2 > 0:
+				events.append(["fx", "chop", best.pos, best.id, gain, gain2])
+			else:
+				_fx("chop", best.pos, best.id, gain)
 		else:
 			var face: GameState.Struct = got["s"]
 			_fx("chop", face.pos, -1 if String(got["what"]) == "quarry" else MINE_NODE, gain)

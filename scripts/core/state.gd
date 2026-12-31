@@ -987,9 +987,33 @@ func _mark_node(n: ResNode, area: Rect2i) -> void:
 				node_block[nc] = 1
 
 
-## Что добудет удар героя: залежь или построенный бесконечный источник. Одно правило для меча и подсказки.
-## Источник берётся, только если он ближе залежи: иначе меч по-прежнему бьёт по узлу.
+## Подсказка и сам удар считают груз по свободным местам на момент обращения.
+## Запас залежи измеряется в ударах, даже если поместилась лишь часть порции.
 func gather_target(h: Hero, dir: Vector3) -> Dictionary:
+	var got := _gather_source(h, dir)
+	if got.is_empty():
+		return got
+	var room := maxi(0, carry_cap() - h.carried())
+	var node: ResNode = got.get("node")
+	if node != null and node.needs_wood_room(room):
+		got["room_hint"] = "Нужно %d мест в мешке — отнеси добычу в замок" % got["gain"]
+		room = 0
+	elif room == 0:
+		got["room_hint"] = "Мешок полон — отнеси добычу в замок"
+	if node != null:
+		got["left_after"] = node.left - (1 if room > 0 else 0)
+		if node.kind == "tree_thin":
+			got["fell_gain"] = mini(room, int(Defs.NODES.tree_thin.gain))
+	var gain := mini(room, int(got["gain"]))
+	got["gain"] = gain
+	# При разборе домика сначала берём дерево, камень — на оставшиеся места.
+	if got.has("res2"):
+		got["gain2"] = mini(room - gain, int(got["gain2"]))
+	return got
+
+
+## Бесконечный источник берём, только если он ближе залежи.
+func _gather_source(h: Hero, dir: Vector3) -> Dictionary:
 	var node := node_in_reach(h, dir)
 	var limit := Defs.GATHER_REACH
 	if node != null:
@@ -1023,8 +1047,6 @@ func gather_target(h: Hero, dir: Vector3) -> Dictionary:
 		return {}
 	var info: Dictionary = Defs.NODES[node.kind]
 	var got := {"what": "node", "node": node, "res": String(info["res"]), "gain": node.hit_gain(), "pos": node.pos}
-	if node.needs_wood_room(carry_cap() - h.carried()):
-		got["room_hint"] = "Нужно %d мест в мешке — отнеси добычу в замок" % node.hit_gain()
 	# Второй ресурс залежи (домики хутора дают и дерево, и камень) — необязательные ключи Defs.NODES.
 	if info.has("res2"):
 		got["res2"] = String(info["res2"])

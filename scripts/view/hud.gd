@@ -1027,8 +1027,37 @@ func _gather_hint(h: GameState.Hero) -> Dictionary:
 	return got
 
 
-func _place_gather_mark(got: Dictionary, room: int) -> void:
-	if got.is_empty() or got.has("room_hint") or room <= 0:
+## Одни и те же подписи в подсказке и над домиком после удара.
+static func dismantle_gain(kind: String, gain: int, gain2: int) -> String:
+	var info: Dictionary = Defs.NODES[kind]
+	var text := "%s +%d" % [String(Defs.RES_NAME[info.res]).to_lower(), gain]
+	if gain2 > 0:
+		text += ", %s +%d" % [String(Defs.RES_NAME[info.res2]).to_lower(), gain2]
+	return text
+
+
+static func _gather_text(got: Dictionary) -> String:
+	if got.has("room_hint"):
+		return got["room_hint"]
+	var gain := int(got["gain"])
+	if got["what"] == "berry":
+		return "Собрать малину (+%d еды)" % gain
+	var res := String(got["res"])
+	var what := "Рубить дерево" if res == "wood" else "Добывать: %s" % String(Defs.RES_NAME[res]).to_lower()
+	var text := "%s (+%d за удар)" % [what, gain]
+	var node: GameState.ResNode = got.get("node")
+	if node == null:
+		return text
+	if node.kind == "tree_thin":
+		return "Тонкое дерево · осталось ударов %d · +%d при рубке" % [node.left, got["fell_gain"]]
+	var info: Dictionary = Defs.NODES[node.kind]
+	if info.has("name"):
+		text = "Разобрать: %s (%s)" % [String(info.name).to_lower(), dismantle_gain(node.kind, gain, got["gain2"])]
+	return text + (" · последний удар" if got["left_after"] == 0 else " · останется ударов %d" % got["left_after"])
+
+
+func _place_gather_mark(got: Dictionary) -> void:
+	if got.is_empty() or got.has("room_hint"):
 		_gather_mark.hide()
 		return
 	var cam := get_viewport().get_camera_3d()
@@ -1882,7 +1911,6 @@ func _process(dt: float) -> void:
 	var gather := _gather_hint(h)
 	var carried := h.carried() if h != null else 0
 	var capacity := st.carry_cap()
-	var room := capacity - carried
 	if h != null:
 		var parts: Array[String] = []
 		for key in Defs.RES:
@@ -1895,11 +1923,11 @@ func _process(dt: float) -> void:
 		_set_bar(_cds["shoot"], 1.0 - h.shoot_cd / h.shoot_interval())
 		_set_bar(_cds["dodge"], 1.0 - h.dodge_cd / Defs.DODGE_CD)
 		_dead.text = ("Герой пал. Возрождение через %d с" % int(ceil(h.respawn))) if not h.alive and st.over == "" else ""
-		_update_prompts(h, gather, room)
+		_update_prompts(h, gather)
 	elif choice_open():
 		close_choice()
 	_refresh_bag_hint(h, carried, capacity, dt)
-	_place_gather_mark(gather, room)
+	_place_gather_mark(gather)
 	_refresh_enchant(h)
 	primary_button.visible = _can_switch_primary(h)
 	abilities.refresh(st, h, choice_open() or st.over != "")
@@ -2034,7 +2062,7 @@ func _watch_prompt(h: GameState.Hero, lines: Array, offer: Dictionary = {}) -> v
 		minimap.preview_road = true
 
 
-func _update_prompts(h: GameState.Hero, got: Dictionary, room: int) -> void:
+func _update_prompts(h: GameState.Hero, got: Dictionary) -> void:
 	var lines: Array = []
 	var opts := st.options_for(h)
 	# Наведение не меняет цель R. Из соседних секций отмечаем лишь выбранную правилами.
@@ -2101,29 +2129,8 @@ func _update_prompts(h: GameState.Hero, got: Dictionary, room: int) -> void:
 		lines.append(["ЛКМ / P", "Стрелять в метку прицела. Метку ведёт мышь, без мыши — WASD", true])
 	if opts.has("weapons"):
 		lines.append(["E", "Выбрать орудие для башни", true])
-	if h.mount < 0 and h.alive:
-		if not got.is_empty():
-			var res := String(got["res"])
-			var what := "Рубить дерево" if res == "wood" else "Добывать: %s" % String(Defs.RES_NAME[res]).to_lower()
-			# Залежь с именем в Defs.NODES (домик хутора) — не добыча, а разбор на ресурсы.
-			if got["what"] == "berry":
-				what = "Собрать малину"
-			elif got["what"] == "node":
-				var node_info: Dictionary = Defs.NODES[(got["node"] as GameState.ResNode).kind]
-				if node_info.has("name"):
-					what = "Разобрать: %s" % String(node_info["name"]).to_lower()
-			if got.has("room_hint"):
-				lines.append(["ЛКМ / P", got["room_hint"], false])
-			elif got["what"] == "berry":
-				var hint := "Мешок полон" if room <= 0 else "%s (+%d еды)" % [what, mini(room, int(got["gain"]))]
-				lines.append(["ЛКМ / P", hint, room > 0])
-			elif got["what"] == "node" and got["node"].kind == "tree_thin":
-				var thin: GameState.ResNode = got["node"]
-				var wood := mini(room, int(Defs.NODES.tree_thin.gain))
-				var hint := "Мешок полон" if room <= 0 else "Тонкое дерево · осталось ударов %d · +%d при рубке" % [thin.left, wood]
-				lines.append(["ЛКМ / P", hint, room > 0])
-			else:
-				lines.append(["ЛКМ / P", "%s (+%d за удар)" % [what, int(got["gain"])], room > 0])
+	if h.mount < 0 and h.alive and not got.is_empty():
+		lines.append(["ЛКМ / P", _gather_text(got), not got.has("room_hint")])
 	if repair_target != null:
 		var s := repair_target
 		var res: String = Defs.STRUCT[s.kind]["repair"]

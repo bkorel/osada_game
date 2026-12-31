@@ -1278,7 +1278,8 @@ func _on_event(ev: Array, following: Array) -> void:
 			_queue_rise(int(ev[1]))
 		"fx":
 			var boulder: Array = ev[5] if ev[1] == "num" and ev.size() > 5 else []
-			_on_fx(ev[1], ev[2], ev[3], ev[4], following, boulder)
+			var gain2 := int(ev[5]) if ev[1] == "chop" and ev.size() > 5 else 0
+			_on_fx(ev[1], ev[2], ev[3], ev[4], following, boulder, gain2)
 		"forge_arms":
 			# Уровни уже в состоянии через apply; вид кузницы включает вымпелы.
 			for view: StructView in _structs:
@@ -1373,7 +1374,7 @@ func _shot_contact(pos: Vector3) -> void:
 		return
 
 
-func _on_fx(kind: String, pos: Vector3, a: Variant, b: Variant, following: Array = [], boulder: Array = []) -> void:
+func _on_fx(kind: String, pos: Vector3, a: Variant, b: Variant, following: Array = [], boulder: Array = [], gain2: int = 0) -> void:
 	if sfx != null:
 		sfx.on_fx(kind, pos, a, b)
 	# У выделенного сервера вида нет: туман и вспышки не трогаем, иначе упадёт.
@@ -1445,11 +1446,20 @@ func _on_fx(kind: String, pos: Vector3, a: Variant, b: Variant, following: Array
 		"chop":
 			var idx := int(a)
 			var col := Defs.RES_COLOR["iron"] if idx == -3 else Defs.RES_COLOR["stone"]
+			var house := ""
 			if idx >= 0 and idx < st.nodes.size():
-				col = Defs.RES_COLOR[Defs.NODES[st.nodes[idx].kind]["res"]]
+				var node_kind := st.nodes[idx].kind
+				var info: Dictionary = Defs.NODES[node_kind]
+				col = Defs.RES_COLOR[info.res]
+				if info.has("res2"):
+					house = node_kind
 			fx.burst(pos + Vector3(0, 1.2, 0), col, 8, 5.5, 0.17, 0.6, -16.0, 90.0, true)
-			if int(b) > 0:
-				fx.text(pos + Vector3(0, 2.4, 0), "+%d" % int(b), col.lightened(0.25))
+			if int(b) > 0 and (house.is_empty() or seen):
+				var label := "+%d" % int(b) if house.is_empty() else Hud.dismantle_gain(house, int(b), gain2)
+				if house.is_empty():
+					fx.text(pos + Vector3(0, 2.4, 0), label, col.lightened(0.25))
+				else:
+					fx.text(pos + Vector3(0, 3.1, 0), label, col.lightened(0.25), 32)
 		"crystal":
 			var gem: Color = Defs.RES_COLOR["crystal"]
 			fx.text(pos + Vector3(0, 2.4, 0), "+%d" % int(a), gem.lightened(0.15))

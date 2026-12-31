@@ -684,6 +684,7 @@ func _suite() -> bool:
 	ok = _run("map_belt", _map_belt) and ok
 	ok = _run("thin_map", _thin_map) and ok
 	ok = _run("tree_room", _tree_room) and ok
+	ok = _run("gather_room", _gather_room) and ok
 	ok = _run("tree_trips", _tree_trips) and ok
 	ok = _run("thin_chop", _thin_chop) and ok
 	ok = _run("thin_worker", _thin_worker) and ok
@@ -900,6 +901,63 @@ func _tree_room() -> bool:
 		elif n.left != 4 or h.carry.wood != 5 or target.has("room_hint"):
 			return false
 	return true
+
+
+## На один удар тратится одна доля запаса, даже когда в мешок входит лишь часть добычи.
+func _gather_room() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	var view: Script = Hud
+	var ok := true
+	for kind: String in ["stone", "izba"]:
+		var n := _work_face(st, h, kind)
+		if n == null:
+			return false
+		n.left = 3
+		for room in 4:
+			h.carry.iron = st.carry_cap() - room
+			h.carry.wood = 0
+			h.carry.stone = 0
+			h.attack_cd = 0.0
+			sim.events.clear()
+			var got := st.gather_target(h, Vector3.LEFT)
+			var hint := String(view.call("_gather_text", got)) if view.has_method("_gather_text") else ""
+			var wood := mini(room, 2) if kind == "izba" else 0
+			var stone := room - wood
+			var first := wood if kind == "izba" else stone
+			var second := stone if kind == "izba" else 0
+			var left := n.left - (1 if room > 0 else 0)
+			sim.command(h.id, ["atk", Vector3.LEFT])
+			sim._tick_heroes(Defs.SWING_DELAY + Defs.TICK)
+			print("  %s, мест %d, прогноз %d+%d, в мешок дерево %d, камень %d, осталось ударов %d" % [
+					kind, room, got.get("gain", -1), got.get("gain2", 0), h.carry.wood, h.carry.stone, n.left])
+			if got.get("node") != n or got.has("room_hint") != (room == 0) or got.get("left_after") != left \
+					or got.get("gain") != first or got.get("gain2", 0) != second:
+				ok = false
+			if h.carry.wood != wood or h.carry.stone != stone or h.carried() != st.carry_cap() or n.left != left:
+				ok = false
+			if room == 0:
+				if "Мешок полон" not in hint or "+" in hint:
+					ok = false
+				if _fx_has(sim, "chop"):
+					ok = false
+			else:
+				if kind == "izba":
+					if "дерево +%d" % wood not in hint or ("камень" in hint) != (stone > 0) or (stone > 0 and "камень +1" not in hint):
+						ok = false
+				elif "+%d за удар" % stone not in hint:
+					ok = false
+				if ("последний удар" if left == 0 else "останется ударов %d" % left) not in hint:
+					ok = false
+				var chop := ["fx", "chop", n.pos, n.id, first]
+				if second > 0:
+					chop.append(second)
+				if chop not in sim.events or ["node", n.id, left] not in sim.events:
+					ok = false
+		if st.gather_target(h, Vector3.LEFT).get("node") == n:
+			return false
+	return ok
 
 
 func _tree_trips() -> bool:
