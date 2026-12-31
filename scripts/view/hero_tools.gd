@@ -25,9 +25,11 @@ var _root: int
 var _spine: int
 var _hip_track: int
 var _legs := {}
-var _dash_pose: Array[Quaternion] = []
-var _dash_hip: Vector3
-var _dash := 0.0
+var _stride_pose: Array[Quaternion] = []
+var _feet: Array[int] = []
+var _dash_left := 0.0
+var _travel := Vector3.ZERO
+var _dash_dir := Vector3.FORWARD
 var _elapsed := 0.0
 var _rate := 0.0
 var _time := 0.0
@@ -204,31 +206,83 @@ func _prepare_legs(player: AnimationPlayer) -> void:
 		index += 1
 
 
-## Один выпад из собственной походки. Ступни разведены по ходу рывка,
-## а таз опускается за счёт коленей, без погружения всей фигуры в землю.
+## Из шага берём исходные оси суставов и положение свободных рук.
+## У обеих фигур своя длина голени и своя высота лодыжки над подошвой.
 func _prepare_dash(player: AnimationPlayer) -> void:
 	player.play("walk", 0.0)
 	player.seek(player.current_animation_length * 0.5, true)
-	_dash_hip = _rig.get_bone_pose_position(_root) - Vector3.UP * 0.25
-	_rig.set_bone_pose_position(_root, _dash_hip)
-	var feet := ["foot_l", "foot_r"] if _knight else ["LeftFoot", "RightFoot"]
-	for i in feet.size():
-		var left := i == 0
-		var foot := _rig.find_bone(feet[i])
-		var ankle := _bone_pose(foot)
-		ankle.origin = _frame * Vector3(-0.16 if left else 0.16, 0.19 if _knight else 0.26, -0.39 if left else 0.55)
-		_limb(foot, ankle, _frame * Vector3(-0.18 if left else 0.18, 0.0, -1.0))
-	var tilt := _frame * Vector3.RIGHT
-	_rotate(_spine, Basis(tilt, deg_to_rad(-34.0)) * _bone_pose(_spine).basis)
-	var head := _rig.find_bone("head")
-	_rotate(head, Basis(tilt, deg_to_rad(19.0)) * _bone_pose(head).basis)
 	for bone in _rig.get_bone_count():
-		_dash_pose.append(_rig.get_bone_pose_rotation(bone))
+		_stride_pose.append(_rig.get_bone_pose_rotation(bone))
+	_feet = [
+		_rig.find_bone("foot_l" if _knight else "LeftFoot"),
+		_rig.find_bone("foot_r" if _knight else "RightFoot"),
+	]
+
+
+func _dodge_pose(keep_upper: bool) -> void:
+	# Фаза одна и та же при повторной отрисовке снимка, в том числе на паузе.
+	var t := 1.0 - _dash_left / Defs.DODGE_TIME
+	var push := 1.0 - smoothstep(0.0, 0.43, t)
+	var land := smoothstep(0.44, 0.70, t)
+	var tuck := 1.0 - push - land
+	var sink := smoothstep(0.68, 0.82, t)
+	var weight := 1.0 - smoothstep(0.81, 1.0, t)
+	var hip := _rig.get_bone_pose_position(_root)
+	var support := _ankle_height() if weight < 1.0 else 0.0
+	var torso := _rig.get_bone_pose_rotation(_root) * _rig.get_bone_pose_rotation(_spine)
+	var base: Array[Quaternion] = []
+	for bone in _stride_pose.size():
+		if weight < 1.0:
+			base.append(_rig.get_bone_pose_rotation(bone))
+		if not keep_upper or _legs.has(bone):
+			_rig.set_bone_pose_rotation(bone, _stride_pose[bone])
+	var drop := 0.32 * push + 0.12 * tuck + 0.17 * land + 0.15 * sink
+	var low := _rig.get_bone_rest(_root).origin - _frame * Vector3.UP * drop
+	_rig.set_bone_pose_position(_root, low)
+	# При развороте на ходу переносим нагрузку с ноги на ногу без скачка.
+	var right := smoothstep(-0.25, 0.25, _dash_dir.x + 0.35 * _dash_dir.z)
+	_dodge_leg(_feet[0], -1.0, 1.0 - right, push, tuck, land)
+	_dodge_leg(_feet[1], 1.0, right, push, tuck, land)
+	if not keep_upper:
+		var tilt := _frame * Vector3.UP.cross(_dash_dir)
+		var lean := deg_to_rad(36.0 * push + 47.0 * tuck + 17.0 * land + 10.0 * sink)
+		_rotate(_spine, Basis(tilt, lean) * _bone_pose(_spine).basis)
+		var head := _rig.find_bone("head")
+		_rotate(head, Basis(tilt, -0.55 * lean) * _bone_pose(head).basis)
+	# Выход смешиваем с текущим кадром клипа, даже если за рывок сменилось оружие.
+	if weight < 1.0:
+		support = lerpf(support, _ankle_height(), weight)
+		for bone in base.size():
+			if not keep_upper or _legs.has(bone):
+				_rig.set_bone_pose_rotation(bone, base[bone].slerp(_rig.get_bone_pose_rotation(bone), weight))
+		# При смешивании поворотов колено распрямляется по дуге и может продавить опору.
+		var rise := hip.lerp(low, weight)
+		rise.y = maxf(rise.y, low.y + support - _ankle_height())
+		_rig.set_bone_pose_position(_root, rise)
+	if keep_upper:
+		_rig.set_bone_pose_rotation(_spine, _rig.get_bone_pose_rotation(_root).inverse() * torso)
+
+
+func _ankle_height() -> float:
+	return minf(_bone_pose(_feet[0]).origin.y, _bone_pose(_feet[1]).origin.y)
+
+
+func _dodge_leg(foot: int, side: float, lead: float, push: float, tuck: float, land: float) -> void:
+	var ankle := _rig.get_bone_global_rest(foot)
+	var reach := lerpf(-0.52 * push - 0.38 * tuck - 0.25 * land, 0.14 * push + 0.10 * tuck + 0.44 * land, lead)
+	var lift := lerpf(0.43 * tuck + 0.06 * land, 0.19 * push + 0.42 * tuck, lead)
+	ankle.origin = _frame * (Vector3(side * 0.19, ankle.origin.y + lift, 0.0) + _dash_dir * reach)
+	_limb(foot, ankle, _frame * Vector3(side * 0.32, 0.0, -1.0))
+	# Толкаемся задней ногой, приземляемся на переднюю. В воздухе носок следует за голенью.
+	var free := _rig.get_bone_rest(foot).basis.get_rotation_quaternion()
+	var flat := land + (1.0 - lead) * push
+	_rig.set_bone_pose_rotation(foot, free.slerp(_rig.get_bone_pose_rotation(foot), flat))
 
 
 func reset_actions() -> void:
 	reset_stride()
-	_dash = 0.0
+	_dash_left = 0.0
+	_travel = Vector3.ZERO
 	_shot_age = INF
 	_set_offhand(false)
 
@@ -242,10 +296,17 @@ func _set_offhand(left: bool) -> void:
 	_bow.transform = _left if left else _right
 
 
-func animate(player: AnimationPlayer, dt: float, dodge_left: float, fired: bool) -> void:
+func animate(view: UnitView, dt: float, dodge_left: float, fired: bool, direction: Vector3) -> void:
+	var player := view.player
 	if player == null or _rig == null:
 		return
-	_dash = smoothstep(0.0, 0.065, dodge_left)
+	_dash_left = dodge_left
+	if dodge_left > 0.0:
+		if not direction.is_zero_approx():
+			_travel = direction
+		_dash_dir = view.basis.inverse() * _travel if not _travel.is_zero_approx() else Vector3.FORWARD
+	else:
+		_travel = Vector3.ZERO
 	_shot_age = 0.0 if fired else _shot_age + dt
 	var anim := player.current_animation
 	# Выстрел может прийти и на исходе взмаха. Доигрываем отдачу левой
@@ -255,16 +316,8 @@ func animate(player: AnimationPlayer, dt: float, dodge_left: float, fired: bool)
 
 
 func _apply_pose(player: AnimationPlayer) -> void:
-	if _dash > 0.0:
-		var keep_upper := player.current_animation != "idle"
-		var torso := _rig.get_bone_pose_rotation(_root) * _rig.get_bone_pose_rotation(_spine)
-		for bone in _dash_pose.size():
-			if not keep_upper or _legs.has(bone):
-				var base := _rig.get_bone_pose_rotation(bone)
-				_rig.set_bone_pose_rotation(bone, base.slerp(_dash_pose[bone], _dash))
-		_rig.set_bone_pose_position(_root, _rig.get_bone_pose_position(_root).lerp(_dash_hip, _dash))
-		if keep_upper:
-			_rig.set_bone_pose_rotation(_spine, _rig.get_bone_pose_rotation(_root).inverse() * torso)
+	if _dash_left > 0.0:
+		_dodge_pose(player.current_animation != "idle" or offhand)
 	else:
 		_shot_legs(player)
 	if offhand:
@@ -297,6 +350,9 @@ func reset_stride() -> void:
 
 
 func pace(delta: Vector3, walking: bool, remote: bool, dt: float) -> float:
+	# Направления Пробела в снимке нет. Между пакетами сохраняем последний ход напарника.
+	if remote and not walking and not Vector2(delta.x, delta.z).is_zero_approx():
+		_travel = Vector3(delta.x, 0.0, delta.z).normalized()
 	if not walking or dt <= 0.0 or dt > 0.25 or _gait == null:
 		reset_stride()
 		return 0.0

@@ -1719,7 +1719,7 @@ func _sync_heroes(dt: float) -> void:
 				if shown and h.working and not view.busy():
 					view.act("work", 0.55)
 				if shown and view.hero_tools != null:
-					view.hero_tools.animate(view.player, dt, dodge, fired)
+					view.hero_tools.animate(view, dt, dodge, fired, _dodge_dir if id == my_id else Vector3.ZERO)
 				# Снаряжение показываем, только пока играет её анимация: меч — в замахе,
 				# арбалет — при выстреле, кирка — в работе (и между ударами).
 				var gear := "stow"
