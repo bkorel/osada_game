@@ -99,15 +99,10 @@ static func entry(st: GameState, h: GameState.Hero) -> Dictionary:
 			"ok": ready and not road.is_empty(), "cmd": ["escort", st.day, choice, i + 1]}
 		var info := "Путь перекрыт"
 		if not road.is_empty():
-			# Как в tick, на перепад высоты повозка не тратит ход.
-			var length := 0.0
-			for j in range(1, road.size()):
-				var step := road[j] - road[j - 1]
-				length += Vector2(step.x, step.z).length()
-			var travel := length / Defs.ESCORT_SPEED
-			action.title += " · %d м" % roundi(length)
-			action.seconds = ceili(travel)
-			action.late = st.phase == "day" and travel >= st.phase_left
+			var eta := st.escort_eta(road)
+			action.title += " · %d м" % eta.meters
+			action.seconds = eta.seconds
+			action.late = eta.late
 			info = "Напрямик" if i == 0 else VIA[n]
 		action.text = info + "\n" + _risk(n, i)
 		row.actions.append(action)

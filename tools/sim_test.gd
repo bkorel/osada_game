@@ -385,6 +385,7 @@ func _suite() -> bool:
 	ok = _run("escort_mileage", _escort_mileage) and ok
 	ok = _run("escort_routes", _escort_routes) and ok
 	ok = _run("escort_eta", _escort_eta) and ok
+	ok = _run("escort_clock", _escort_clock) and ok
 	ok = _run("escort_guard", _escort_guard) and ok
 	ok = _run("escort_ambush", _escort_ambush) and ok
 	ok = _run("escort_dusk", _escort_dusk) and ok
@@ -26586,6 +26587,62 @@ func _escort_eta() -> bool:
 		ok = false
 	sim.command(h.id, direct.cmd)
 	return ok and st.escort.get("status") == "moving"
+
+
+## До первого шага время на экране должно совпасть с выбранной дорогой в дневнике.
+func _escort_clock() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	st.chronicle.routes[0] = -1
+	h.pos = st.escort_entry(h).target
+	var hud := Hud.new()
+	hud.st = st
+	hud._escort_time = Label.new()
+	hud._escort_alert = Label.new()
+	# До первого кадра нет viewport. Созданные без setup узлы освобождаем вместе с HUD.
+	for node: Node in [hud._escort_time, hud._escort_alert, hud._goal_flag, hud._repair_mark,
+			hud._bag_row, hud.journal, hud.journal._landmark]:
+		hud.add_child(node)
+	var ok := true
+	for i in 2:
+		st.escort = {}
+		var path: PackedVector3Array = st.escort_entry(h).paths[i]
+		var meters := 0.0
+		for j in range(1, path.size()):
+			meters += sim._xz(path[j - 1], path[j])
+		var travel := meters / Defs.ESCORT_SPEED
+		# Две одинаковые цифры на часах ещё не означают, что к закату уже поздно.
+		for margin: float in [0.1, 0.0, -0.1]:
+			st.escort = {}
+			st.phase_left = travel + margin
+			var action: Dictionary = st.escort_entry(h).actions[i]
+			sim.command(h.id, action.cmd)
+			hud._update_escort_time()
+			print("  ход %.2f с, до заката %.2f с, дневник %d с, экран: %s · %s" % [
+				travel, st.phase_left, action.seconds, hud._escort_time.text, hud._escort_alert.text])
+			if not hud._escort_time.visible or action.seconds != ceili(travel) or ("%d с хода" % action.seconds) not in hud._escort_time.text \
+					or action.late != (margin <= 0.0) or ("Обоз не успеет!" in hud._escort_alert.text) != action.late:
+				ok = false
+	st.phase_left = Defs.BELL_BEFORE
+	st.escort.status = "ambush"
+	hud._update_escort_time()
+	ok = ok and "Сними засаду" in hud._escort_time.text and "После рога" in hud._escort_alert.text
+	st.escort.status = "moving"
+	st.escort.cursor = st.escort.path.size() - 1
+	st.escort.pos = st.escort.goal + Vector3.RIGHT * (Defs.HORN_BEFORE - 0.1) * Defs.ESCORT_SPEED
+	hud._update_escort_time()
+	print("  перед порогом рога: %s · %s" % [hud._escort_time.text, hud._escort_alert.text])
+	ok = ok and "После рога" not in hud._escort_alert.text and "Сними засаду" not in hud._escort_time.text
+	st.escort.pos = st.escort.goal + Vector3.RIGHT * 0.5
+	st.escort.status = "waiting"
+	st.phase_left = 0.1
+	hud._update_escort_time()
+	print("  на последней секунде: %s · %s" % [hud._escort_time.text, hud._escort_alert.text])
+	ok = ok and "Меньше секунды хода" in hud._escort_time.text and "Без учёта ожидания" in hud._escort_time.text
+	ok = ok and "До заката меньше секунды" in hud._escort_alert.text and "Обоз не успеет!" in hud._escort_alert.text
+	hud.free()
+	return ok
 
 
 ## На обходе при повороте расстояние до ворот по прямой иногда даже растёт.

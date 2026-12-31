@@ -389,13 +389,27 @@ func escort_remaining() -> float:
 	var at: Vector3 = escort.pos
 	if not escort.has("cursor"):
 		return Vector2(at.x - escort.goal.x, at.z - escort.goal.z).length()
+	return _escort_distance(escort.path, at, escort.cursor)
+
+
+## Как при движении повозки, на перепад высоты ход не тратим.
+static func _escort_distance(path: PackedVector3Array, at: Vector3, cursor: int) -> float:
 	var length := 0.0
-	var path: PackedVector3Array = escort.path
-	for i in range(escort.cursor, path.size()):
+	for i in range(cursor, path.size()):
 		var step := path[i] - at
 		length += Vector2(step.x, step.z).length()
 		at = path[i]
 	return length
+
+
+## В дневнике считаем всю дорогу, после выхода — остаток без ожидания и боя.
+## Округляем только для показа. При равенстве закат наступит до шага повозки.
+func escort_eta(road: PackedVector3Array = PackedVector3Array()) -> Dictionary:
+	var meters := escort_remaining() if road.is_empty() else _escort_distance(road, road[0], 1)
+	var travel := meters / Defs.ESCORT_SPEED
+	return {"meters": roundi(meters), "seconds": ceili(travel), "under_second": travel < 1.0,
+		"late": phase == "day" and travel >= phase_left,
+		"horn_late": can_horn() and travel >= Defs.HORN_BEFORE}
 
 
 func epilogue() -> Array:

@@ -1837,22 +1837,20 @@ func _update_escort_time() -> void:
 	if not _escort_time.visible:
 		_escort_alert.hide()
 		return
-	# Остановки не входят в нижнюю оценку. Округляем её вниз только для показа.
-	var travel := st.escort_remaining() / Defs.ESCORT_SPEED
-	var line := "Ещё минимум %d с хода" % floori(travel) if travel >= 1.0 else "Меньше секунды хода"
+	var eta := st.escort_eta()
+	var line := "Меньше секунды хода" if eta.under_second else "Ещё около %d с хода" % eta.seconds
 	if status == "ambush":
 		line += " · Сними засаду!"
 	elif status == "waiting":
 		line += " · Без учёта ожидания"
 	_escort_time.text = line
 
-	# Закат в симуляции наступает до шага повозки, поэтому впритык уже поздно.
 	var alerts := PackedStringArray()
-	if st.phase_left <= Defs.BELL_BEFORE or travel >= st.phase_left:
-		alerts.append("До заката %d с" % ceili(st.phase_left))
-	if travel >= st.phase_left:
+	if st.phase_left <= Defs.BELL_BEFORE or eta.late:
+		alerts.append("До заката меньше секунды" if st.phase_left < 1.0 else "До заката %d с" % ceili(st.phase_left))
+	if eta.late:
 		alerts.append("Обоз не успеет!")
-	elif st.can_horn() and travel >= Defs.HORN_BEFORE:
+	elif eta.horn_late:
 		alerts.append("После рога (Q) обоз не успеет за %d с!" % int(Defs.HORN_BEFORE))
 	_escort_alert.text = " · ".join(alerts)
 	_escort_alert.visible = not alerts.is_empty()
