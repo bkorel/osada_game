@@ -9,8 +9,7 @@ var _phase: float
 var _ship: bool
 var _rig: Skeleton3D
 var _beat_hz: float
-# Порядок костей в сетке общий. Сетка делится между показами фракции, поза — своя.
-static var _weighted_meshes: Dictionary = {}
+const _Wings := preload("res://scripts/view/flight_wings.gd")
 
 
 func _init(view: UnitView, kind: String, center: Vector3, radius: float, rate: float, phase: float) -> void:
@@ -33,13 +32,13 @@ func _init(view: UnitView, kind: String, center: Vector3, radius: float, rate: f
 	match kind:
 		"griffin":
 			_beat_hz = 1.12
-			_bind_wings(kind, Vector2(0.32, 1.45), Vector2(1.05, 2.1))
+			_rig = _Wings.bind(view.model, kind, _Wings.GRIFFIN_SHOULDER, _Wings.GRIFFIN_WRIST)
 		"dragon":
 			_beat_hz = 0.72
-			_bind_wings(kind, Vector2(0.55, 1.95), Vector2(2.35, 3.05))
+			_rig = _Wings.bind(view.model, kind, Vector2(0.55, 1.95), Vector2(2.35, 3.05))
 		"ice_dragon":
 			_beat_hz = 0.61
-			_bind_wings(kind, Vector2(0.63, 2.18), Vector2(2.4, 3.65))
+			_rig = _Wings.bind(view.model, kind, Vector2(0.63, 2.18), Vector2(2.4, 3.65))
 
 
 func pose(time: float) -> void:
@@ -59,58 +58,4 @@ func pose(time: float) -> void:
 		var strength := smoothstep(-0.88, -0.15, sin(beat * 0.18 + _phase))
 		var shoulder := deg_to_rad(-22.0 + strength * 40.0 * sin(beat))
 		var wrist := deg_to_rad(-8.0 + strength * 23.0 * sin(beat - 0.9))
-		for i in 2:
-			var side := -1.0 if i == 0 else 1.0
-			_rig.set_bone_pose_rotation(1 + i * 2, Quaternion(Vector3.BACK, side * shoulder))
-			_rig.set_bone_pose_rotation(2 + i * 2, Quaternion(Vector3.BACK, side * wrist))
-
-
-func _bind_wings(kind: String, shoulder: Vector2, wrist: Vector2) -> void:
-	var body := _view.model.find_child("geometry_0", true, false) as MeshInstance3D
-	_rig = Skeleton3D.new()
-	body.add_child(_rig)
-	_rig.add_bone("body")
-	for side: int in [-1, 1]:
-		var suffix := "_l" if side < 0 else "_r"
-		var base := _rig.add_bone("shoulder" + suffix)
-		var tip := _rig.add_bone("wrist" + suffix)
-		_rig.set_bone_parent(base, 0)
-		_rig.set_bone_parent(tip, base)
-		_rig.set_bone_rest(base, Transform3D(Basis.IDENTITY, Vector3(side * shoulder.x, shoulder.y, 0)))
-		_rig.set_bone_rest(tip, Transform3D(Basis.IDENTITY, Vector3(side * (wrist.x - shoulder.x), wrist.y - shoulder.y, 0)))
-	_rig.reset_bone_poses()
-	if not _weighted_meshes.has(kind):
-		_weighted_meshes[kind] = _weight_mesh(body.mesh, shoulder, wrist)
-	body.mesh = _weighted_meshes[kind]
-	body.skin = _rig.create_skin_from_rest_transforms()
-	body.skeleton = body.get_path_to(_rig)
-	body.extra_cull_margin = wrist.x
-
-
-## Добавляем веса один раз. Цвета, нормали и материалы берём у исходной сетки.
-func _weight_mesh(source: ArrayMesh, shoulder: Vector2, wrist: Vector2) -> ArrayMesh:
-	var mesh := ArrayMesh.new()
-	for surface in source.get_surface_count():
-		var arrays := source.surface_get_arrays(surface)
-		var points: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
-		var bones := PackedInt32Array()
-		var weights := PackedFloat32Array()
-		bones.resize(points.size() * 4)
-		weights.resize(points.size() * 4)
-		for j in points.size():
-			var v := points[j]
-			var x := absf(v.x)
-			# Ноги ниже плеча, всадник, шея и хвост остаются на корпусе.
-			var wing := smoothstep(shoulder.x, shoulder.x * 2.15, x) * smoothstep(shoulder.y * 0.76, shoulder.y, v.y)
-			var tip := smoothstep(wrist.x * 0.75, wrist.x * 1.22, x)
-			var k := j * 4
-			bones[k + 1] = 1 if v.x < 0.0 else 3
-			bones[k + 2] = bones[k + 1] + 1
-			weights[k] = 1.0 - wing
-			weights[k + 1] = wing * (1.0 - tip)
-			weights[k + 2] = wing * tip
-		arrays[Mesh.ARRAY_BONES] = bones
-		arrays[Mesh.ARRAY_WEIGHTS] = weights
-		mesh.add_surface_from_arrays(source.surface_get_primitive_type(surface), arrays)
-		mesh.surface_set_material(surface, source.surface_get_material(surface))
-	return mesh
+		_Wings.flap(_rig, shoulder, wrist)

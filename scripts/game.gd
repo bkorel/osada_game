@@ -9,6 +9,7 @@ signal finished
 signal entered
 
 const BerryView := preload("res://scripts/view/berry_view.gd")
+const _FlierView := preload("res://scripts/view/flier_view.gd")
 const _DragonView := preload("res://scripts/view/dragon_view.gd")
 const CartView := preload("res://scripts/view/cart_view.gd")
 const EscortView := preload("res://scripts/view/escort_view.gd")
@@ -1568,7 +1569,13 @@ func _enemy_model(e: GameState.Enemy) -> String:
 
 func _make_enemy(e: GameState.Enemy, model_name: String) -> UnitView:
 	var d: Dictionary = Defs.ENEMIES[e.kind]
-	var view: UnitView = _DragonView.new(st, e, _structs) if d["role"] == "drake" else UnitView.new()
+	var view: UnitView
+	if d["role"] == "drake":
+		view = _DragonView.new(st, e, _structs)
+	elif e.kind == "vampire" and e.air:
+		view = _FlierView.new(st, e.id, true)
+	else:
+		view = UnitView.new()
 	add_child(view)
 	# У пехоты без факелов тёмный металл теряется на траве.
 	if not d.has("light"):
@@ -1952,7 +1959,7 @@ func _sync_soldiers(dt: float) -> void:
 		var fresh := view == null
 		if fresh:
 			var spec: Dictionary = Defs.SOLDIERS[u.kind]
-			view = UnitView.new()
+			view = _FlierView.new(st, u.id, false) if u.kind == "griffin" else UnitView.new()
 			add_child(view)
 			# В тени стены лунный блик отделяет шлемы и щиты от земли.
 			if u.kind != "worker":

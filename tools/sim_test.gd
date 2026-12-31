@@ -608,6 +608,7 @@ func _suite() -> bool:
 	ok = _run("cyclops_lob", _cyclops_lob) and ok
 	ok = _run("cyclops_club", _cyclops_club) and ok
 	ok = _run("cyclops_goblin", _cyclops_goblin) and ok
+	ok = _run("flight_skin", _flight_skin) and ok
 	ok = _run("griffin_rules", _griffin_rules) and ok
 	ok = _run("griffin_soft", _griffin_soft) and ok
 	ok = _run("griffin_nest", _griffin_nest) and ok
@@ -18746,6 +18747,60 @@ func _crater_fill() -> bool:
 
 
 # ---------- грифон ----------
+
+## Запущенный клип не означает взмах. Проверяем кость, которая держит край крыла.
+func _flight_skin() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var game := _march_view(st)
+	var bird := sim._spawn_soldier(_of_kind(st, "griffin_nest"), "griffin")
+	bird.pos = Vector3(0, st.ground(0, 10) + 4.0, 10)
+	bird.moving = true
+	var bat := sim.spawn_enemy("vampire", Vector3(0, 0, 12))
+	bat.air = true
+	bat.lift = 4.0
+	game._sync_soldiers(0.02)
+	game._sync_enemies(0.02)
+	var ok := true
+	for view: UnitView in [game._soldiers[bird.id], game._enemies[bat.id]]:
+		var mesh := view.model.find_child("geometry_0", true, false) as MeshInstance3D
+		if mesh == null or mesh.skin == null:
+			print("  нет привязки крыла ", view.get_meta("model"))
+			ok = false
+			continue
+		var rig := mesh.get_node(mesh.skeleton) as Skeleton3D
+		var arr := mesh.mesh.surface_get_arrays(0)
+		var vertices: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
+		var weights: PackedFloat32Array = arr[Mesh.ARRAY_WEIGHTS]
+		var bones: PackedInt32Array = arr[Mesh.ARRAY_BONES]
+		var tip := 0
+		for i in vertices.size():
+			if vertices[i].x > vertices[tip].x:
+				tip = i
+		var low := INF
+		var high := -INF
+		for frame in 60:
+			view.follow(view.position, view.rotation.y, true, 1.0 / 60.0)
+			var at := Vector3.ZERO
+			for j in 4:
+				var index := tip * 4 + j
+				var bone := bones[index]
+				# В проверке вне дерева Skeleton3D не обновляет глобальную позу.
+				var pose := rig.get_bone_pose(bone)
+				var rest := rig.get_bone_rest(bone)
+				bone = rig.get_bone_parent(bone)
+				while bone >= 0:
+					pose = rig.get_bone_pose(bone) * pose
+					rest = rig.get_bone_rest(bone) * rest
+					bone = rig.get_bone_parent(bone)
+				at += (pose * rest.affine_inverse() * vertices[tip]) * weights[index]
+			low = minf(low, at.y)
+			high = maxf(high, at.y)
+		print("  размах по высоте ", view.get_meta("model"), " ", high - low)
+		ok = high - low > vertices[tip].x * 0.5 and ok
+	game.free()
+	return ok
+
 
 func _griffin_rules() -> bool:
 	var sky := _griffin_sky()
