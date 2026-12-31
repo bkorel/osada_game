@@ -8,6 +8,88 @@ const FROST := Color(0.44, 0.87, 1.0)
 const FIRE := Color(1.0, 0.53, 0.25)
 const BANNER := Color(1.0, 0.34, 0.16)
 const SHIELD := Color(0.62, 0.82, 1.0)
+const TRAIL_TIME := 0.055
+const TRAIL_LENGTH := 1.65
+
+
+## За кадр широкого взмаха остриё успевает обогнуть героя. Между двумя
+## видимыми позами читаем только цепочку кисти, не двигая сам скелет.
+class BladePath:
+	var clip: Animation
+	var hand: int
+	var rest: Array[Transform3D] = []
+	var positions := PackedInt32Array()
+	var rotations := PackedInt32Array()
+	var clip_time := 0.0
+	var correction := Transform3D.IDENTITY
+	var tips: Array[Vector3] = []
+	var inside: Array[Vector3] = []
+	var times: Array[float] = []
+
+	func _init(player: AnimationPlayer, rig: Skeleton3D) -> void:
+		clip = player.get_animation(player.current_animation)
+		hand = rig.find_bone("hand_r")
+		var path := player.get_node(player.root_node).get_path_to(rig)
+		var bone := hand
+		while bone >= 0:
+			var track := NodePath("%s:%s" % [path, rig.get_bone_name(bone)])
+			rest.append(rig.get_bone_rest(bone))
+			positions.append(clip.find_track(track, Animation.TYPE_POSITION_3D))
+			rotations.append(clip.find_track(track, Animation.TYPE_ROTATION_3D))
+			bone = rig.get_bone_parent(bone)
+
+	func wrist(time: float) -> Transform3D:
+		var pose := Transform3D.IDENTITY
+		for i in rest.size():
+			var joint := rest[i]
+			if positions[i] >= 0:
+				joint.origin = clip.position_track_interpolate(positions[i], time)
+			if rotations[i] >= 0:
+				joint.basis = Basis(clip.rotation_track_interpolate(rotations[i], time))
+			pose = joint * pose
+		return pose
+
+	func add(tip: Vector3, inner: Vector3, time: float) -> void:
+		tips.append(tip)
+		inside.append(inner)
+		times.append(time)
+
+	func reset() -> void:
+		tips.clear()
+		inside.clear()
+		times.clear()
+
+	func sample(view: UnitView, edge: PackedVector3Array, age: float) -> void:
+		var rig := view.hero_tools._rig
+		var grip := rig.global_transform * rig.get_bone_global_pose(hand)
+		var time := view.player.current_animation_position
+		# Переносим шаг, поворот героя и отклонение от попадания на всю дугу.
+		var offset := grip * wrist(time).affine_inverse()
+		if not times.is_empty():
+			var start := times[-1]
+			var span := age - start
+			var jumped := correction.origin.distance_to(offset.origin) > 1.5
+			if span <= 0.0 or span > TRAIL_TIME or time <= clip_time or jumped:
+				reset()
+			else:
+				var local := grip.affine_inverse()
+				var tip := local * edge[0]
+				var inner := local * edge[1]
+				# На развороте концы дуги могут оказаться рядом даже при быстром взмахе.
+				var distance := tips[-1].distance_to(edge[0])
+				var steps := clampi(ceili(maxf(span * 240.0, distance / 0.125)), 1, 24)
+				for i in range(1, steps):
+					var u := float(i) / steps
+					var pose := correction.interpolate_with(offset, u) * wrist(lerpf(clip_time, time, u))
+					add(pose * tip, pose * inner, lerpf(start, age, u))
+		add(edge[0], edge[1], age)
+		clip_time = time
+		correction = offset
+		while times.size() > 48 or (times.size() > 2 and age - times[1] >= TRAIL_TIME):
+			tips.pop_front()
+			inside.pop_front()
+			times.pop_front()
+
 
 class Trace:
 	var kind := ""
@@ -19,8 +101,7 @@ class Trace:
 	var radius := 0.0
 	var hero_id := -1
 	var blade: UnitView
-	var edges: Array[PackedVector3Array] = []
-	var times: Array[float] = []
+	var path: BladePath
 
 var _traces: Array[Trace] = []
 var _batch := ImmediateMesh.new()
@@ -55,7 +136,11 @@ func _trace(kind: String, a: Vector3, b: Vector3, life: float, step: int = 0) ->
 
 func swing(h: GameState.Hero, view: UnitView) -> void:
 	if h.ability_slot == 0 and h.combo > 0:
-		_trace("blade", h.pos, Vector3.FORWARD.rotated(Vector3.UP, h.yaw), 0.29, h.combo)
+		# При наложении взмахов предыдущая дуга догорает на своём месте.
+		for old in _traces:
+			if old.kind == "blade" and old.hero_id == h.id:
+				old.blade = null
+		_trace("blade", h.pos, Vector3.ZERO, 0.22, h.combo)
 		_traces.back().hero_id = h.id
 		_traces.back().blade = view
 
@@ -139,32 +224,96 @@ func _circle(st: GameState, fog: FogView, at: Vector3, radius: float, width: flo
 		visible_prev = shown
 
 
-## Узкий след тянется за остриём, включая обратный взмах и удар сверху.
-## Короткая история в мировых координатах сохраняет длину следа при смене FPS.
-func _blade(item: Trace, fog: FogView) -> void:
-	const TRAIL := 0.075
+## При синхронизации фигур кисть ещё в позе прошлого кадра. Ждём позу,
+## которую получит меш меча, включая поправки модификаторов скелета.
+func _queue_blade(item: Trace, fog: FogView) -> bool:
 	if not is_instance_valid(item.blade):
-		return
+		return false
 	var v := item.blade
-	if not v.visible or v.is_dead() or v.hero_tools == null:
+	if not v.is_visible_in_tree() or v.is_dead() or v.hero_tools == null or v.player == null:
+		return false
+	var rig := v.hero_tools._rig
+	if not is_instance_valid(rig) or not v.player.current_animation.begins_with("attack"):
+		return false
+	if item.path == null:
+		item.path = BladePath.new(v.player, rig)
+	elif item.path.clip != v.player.get_animation(v.player.current_animation):
+		return false
+	var draw := _blade.bind(item, fog)
+	if not rig.skeleton_updated.is_connected(draw):
+		rig.skeleton_updated.connect(draw, CONNECT_ONE_SHOT)
+	return true
+
+
+## У двух половин ленты общая светлая линия. Оба края сходят на нет,
+## у соседних треугольников в стыке одинаковая яркость.
+func _blade_side(a: Vector3, b: Vector3, c: Vector3, d: Vector3, color: Color, start: float, end: float) -> void:
+	_vertex(a, color, start)
+	_vertex(b, color, end)
+	_vertex(c, color, 0.0)
+	_vertex(c, color, 0.0)
+	_vertex(d, color, 0.0)
+	_vertex(a, color, start)
+
+
+func _blade(item: Trace, fog: FogView) -> void:
+	if not _traces.has(item) or not is_instance_valid(item.blade):
 		return
-	while not item.times.is_empty() and item.age - item.times[0] > TRAIL:
-		item.times.pop_front()
-		item.edges.pop_front()
-	if v.player.current_animation.begins_with("attack") and item.age < Defs.SWING_DELAY + TRAIL:
-		var edge := v.hero_tools.blade_segment()
-		if not edge.is_empty() and fog.seen(edge[0].x, edge[0].z):
-			item.edges.append(edge)
-			item.times.append(item.age)
+	var edge := item.blade.hero_tools.blade_segment()
+	if edge.is_empty() or not fog.seen(edge[0].x, edge[0].z):
+		item.path.reset()
+		return
+	var path := item.path
+	path.sample(item.blade, edge, item.age)
+	_draw_trail(item, fog)
+
+
+func _draw_trail(item: Trace, fog: FogView) -> void:
+	var path := item.path
+	if path == null or path.times.size() < 2 or item.age - path.times[-1] >= TRAIL_TIME:
+		return
+	var fade := smoothstep(0.045, 0.12, item.age) * (1.0 - smoothstep(0.17, item.life, item.age))
+	if fade <= 0.0:
+		return
 	var col := GOLD if item.step == 3 else FROST
-	for i in range(1, item.edges.size()):
-		var prev := item.edges[i - 1]
-		var next := item.edges[i]
-		if not fog.seen(prev[0].x, prev[0].z) or not fog.seen(next[0].x, next[0].z):
-			continue
-		var fade := smoothstep(0.045, 0.12, item.times[i]) * (1.0 - smoothstep(0.17, 0.22, item.times[i]))
-		var alpha := fade * (1.0 - smoothstep(0.0, TRAIL, item.age - item.times[i]))
-		_quad(prev[0], next[0], next[1], prev[1], col, alpha * 0.8, 0.0)
+	var prev_tip := path.tips[-1]
+	if not fog.seen(prev_tip.x, prev_tip.z):
+		return
+	var prev_ridge := prev_tip
+	var prev_inner := prev_tip
+	var prev_alpha := fade * 0.3
+	var distance := 0.0
+	# Отсчёт от самого острия. На быстром развороте ограничиваем и длину,
+	# чтобы даже за несколько десятков миллисекунд след не обвил героя.
+	for i in range(path.times.size() - 2, -1, -1):
+		var tip := path.tips[i]
+		var segment := prev_tip.distance_to(tip)
+		distance += segment
+		var age := item.age - path.times[i]
+		var tail := maxf(distance / TRAIL_LENGTH, age / TRAIL_TIME)
+		if tail >= 1.0:
+			var by_length := (distance - TRAIL_LENGTH) / maxf(segment, 0.00001)
+			var by_time := (age - TRAIL_TIME) / (path.times[i + 1] - path.times[i])
+			tip = tip.lerp(prev_tip, maxf(by_length, by_time))
+		elif i == 0:
+			tail = 1.0
+		var width := 0.68 * smoothstep(0.0, 0.28, distance) * (1.0 - smoothstep(0.25, 1.0, tail))
+		var inner := tip.lerp(path.inside[i], width)
+		if not fog.seen(tip.x, tip.z) or not fog.seen(inner.x, inner.z):
+			break
+		var ridge := tip.lerp(inner, 0.22)
+		var alpha := fade * 0.56 * (1.0 - smoothstep(0.05, 1.0, tail))
+		_blade_side(prev_ridge, ridge, tip, prev_tip, col, prev_alpha, alpha)
+		_blade_side(prev_ridge, ridge, inner, prev_inner, col, prev_alpha, alpha)
+		if tail >= 1.0:
+			break
+		prev_tip = tip
+		prev_ridge = ridge
+		prev_inner = inner
+		prev_alpha = alpha
+	if _drawing:
+		_batch.surface_end()
+		_drawing = false
 
 
 func _sweep(item: Trace, t: float) -> void:
@@ -366,8 +515,8 @@ func sync(st: GameState, fog: FogView, dt: float, views: Dictionary, camera: Bas
 	_allies(st, fog, camera, soldiers, shots, aim, aura)
 	for i in range(_traces.size() - 1, -1, -1):
 		var item := _traces[i]
-		# До попадания герой может успеть сделать шаг. После — след остаётся на месте.
-		if item.kind == "blade" and item.age < Defs.SWING_DELAY:
+		# До контакта герой может сделать шаг. Затем точку удара фиксируем.
+		if item.kind == "blade" and item.age < Defs.SWING_DELAY and is_instance_valid(item.blade):
 			var owner_hero: GameState.Hero = st.heroes.get(item.hero_id)
 			if owner_hero != null and owner_hero.alive:
 				item.a = owner_hero.pos
@@ -375,12 +524,20 @@ func sync(st: GameState, fog: FogView, dt: float, views: Dictionary, camera: Bas
 		if item.age >= item.life:
 			_traces.remove_at(i)
 			continue
+		if item.kind == "blade":
+			var hero: GameState.Hero = st.heroes.get(item.hero_id)
+			if hero == null or not hero.alive:
+				_traces.remove_at(i)
+			elif not fog.seen(hero.pos.x, hero.pos.z) or not fog.seen(item.a.x, item.a.z):
+				if item.path != null:
+					item.path.reset()
+			elif not _queue_blade(item, fog):
+				_draw_trail(item, fog)
+			continue
 		if not fog.seen(item.a.x, item.a.z):
 			continue
 		var t := item.age / item.life
 		match item.kind:
-			"blade":
-				_blade(item, fog)
 			"spin":
 				_sweep(item, t)
 			"cry":
@@ -396,3 +553,4 @@ func sync(st: GameState, fog: FogView, dt: float, views: Dictionary, camera: Bas
 					_quad(end, end + Vector3.UP * 0.17, start + Vector3.UP * 0.17, start, FROST if item.kind == "charge" else FIRE, 1.0 - t, 0.0)
 	if _drawing:
 		_batch.surface_end()
+		_drawing = false
