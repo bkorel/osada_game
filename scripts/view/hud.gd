@@ -1697,6 +1697,9 @@ func _watch_prompt(h: GameState.Hero, lines: Array, offer: Dictionary = {}) -> v
 	if not h.alive or h.mount >= 0 or st.over != "" or abilities.selected != 0:
 		return
 	var site: GameState.Struct = offer.get("s")
+	# В дороге сохраняем доступную стройку по E, но освобождаем карту и поле для обоза.
+	if site == null and st.escort.get("status", "") in ["moving", "waiting", "ambush"] and h.pos.distance_to(st.escort.pos) < Defs.HERO_SIGHT_DAY:
+		return
 	var closest := Defs.HERO_SIGHT_NIGHT if st.is_night() else Defs.HERO_SIGHT_DAY
 	if site != null:
 		closest = INF
