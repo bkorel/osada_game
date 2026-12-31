@@ -76,6 +76,11 @@ var _pitch_root: Node3D
 var _pitch_light: OmniLight3D
 var _pitch_phase := 0.0
 var _watch_bow: Node3D
+var _watch_sign: Node3D
+var _watch_stock: Node3D
+var _watch_bolt: Node3D
+var _watch_reload := 0.0
+var _watch_strings: Array[MeshInstance3D] = []
 var _spire: Node3D
 var _gate_ready := false
 var _ring: Node3D
@@ -309,9 +314,15 @@ func _refresh_yard() -> void:
 	_static = _add_model(house)
 	if s.kind == "camp_watch":
 		_watch_deck(_static)
+	# Высота поста в симуляции абсолютная. Доски модели в 7,8 м от её
+	# основания. Подгоняем высоту опор под склон, не смещая точку выстрела.
+	var full := Vector3.ONE
+	if s.kind == "watchtower":
+		full.y = (s.top - s.pos.y) / 7.8
+		_static.scale = full
 	if not quiet:
 		_static.scale = Vector3(1, 0.05, 1)
-		create_tween().tween_property(_static, "scale", Vector3.ONE, 0.5).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+		create_tween().tween_property(_static, "scale", full, 0.5).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 
 
 ## Выбор приходит отдельным событием castle_paths, без обновления здания.
@@ -1163,7 +1174,7 @@ func _build_moat() -> void:
 
 func _wants_process() -> bool:
 	var info: Dictionary = Defs.STRUCT.get(s.kind, {})
-	if _decor_pending:
+	if _decor_pending or _watch_bow != null:
 		return true
 	var pitch := s.kind == "wall" and s.tier >= 2
 	return s.kind in ["gate", "cdoor", "rgate", "sanctuary"] or s.slot or _burn_root != null or info.has("train") or pitch
@@ -1263,16 +1274,43 @@ func _douse_pitch() -> void:
 ## Лёгкий самострел на площадке. Готовой модели нет — фигура из брусков, как колья площадки.
 ## Смотрит наружу, от замка вдоль дороги. Покупка в ярусе: руины фигуру прячут, починка возвращает.
 func _sync_watch_bow() -> void:
-	var on := s.kind == "watchtower" and s.built and s.alive() and s.tier >= 2
+	var on := st.watch_bow(s)
 	if on == (_watch_bow != null):
 		return
 	if _watch_bow != null:
 		_watch_bow.queue_free()
 		_watch_bow = null
+		_watch_sign.queue_free()
+		_watch_sign = null
+		_watch_stock = null
+		_watch_bolt = null
+		_watch_strings.clear()
+		_watch_reload = 0.0
 	if not on:
 		return
 	_watch_bow = _make_watch_bow()
 	add_child(_watch_bow)
+	_watch_sign = _watch_emblem()
+	add_child(_watch_sign)
+
+
+## У подножия орудие нередко выше края экрана. Знак под дощатым
+## ограждением виден с земли даже при пустой площадке.
+func _watch_emblem() -> Node3D:
+	var root := Node3D.new()
+	root.position = Vector3(0, (s.top - s.pos.y) * 0.56, 1.34)
+	var cloth := StandardMaterial3D.new()
+	cloth.albedo_color = Color("20498b")
+	var gold := StandardMaterial3D.new()
+	gold.albedo_color = Color("ffca55")
+	_bow_bar(root, Vector3(1.42, 0.10, 0.12), Vector3(0, 0.72, 0), gold)
+	_bow_bar(root, Vector3(1.14, 1.44, 0.055), Vector3.ZERO, cloth)
+	_bow_bar(root, Vector3(1.15, 0.09, 0.07), Vector3(0, -0.67, 0), gold)
+	_bow_bar(root, Vector3(0.11, 0.98, 0.06), Vector3(0, 0, 0.05), gold)
+	for side in [-1.0, 1.0]:
+		_bow_bar(root, Vector3(0.5, 0.095, 0.06), Vector3(side * 0.22, 0.16, 0.05), gold).rotation.z = -side * 0.41
+		_bow_bar(root, Vector3(0.54, 0.046, 0.06), Vector3(side * 0.22, -0.11, 0.05), gold).rotation.z = side * 0.63
+	return root
 
 
 ## У лагерной модели низкий навес. Над ним — открытый помост на продолжениях
@@ -1292,25 +1330,71 @@ func _watch_deck(root: Node3D) -> void:
 
 func _make_watch_bow() -> Node3D:
 	var root := Node3D.new()
-	root.position = Vector3(0.0, s.top + 0.02, 0.0)
-	var away := Vector2(s.pos.x, s.pos.z)
-	if away.length() < 0.1:
-		away = Vector2(0.0, 1.0)
-	away = away.normalized()
-	# Модель смотрит в −Z. Поворот кладёт нос вдоль дороги, прочь от замка.
-	root.rotation.y = atan2(away.x, -away.y)
-	var wood := StandardMaterial3D.new()
-	wood.albedo_color = Color(0.42, 0.28, 0.16)
+	root.position.y = s.top - s.pos.y
+	root.rotation.y = atan2(-s.pos.x, -s.pos.z) - s.yaw
+	var oak := StandardMaterial3D.new()
+	oak.albedo_color = Color("a15828")
 	var iron := StandardMaterial3D.new()
-	iron.albedo_color = Color(0.45, 0.48, 0.52)
-	# Ложа, плечи и болт в жёлобе. Нос — в −Z, чуть впереди ног дозорного.
-	_bow_bar(root, Vector3(0.2, 0.14, 1.15), Vector3(0.0, 0.32, -0.35), wood)
-	_bow_bar(root, Vector3(1.55, 0.1, 0.12), Vector3(0.0, 0.42, -0.72), wood)
-	_bow_bar(root, Vector3(0.06, 0.06, 0.85), Vector3(0.0, 0.46, -0.95), iron)
+	iron.albedo_color = Color("3d4554")
+	iron.metallic = 0.35
+	var band := StandardMaterial3D.new()
+	band.albedo_color = Color("ffbf52")
+	var steel := StandardMaterial3D.new()
+	steel.albedo_color = Color("cce1ec")
+	# Стойка впереди ног стрелка, жёлоб на высоте выпуска болта.
+	_bow_bar(root, Vector3(0.44, 0.15, 0.50), Vector3(0, 0.08, -0.64), iron)
+	_bow_bar(root, Vector3(0.22, 1.17, 0.22), Vector3(0, 0.70, -0.64), oak)
+	_bow_bar(root, Vector3(0.28, 0.14, 0.28), Vector3(0, 1.16, -0.64), band)
+	_watch_stock = Node3D.new()
+	_watch_stock.position.y = 1.45
+	root.add_child(_watch_stock)
+	_bow_bar(_watch_stock, Vector3(0.26, 0.20, 1.52), Vector3(0, -0.15, -0.89), oak)
+	_bow_bar(_watch_stock, Vector3(0.36, 0.17, 0.30), Vector3(0, -0.09, -1.23), iron)
+	for side in [-1.0, 1.0]:
+		_bow_bar(_watch_stock, Vector3(1.22, 0.15, 0.16), Vector3(0.63 * side, -0.10, -1.11), band).rotation.y = -0.22 * side
+		_bow_bar(_watch_stock, Vector3(0.20, 0.19, 0.19), Vector3(1.20 * side, -0.10, -0.98), iron)
+		_watch_strings.append(_bow_bar(_watch_stock, Vector3(1.2, 0.032, 0.032), Vector3(0.60 * side, 0.0, -0.67), steel))
+	_draw_watch_string(1.0)
+	_watch_bolt = Node3D.new()
+	_watch_stock.add_child(_watch_bolt)
+	_bow_bar(_watch_bolt, Vector3(0.085, 0.085, 1.52), Vector3(0, 0, -1.12), steel)
+	_bow_bar(_watch_bolt, Vector3(0.16, 0.15, 0.24), Vector3(0, 0, -1.91), iron)
 	return root
 
 
-func _bow_bar(parent: Node3D, size: Vector3, at: Vector3, mat: Material) -> void:
+func _draw_watch_string(tension: float) -> void:
+	var pull := 0.61 * tension
+	for i in _watch_strings.size():
+		var side := _watch_strings[i]
+		side.position.z = -0.98 + pull * 0.5
+		side.scale.x = Vector2(1.2, pull).length() / 1.2
+		side.rotation.y = atan2(pull, 1.2) * (-1.0 if i == 0 else 1.0)
+
+
+## Тот же сигнал, что летит клиенту при настоящем выпуске болта.
+## Если цель ушла до конца замаха, ни отката, ни пропажи болта не будет.
+func watch_fired() -> void:
+	if _watch_bow == null:
+		return
+	_watch_reload = Defs.WATCH_BOW_CD
+	_watch_bolt.hide()
+	_draw_watch_string(0.0)
+
+
+func _aim_watch_bow(dt: float) -> void:
+	var man := st.crew_man(s)
+	if man != null and man.kind != "mage" and st.on_platform(man):
+		_watch_bow.rotation.y = lerp_angle(_watch_bow.rotation.y, man.yaw - s.yaw, minf(16.0 * dt, 1.0))
+	if _watch_reload <= 0.0:
+		return
+	_watch_reload = maxf(0.0, _watch_reload - dt)
+	var elapsed := Defs.WATCH_BOW_CD - _watch_reload
+	_watch_stock.position.z = 0.16 * (1.0 - smoothstep(0.0, 0.23, elapsed))
+	_draw_watch_string(smoothstep(0.35, Defs.WATCH_BOW_CD, elapsed))
+	_watch_bolt.visible = _watch_reload <= 0.0
+
+
+func _bow_bar(parent: Node3D, size: Vector3, at: Vector3, mat: Material) -> MeshInstance3D:
 	var mi := MeshInstance3D.new()
 	var box := BoxMesh.new()
 	box.size = size
@@ -1318,6 +1402,7 @@ func _bow_bar(parent: Node3D, size: Vector3, at: Vector3, mat: Material) -> void
 	mi.material_override = mat
 	mi.position = at
 	parent.add_child(mi)
+	return mi
 
 
 ## Внешняя кромка в осях сегмента. wx/wz — мировое смещение наружу, в локальные оси
@@ -1356,6 +1441,8 @@ func _burn_spots() -> Array:
 
 
 func _process(dt: float) -> void:
+	if _watch_bow != null:
+		_aim_watch_bow(dt)
 	if _decor_pending:
 		_sync_castle_decor()
 		if not _decor_pending:

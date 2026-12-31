@@ -1358,6 +1358,13 @@ func _on_fx(kind: String, pos: Vector3, a: Variant, b: Variant, following: Array
 	var known := fog.known(pos.x, pos.z)
 	var seen := fog.seen(pos.x, pos.z)
 	match kind:
+		"combat_sound":
+			if seen and a == "watch_bow":
+				# У эффекта есть точка выстрела, но нет номера расчёта.
+				for view in _structs:
+					if view.s.kind == "watchtower" and Vector2(view.s.pos.x - pos.x, view.s.pos.z - pos.z).length_squared() < 0.25:
+						view.watch_fired()
+						break
 		"magic":
 			if seen:
 				_magic.play(String(a), pos, float(b))

@@ -261,14 +261,25 @@ def watchtower():
         else:
             parts.append(beam(side(k, -1.36, 1.4, deck + 0.98), side(k, 1.36, 1.4, deck + 0.98), 0.1, 0.08, col=dk))
         parts.append(beam(side(k, -1.38, 1.3, roof_z - 0.06), side(k, 1.38, 1.3, roof_z - 0.06), 0.12, 0.12, col=dk))
-    # крыша
-    parts += hip_roof(3.5, 3.5, roof_z - 0.02, 1.05, col=mix(P.wood_dark, P.roof_red, 0.35), rows=4, cols=6, thick=0.07, seed=5, vary=0.16)
-    peak = roof_z + 1.03
-    parts.append(log((0, 0, peak - 0.25), (0, 0, peak + 0.62), 0.035, col=P.wood_dark, seg=5))
-    parts.append(sphere(0.06, at=(0, 0, peak + 0.64), col=P.gold, seg=6, mat=METAL()))
-    flag = raw([(0.03, 0, peak + 0.58), (0.03, 0, peak + 0.18), (0.4, 0.05, peak + 0.5), (0.4, 0.05, peak + 0.26), (0.78, -0.03, peak + 0.4)], [(0, 1, 3, 2), (2, 3, 4)],
+    # Над нижним навесом открытый настил, иначе расчёт стоит на острие крыши.
+    # Верх досок совпадает с высотой расчёта. Вымпел уходит к краю помоста.
+    parts += hip_roof(3.5, 3.5, roof_z - 0.02, 0.72, col=mix(P.wood_dark, P.roof_red, 0.35), rows=4, cols=6, thick=0.07, seed=5, vary=0.16)
+    perch = 7.8
+    for x in (-0.96, 0.96):
+        for y in (-0.96, 0.96):
+            parts.append(slab((0.16, 0.16, perch + 0.34 - roof_z), at=(x, y, (perch + 0.34 + roof_z) / 2), col=dk))
+            parts.append(slab((0.21, 0.21, 0.07), at=(x, y, perch + 0.34), col=P.gold))
+        parts.append(slab((0.18, 2.38, 0.19), at=(x, 0, perch - 0.19), col=dk))
+    for i in range(8):
+        parts.append(slab((2.36, 0.275, 0.1), at=(0, (i - 3.5) * 0.29, perch - 0.05), col=R.choice(WOODS)))
+    for k in range(4):
+        parts.append(slab((1.96, 0.1, 0.09) if k % 2 == 0 else (0.1, 1.96, 0.09), at=side(k, 0, 0.96, perch + 0.22), col=dk))
+    px, py = 0.96, 0.96
+    parts.append(log((px, py, perch), (px, py, perch + 0.94), 0.04, col=P.wood_dark, seg=5))
+    parts.append(sphere(0.065, at=(px, py, perch + 0.95), col=P.gold, seg=6, mat=METAL()))
+    flag = raw([(0.03, 0, 0.88), (0.03, 0, 0.47), (0.4, 0.05, 0.81), (0.4, 0.05, 0.55), (0.78, -0.03, 0.7)], [(0, 1, 3, 2), (2, 3, 4)],
                face_cols=[P.gold, mix(P.gold, P.roof_red, 0.5)], smooth=0, recalc=False)
-    parts.append(flag)
+    parts.append(move(flag, at=(px, py, perch)))
     # лестница
     top = deck + 0.55
     for sx in (-1, 1):
