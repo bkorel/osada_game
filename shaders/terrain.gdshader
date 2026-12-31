@@ -34,16 +34,21 @@ void fragment() {
 		float tuft = texture(noise_tex, wpos.xz * 0.047 + field_offset).r;
 		float patch = smoothstep(0.35, 0.65, tuft * 0.64 + mid * 0.36);
 		float grass = smoothstep(2.6, 4.6, UV.x) * smoothstep(28.0, 31.5, max(abs(wpos.x), abs(wpos.z)));
-		vec3 tone = mix(vec3(0.69, 0.83, 0.88), vec3(1.18, 1.09, 0.91), patch);
-		c *= mix(vec3(1.0), tone, grass * UV.y);
+		// Крупные пятна общие с корнями в grass.gdshader, мелкие зависят от зерна карты.
+		float clearing = smoothstep(0.28, 0.72, big);
+		vec3 turf = mix(vec3(0.096, 0.190, 0.069), vec3(0.190, 0.263, 0.096), clearing);
+		turf *= mix(0.90, 1.08, patch);
+		// Узкие тропы уже вписаны в цвет вершин. Не закрашиваем их зеленью.
+		float meadow = smoothstep(0.0, 0.08, c.g - c.r);
+		c = mix(c, turf, 0.76 * meadow * grass * UV.y);
 		if (UV.x < 5.0) {
 			float d = UV.x + (tuft - 0.5) * 1.6 + (mid - 0.5) * 1.8 + (fine - 0.5) * 0.95;
 			float verge = smoothstep(2.0, 3.85, d);
-			vec3 turf = mix(vec3(0.105, 0.226, 0.044), vec3(0.259, 0.315, 0.062), patch);
+			vec3 ridge_turf = mix(vec3(0.105, 0.226, 0.044), vec3(0.259, 0.315, 0.062), patch);
 			vec3 earth = mix(vec3(0.265, 0.143, 0.060), vec3(0.413, 0.262, 0.119), mid);
 			// На бугорке между колёсами местами пробивается низкая зелень.
 			float ridge = 1.0 - smoothstep(0.22, 0.88, UV.x + (fine - 0.5) * 0.5);
-			earth = mix(earth, turf, ridge * smoothstep(0.35, 0.72, tuft) * 0.65);
+			earth = mix(earth, ridge_turf, ridge * smoothstep(0.35, 0.72, tuft) * 0.65);
 			float wheel = UV.x - 1.06 + (tuft - 0.5) * 0.47 + (mid - 0.5) * 0.23 + (fine - 0.5) * 0.13;
 			float groove = 1.0 - smoothstep(0.055, 0.31, abs(wheel));
 			float lip = 1.0 - smoothstep(0.04, 0.18, abs(wheel - 0.32));
