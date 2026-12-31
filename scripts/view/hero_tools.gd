@@ -144,7 +144,9 @@ func _install(player: AnimationPlayer) -> void:
 	# У экземпляров PackedScene библиотека исходных клипов общая.
 	var lib := AnimationLibrary.new()
 	for clip in player.get_animation_list():
-		if clip != "shoot":
+		if not _knight and clip in ["attack", "attack4"]:
+			lib.add_animation(clip, _aligned_swing(player, clip))
+		elif clip != "shoot":
 			lib.add_animation(clip, player.get_animation(clip))
 	for slot in (1 if _knight else SHOTS.size()):
 		var key: String = "knight" if _knight else SHOTS[slot]
@@ -159,6 +161,24 @@ func _install(player: AnimationPlayer) -> void:
 	player.play("idle", 0.0)
 	player.advance(0.0)
 	player.mixer_applied.connect(_apply_pose.bind(player))
+
+
+## У двух широких взмахов Следопытки клинок пересекает ось удара в разные
+## моменты. Подводим его к ней за четыре полных тика перед уроном на пятом.
+## Ключи сдвигаем только в копии. Длина и обе крайние позы остаются прежними.
+func _aligned_swing(player: AnimationPlayer, name: StringName) -> Animation:
+	if not _clips.has(name):
+		var clip := player.get_animation(name).duplicate() as Animation
+		var contact := 0.418 if name == "attack4" else 0.38
+		var goal := floorf(Defs.SWING_DELAY / Defs.TICK) * Defs.TICK / SWING_TIME
+		var shift := (contact - goal) / sin(PI * contact)
+		for track in clip.get_track_count():
+			for key in clip.track_get_key_count(track):
+				var t := clip.track_get_key_time(track, key) / clip.length
+				if t > 0.0 and t < 1.0:
+					clip.track_set_key_time(track, key, (t - shift * sin(PI * t)) * clip.length)
+		_clips[name] = clip
+	return _clips[name]
 
 
 ## Страж сохраняет родные шаг, плащ и наклон shoot. У следопытки опора и
