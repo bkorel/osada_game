@@ -36,8 +36,10 @@ var _summary: Label
 var _rows := {}
 var _upgrade: Button
 var _title: Label
+var _path_hint: Label
 var _paths: Array[Button] = []
 var _keys: Array[String] = []
+var _previews := HBoxContainer.new()
 var _notice: Label
 var _workshop := GridContainer.new()
 var _purchases := {}
@@ -85,6 +87,7 @@ func _ready() -> void:
 	_build_roster()
 	_build_meals()
 	_title = _label(_development, "", 25, GOLD)
+	_path_hint = _label(_development, "Выбор пути общий и действует до конца партии.", 19, INK)
 	var choices := HBoxContainer.new()
 	choices.add_theme_constant_override("separation", 14)
 	_development.add_child(choices)
@@ -94,6 +97,8 @@ func _ready() -> void:
 		button.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		button.pressed.connect(func() -> void: _ask(_keys[i]))
 		_paths.append(button)
+	_previews.add_theme_constant_override("separation", 14)
+	_development.add_child(_previews)
 	_notice = _label(_development, "", 19, DIM)
 	_notice.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_workshop.columns = 2
@@ -443,6 +448,24 @@ func _refresh_meals() -> void:
 		dish.cmd = offer.cmd
 
 
+func _build_workshop_previews() -> void:
+	# До выбора хост предлагает только общие покупки. Колонки идут в порядке кнопок путей.
+	for path in _keys:
+		var panel := PanelContainer.new()
+		panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var column := _box(_previews, panel, 10)
+		_label(column, "После выбора можно купить", 18, GOLD)
+		for info: Dictionary in Defs.WORKSHOP_UPGRADES.values():
+			if info.path != path:
+				continue
+			var item := VBoxContainer.new()
+			item.add_theme_constant_override("separation", 0)
+			column.add_child(item)
+			var effect := "%s +%d%%" % [info.text, roundi(float(info.bonus) * 100)]
+			_label(item, effect, 18, INK).autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			_label(item, Defs.cost_text(info.cost), 17, DIM)
+
+
 func _refresh_workshop(offers: Dictionary) -> void:
 	for key: String in _purchases:
 		var buy: Button = _purchases[key]
@@ -482,10 +505,16 @@ func refresh(opts: Dictionary) -> bool:
 		return false
 	_keys.assign(paths.keys())
 	var chosen := paths.values().any(func(offer: Dictionary) -> bool: return offer.selected)
+	_workshop.visible = not _tabs.visible
+	_previews.visible = _workshop.visible and not chosen
+	_path_hint.visible = _previews.visible
+	if _previews.visible and _previews.get_child_count() == 0:
+		_build_workshop_previews()
 	var blocked := ""
 	for i in _paths.size():
 		var offer: Dictionary = paths[_keys[i]]
 		var button := _paths[i]
+		button.custom_minimum_size.y = 112 if _previews.visible else 148
 		var price := Defs.cost_text(offer.cost)
 		if offer.selected:
 			price = "Выбрано до конца партии"
@@ -496,13 +525,12 @@ func refresh(opts: Dictionary) -> bool:
 		button.text = "%s\n%s" % [offer.text, price]
 		button.disabled = offer.blocked != ""
 		button.add_theme_color_override("font_disabled_color", GREEN if offer.selected else Color("af9f8c"))
-	_workshop.visible = not _tabs.visible
 	_notice.text = "У всех казарм один общий путь, у мастерской свой. Оба решения действуют до конца партии."
 	if _workshop.visible:
 		_refresh_workshop(opts.get("workshop", {}))
 		_notice.text = "Каждое улучшение можно купить один раз для всего замка."
 		if not chosen:
-			_notice.text = "Два общих улучшения доступны сразу. Выбор пути откроет ещё два."
+			_notice.text = "Общие улучшения можно купить без выбора пути."
 		if blocked != "":
 			_notice.text = "Для выбора пути " + blocked.to_lower() + ". Общие улучшения покупаются отдельно."
 	elif blocked != "":
