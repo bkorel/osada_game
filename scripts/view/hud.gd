@@ -467,6 +467,11 @@ var _cds := {}
 var _prompts: VBoxContainer
 var _toast: Label
 var _toast_t := 0.0
+var _bell := false
+var _dawn: PanelContainer
+var _dawn_text: Label
+var _dawn_hint: Label
+var _dawn_t := 0.0
 var _banner: Label
 var _banner_sub: Label
 var _banner_t := 0.0
@@ -500,6 +505,7 @@ func _notification(what: int) -> void:
 		_danger.hide()
 	_prompts.modulate.a = alpha
 	_tip.modulate.a = alpha
+	_dawn.modulate.a = alpha
 	for label: Label in [_help, _toast, _banner, _banner_sub, _dead, _reload]:
 		label.self_modulate.a = alpha
 
@@ -557,10 +563,15 @@ func setup(p_state: GameState, p_fog: FogView, p_id: int) -> void:
 	_repair_mark.draw.connect(_draw_repair_mark)
 	root.add_child(_repair_mark)
 
-	# ресурсы — слева сверху
+	# Сводка следует за запасами, даже если цель ремонта заняла вторую строку.
+	var left := VBoxContainer.new()
+	left.position = Vector2(16, 14)
+	left.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	left.add_theme_constant_override("separation", 10)
+	root.add_child(left)
 	var res_panel := _panel()
-	res_panel.position = Vector2(16, 14)
-	root.add_child(res_panel)
+	res_panel.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	left.add_child(res_panel)
 	var res_box := VBoxContainer.new()
 	res_box.add_theme_constant_override("separation", 4)
 	res_panel.add_child(res_box)
@@ -593,6 +604,18 @@ func setup(p_state: GameState, p_fog: FogView, p_id: int) -> void:
 	add_child(plan)
 	plan.setup(st, my_id, goal)
 	_carry.draw.connect(_draw_deposit)
+	_dawn = _panel()
+	_dawn.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	_dawn.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_dawn.hide()
+	left.add_child(_dawn)
+	var dawn_box := VBoxContainer.new()
+	dawn_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_dawn.add_child(dawn_box)
+	_dawn_hint = _label(18, CastlePlan.GOLD)
+	dawn_box.add_child(_dawn_hint)
+	_dawn_text = _label(18, INK)
+	dawn_box.add_child(_dawn_text)
 
 	# сутки и камень души — сверху по центру
 	var top := VBoxContainer.new()
@@ -698,6 +721,7 @@ func setup(p_state: GameState, p_fog: FogView, p_id: int) -> void:
 	bottom.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.add_child(bottom)
 	_toast = _label(20, Color(1.0, 0.82, 0.45))
+	_toast.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	_toast.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_shadow(_toast)
 	bottom.add_child(_toast)
@@ -729,7 +753,7 @@ func setup(p_state: GameState, p_fog: FogView, p_id: int) -> void:
 	root.resized.connect(_place_primary)
 	_place_primary()
 	_refresh_primary()
-	_panels = [res_panel, top, minimap, _roster, hero_panel, abilities, primary_button, _prompts, _depot_panel]
+	_panels = [res_panel, _dawn, top, minimap, _roster, hero_panel, abilities, primary_button, _prompts, _depot_panel]
 	_help = _label(14, DIM)
 	_help.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_help.text = _weapon_help
@@ -747,14 +771,17 @@ func setup(p_state: GameState, p_fog: FogView, p_id: int) -> void:
 	mid.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.add_child(mid)
 	_banner = _label(46, INK)
+	_banner.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	_banner.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_shadow(_banner, 10)
 	mid.add_child(_banner)
 	_banner_sub = _label(22, Color(1.0, 0.82, 0.5))
+	_banner_sub.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	_banner_sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_shadow(_banner_sub)
 	mid.add_child(_banner_sub)
 	_dead = _label(26, Color(1.0, 0.6, 0.5))
+	_dead.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	_dead.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_shadow(_dead)
 	mid.add_child(_dead)
@@ -942,6 +969,13 @@ func _place_gather_mark(got: Dictionary, room: int) -> void:
 	var pixels := clampf(_gather_mark.position.distance_to(edge), 19.0, 48.0)
 	_gather_mark.scale = Vector2(1.0, cam.global_basis.z.y) * (pixels / 26.0)
 	_gather_mark.show()
+
+
+## Временные надписи пропускают мышь, но место под ними для цифр занято.
+func number_panels() -> Array[Control]:
+	var panels: Array[Control] = [_banner, _banner_sub, _toast, _dead, _tip, _reload, plan, _choice, _gear, _army, _end]
+	panels.append_array(_panels)
+	return panels
 
 
 func over_panel(at: Vector2) -> bool:
@@ -1190,6 +1224,8 @@ func _place_tip() -> void:
 			pos.x = left
 		else:
 			pos.y = map_rect.end.y
+	if _dawn.visible and Rect2(pos, sz).intersects(_dawn.get_global_rect().grow(8.0)):
+		pos.y = _dawn.get_global_rect().end.y + 8.0
 	_tip.position = pos.clamp(bounds.position, limit)
 
 
@@ -1217,21 +1253,39 @@ func catapult_hint(at: Vector2, left: float, risk: bool) -> void:
 
 
 func toast(text: String) -> void:
+	_bell = false
 	_toast.text = text
 	_toast_t = 2.4
+
+
+func bell() -> void:
+	# Рог может сократить остаток дня и до звонка, и во время предупреждения.
+	_bell = true
+	_toast_t = 5.0
+
+
+func dawn() -> void:
+	_dawn_text.text = plan.dawn()
+	_dawn_hint.text = "Рассвет  ·  [Tab] План двора"
+	if not st.night_report.is_empty():
+		_dawn_hint.text += "  →  Итоги ночи %d" % st.night_report.night
+	_dawn_t = 6.0
+
+
+func scout(title: String, sub: String, dirs: Array) -> void:
+	minimap.scout_dirs = dirs
+	# В готовом тексте сервера остались названия старых точек входа.
+	# Остальной доклад, включая примету, сохраняем как пришёл.
+	for d in dirs:
+		var lane := int(d)
+		if lane >= 0 and lane < Defs.BASES.size():
+			sub = sub.replace(Defs.SPAWN_NAME[lane], Minimap.gate_side(lane))
+	banner(title, sub, 6.0)
 
 
 func banner(title: String, sub: String = "", seconds: float = 4.0) -> void:
 	_banner.text = title
 	_banner_sub.text = sub
-	if not st.night_report.is_empty() and "\n" in sub:
-		var paper := StyleBoxFlat.new()
-		paper.bg_color = Color(0.05, 0.07, 0.09, 0.78)
-		paper.set_corner_radius_all(8)
-		paper.set_content_margin_all(10.0)
-		_banner_sub.add_theme_stylebox_override("normal", paper)
-	else:
-		_banner_sub.remove_theme_stylebox_override("normal")
 	_banner_t = seconds
 
 
@@ -1476,18 +1530,27 @@ func _process(dt: float) -> void:
 		_clock.text = "День %d" % st.day
 		var left := int(ceil(st.phase_left))
 		_sub.text = "до заката %d:%02d" % [left / 60, left % 60]
-		_clock.add_theme_color_override("font_color", INK if left > 20 else Color(1.0, 0.7, 0.4))
+		_clock.add_theme_color_override("font_color", INK if left > Defs.BELL_BEFORE else Color(1.0, 0.7, 0.4))
 	# Предупреждение видно весь отсчёт, даже если на экране уже есть сообщение о бое.
 	_scout_alert.visible = st.is_night() and st.flank_dir >= 0 and st.flank_dir < Defs.BASES.size() and st.flank_left > 0.0 and st.over == ""
 	if _scout_alert.visible:
-		_scout_line.text = "Дозор  ·  Обход %s через %d с" % [["с юга", "с запада", "с востока", "с севера"][st.flank_dir], ceili(st.flank_left)]
+		_scout_line.text = "Дозор  ·  Обход %s через %d с" % [Minimap.gate_side(st.flank_dir), ceili(st.flank_left)]
 		_scout_line.modulate = Color("ff9c77") if st.flank_left <= 5.0 else Color.WHITE
 	var soul := st.sanctuary
 	_set_bar(_soul_fill, soul.hp / soul.max_hp)
 	_soul_fill.color = Color(1.0, 0.3, 0.25).lerp(Color(0.35, 0.85, 1.0), smoothstep(0.15, 0.7, soul.hp / soul.max_hp))
 	_soul_text.text = "Камень души %d / %d" % [int(ceil(soul.hp)), int(soul.max_hp)]
 	_toast_t -= dt
+	if _bell:
+		if st.is_night() or st.over != "" or _toast_t <= 0.0:
+			_bell = false
+			_toast_t = 0.0
+		else:
+			_toast.text = "Колокол  ·  До ночи %d с  ·  За стенами герой привлечёт до %d пехотинцев" % [ceili(st.phase_left), Defs.WAVE_TAIL]
 	_toast.modulate.a = clampf(_toast_t * 2.0, 0.0, 1.0)
+	_dawn_t -= dt
+	_dawn.visible = _dawn_t > 0.0 and not st.is_night() and st.over == "" and not choice_open() and not plan.visible
+	_dawn.modulate.a = clampf(_dawn_t * 1.5, 0.0, 1.0)
 	_banner_t -= dt
 	var a := clampf(_banner_t * 1.5, 0.0, 1.0)
 	_banner.visible = not choice_open()

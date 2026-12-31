@@ -314,6 +314,7 @@ func _build_view() -> void:
 	hud = Hud.new()
 	add_child(hud)
 	hud.setup(st, fog, my_id)
+	_numbers.panels = hud.number_panels()
 	if args.has("plan"):
 		hud.plan.open_plan()
 	get_window().focus_exited.connect(hud.plan.hide)
@@ -1178,27 +1179,24 @@ func _on_event(ev: Array, following: Array) -> void:
 			if sfx != null:
 				sfx.on_fire(String(st.structs[ev[1]].weapon), st.structs[ev[1]].pos)
 		"phase":
-			if ev[1] == "day":
+			# Рог тоже присылает дневную фазу. Уже полученный доклад остаётся до ночи.
+			if ev[1] == "day" and ev[3] == Defs.DAY_LEN:
 				if hud.minimap != null:
 					hud.minimap.scout_dirs = []
-				if ev[3] > 10.0:
-					hud.banner("Рассвет. День %d" % int(ev[2]), hud.plan.dawn(), 6.0)
+				hud.dawn()
 			if sfx != null:
 				sfx.on_phase(String(ev[1]), ev[2], ev[3])
 		"torch", "torches":
 			if castle_torches != null:
 				castle_torches.sync()
 		"scout":
-			# Текст уже собрала Sim.scout_report — одна функция на сервер и знамя.
-			hud.banner(String(ev[4]), String(ev[5]), 6.0)
-			if hud.minimap != null:
-				hud.minimap.scout_dirs = ev[2]
+			hud.scout(ev[4], ev[5], ev[2])
 		"wave":
 			if hud.minimap != null:
 				hud.minimap.scout_dirs = []
 			var names: Array[String] = []
 			for d in ev[2]:
-				names.append(Defs.SPAWN_NAME[int(d)])
+				names.append(Minimap.gate_side(int(d)))
 			hud.banner("Ночь %d: %s" % [st.day, Defs.FACTION_NAME.get(ev[1], "")], "Враг идёт %s. Числом: %d" % [" и ".join(names), int(ev[3])], 6.0)
 		"over":
 			hud.show_end(ev[1])
@@ -1421,7 +1419,7 @@ func _on_fx(kind: String, pos: Vector3, a: Variant, b: Variant, following: Array
 		"horn":
 			hud.toast("Рог протрубил — ночь близко")
 		"bell":
-			hud.toast("Колокол")
+			hud.bell()
 		"stick":
 			if seen and a in ["arrow", "bolt", "musket"] and _point_in_frame(pos):
 				_shot_contact(pos)

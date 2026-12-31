@@ -2,7 +2,7 @@ class_name CastlePlan
 extends Control
 ## Личная цель хранится у игрока. Щелчок на плане не тратит общий запас.
 const EXTENT := Vector2(1160, 784)
-const REPORT_WIDTH := 384.0
+const REPORT_BUTTON := Rect2(751, 56, 377, 40)
 const ORIGIN := Vector2(362, 410)
 const SCALE := 10.8
 const PAPER := Color("f7ebd1")
@@ -30,6 +30,9 @@ var _hint: Label
 var _refresh := 0.0
 var urgent: Array[GameState.Struct] = []
 var _dawn_left := 0.0
+var _show_report := false
+var _walls_at_dawn := ""
+var _repair_at_dawn := ""
 
 
 func setup(st: GameState, my_id: int, hint: Label) -> void:
@@ -49,11 +52,11 @@ func setup(st: GameState, my_id: int, hint: Label) -> void:
 
 
 func _place() -> void:
-	size.x = EXTENT.x if _st.night_report.is_empty() else EXTENT.x + REPORT_WIDTH
 	position = ((get_viewport_rect().size - size) * 0.5).round()
 
 
 func open_plan() -> void:
+	_show_report = false
 	_place()
 	show()
 	_refresh = 0.0
@@ -66,9 +69,15 @@ func inspect(point: Vector2) -> void:
 
 
 func pin(point: Vector2) -> void:
+	# Game забирает клики ещё до GUI. Переключатель работает в тех же координатах, что и план.
+	if REPORT_BUTTON.has_point(point) and _has_report():
+		_show_report = not _show_report
+		queue_redraw()
+		return
 	var s := _pick(point)
 	if s == null or _price(s).is_empty():
 		return
+	_show_report = false
 	target = null if target == s else s
 	_building = not s.built
 	_update_hint()
@@ -99,26 +108,35 @@ func _pick(point: Vector2) -> GameState.Struct:
 	return null
 
 
-## Сводка появляется только при смене ночи на день. Целые постройки и пустые
-## места внешнего кольца в неё не попадают даже при нулевой прочности.
+func _has_report() -> bool:
+	return not _st.is_night() and not _st.night_report.is_empty()
+
+
+## Личные строки у орудий уже входят в урон баллисты и катапульты.
+func _total_damage(report: Dictionary) -> int:
+	var damage := 0.0
+	for row: Dictionary in report.rows.values():
+		damage += float(row.damage)
+	return roundi(damage)
+
+
+## Стоимость и проломы фиксируем до дневного ремонта.
 func dawn() -> String:
-	var report := _st.night_report
-	var summary := _damage_summary()
-	if report.is_empty():
-		return summary
-	var r: Dictionary = report.rows
-	var heroes: int = report.total - int(r.archer.kills + r.ballista.kills + r.catapult.kills + r.other.kills)
-	var parts: Array[String] = ["Повержено %d" % report.total]
-	var kills := {"герои": heroes, "лучники": r.archer.kills, "баллиста": r.ballista.kills, "катапульта": r.catapult.kills, "прочие": r.other.kills}
-	for kind in kills:
-		if kills[kind] > 0:
-			parts.append("%s %d" % [kind, kills[kind]])
-	return "   ·   ".join(parts) + "\n" + summary
+	_record_damage()
+	var lines: Array[String] = []
+	if _has_report():
+		var report := _st.night_report
+		lines.append("Убито %d, из них лучниками %d  ·  Урон %d" % [report.total, report.rows.archer.kills, _total_damage(report)])
+	lines.append(_walls_at_dawn)
+	if _repair_at_dawn != "":
+		lines.append(_repair_at_dawn)
+	return "\n".join(lines)
 
 
-func _damage_summary() -> String:
+func _record_damage() -> void:
 	urgent.clear()
 	_dawn_left = 0.0
+	_repair_at_dawn = ""
 	var breaches := 0
 	var damaged: Array[GameState.Struct] = []
 	for s in _tiles:
@@ -128,7 +146,8 @@ func _damage_summary() -> String:
 			breaches += 1
 		damaged.append(s)
 	if damaged.is_empty():
-		return "Стены и ворота целы. Готовься к следующей ночи."
+		_walls_at_dawn = "Стены и ворота целы"
+		return
 	# Сначала полные проломы, дальше самый низкий процент прочности.
 	damaged.sort_custom(func(a: GameState.Struct, b: GameState.Struct) -> bool:
 		return a.hp / a.max_hp < b.hp / b.max_hp)
@@ -139,9 +158,9 @@ func _damage_summary() -> String:
 		var price := _price(s)
 		for key in price:
 			cost[key] = int(cost.get(key, 0)) + int(price[key])
-	var holes := "Проломов нет" if breaches == 0 else "Проломов — %d" % breaches
-	var which := "отмеченных участков" if urgent.size() > 1 else "отмеченного участка"
-	return "%s   ·   Повреждено участков — %d   ·   [Tab] План двора\nПолная починка %s — %s" % [holes, damaged.size(), which, _repair_text(cost)]
+	var holes := "Проломов нет" if breaches == 0 else "Проломов %d" % breaches
+	_walls_at_dawn = "%s  ·  Повреждено участков %d" % [holes, damaged.size()]
+	_repair_at_dawn = ("Ремонт двух участков" if urgent.size() > 1 else "Ремонт участка") + "  ·  " + _repair_text(cost)
 
 
 func _process(dt: float) -> void:
@@ -155,16 +174,13 @@ func _process(dt: float) -> void:
 			var s := urgent[i]
 			if _dawn_left <= 0.0 or _st.is_night() or s.hp >= s.max_hp:
 				urgent.remove_at(i)
-	if not visible and target == null:
-		return
 	_refresh -= dt
 	if _refresh <= 0.0 or goal_finished():
 		_refresh = 0.15
 		_update_hint()
 		if visible:
-			if (size.x > EXTENT.x) == _st.night_report.is_empty():
-				_place()
-				inspect(get_local_mouse_position())
+			if not _has_report():
+				_show_report = false
 			queue_redraw()
 
 
@@ -215,13 +231,14 @@ func goal_finished() -> bool:
 func _update_hint() -> void:
 	if goal_finished():
 		target = null
+	var report_hint := "  ·  Итоги ночи" if _has_report() else ""
 	if target == null:
-		_hint.text = "[Tab]  План двора"
+		_hint.text = "[Tab]  План двора" + report_hint
 		return
 	var name_text := _title(target)
 	if target.kind in WALLS:
 		name_text += " · " + _side(target)
-	_hint.text = "[Tab]  %s\n%s" % [name_text, _remaining(_price(target), target.built, true)]
+	_hint.text = "[Tab]  %s%s\n%s" % [name_text, report_hint, _remaining(_price(target), target.built, true)]
 
 
 func _side(s: GameState.Struct) -> String:
@@ -303,8 +320,6 @@ func _draw() -> void:
 		draw_circle(here, 5, Color("63c9ff"))
 	_text(Vector2(36, 762), 660, "ЛКМ  ·  личная цель       ПКМ  ·  лучники к стене       Отпусти Tab для выхода", 16, PAPER)
 	_draw_info(_hover if _hover != null else target)
-	if not _st.night_report.is_empty() and size.x > EXTENT.x:
-		_draw_report(_st.night_report)
 
 
 func _draw_tile(s: GameState.Struct) -> void:
@@ -358,8 +373,33 @@ func _draw_info(s: GameState.Struct) -> void:
 	var time := "День %d   ·   до заката %d:%02d" % [_st.day, floori(seconds / 60.0), seconds % 60]
 	if _st.phase == "night":
 		time = "Ночь %d   ·   осталось врагов %d" % [_st.day, _st.wave_left]
-	_text(Vector2(751, 49), 380, time, 20, GOLD)
-	draw_line(Vector2(751, 73), Vector2(1128, 73), LINE)
+	_text(Vector2(751, 41), 380, time, 20, GOLD)
+	if _has_report():
+		var hover := REPORT_BUTTON.has_point(get_local_mouse_position())
+		var caption := "К постройкам и запасам" if _show_report else "Итоги ночи %d" % _st.night_report.night
+		draw_rect(REPORT_BUTTON, Color("514434") if hover else Color("312c25"))
+		draw_rect(REPORT_BUTTON, PAPER if hover else GOLD, false, 1.5)
+		_text(REPORT_BUTTON.position + Vector2(0, 27), REPORT_BUTTON.size.x, caption, 19, PAPER if hover else GOLD, HORIZONTAL_ALIGNMENT_CENTER)
+	else:
+		draw_line(Vector2(751, 73), Vector2(1128, 73), LINE)
+	if _show_report and _has_report():
+		_draw_report(_st.night_report)
+	else:
+		_draw_store(s)
+	draw_line(Vector2(751, 662), Vector2(1128, 662), LINE)
+	if urgent.is_empty():
+		_text(Vector2(751, 701), 380, "Золотая рамка — твоя цель", 17, GOLD)
+	else:
+		_text(Vector2(751, 701), 380, "!   Первыми стоит починить эти участки", 17, BAD)
+	if _st.can_order_bows() or _st.bow_side >= 0:
+		_text(Vector2(751, 731), 380, order_label(_st.bow_side), 18, MINT)
+		var prompt := "ПКМ по стене, чтобы отдать приказ" if _st.bow_side < 0 else "Ещё раз по той же стене — автооборона"
+		_text(Vector2(751, 756), 380, prompt, 16, MUTED)
+	else:
+		_text(Vector2(751, 731), 380, "Для приказов нужна казарма лучников", 16, MUTED)
+
+
+func _draw_store(s: GameState.Struct) -> void:
 	if s == null:
 		_text(Vector2(751, 132), 380, "Выбери место на плане", 26, PAPER)
 		_text(Vector2(751, 175), 380, "Наведи на здание или стену.", 19, MUTED)
@@ -376,17 +416,6 @@ func _draw_info(s: GameState.Struct) -> void:
 		_text(Vector2(779, y), 240, Defs.RES_NAME[res], 18, MUTED)
 		_text(Vector2(1021, y), 100, str(_st.stock.get(res, 0)), 18, PAPER, HORIZONTAL_ALIGNMENT_RIGHT)
 		i += 1
-	draw_line(Vector2(751, 662), Vector2(1128, 662), LINE)
-	if urgent.is_empty():
-		_text(Vector2(751, 701), 380, "Золотая рамка — твоя цель", 17, GOLD)
-	else:
-		_text(Vector2(751, 701), 380, "!   Первыми стоит починить эти участки", 17, BAD)
-	if _st.can_order_bows() or _st.bow_side >= 0:
-		_text(Vector2(751, 731), 380, order_label(_st.bow_side), 18, MINT)
-		var prompt := "ПКМ по стене, чтобы отдать приказ" if _st.bow_side < 0 else "Ещё раз по той же стене — автооборона"
-		_text(Vector2(751, 756), 380, prompt, 16, MUTED)
-	else:
-		_text(Vector2(751, 731), 380, "Для приказов нужна казарма лучников", 16, MUTED)
 
 
 func _draw_details(s: GameState.Struct) -> void:
@@ -420,36 +449,38 @@ func _draw_details(s: GameState.Struct) -> void:
 
 func _draw_report(report: Dictionary) -> void:
 	const NAMES := {"hero_meshy": "Рыцарь", "hero_red": "Следопытка", "archer": "Лучники", "ballista": "Баллиста", "catapult": "Катапульта", "other": "Прочие"}
-	var x := EXTENT.x + 22
-	draw_line(Vector2(EXTENT.x, 28), Vector2(EXTENT.x, 753), LINE)
-	_text(Vector2(x, 49), 340, "Итоги ночи %d" % report.night, 22, GOLD)
-	draw_line(Vector2(x, 73), Vector2(x + 340, 73), LINE)
-	_text(Vector2(x, 130), 340, "Врагов повержено   %d" % report.total, 24, PAPER)
-	_text(Vector2(x, 173), 340, "Защитники", 16, MUTED)
+	var x := REPORT_BUTTON.position.x
+	var width := REPORT_BUTTON.size.x
+	_text(Vector2(x, 133), width, "Ночь %d  ·  Убито %d  ·  Урон %d" % [report.night, report.total, _total_damage(report)], 20, PAPER)
+	_text(Vector2(x, 168), 140, "Защитники", 17, MUTED)
 	for i in 3:
-		_text(Vector2(x + 125 + 72 * i, 173), 69, ["Добил", "Помог", "Урон"][i], 16, MUTED, HORIZONTAL_ALIGNMENT_RIGHT)
-	var y := 212.0
+		_text(Vector2(x + 143 + 78 * i, 168), 78, ["Добил", "Помог", "Урон"][i], 17, MUTED, HORIZONTAL_ALIGNMENT_RIGHT)
+	var y := 200.0
 	for key in NAMES:
 		if not report.rows.has(key):
 			continue
 		_report_row(Vector2(x, y), NAMES[key], report.rows[key])
-		y += 38
-	draw_line(Vector2(x, y - 12), Vector2(x + 340, y - 12), LINE)
+		y += 32
+	draw_line(Vector2(x, y - 15), Vector2(x + width, y - 15), LINE)
 	if not report.gunners.is_empty():
-		_text(Vector2(x, y + 26), 340, "Из них у орудий", 20, GOLD)
-		y += 65
+		_text(Vector2(x, y + 14), width, "Из них у орудий", 19, GOLD)
+		y += 46
 		for key in report.gunners:
 			_report_row(Vector2(x, y), NAMES.get(key, "Герой"), report.gunners[key])
-			y += 38
-		_text(Vector2(x, y + 4), 340, "Уже учтено у баллисты и катапульты.", 16, MUTED)
-	_text(Vector2(x, 686), 340, "Помощь — урон по врагу, которого", 16, MUTED)
-	_text(Vector2(x, 710), 340, "добил другой защитник.", 16, MUTED)
-	_text(Vector2(x, 748), 340, "Сводка доступна до заката", 16, GOLD)
+			y += 32
+		_text(Vector2(x, y), width, "Уже учтено у баллисты и катапульты.", 16, MUTED)
+		y += 32
+	_text(Vector2(x, y + 6), width, "Помощь — урон по врагу, которого", 16, MUTED)
+	_text(Vector2(x, y + 28), width, "добил другой защитник.", 16, MUTED)
+	if _walls_at_dawn != "":
+		_text(Vector2(x, 588), width, "Стены и ворота на рассвете", 19, GOLD)
+		_text(Vector2(x, 612), width, _walls_at_dawn, 17, PAPER)
+		draw_multiline_string(ThemeDB.fallback_font, Vector2(x, 634), _repair_at_dawn, HORIZONTAL_ALIGNMENT_LEFT, width, 16, 2, MUTED)
 
 
 func _report_row(at: Vector2, title: String, row: Dictionary) -> void:
-	_text(at, 125, title, 17, PAPER)
+	_text(at, 140, title, 18, PAPER)
 	var values := [row.kills, row.assists, roundi(row.damage)]
 	for i in 3:
 		var tone := MUTED if values[i] == 0 else (MINT if i == 0 else PAPER)
-		_text(at + Vector2(125 + i * 72, 0), 69, str(values[i]), 18, tone, HORIZONTAL_ALIGNMENT_RIGHT)
+		_text(at + Vector2(143 + i * 78, 0), 78, str(values[i]), 18, tone, HORIZONTAL_ALIGNMENT_RIGHT)

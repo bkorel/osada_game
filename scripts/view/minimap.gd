@@ -111,9 +111,38 @@ func _draw_loot_bag(pos: Vector3) -> void:
 	draw_circle(center, 3.0, cloth, true, -1.0, true)
 
 
+## В scout, wave и flank приходят индексы баз. У старых точек SPAWNS
+## два северных входа, а у Некрополиса одни ворота на севере.
+static func gate_side(lane: int) -> String:
+	var gate: Vector3 = Defs.BASES[lane]["gate"]
+	if absf(gate.x) > absf(gate.z):
+		return "с запада" if gate.x < 0.0 else "с востока"
+	return "с севера" if gate.z < 0.0 else "с юга"
+
+
+func _draw_gates(pulse: float) -> void:
+	var night := st.is_night()
+	var dirs := st.wave_dirs if night else scout_dirs
+	var mid := size * 0.5
+	for d in dirs:
+		var lane := int(d)
+		if lane < 0 or lane >= Defs.BASES.size():
+			continue
+		var gate := _to_map(Defs.BASES[lane]["gate"])
+		if not night:
+			_draw_dir_arrow(gate, mid - gate, pulse)
+		elif lane == st.flank_dir and st.flank_left > 0.0 and st.over == "":
+			# При предупреждении резерв уже добавлен в wave_dirs. Красный
+			# кружок заменит предупреждение только после выхода резерва.
+			draw_circle(gate, 13.0 * pulse, Color("471a12e0"))
+			draw_arc(gate, 13.0 * pulse, 0, TAU, 28, Color("ffac4a"), 1.5, true)
+			_draw_dir_arrow(gate, mid - gate, pulse, Color("ffdb88"))
+		else:
+			draw_circle(gate, 6.0 * pulse, Color(1.0, 0.2, 0.15, 0.85))
+
+
 ## Красная стрелка на каждого живого участника штурма, пока остаток 1–4.
-## Туман не проверяем: иначе метку на карте не найти. Кружки сторон у SPAWNS
-## и стрелки дозора рисуются своим кодом и этой меткой не подменяются.
+## Туман не проверяем: иначе метку на карте не найти.
 func _draw_wave_tail(pulse: float) -> void:
 	if st == null or not st.is_night() or st.wave_left < 1 or st.wave_left > 4:
 		return
@@ -127,8 +156,7 @@ func _draw_wave_tail(pulse: float) -> void:
 		_draw_dir_arrow(at, at - mid, pulse)
 
 
-func _draw_dir_arrow(at: Vector2, outward: Vector2, pulse: float, color: Color = Color(1.0, 0.22, 0.14, 0.9)) -> void:
-	var dir := outward
+func _draw_dir_arrow(at: Vector2, dir: Vector2, pulse: float, color: Color = Color(1.0, 0.22, 0.14, 0.9)) -> void:
 	if dir.length() < 0.01:
 		dir = Vector2(0.0, -1.0)
 	dir = dir.normalized()
@@ -147,23 +175,7 @@ func _draw() -> void:
 	draw_texture_rect(_tex, Rect2(Vector2.ZERO, size), false)
 	var t := Time.get_ticks_msec() * 0.001
 	var pulse := 1.0 + 0.12 * sin(t * 5.0)
-	if st.is_night():
-		for d in st.wave_dirs:
-			var p := _to_map(Defs.SPAWNS[int(d)])
-			draw_circle(p, 6.0 + 3.0 * sin(t * 5.0), Color(1.0, 0.2, 0.15, 0.85))
-		if st.flank_dir >= 0 and st.flank_dir < Defs.BASES.size() and st.flank_left > 0.0 and st.over == "":
-			# Дозор сообщает направление, но не открывает врагов в тумане.
-			var side := _to_map(Defs.BASES[st.flank_dir]["gate"])
-			var inward := (size * 0.5 - side).normalized()
-			var mark := side + inward * 14.0
-			draw_circle(mark, 13.0 * pulse, Color("471a12e0"))
-			draw_arc(mark, 13.0 * pulse, 0, TAU, 28, Color("ffac4a"), 1.5, true)
-			_draw_dir_arrow(mark, inward, pulse, Color("ffdb88"))
-	elif not scout_dirs.is_empty():
-		var mid := size * 0.5
-		for d in scout_dirs:
-			var p := _to_map(Defs.SPAWNS[int(d)])
-			_draw_dir_arrow(p, p - mid, pulse)
+	_draw_gates(pulse)
 	for s in st.structs:
 		if s.kind == "watchtower" and s.built:
 			draw_circle(_to_map(s.pos), 3.0, Color(0.95, 0.85, 0.4))

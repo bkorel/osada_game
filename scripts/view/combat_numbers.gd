@@ -36,6 +36,7 @@ class Pop:
 		return pos.distance_squared_to(point) <= RADIUS * RADIUS and maxf(size.x, maxf(size.y, size.z)) <= SPAN
 
 
+var panels: Array[Control] = []
 var _active: Array[Pop] = []
 var _by_id := {}
 var _font := FontVariation.new()
@@ -195,7 +196,9 @@ func _place(pop: Pop, point: Vector2, half: Vector2, area: Rect2) -> Vector2:
 			var center := base + Vector2(float(col) * step, -row * span.y)
 			if _free(Rect2(center - half, span), area):
 				return center - point
-			if row > 0 and row <= 3 and pop.boulder_name.is_empty():
+			# Под верхней панелью подпись своего валуна может поместиться
+			# только ниже цели. Первый ряд снизу пришёлся бы прямо на неё.
+			if row > 0 and row <= 3 and (pop.boulder_name.is_empty() or row >= 2):
 				center.y = base.y + row * span.y
 				if _free(Rect2(center - half, span), area):
 					return center - point
@@ -212,6 +215,14 @@ func _draw() -> void:
 		return
 	var screen := get_viewport_rect()
 	var area := screen.grow_individual(-10, -95, -10, -145)
+	# К моменту отрисовки контейнеры уже учли новые строки и смену фазы.
+	# HUD и проекция камеры используют одни и те же координаты окна игры.
+	for panel in panels:
+		if not panel.is_visible_in_tree() or panel.modulate.a <= 0.0:
+			continue
+		if panel is Label and panel.text.is_empty():
+			continue
+		_taken.append(panel.get_global_rect().grow(10.0))
 	for pop in _active:
 		if cam.is_position_behind(pop.pos):
 			continue
@@ -233,7 +244,7 @@ func _draw() -> void:
 				pop.half = Vector2(width * 0.5 + 6.0, 26.0 if group else size * 0.53 + 3.0)
 		var half := pop.half * _scale
 		# Учитываем и максимальное расширение пружины.
-		half.x *= 1.07
+		half *= 1.07
 		var anchor := point
 		point.y -= 46.0 + pop.age * 9.0 if named else 44.0 + pop.age * 43.0
 		pop.offset = _place(pop, point, half, area)
