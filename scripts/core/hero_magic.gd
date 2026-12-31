@@ -51,6 +51,8 @@ static func release(sim: Sim, u: GameState.Soldier, shot: GameState.Shot = null)
 	if shot != null and u.volley_left > 0.0 and u.alive and not u.hidden and u.crew < 0:
 		shot.owner = u.volley_owner
 		shot.enchant = u.volley
+		if sim.st.is_night():
+			sim._tally.volley_fire(shot.enchant)
 	sim._emit(sim.st.volley_event(PackedInt32Array([u.id])))
 
 

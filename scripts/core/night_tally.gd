@@ -1,10 +1,37 @@
 extends RefCounted
-## Хост считает только эффективный урон по волне. В сеть уходит один итог за ночь.
+## Хост считает эффективный урон по волне и расход чар лучников. В сеть уходит один итог за ночь.
 ## Личные строки артиллеристов поясняют итоги орудий и не прибавляются к ним.
 var _rows := {}
 var _gunners := {}
 var _hits := {}
 var _kills := 0
+var _volleys := {
+	"fire": {"issued": 0, "fired": 0, "hits": 0, "misses": 0},
+	"ice": {"issued": 0, "fired": 0, "hits": 0, "misses": 0},
+}
+
+
+## Из дневных зарядов в ночь переходят только оставшиеся у лучников и на их стрелах.
+func carry_volleys(st: GameState) -> void:
+	for u: GameState.Soldier in st.soldiers.values():
+		if u.volley != "":
+			volley_issue(u.volley, 1)
+	for s: GameState.Shot in st.shots.values():
+		if s.kind == "arrow" and s.soldier_id >= 0 and s.enchant != "":
+			volley_issue(s.enchant, 1)
+			volley_fire(s.enchant)
+
+
+func volley_issue(key: String, count: int) -> void:
+	_volleys[key].issued += count
+
+
+func volley_fire(key: String) -> void:
+	_volleys[key].fired += 1
+
+
+func volley_land(key: String, hit_target: bool) -> void:
+	_volleys[key]["hits" if hit_target else "misses"] += 1
 
 
 func _row(table: Dictionary, key: String) -> Dictionary:
@@ -70,4 +97,9 @@ func finish(st: GameState) -> Dictionary:
 		_row(_rows, h.look)
 	for key in ["archer", "ballista", "catapult", "other"]:
 		_row(_rows, key)
-	return {"night": st.day, "total": _kills, "rows": _rows, "gunners": _gunners}
+	# На рассвете гаснут даже чары в полёте. Это часть потерь, а не промахи.
+	var volleys := _volleys.duplicate(true)
+	for row: Dictionary in volleys.values():
+		row.unused = row.issued - row.hits - row.misses
+		row.flying = row.fired - row.hits - row.misses
+	return {"night": st.day, "total": _kills, "rows": _rows, "gunners": _gunners, "volleys": volleys}

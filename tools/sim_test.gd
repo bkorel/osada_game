@@ -290,6 +290,7 @@ func _suite() -> bool:
 	ok = _run("volley_loss", _volley_loss) and ok
 	ok = _run("volley_net", _volley_net) and ok
 	ok = _run("volley_dawn", _volley_dawn) and ok
+	ok = _run("volley_tally", _volley_tally) and ok
 	ok = _run("magic_meteor", _magic_meteor) and ok
 	ok = _run("magic_heal", _magic_heal) and ok
 	ok = _run("magic_net", _magic_net) and ok
@@ -26118,3 +26119,65 @@ func _enemy_stride() -> bool:
 	ok = ok and hidden and resumed
 	game.free()
 	return ok
+
+
+func _volley_tally() -> bool:
+	var p := _volley_world("longbow")
+	var sim: Sim = p.sim
+	var st := sim.st
+	var h: GameState.Hero = p.hero
+	var r: GameState.Hero = p.ranger
+	var bow: GameState.Soldier = p.bow
+	var foe: GameState.Enemy = p.foe
+	var second := _plant(sim, "orc", foe.pos + Vector3.BACK * 0.7)
+	var early := sim._spawn_soldier(_bow_arm(st), "archer")
+	var late := sim._spawn_soldier(_bow_arm(st), "archer")
+	for u: GameState.Soldier in [early, late]:
+		u.pos = bow.pos
+		u.target = foe.id
+	st.apply(["phase", "day", st.day, Defs.DAY_LEN])
+	sim.command(h.id, st.horn_offer(h.id).cmd)
+	sim.command(r.id, st.horn_offer(r.id).cmd)
+	sim._tick_phase(Defs.HORN_BEFORE - 1.0)
+	# Из трёх дневных зарядов первый отработал до заката. В ночь переходят
+	# стрела длинного лука и заряд в колчане. Личный болт героя не в счёт.
+	sim.command(h.id, ["ability", 3, h.pos])
+	sim._loose_archer(early, Defs.SOLDIERS.archer)
+	sim._tick_shots(3.0)
+	sim._loose_archer(bow, Defs.SOLDIERS.longbow)
+	sim.command(r.id, ["shoot", Vector3.RIGHT])
+	sim._tick_phase(1.1)
+	if not st.is_night() or st.shots.size() != 2 or late.volley != "fire":
+		return false
+	var hp := second.hp
+	sim._tick_shots(3.0)
+	if second.hp >= hp:
+		return false
+	sim._loose_archer(late, Defs.SOLDIERS.archer)
+	foe.pos += Vector3.BACK * 4.0
+	second.pos += Vector3.BACK * 4.0
+	sim._tick_shots(3.0)
+	# Лёд теряют погибший и сменщик у орудия. Последняя стрела ещё летит.
+	sim.command(r.id, ["ability", 3, r.pos])
+	sim._damage_soldier(early, 999.0)
+	sim._bind_crew(_of_kind(st, "gatetower"), late)
+	sim._loose_archer(bow, Defs.SOLDIERS.longbow)
+	st.night_time = Defs.NIGHT_MAX
+	sim._tick_phase(Defs.TICK)
+	var expected := {
+		"fire": {"issued": 2, "fired": 2, "hits": 1, "misses": 1, "unused": 0, "flying": 0},
+		"ice": {"issued": 3, "fired": 1, "hits": 0, "misses": 0, "unused": 3, "flying": 1},
+	}
+	print("  зачарованные залпы на рассвете ", st.night_report.get("volleys", {}))
+	if st.night_report.get("volleys", {}) != expected:
+		return false
+	sim._tick_shots(3.0)
+	var client := GameState.new(st.map)
+	for ev: Array in sim.events:
+		if ev[0] == "night_report":
+			client.apply(ev)
+	var joined := GameState.new(st.map)
+	joined.unpack_full(st.pack_full())
+	sim._start_night()
+	return client.night_report.volleys == expected and joined.night_report.volleys == expected \
+		and st.night_report.is_empty() and sim._tally.finish(st).volleys.ice.issued == 0

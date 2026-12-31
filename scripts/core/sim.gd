@@ -2134,6 +2134,7 @@ func _prepare_wave(plan: Dictionary, dirs: Array) -> void:
 func _start_night() -> void:
 	_escort.dusk(self)
 	_tally = NightTally.new()
+	_tally.carry_volleys(st)
 	st.night_time = 0.0
 	_tail_of.clear()
 	_tail_hero = -1
@@ -10175,6 +10176,8 @@ func _land_archer(s: GameState.Shot) -> void:
 		hit = true
 	# В круг попадания могут войти несколько врагов. Чары срабатывают один раз,
 	# после обычного урона по всем, чтобы не отнять у лучника добивание.
+	if s.enchant != "" and st.is_night():
+		_tally.volley_land(s.enchant, hit)
 	if primary != null:
 		HeroMagic.hit(self, s.owner, s.enchant, primary, true)
 	if not hit:

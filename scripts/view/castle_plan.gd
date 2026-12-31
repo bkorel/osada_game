@@ -611,31 +611,50 @@ func _draw_report(report: Dictionary) -> void:
 	const NAMES := {"hero_meshy": "Рыцарь", "hero_red": "Следопытка", "archer": "Лучники", "ballista": "Баллиста", "catapult": "Катапульта", "other": "Прочие"}
 	var x := REPORT_BUTTON.position.x
 	var width := REPORT_BUTTON.size.x
-	_text(Vector2(x, 133), width, "Ночь %d  ·  Убито %d  ·  Урон %d" % [report.night, report.total, _total_damage(report)], 20, PAPER)
-	_text(Vector2(x, 168), 140, "Защитники", 17, MUTED)
+	_text(Vector2(x, 126), width, "Ночь %d  ·  Убито %d  ·  Урон %d" % [report.night, report.total, _total_damage(report)], 20, PAPER)
+	_text(Vector2(x, 154), 140, "Защитники", 17, MUTED)
 	for i in 3:
-		_text(Vector2(x + 143 + 78 * i, 168), 78, ["Добил", "Помог", "Урон"][i], 17, MUTED, HORIZONTAL_ALIGNMENT_RIGHT)
-	var y := 200.0
+		_text(Vector2(x + 143 + 78 * i, 154), 78, ["Добил", "Помог", "Урон"][i], 17, MUTED, HORIZONTAL_ALIGNMENT_RIGHT)
+	var y := 180.0
 	for key in NAMES:
 		if not report.rows.has(key):
 			continue
 		_report_row(Vector2(x, y), NAMES[key], report.rows[key])
-		y += 32
+		y += 26
 	draw_line(Vector2(x, y - 15), Vector2(x + width, y - 15), LINE)
 	if not report.gunners.is_empty():
-		_text(Vector2(x, y + 14), width, "Из них у орудий", 19, GOLD)
-		y += 46
+		_text(Vector2(x, y + 7), width, "У орудий · уже учтено выше", 18, GOLD)
+		y += 33
 		for key in report.gunners:
 			_report_row(Vector2(x, y), NAMES.get(key, "Герой"), report.gunners[key])
-			y += 32
-		_text(Vector2(x, y), width, "Уже учтено у баллисты и катапульты.", 16, MUTED)
-		y += 32
-	_text(Vector2(x, y + 6), width, "Помощь — урон по врагу, которого", 16, MUTED)
-	_text(Vector2(x, y + 28), width, "добил другой защитник.", 16, MUTED)
+			y += 26
+	_text(Vector2(x, y), width, "Помощь — урон или лёд. Добил союзник.", 16, MUTED)
+	if report.has("volleys"):
+		_draw_volleys(Vector2(x, y + 30), report.volleys)
 	if _walls_at_dawn != "":
 		_text(Vector2(x, 588), width, "Стены и ворота на рассвете", 19, GOLD)
 		_text(Vector2(x, 612), width, _walls_at_dawn, 17, PAPER)
 		draw_multiline_string(ThemeDB.fallback_font, Vector2(x, 634), _repair_at_dawn, HORIZONTAL_ALIGNMENT_LEFT, width, 16, 2, MUTED)
+
+
+func _draw_volleys(at: Vector2, volleys: Dictionary) -> void:
+	var width := REPORT_BUTTON.size.x
+	_text(at, width, "Зачарованные залпы лучников", 19, GOLD)
+	var col := width / 6.0
+	for i in 5:
+		var title: String = ["Выдано", "Стрел", "В цель", "Мимо", "Сгорело"][i]
+		_text(at + Vector2(col * (i + 1), 24), col, title, 15, MUTED, HORIZONTAL_ALIGNMENT_CENTER)
+	for key in ["fire", "ice"]:
+		var row: Dictionary = volleys[key]
+		var pos := at + Vector2(0, 46 if key == "fire" else 68)
+		_text(pos, col, "Огонь" if key == "fire" else "Лёд", 17, PAPER)
+		var values := [row.issued, row.fired, row.hits, row.misses, row.unused]
+		for i in values.size():
+			var tone := MUTED if values[i] == 0 else PAPER
+			_text(pos + Vector2(col * (i + 1), 0), col, str(values[i]), 17, tone, HORIZONTAL_ALIGNMENT_CENTER)
+	_text(at + Vector2(0, 90), width, "Выдано с учётом запаса на закате.", 16, MUTED)
+	if volleys.fire.flying + volleys.ice.flying > 0:
+		_text(at + Vector2(0, 111), width, "Сгорело в полёте · огонь %d, лёд %d" % [volleys.fire.flying, volleys.ice.flying], 16, MUTED)
 
 
 func _report_row(at: Vector2, title: String, row: Dictionary) -> void:
