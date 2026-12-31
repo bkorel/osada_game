@@ -144,7 +144,7 @@ func _install(player: AnimationPlayer) -> void:
 	# У экземпляров PackedScene библиотека исходных клипов общая.
 	var lib := AnimationLibrary.new()
 	for clip in player.get_animation_list():
-		if not _knight and clip in ["attack", "attack4"]:
+		if not _knight and clip in ["attack", "attack2", "attack4"]:
 			lib.add_animation(clip, _aligned_swing(player, clip))
 		elif clip != "shoot":
 			lib.add_animation(clip, player.get_animation(clip))
@@ -163,17 +163,21 @@ func _install(player: AnimationPlayer) -> void:
 	player.mixer_applied.connect(_apply_pose.bind(player))
 
 
-## У двух широких взмахов Следопытки клинок пересекает ось удара в разные
+## У взмахов и укола Следопытки клинок пересекает ось удара в разные
 ## моменты. Подводим его к ней за четыре полных тика перед уроном на пятом.
 ## Ключи сдвигаем только в копии. Длина и обе крайние позы остаются прежними.
 func _aligned_swing(player: AnimationPlayer, name: StringName) -> Animation:
 	if not _clips.has(name):
 		var clip := player.get_animation(name).duplicate() as Animation
-		var contact := 0.418 if name == "attack4" else 0.38
+		var contact: float = {"attack": 0.38, "attack2": 0.32, "attack4": 0.418}[name]
 		var goal := floorf(Defs.SWING_DELAY / Defs.TICK) * Defs.TICK / SWING_TIME
 		var shift := (contact - goal) / sin(PI * contact)
 		for track in clip.get_track_count():
-			for key in clip.track_get_key_count(track):
+			# При сдвиге вперёд начинаем с конца, иначе ключ перескочит
+			# через ещё не сдвинутого соседа и нарушит нумерацию.
+			var count := clip.track_get_key_count(track)
+			for index in count:
+				var key := count - 1 - index if shift < 0.0 else index
 				var t := clip.track_get_key_time(track, key) / clip.length
 				if t > 0.0 and t < 1.0:
 					clip.track_set_key_time(track, key, (t - shift * sin(PI * t)) * clip.length)
@@ -336,6 +340,13 @@ func animate(view: UnitView, dt: float, dodge_left: float, fired: bool, directio
 
 
 func _apply_pose(player: AnimationPlayer) -> void:
+	# В исходном выпаде остриё уходит справа от цели. Доворачиваем корпус
+	# в начале укола и отпускаем перед обратным взмахом. Ноги не трогаем.
+	if not _knight and player.current_animation == "attack2":
+		var t := player.current_animation_position / player.current_animation_length
+		var reach := smoothstep(0.12, 0.32, t) * (1.0 - smoothstep(0.41, 0.59, t))
+		var turn := Basis(_frame.y, deg_to_rad(14.0) * reach)
+		_rotate(_spine, turn * _bone_pose(_spine).basis)
 	if _dash_left > 0.0:
 		_dodge_pose(player.current_animation != "idle" or offhand)
 	else:
