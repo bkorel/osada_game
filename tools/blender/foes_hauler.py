@@ -65,14 +65,16 @@ def hauler():
 
 	# --- лицо, шапка того же цвета, что плащ ---
 	for sx in (-1.0, 1.0):
-		eye = b.hd(sx * 0.058, hr * 0.78, 0.02)
-		b.add(sphere(0.022, at=eye, col=P.white, seg=8), "head")
-		b.add(sphere(0.011, at=eye + Vector((0.0, 0.014, 0.0)), col=P.black, seg=6), "head")
-		b.add(box((0.055, 0.014, 0.014), at=eye + Vector((0.0, 0.004, 0.028)), col=HAIR, bevel=0.004, seg=1, rot=(8, sx * 12, 0)), "head")
-		b.add(sphere(0.035, at=b.hd(sx * hr * 0.78, -0.01, -0.02), col=HAIR, scale=(0.65, 0.9, 1.3), seg=8), "head")
-	b.add(sphere(0.024, at=b.hd(0.0, hr * 0.92, -0.035), col=mix(SKIN, "#804030", 0.18), scale=(0.8, 1.15, 0.75), seg=8), "head")
-	b.add(sphere(1.0, at=b.hd(0.0, hr * 0.62, -0.095), col=mix(SKIN, "#000000", 0.18), scale=(0.045, 0.018, 0.012), seg=8), "head")
-	b.add(sphere(1.0, at=b.hd(0.0, hr * 0.42, -0.085), col=HAIR, scale=(0.075, 0.04, 0.055), seg=8), "head")
+		# У висков поверхность головы уходит назад. Разворачиваем бровь и зрачок вдоль неё.
+		eye = b.hd(sx * 0.058, hr * 0.91, 0.018)
+		b.add(sphere(0.028, at=eye, col=P.white, seg=8, scale=(1.0, 0.85, 1.1)), "head")
+		b.add(sphere(0.016, at=eye + Vector((sx * 0.002, 0.017, 0.0)), col=P.black, seg=8), "head")
+		b.add(box((0.064, 0.019, 0.015), at=eye + Vector((0.0, -0.005, 0.043)),
+			col=HAIR, bevel=0.005, seg=1, rot=(8, sx * 9, -sx * 21)), "head")
+		b.add(sphere(0.038, at=b.hd(sx * hr * 0.96, 0.0, -0.021), col=SKIN, scale=(0.68, 0.78, 1.12), seg=8), "head")
+		b.add(sphere(0.052, at=b.hd(sx * hr * 0.86, 0.047, 0.046), col=HAIR, scale=(0.61, 1.0, 1.4), seg=8), "head")
+	b.add(sphere(0.03, at=b.hd(0.0, hr * 0.98, -0.03), col=mix(SKIN, "#a24530", 0.23), scale=(0.85, 1.1, 0.78), seg=8), "head")
+	b.add(sphere(1.0, at=b.hd(0.0, hr * 0.87, -0.085), col="#692f24", scale=(0.039, 0.013, 0.009), seg=8), "head")
 	# Купол шире и выше черепа: токарный конус оставлял дырку, и кожа торчала в темени.
 	crown = b.hd(0.0, 0.02, 0.10)
 	cap = sphere(0.22, col=CLOAK, scale=(1.08, 1.02, 0.58), seg=14)
