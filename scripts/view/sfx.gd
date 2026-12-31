@@ -44,12 +44,13 @@ class Voice:
 	func playing() -> bool:
 		return player.playing or (_side != null and _side.playing)
 
-	func start(stream: AudioStream, pitch: float, pan: float) -> void:
+	func start(stream: AudioStream, pitch: float, pan: float, bus: StringName = &"Master") -> void:
 		# Один слот играет либо обычный звук, либо направленный. Рог и голоса
 		# после вытеснения удара идут через прежний проигрыватель без панорамы.
 		if is_zero_approx(pan):
 			if _side != null:
 				_side.stop()
+			player.bus = bus
 			player.stream = stream
 			player.pitch_scale = pitch
 			player.volume_db = linear_to_db(gain)
@@ -67,6 +68,7 @@ class Voice:
 			_side.get_viewport().size_changed.connect(_place)
 		_pan = pan
 		_place()
+		_side.bus = bus
 		_side.stream = stream
 		_side.pitch_scale = pitch
 		# В центре Godot 2D даёт по 0,5 на канал. Сохраняем суммарную мощность.
@@ -139,6 +141,28 @@ var _cry_pitch := {}
 var _war_cry_waiting := false
 var _replaced_cue := ""
 var _combo_target := -1
+var _combat_bus: StringName = &"Master"
+
+
+## Отдельный запас по громкости для одновременных ударов и криков.
+## Общую шину не трогаем: музыка и сигналы сохраняют прежнюю динамику.
+func _enter_tree() -> void:
+	_combat_bus = StringName("Combat_%d" % get_instance_id())
+	var index := AudioServer.bus_count
+	AudioServer.add_bus()
+	AudioServer.set_bus_name(index, _combat_bus)
+	AudioServer.set_bus_send(index, &"Master")
+	var limiter := AudioEffectHardLimiter.new()
+	limiter.pre_gain_db = -6.0
+	limiter.ceiling_db = -7.5
+	AudioServer.add_bus_effect(index, limiter)
+
+
+func _exit_tree() -> void:
+	var index := AudioServer.get_bus_index(_combat_bus)
+	if index > 0:
+		AudioServer.remove_bus(index)
+	_combat_bus = &"Master"
 
 
 func _ready() -> void:
@@ -245,7 +269,8 @@ func play(name: String, gain: float = 1.0, pitch: float = 1.0, priority: Priorit
 		_next_variant[name] = (index + 1) % choices.size()
 	voice.priority = priority
 	voice.gain = gain
-	voice.start(stream, pitch, pan)
+	var direct := name in ["horn", "bell", "dawn", "dusk", "crack", "boulder"]
+	voice.start(stream, pitch, pan, &"Master" if direct else _combat_bus)
 	return true
 
 
