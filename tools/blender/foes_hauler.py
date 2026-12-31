@@ -34,6 +34,40 @@ def make_sack():
 	return join([body, lump, tie], "sack")
 
 
+def make_cape():
+	# Изнанка и подогнутый край замыкают полотно. У одинарной сетки при взгляде
+	# спереди пропадали целые грани, по бокам оставались две полоски.
+	bm = bmesh.new()
+	rows = []
+	for z, width, back, curve, fold in [
+		(0.092, 0.099, 0.036, 0.030, 0.000),
+		(0.063, 0.152, 0.094, 0.063, 0.000),
+		(0.014, 0.202, 0.138, 0.086, 0.003),
+		(-0.095, 0.241, 0.172, 0.085, 0.012),
+		(-0.265, 0.255, 0.207, 0.077, 0.020),
+		(-0.451, 0.282, 0.261, 0.060, 0.026),
+		(-0.482, 0.279, 0.268, 0.056, 0.024),
+	]:
+		points = []
+		for i in range(-8, 9):
+			u = i / 8
+			ridge = math.cos(3 * math.pi * u)
+			hem = max(0, -z - 0.12) * (0.20 * u * u - 0.035 * ridge)
+			points.append(Vector((width * u, -back + curve * u * u - fold * ridge, z + hem)))
+		row = [bm.verts.new(p) for p in points]
+		row.extend(bm.verts.new(p + Vector((0, 0.013, 0))) for p in reversed(points))
+		if rows:
+			prev = rows[-1]
+			for i in range(len(row)):
+				bm.faces.new((prev[i - 1], prev[i], row[i], row[i - 1]))
+		rows.append(row)
+	for row in (rows[0], rows[-1]):
+		for i in range(len(row) // 2 - 1):
+			bm.faces.new((row[i], row[i + 1], row[-2 - i], row[-1 - i]))
+	bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
+	return kit._finish(bm, "cape", CLOAK, None, 54)
+
+
 def hauler():
 	reset()
 	b = Foe("hauler", hip=0.90, shoulder_w=0.27, torso_r=(0.19, 0.235, 0.21), torso_flat=0.80,
@@ -83,12 +117,7 @@ def hauler():
 	b.add(cap, "head")
 	b.mark()
 
-	# Плащ со спины и с плеч, спереди вырез: рубаха остаётся видна. Знаков нет.
-	cape = lathe([(0.32, -0.55), (0.26, -0.18), (0.18, 0.0), (0.10, 0.07)],
-		col=CLOAK, seg=16, scale=(1.15, 0.88, 1.0), smooth=180, cap=False)
-	cut(cape, lambda c, n: c.y > 0.03)
-	ragged(cape, 0.045, seed=3)
-	b.add(move(cape, at=J["shoulders"] + Vector((0.0, -0.045, -0.02)), rot=(-s["lean"], 0, 0)), "chest")
+	b.add(move(make_cape(), at=J["shoulders"] + Vector((0.0, -0.045, -0.02)), rot=(-s["lean"], 0, 0)), "chest")
 
 	# --- мешок на своей кости, обе руки на горловине ---
 	b.prop("sack", SACK_C, parent="chest")
