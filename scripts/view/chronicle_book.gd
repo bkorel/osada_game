@@ -209,7 +209,53 @@ func _wrap(p: Vector2, txt: String, px: int, color: Color, width: float, lines: 
 	draw_multiline_string(font, p, txt, HORIZONTAL_ALIGNMENT_LEFT, width, px, lines, color)
 
 
+## Знак на корешке повторяет большую печать. На ней загорается по камню за ступень.
+func _relic(p: Vector2, slot: int, scale_by: float, ink: Color) -> void:
+	var h: GameState.Hero = st.heroes.get(owner_id)
+	if h == null:
+		return
+	var item: Dictionary = HeroRelics.ITEMS[h.look][slot]
+	var rank := HeroRelics.stage(h, slot)
+	draw_set_transform(_origin() + p, 0.0, Vector2.ONE * scale_by)
+	var light := ink if rank > 0 else ASH
+	var dark := light.darkened(0.44)
+	match item.key:
+		"oak":
+			var shield := PackedVector2Array([Vector2(-9, -10), Vector2(-5, -10), Vector2(-5, -6), Vector2(-2, -6), Vector2(-2, -10), Vector2(2, -10), Vector2(2, -6), Vector2(5, -6), Vector2(5, -10), Vector2(9, -10), Vector2(8, 4), Vector2(0, 11), Vector2(-8, 4), Vector2(-9, -10)])
+			draw_colored_polygon(shield.slice(0, -1), dark)
+			draw_polyline(shield, light, 1.45, true)
+			draw_polyline(PackedVector2Array([Vector2(-5, 0), Vector2(0, 4), Vector2(5, 0)]), light, 1.8, true)
+		"bell":
+			draw_circle(Vector2(0, -8), 2.7, light, false, 1.4, true)
+			var shell := PackedVector2Array([Vector2(-9, 4), Vector2(-6, 0), Vector2(-5, -5), Vector2(0, -7), Vector2(5, -5), Vector2(6, 0), Vector2(9, 4)])
+			draw_colored_polygon(shell, dark)
+			draw_polyline(shell, light, 1.5, true)
+			draw_line(Vector2(-10, 5), Vector2(10, 5), light, 2, true)
+			draw_circle(Vector2(0, 8), 2.6, light, true, -1, true)
+		"feather":
+			var vane := PackedVector2Array([Vector2(-6, 6), Vector2(-6, -1), Vector2(-3, -5), Vector2(9, -11), Vector2(7, -3), Vector2(1, 1), Vector2(5, 0), Vector2(2, 4)])
+			draw_colored_polygon(vane, light)
+			draw_line(Vector2(-8, 10), Vector2(6, -7), dark, 1.6, true)
+			draw_line(Vector2(-9, 11), Vector2(-5, 6), light, 1.6, true)
+		"shuttle":
+			var loom := PackedVector2Array([Vector2(-10, 8), Vector2(-6, -1), Vector2(3, -8), Vector2(10, -9), Vector2(7, -1), Vector2(-3, 7), Vector2(-10, 8)])
+			draw_colored_polygon(loom.slice(0, -1), dark)
+			draw_polyline(loom, light, 1.5, true)
+			for i in range(-1, 2):
+				var off := Vector2(2.4, -2) * i
+				draw_line(Vector2(-2, -3) + off, Vector2(2, 2) + off, light, 1.4, true)
+			draw_arc(Vector2(4, 7), 4, -0.6, 3.4, 12, light, 1.2, true)
+	draw_set_transform(_origin())
+	if scale_by > 1.0:
+		for i in 3:
+			var at := p + Vector2((i - 1) * 15, 33)
+			draw_circle(at, 4.2, JADE if i < rank else EDGE, i < rank, 1.3 if i >= rank else -1.0, true)
+
+
 func _seal(p: Vector2, ink: Color, i: int) -> void:
+	if i in [1, 2]:
+		_relic(p, i - 1, 1.0, ink)
+		return
 	var steps := PackedVector2Array([p + Vector2.UP * 12, p + Vector2.RIGHT * 10, p + Vector2.DOWN * 12, p + Vector2.LEFT * 10, p + Vector2.UP * 12])
 	draw_polyline(steps, ink, 1.8, true)
 	if i == 0:
@@ -269,6 +315,11 @@ func _draw() -> void:
 			_wrap(Vector2(x, y + 31), Chronicle.memory(st, i), 18, PAPER, w, 2)
 		return
 	_line(Vector2(x, 43), String(page.stage).to_upper(), 16, HONEY, w - 110)
+	if _index in [1, 2]:
+		var at := Vector2(x + w - 181, 55)
+		draw_circle(at, 47, Color("#101921"))
+		draw_arc(at, 47, 0.0, TAU, 64, EDGE, 1.5, true)
+		_relic(at - Vector2(0, 5), _index - 1, 2.1, HONEY)
 	_line(Vector2(x, 92), page.title, 34, PAPER, w)
 	draw_line(Vector2(x, 114), Vector2(PAGE.x - 30, 114), EDGE)
 	_wrap(Vector2(x, 152), page.lore, 21, PAPER, w, 4)
