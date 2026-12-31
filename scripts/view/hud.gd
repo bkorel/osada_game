@@ -38,6 +38,7 @@ var _weapon_help: String
 var _battle_help: String
 var hero_rects: Array[Rect2] = []
 var _fog: FogView
+var in_close_combat: Callable
 var _gear: HeroPanel
 var _army: ArmyPanel
 var _panels: Array[Control] = []
@@ -1717,6 +1718,10 @@ func _watch_prompt(h: GameState.Hero, lines: Array, offer: Dictionary = {}) -> v
 			minimap.watch_points = points
 			minimap.watch_index = i
 	if minimap.watch_points.is_empty():
+		return
+	# Разметка на карте остаётся, текст не отвлекает от атаки.
+	# На месте всегда показываем действие E, даже в разгар боя.
+	if site == null and (h.dodge_left > 0.0 or (in_close_combat.is_valid() and in_close_combat.call(h))):
 		return
 	var selected: String = Minimap.WATCH_LABELS[minimap.watch_index]
 	var cost: Dictionary = offer.get("cost", Defs.STRUCT.watchtower.cost)

@@ -333,6 +333,7 @@ func _build_view() -> void:
 	hud = Hud.new()
 	add_child(hud)
 	hud.setup(st, fog, my_id)
+	hud.in_close_combat = _wall_in_combat
 	_numbers.panels = hud.number_panels()
 	hud.hero_rects = _numbers.hero_rects
 	if args.has("plan"):
