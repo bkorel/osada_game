@@ -300,6 +300,7 @@ func _suite() -> bool:
 	ok = _run("relic_sites", _relic_sites) and ok
 	ok = _run("relic_choices", _relic_choices) and ok
 	ok = _run("relic_preview", _relic_preview) and ok
+	ok = _run("relic_gift_skills", _relic_gift_skills) and ok
 	ok = _run("relic_combat", _relic_combat) and ok
 	ok = _run("relic_net", _relic_net) and ok
 	ok = _run("relic_gear", _relic_gear) and ok
@@ -26782,6 +26783,75 @@ func _epilogue_memory() -> bool:
 		print("  ", before[0], " · ", before[2], " ", before[3])
 	print("  ширина строк эпилога %.0f из 1194, снимок клиента совпал" % widest)
 	return widest <= 1194.0
+
+
+## Закрытый приём откладывает эффект дара, но в кузнице дар уже можно выбрать.
+func _relic_gift_skills() -> bool:
+	var pack := _forge_arms_world()
+	var st: GameState = pack.st
+	var sim: Sim = pack.sim
+	var ranger := sim.add_hero(2, "hero_red")
+	var slots := {"repel": 1, "heart": 1, "anvil": 0, "echo": 1, "barb": 1, "flurry": 1, "spring": 2, "shower": 3}
+	var font := ThemeDB.fallback_font
+	var w := ChronicleBook.PAGE.x - ChronicleBook.LEFT - 62
+	var column := (w - 12) * 0.5 - 28
+	var widest := 0.0
+	for h: GameState.Hero in [pack.hero, ranger]:
+		h.pos = pack.forge.pos
+		h.xp = Defs.HERO_LEVEL_XP.back()
+		for item: Dictionary in HeroRelics.ITEMS[h.look]:
+			h.relics[item.key] = 1
+		for levels: Array in [[1, 0, 0], [1, 1, 0], [2, 0, 1], [3, 2, 3]]:
+			h.ability_levels.assign(levels)
+			h.ability_cd.fill(5.0)
+			for row: Dictionary in st.relic_entries(h):
+				if row.actions.size() != 2 or not _relic_preview_fits(row):
+					return false
+				for action: Dictionary in row.actions:
+					var slot: int = slots[action.cmd[1]]
+					var locked: bool = slot > 0 and levels[slot - 1] == 0
+					var expected := "Приём не нужен"
+					if slot > 0:
+						expected = ("Открой «%s»" if locked else "«%s» открыт") % HeroTechniques.title(h.look, slot)
+					if action.get("skill_hint", "") != expected or action.get("needs_unlock") != locked \
+							or not action.ok or st.relic_event(h, action.cmd).is_empty():
+						print("  ", action.title, " · ожидалось: ", expected, " · получено: ", action.get("skill_hint", "нет подсказки"))
+						return false
+					widest = maxf(widest, font.get_string_size(expected, HORIZONTAL_ALIGNMENT_LEFT, -1, 16).x)
+					# Дневник подбирает кегль от 16 вниз. Оставляем хотя бы 15 для двух строк.
+					var size := font.get_multiline_string_size(action.upgraded, HORIZONTAL_ALIGNMENT_LEFT, column, 15)
+					if size.y > font.get_height(15) * 2 + 2:
+						print("  Больше двух строк после усиления: ", action.upgraded, " ", size)
+						return false
+				var stage_w := font.get_string_size(row.stage.to_upper(), HORIZONTAL_ALIGNMENT_LEFT, -1, 16).x
+				var effect_w := font.get_string_size(row.effect, HORIZONTAL_ALIGNMENT_LEFT, -1, 16).x
+				var progress_w := font.get_string_size(row.progress, HORIZONTAL_ALIGNMENT_LEFT, -1, 16).x
+				if not row.stage.contains("Личный выбор без отмены") or stage_w > w - 240 or effect_w + 12 + progress_w > w:
+					print("  ", row.title, " · заголовок ", stage_w, " · эффект с опытом ", effect_w + 12 + progress_w)
+					return false
+		print("  ", h.look, " · проверены оба предмета и четыре дара")
+	# Передача чар идёт от героя. «Ливень» расширяет только дождь в точке прицела.
+	ranger.ability_levels[2] = 0
+	ranger.ability_cd.fill(0.0)
+	var before: Dictionary = st.relic_entries(ranger)[1]
+	ranger.enchant = "ice"
+	var yard := _bow_arm(st)
+	var near := sim._spawn_soldier(yard, "archer")
+	var far := sim._spawn_soldier(yard, "longbow")
+	near.pos = ranger.pos + Vector3.LEFT
+	far.pos = ranger.pos + Vector3.RIGHT * (Defs.AURA_RADIUS + 0.1)
+	if st.relic_entries(ranger)[1] != before or not _relic_click(sim, ranger, 1, 1):
+		return false
+	sim.command(ranger.id, ["ability", 3, far.pos])
+	if ranger.ability_levels[2] != 0 or ranger.rain_left > 0.0 or near.volley != "":
+		return false
+	ranger.ability_points = Defs.ABILITY_COST
+	sim.command(ranger.id, st.ability_offer(ranger, 3).cmd)
+	sim.command(ranger.id, ["ability", 3, far.pos])
+	print("  Подсказки о приёмах: до %.0f из %.0f пикселей" % [widest, column])
+	print("  «Ливень» · лучник у героя: ", near.volley, " · у цели без чар: ", far.volley == "")
+	return widest <= column and ranger.rain_left > 0.0 and ranger.rain_radius() > Defs.RAIN_RADIUS \
+		and near.volley == "ice" and far.volley == ""
 
 
 ## Сравниваем обещание до выбора с действием, которое затем разрешит сервер.

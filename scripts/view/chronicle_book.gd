@@ -493,9 +493,10 @@ func _action_frame(r: Rect2, action: Dictionary, i: int, visit: bool = false) ->
 
 ## У обоих даров один срок. Нынешний и будущий эффекты стоят на одной высоте в обеих колонках.
 func _gifts(page: Dictionary, x: float, w: float) -> void:
-	_line(Vector2(x + 147, 43), page.progress, 16, ASH)
 	_wrap(Vector2(x, 144), page.lore, 20, PAPER, w, 2)
-	_wrap(Vector2(x, 203), page.effect, 18, JADE, w, 1)
+	var progress_w := get_theme_default_font().get_string_size(page.progress, HORIZONTAL_ALIGNMENT_LEFT, -1, 16).x
+	_wrap(Vector2(x, 203), page.effect, 16, JADE, w - progress_w - 12, 1)
+	_line(Vector2(x + w - progress_w, 203), page.progress, 16, ASH)
 	_wrap(Vector2(x, 233), page.hint, 17, HONEY, w, 1)
 	_wrap(Vector2(x, 258), page.upgrade, 17, PAPER, w, 1)
 	var span := (w + 12) * 0.5
@@ -504,10 +505,11 @@ func _gifts(page: Dictionary, x: float, w: float) -> void:
 		var r := Rect2(x + span * i, 276, span - 12, 208)
 		_action_frame(r, action, i)
 		var width := r.size.x - 28
-		_wrap(r.position + Vector2(14, 55), action.text, 16, PAPER, width, 3)
-		draw_line(r.position + Vector2(14, 110), r.position + Vector2(r.size.x - 14, 110), EDGE)
-		_line(r.position + Vector2(14, 133), "После усиления", 16, HONEY)
-		_wrap(r.position + Vector2(14, 156), action.upgraded, 16, JADE, width, 3)
+		_line(r.position + Vector2(14, 53), action.skill_hint, 16, HONEY if action.needs_unlock else JADE, width)
+		_wrap(r.position + Vector2(14, 76), action.text, 16, PAPER, width, 3)
+		draw_line(r.position + Vector2(14, 131), r.position + Vector2(r.size.x - 14, 131), EDGE)
+		_line(r.position + Vector2(14, 152), "После усиления", 16, HONEY)
+		_wrap(r.position + Vector2(14, 174), action.upgraded, 16, JADE, width, 2)
 
 
 ## Общий масштаб и север сверху. Подсвечиваем дорогу под указателем.
