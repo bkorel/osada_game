@@ -2718,6 +2718,8 @@ func _struct_lines(s: GameState.Struct) -> PackedStringArray:
 		lines.append("Здоровье %d / %d" % [maxi(int(ceil(s.hp)), 0), int(round(s.max_hp))])
 	if s.kind == "depot":
 		lines.append_array(hud.plan.depot_tip(s))
+	if s.kind == "camp_workshop" and s.camp >= 0:
+		_shop_tip(lines, s)
 	if _struct_has_tier(info, s.kind):
 		lines.append("Ярус %d" % s.tier)
 	# Орудие на башне. Стена и ворота оружия не несут — строки атаки у них нет.
@@ -2726,6 +2728,27 @@ func _struct_lines(s: GameState.Struct) -> PackedStringArray:
 		if w.has("dmg"):
 			lines.append("Атака %d" % roundi(st.weapon_damage(s.weapon)))
 	return lines
+
+
+## Подготовка относится к лагерю целиком. Не обещаем снять бойца из волны:
+## отправку подкрепления решают состав атаки и оставшийся бюджет.
+func _shop_tip(lines: PackedStringArray, s: GameState.Struct) -> void:
+	var faction: String = Defs.BASES[s.camp].faction
+	var unit: String = Defs.CAMP_BONUS.camp_workshop[faction][0]
+	lines.append("%s   ·   %s" % [Defs.CAMP_SIDES[s.camp], Defs.FACTION_NAME[faction]])
+	if s.alive():
+		lines.append("Возможное подкрепление — %s" % Defs.ENEMIES[unit].name)
+		lines.append("Снос сбросит ступени мастерской")
+		if st.is_night():
+			lines.append("Текущая волна уже вышла")
+	if not st.camp_intel.has(s.camp):
+		lines.append("Разведка днём у ворот лагеря")
+		return
+	var report: Array = st.camp_intel[s.camp]
+	var skill: Dictionary = Defs.CAMP_TRAINING[faction]
+	var effect := String(skill.effect) % (int(skill.step) * int(report[1]))
+	lines.append("Лагерь на день %d   ·   %d/%d" % [report[0], report[1], report[2]])
+	lines.append("%s   ·   J — дневник" % effect)
 
 
 func _enemy_lines(e: GameState.Enemy) -> PackedStringArray:
