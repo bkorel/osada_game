@@ -122,6 +122,25 @@ const ENCOUNTER_REWARDS := [
 	[{"iron": 6}, {"wood": 14}],
 	[{"food": 16}, {"stone": 14}],
 ]
+
+# Обоз. Груз зависит от решения в главе, состав засады — от дороги.
+const ESCORT_SPEED := 2.6
+const ESCORT_REACH := 5.0
+const ESCORT_HP := 140.0
+const ESCORT_RADIUS := 0.8
+const ESCORT_ATTACK_FROM := 5.0
+const ESCORT_GOODS := [
+	[{"food": 10}, {"wood": 10}],
+	[{"iron": 5}, {"stone": 12}],
+	[{"food": 14}, {"iron": 6}],
+	[{"wood": 16}, {"crystal": 2}],
+]
+const ESCORT_RAIDERS := [
+	[["goblin", "goblin", "goblin"], ["goblin"]],
+	[["knight", "torchbearer", "torchbearer"], ["torchbearer", "torchbearer"]],
+	[["wolf", "wolf", "wolf", "wolf"], ["wolf", "wolf"]],
+	[["zombie", "skeleton", "skeleton", "skeleton"], ["skeleton", "skeleton", "skeleton"]],
+]
 const CORPSE_TIME := 30.0      # труп лежит и может встать, секунд
 
 # Герой

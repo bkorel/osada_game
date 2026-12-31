@@ -372,6 +372,10 @@ func _suite() -> bool:
 	ok = _run("tale_deadline", _tale_deadline) and ok
 	ok = _run("chronicle", _chronicle) and ok
 	ok = _run("tale_guard", _tale_guard) and ok
+	ok = _run("escort_routes", _escort_routes) and ok
+	ok = _run("escort_guard", _escort_guard) and ok
+	ok = _run("escort_ambush", _escort_ambush) and ok
+	ok = _run("escort_dusk", _escort_dusk) and ok
 	ok = _run("shot_wall", _shot_wall) and ok
 	ok = _run("shot_ballista_over", _shot_ballista_over) and ok
 	ok = _run("shot_ballista_tower", _shot_ballista_tower) and ok
@@ -25506,3 +25510,312 @@ func _hud_battle() -> bool:
 				print("  подсказка %s закрыла %s при наведении на %s" % [tip, panel, at])
 				ok = false
 	return ok
+
+
+## Обе дороги должны быть известны до выбора и проходимы целиком, включая повороты.
+func _escort_routes() -> bool:
+	for world in [1, 3, 7, 11, 19, 23, 42, 101]:
+		var st := GameState.new(WorldMap.new(world))
+		var sim := Sim.new(st, world)
+		if world == 11:
+			_watch_build(st)
+			st.apply(["crater", 1.0, 47.0, 1.7, 5.0])
+		var a := sim.add_hero(1)
+		var b := sim.add_hero(2, "hero_red")
+		if not st.has_method("escort_entry"):
+			print("  нет продолжения дела с обозом")
+			return false
+		var starts := []
+		for n in 4:
+			st.day = 1 + n * Defs.CHAPTER_DAYS
+			if not st.call("escort_entry", a).is_empty():
+				return false
+			var story := st.story_entry(a)
+			a.pos = story.target
+			sim.command(1, story.actions[1 if world == 7 else 0].cmd)
+			if not st.call("escort_entry", b).is_empty():
+				return false
+			story = st.story_entry(b)
+			b.pos = story.target
+			sim.command(2, story.actions[0].cmd)
+			var row: Dictionary = st.call("escort_entry", a)
+			if row.is_empty() or row.actions.size() != 2 or starts.has(row.target) or st.inside_walls(row.target):
+				return false
+			if world == 7 and n == 0:
+				print("  для окна, старт %s, финиш %s, %s, %s" % [row.target, row.other, row.actions[0].title, row.actions[1].title])
+			starts.append(row.target)
+			var short := 0.0
+			for i in 2:
+				var road: PackedVector3Array = row.paths[i]
+				if road.size() < 3 or road[0] != row.target or road[-1] != row.other:
+					return false
+				var length := 0.0
+				var prev := road[0]
+				for p in road:
+					length += prev.distance_to(p)
+					if not is_equal_approx(p.y, st.ground(p.x, p.z)):
+						return false
+					for j in range(1, 11):
+						var at := prev.lerp(p, j / 10.0)
+						if not st.hero_fits(at.x, at.z) or st.node_blocks(WorldMap.cell_of(at.x, at.z)):
+							print("  зерно %d, глава %d, путь %d упёрся в %s" % [world, n + 1, i + 1, at])
+							return false
+					prev = p
+				if i == 0:
+					short = length
+				elif length < short + 5.0 or row.actions[0].text == row.actions[1].text:
+					return false
+			if st.call("escort_entry", b).paths != row.paths:
+				return false
+		print("  зерно %d, четыре старта, восемь дорог проходимы" % world)
+	return true
+
+
+## Перехват команды до подхода, в другой день, второй игрок и вновь закрытый проход.
+func _escort_guard() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var a := sim.add_hero(1)
+	var b := sim.add_hero(2, "hero_red")
+	if not st.has_method("escort_entry"):
+		return false
+	st.chronicle.routes[0] = -2
+	var row: Dictionary = st.call("escort_entry", a)
+	var cmd: Array = row.actions[0].cmd
+	sim.command(1, cmd)
+	if row.actions[0].ok or not st.get("escort").is_empty():
+		print("  выбран путь издалека")
+		return false
+	a.pos = row.target
+	a.alive = false
+	sim.command(1, cmd)
+	a.alive = true
+	a.mount = 0
+	sim.command(1, cmd)
+	a.mount = -1
+	st.phase = "night"
+	sim.command(1, cmd)
+	st.phase = "day"
+	var forged := cmd.duplicate()
+	forged[2] = -1
+	sim.command(1, forged)
+	forged[2] = -2
+	forged[-1] = 1.0
+	sim.command(1, forged)
+	forged[-1] = 3
+	sim.command(1, forged)
+	sim.command(1, cmd.slice(0, 2))
+	st.day += 1
+	sim.command(1, cmd)
+	row = st.call("escort_entry", a)
+	if not row.actions[0].ok or not st.get("escort").is_empty():
+		print("  принята старая или поддельная команда")
+		return false
+	var before := st.pack_full()
+	sim.command(1, row.actions[0].cmd)
+	b.pos = a.pos
+	sim.command(2, row.actions[1].cmd)
+	var trip: Dictionary = st.get("escort")
+	if trip.route != 1 or trip.day != 2 or trip.path != row.paths[0] or not st.call("escort_entry", b).actions.is_empty():
+		print("  вторая команда затёрла первую")
+		return false
+	var start: Vector3 = trip.pos
+	a.pos = Defs.HERO_SPAWN
+	b.mount = 0
+	sim.tick(0.1)
+	b.mount = -1
+	b.pos = start
+	b.alive = false
+	b.respawn = 10.0
+	sim.tick(0.1)
+	if trip.status != "waiting" or trip.pos != start:
+		print("  повозка двинулась без героя на ногах")
+		return false
+	b.alive = true
+	for i in 10:
+		sim.tick(0.05)
+	if trip.status != "moving" or trip.pos == start or trip.pos.distance_to(start) > 2.5:
+		print("  не подхватил второй герой")
+		return false
+	var client := GameState.new(WorldMap.new(7))
+	client.unpack_full(bytes_to_var(var_to_bytes(before)))
+	var updates := 0
+	for ev: Array in sim.events:
+		if String(ev[0]).begins_with("escort"):
+			updates += 1
+			client.apply(bytes_to_var(var_to_bytes(ev)))
+	if updates >= 10 or client.get("escort").pos.distance_to(trip.pos) > 0.6 or client.get("escort").path != trip.path:
+		print("  события обоза разошлись с хостом")
+		return false
+	var pit: Vector3 = trip.path[3]
+	sim._emit(["crater", pit.x, pit.z, 1.7, 5.0])
+	for i in 40:
+		b.pos = trip.pos
+		sim.tick(0.1)
+		if not st.hero_fits(trip.pos.x, trip.pos.z):
+			print("  провал в воронку")
+			return false
+	print("  смена охраны, событий со старта %d, у ямы %s" % [updates, trip.status])
+	return trip.pos.distance_to(start) < start.distance_to(pit) and trip.status in ["waiting", "failed"]
+
+
+func _escort_to_fight(sim: Sim, h: GameState.Hero, route: int) -> Array:
+	var st := sim.st
+	var row: Dictionary = st.call("escort_entry", h)
+	if row.is_empty() or row.actions.size() != 2:
+		return []
+	var old := st.enemies.keys()
+	h.pos = row.target
+	sim.command(h.id, row.actions[route - 1].cmd)
+	var trip: Dictionary = st.get("escort")
+	if trip.is_empty() or trip.route != route:
+		return []
+	for i in 300:
+		var prev: Vector3 = trip.pos
+		h.pos = prev
+		sim.tick(0.1)
+		if prev.distance_to(trip.pos) > 0.5 or not st.hero_fits(trip.pos.x, trip.pos.z):
+			return []
+		if trip.status == "ambush":
+			var foes := []
+			for e: GameState.Enemy in st.enemies.values():
+				if e.id not in old and e.alive and e.camp >= 0 and e.pos.distance_to(trip.pos) < 15.0:
+					foes.append(e)
+			return foes
+	return []
+
+
+## Обе дороги в каждой главе, без подмены смертей и начисления груза вручную.
+func _escort_ambush() -> bool:
+	var hard := [0, 0, 0, 0]
+	for route in [1, 2]:
+		var st := GameState.new(WorldMap.new(7))
+		var sim := Sim.new(st, 7)
+		var h := sim.add_hero(1)
+		if not st.has_method("escort_entry"):
+			return false
+		var client := GameState.new(WorldMap.new(7))
+		for n in 4:
+			st.apply(["phase", "day", 1 + n * Defs.CHAPTER_DAYS, Defs.DAY_LEN])
+			if not st.call("escort_entry", h).is_empty():
+				return false
+			sim.events.clear()
+			var story: int = [-2, -1, -2, -2][n]
+			st.chronicle.routes[n] = story
+			var good: String = ["wood", "iron", "iron", "crystal"][n]
+			var row: Dictionary = st.call("escort_entry", h)
+			var stale: Array = row.actions[0].cmd
+			var foes := _escort_to_fight(sim, h, route)
+			if foes.is_empty() or (route == 2 and foes.size() >= hard[n]) or st.wave_left != 0:
+				print("  глава %d, путь %d, засада не соответствует дороге" % [n + 1, route])
+				return false
+			hard[n] = foes.size()
+			var trip: Dictionary = st.get("escort")
+			client.unpack_full(bytes_to_var(var_to_bytes(st.pack_full())))
+			for part: Array in st.pack_dynamic():
+				client.unpack_dynamic(bytes_to_var(var_to_bytes(part)), -1)
+			if client.get("escort") != trip or client.get("escort").status != "ambush":
+				return false
+			for e: GameState.Enemy in foes:
+				if not client.enemies.has(e.id) or client.enemies[e.id].camp < 0:
+					return false
+			h.pos = trip.pos
+			var before: int = st.stock[good]
+			for i in 250:
+				for e: GameState.Enemy in foes:
+					if e.alive:
+						sim.command(1, ["atk", e.pos - h.pos])
+						break
+				sim.tick(0.05)
+				if trip.status != "ambush":
+					break
+			if trip.status != "moving" or trip.hp <= 0 or st.stock[good] != before:
+				print("  глава %d, путь %d, после боя %s, прочность %d" % [n + 1, route, trip.status, trip.hp])
+				return false
+			for e: GameState.Enemy in foes:
+				if e.alive or e.hp > 0.0 or not e.spent:
+					return false
+			h.pos = Defs.HERO_SPAWN
+			sim.tick(0.1)
+			if trip.status != "waiting" or st.get("rescued")[n] != 0:
+				return false
+			for i in 250:
+				h.pos = trip.pos
+				sim.tick(0.1)
+				if trip.status == "success":
+					break
+			var paid: int = st.stock[good]
+			var cargo := Chronicle._gift({good: paid - before})
+			if trip.status != "success" or trip.pos != trip.goal or st.get("rescued")[n] != route or paid <= before or cargo not in row.effect:
+				print("  глава %d, путь %d, на финише %s, %s" % [n + 1, route, trip.status, cargo])
+				return false
+			h.pos = trip.path[0]
+			sim.command(1, stale)
+			sim.tick(0.1)
+			if paid != st.stock[good] or st.chronicle.routes[n] != story or not st.call("escort_entry", h).actions.is_empty():
+				return false
+			for ev: Array in sim.events:
+				if String(ev[0]).begins_with("escort"):
+					client.apply(bytes_to_var(var_to_bytes(ev)))
+			if client.get("rescued") != st.get("rescued") or client.get("escort") != trip:
+				return false
+			st.apply(["phase", "day", st.day + 1, Defs.DAY_LEN])
+			client.unpack_full(bytes_to_var(var_to_bytes(st.pack_full())))
+			if not client.call("escort_entry", h).actions.is_empty() or client.get("rescued")[n] != route:
+				return false
+			print("  глава %d, путь %d, мечом отбито %d, %s" % [n + 1, route, foes.size(), cargo])
+		if st.get("rescued") != [route, route, route, route]:
+			return false
+	return true
+
+
+func _escort_dusk() -> bool:
+	var st := GameState.new(WorldMap.new(11))
+	var sim := Sim.new(st, 11)
+	var h := sim.add_hero(1)
+	if not st.has_method("escort_entry"):
+		return false
+	st.chronicle.routes[0] = -2
+	var wood: int = st.stock.wood
+	var retry: Array = st.call("escort_entry", h).actions[1].cmd
+	var foes := _escort_to_fight(sim, h, 1)
+	if foes.is_empty():
+		return false
+	h.pos = Defs.HERO_SPAWN
+	for i in 300:
+		sim.tick(0.1)
+		if st.get("escort").status == "failed":
+			break
+	if st.get("escort").hp > 0 or not st.call("escort_entry", h).actions.is_empty():
+		return false
+	for e: GameState.Enemy in foes:
+		if st.enemies.has(e.id):
+			return false
+	st.apply(["phase", "day", 2, Defs.DAY_LEN])
+	h.pos = st.call("escort_entry", h).target
+	sim.command(1, retry)
+	if not st.get("escort").is_empty():
+		return false
+	foes = _escort_to_fight(sim, h, 2)
+	if foes.is_empty():
+		return false
+	for e: GameState.Enemy in foes:
+		sim._forget_enemy(e)
+	sim.tick(0.1)
+	if st.get("escort").status != "failed":
+		return false
+	st.apply(["phase", "day", 5, Defs.DAY_LEN])
+	foes = _escort_to_fight(sim, h, 1)
+	if foes.is_empty():
+		return false
+	st.phase_left = 0.01
+	sim.tick(0.05)
+	if not st.is_night() or st.get("escort").status != "failed" or st.wave_left != st.wave_total:
+		return false
+	for e: GameState.Enemy in foes:
+		if st.enemies.has(e.id):
+			return false
+	st.night_time = Defs.NIGHT_MAX
+	sim._tick_phase(0.1)
+	print("  обоз разбит, пропажа врагов учтена, после ночи день ", st.day)
+	return st.day == 6 and st.call("escort_entry", h).is_empty() and st.get("escort").is_empty() and st.get("rescued") == [0, 0, 0, 0] and st.stock.wood == wood

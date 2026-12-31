@@ -65,6 +65,7 @@ const STEP_Z := [0, 0, 1, -1, 1, -1, 1, -1]
 var st: GameState
 var _camp_guards := CampGuards.new()
 var _camp_training := CampTraining.new()
+var _escort := Escort.new()
 var map: WorldMap
 var rng := RandomNumberGenerator.new()
 var events: Array = []
@@ -729,6 +730,8 @@ func command(id: int, cmd: Array) -> void:
 	match cmd[0]:
 		"chronicle":
 			Chronicle.accept(self, h, cmd)
+		"escort":
+			_escort.accept(self, h, cmd)
 		"ability_up":
 			_ability_up(h, cmd)
 		"mastery":
@@ -1586,6 +1589,8 @@ func tick(dt: float) -> void:
 	_tick_soldiers(dt)
 	_tick_shots(dt)
 	_tick_burn(dt)
+	if not st.escort.is_empty():
+		_escort.tick(self, dt)
 	_sync_castle_torches()
 	for s in st.structs:
 		if s.cd > 0.0:
@@ -2127,6 +2132,7 @@ func _prepare_wave(plan: Dictionary, dirs: Array) -> void:
 
 
 func _start_night() -> void:
+	_escort.dusk(self)
 	_tally = NightTally.new()
 	st.night_time = 0.0
 	_tail_of.clear()
@@ -3303,6 +3309,8 @@ func _damage_enemy(e: GameState.Enemy, amount: float, how: String, hero_id: int 
 		e.form = false
 		e.lift = 0.0
 		e.died = st.time
+		if e.ambusher:
+			_escort.killed(e)
 		# Некромант не должен поднимать труп внутри непроходимой вышки.
 		if e.watch_id >= 0:
 			e.spent = true
@@ -3495,6 +3503,9 @@ func _move_enemy(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
 			if d["move"] == "fly":
 				_flyer_above_wall(e)
 			return
+	if e.ambusher:
+		_escort.attack(self, e, d, dt)
+		return
 	if e.guard_post >= 0:
 		_camp_guards.step(self, e, d, dt)
 		return
@@ -4193,6 +4204,9 @@ func _begin(e: GameState.Enemy, hero_id: int, struct_id: int, soldier_id: int = 
 
 
 func _strike(e: GameState.Enemy, d: Dictionary) -> void:
+	if e.ambusher:
+		_escort.hit(self, e, d)
+		return
 	var role: String = d["role"]
 	if role == "drake":
 		_drake_hit(e, d)
@@ -6006,7 +6020,7 @@ func _steer(e: GameState.Enemy, d: Dictionary, target: Vector3, dt: float, mul: 
 	var wave := _wave_foot(d)
 	# У стены и во дворе — только тело и боковой шаг: иначе WAVE_SEP держит
 	# второго вне удара, а темп с хвостом оставляет обоих без движения на 25 с.
-	var form := wave and e.guard_post < 0 and _wave_form_ok(e)
+	var form := wave and e.guard_post < 0 and not e.ambusher and _wave_form_ok(e)
 	# Крупные держат широкий зазор там же, где пеший строй, — на подходе.
 	var big_form := bool(d.get("big", false)) and _wave_form_ok(e)
 	var push := Vector3.ZERO

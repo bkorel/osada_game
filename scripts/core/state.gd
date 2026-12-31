@@ -187,6 +187,7 @@ class Enemy:
 	var watch_id := -1             # дозор на вышке базы, отдельно от стоянок и носильщиков
 	var camp := -1                 # стоянка или база фракции, -1 — участник штурма
 	var guard_post := -1           # id казармы охраны, на клиенте только признак (0)
+	var ambusher := false          # нападает на обоз, на клиенте общий признак охраны
 	var guard_route := {}          # путь в обход домов, только хост
 	var lane := -1                 # индекс точки входа волны; на ход врага не влияет, отряд считает вес
 	var home := Vector3.ZERO
@@ -362,6 +363,8 @@ var wave_left := 0
 var wave_total := 0
 var night_report := {}
 var chronicle := {"routes": [0, 0, 0, 0], "visits": [0, 0, 0, 0], "order": []}
+var escort: Dictionary = {}
+var rescued: Array[int] = [0, 0, 0, 0]
 
 
 func story_entry(h: Hero) -> Dictionary:
@@ -370,6 +373,10 @@ func story_entry(h: Hero) -> Dictionary:
 
 func encounter_entry(h: Hero) -> Dictionary:
 	return Chronicle.entry(self, h, true)
+
+
+func escort_entry(h: Hero) -> Dictionary:
+	return Escort.entry(self, h)
 
 
 func epilogue() -> Array:
@@ -1867,7 +1874,7 @@ func camp_near(at: Vector3, dist: float) -> bool:
 	var lim2 := dist * dist
 	for o in enemies.values():
 		var e: Enemy = o
-		if not e.alive or e.camp < 0 or e.kind == "hauler" or e.watch_id >= 0 or e.guard_post >= 0:
+		if not e.alive or e.camp < 0 or e.kind == "hauler" or e.watch_id >= 0 or e.guard_post >= 0 or e.ambusher:
 			continue
 		var dx := e.pos.x - at.x
 		var dz := e.pos.z - at.z
@@ -3260,6 +3267,7 @@ func apply(ev: Array) -> void:
 				_reinforcements.clear()
 			if day != ev[2]:
 				bow_side = -1
+				escort = {}
 				for h: Hero in heroes.values():
 					h.enchant = ""
 					h.spell = ""
@@ -3278,6 +3286,15 @@ func apply(ev: Array) -> void:
 				_refresh_meal_hp()
 		"chronicle":
 			chronicle = ev[1].duplicate(true)
+		"escort":
+			escort = ev[1].duplicate(true)
+		"escort_step":
+			if not escort.is_empty() and escort.day == ev[1]:
+				escort.pos = ev[2]
+				escort.hp = ev[3]
+				escort.status = ev[4]
+				if escort.status == "success":
+					rescued[escort.chapter] = escort.route
 		"night_report":
 			night_report = ev[1]
 		"wave":
@@ -3488,8 +3505,8 @@ func pack_dynamic() -> Array:
 			buf.put_16(clampi(int(round(e.pos.z * 100.0)), -32767, 32767))
 			buf.put_u8(int(fposmod(e.yaw, TAU) / TAU * 255.0))
 			buf.put_u8(int(clampf(e.hp / e.max_hp, 0.0, 1.0) * 255.0))
-			# биты флагов: 1 — жив, 2 — идёт, 4 — держит позу удара, 8 — летит мышью, 16 — волчья форма, 32 — щит опущен, 64 — охрана базы, 128 — дозор на вышке
-			buf.put_u8((1 if e.alive else 0) | (2 if e.moving else 0) | (4 if e.pose else 0) | (8 if e.air else 0) | (16 if e.form else 0) | (32 if e.shield_down else 0) | (64 if e.guard_post >= 0 else 0) | (128 if e.watch_id >= 0 else 0))
+			# биты флагов: 1 — жив, 2 — идёт, 4 — держит позу удара, 8 — летит мышью, 16 — волчья форма, 32 — щит опущен, 64 — охрана базы или засада, 128 — дозор на вышке
+			buf.put_u8((1 if e.alive else 0) | (2 if e.moving else 0) | (4 if e.pose else 0) | (8 if e.air else 0) | (16 if e.form else 0) | (32 if e.shield_down else 0) | (64 if e.guard_post >= 0 or e.ambusher else 0) | (128 if e.watch_id >= 0 else 0))
 			buf.put_u8(e.act_seq & 0xff)
 			buf.put_u8(int(clampf(e.lift, 0.0, 25.0) * 10.0))
 		var troops := _pack_soldiers() if part == 0 else PackedByteArray()
@@ -3855,7 +3872,7 @@ func pack_full() -> Dictionary:
 		if String(bags[id].kind) != "":
 			row.append(bags[id].kind)
 		bs.append(row)
-	return {"seed": map.seed_value, "chronicle": chronicle.duplicate(true), "structs": ss, "workshop": workshop_upgrades.duplicate(), "berries": berries, "depot_known": depots.known.duplicate(), "nodes": ns, "plants": plants, "craters": craters, "orders": crater_orders.duplicate(), "stock": stock, "bases": base_stock.duplicate(true), "phase": ["phase", phase, day, phase_left], "wave": ["wave", wave_faction, wave_dirs, wave_total], "wave_left": wave_left, "horn_by": horn_by, "bow_side": bow_side, "flank": flank_event(flank_dir, flank_left), "over": over, "bags": bs, "heroes": hero_rows, "soldiers": _pack_soldiers(), "trains": _pack_trains(), "army_orders": _army_orders.duplicate(), "specialties": specialties.duplicate(), "meal": meal, "forge_arms": forge_arms_event(), "castle_paths": castle_paths_event(), "torches": ["torches", torch_lit.duplicate()], "night_report": night_report.duplicate(true), "reinforcements": _reinforcements.duplicate(), "camp_intel": camp_intel.duplicate(true)}
+	return {"seed": map.seed_value, "chronicle": chronicle.duplicate(true), "escort": escort.duplicate(true), "rescued": rescued.duplicate(), "structs": ss, "workshop": workshop_upgrades.duplicate(), "berries": berries, "depot_known": depots.known.duplicate(), "nodes": ns, "plants": plants, "craters": craters, "orders": crater_orders.duplicate(), "stock": stock, "bases": base_stock.duplicate(true), "phase": ["phase", phase, day, phase_left], "wave": ["wave", wave_faction, wave_dirs, wave_total], "wave_left": wave_left, "horn_by": horn_by, "bow_side": bow_side, "flank": flank_event(flank_dir, flank_left), "over": over, "bags": bs, "heroes": hero_rows, "soldiers": _pack_soldiers(), "trains": _pack_trains(), "army_orders": _army_orders.duplicate(), "specialties": specialties.duplicate(), "meal": meal, "forge_arms": forge_arms_event(), "castle_paths": castle_paths_event(), "torches": ["torches", torch_lit.duplicate()], "night_report": night_report.duplicate(true), "reinforcements": _reinforcements.duplicate(), "camp_intel": camp_intel.duplicate(true)}
 
 
 func unpack_full(data: Dictionary) -> void:
@@ -3899,6 +3916,8 @@ func unpack_full(data: Dictionary) -> void:
 	apply(data["wave"])
 	night_report = data.get("night_report", {}).duplicate(true)
 	chronicle = data.get("chronicle", {"routes": [0, 0, 0, 0], "visits": [0, 0, 0, 0], "order": []}).duplicate(true)
+	escort = data.get("escort", {}).duplicate(true)
+	rescued.assign(data.get("rescued", [0, 0, 0, 0]))
 	wave_left = data.get("wave_left", wave_total)
 	_flank_seq = -1
 	apply(data.get("flank", ["flank", -1, 0.0, -1]))
