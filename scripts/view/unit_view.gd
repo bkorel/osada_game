@@ -979,6 +979,19 @@ func follow(pos: Vector3, yaw: float, moving: bool, dt: float) -> void:
 		_reaction.advance(dt, busy())
 
 
+## В bar.gdshader базис фигуры заменён осями камеры, размер задаёт сама сетка.
+func health_rect(cam: Camera3D) -> Rect2:
+	if _bar == null or not _bar.is_visible_in_tree():
+		return Rect2()
+	var center := _bar.global_position
+	if cam.is_position_behind(center):
+		return Rect2()
+	var basis_cam := cam.get_camera_transform().basis
+	var half := (basis_cam.x * _bar_mesh.size.x - basis_cam.y * _bar_mesh.size.y) * 0.5
+	var start := cam.unproject_position(center - half)
+	return Rect2(start, cam.unproject_position(center + half) - start).abs()
+
+
 func set_hp(frac: float, show_full: bool = false) -> void:
 	_bar.visible = _marks and not _dead and (frac < 0.999 or show_full)
 	_bar.set_instance_shader_parameter("frac", clampf(frac, 0.0, 1.0))

@@ -1780,8 +1780,6 @@ func _update_prompts(h: GameState.Hero, got: Dictionary, room: int) -> void:
 				lines.append(["", up.reason, false])
 	elif offers_gear(opts):
 		lines.append(["E", "Кузница   ·   Снаряжение, зачарования и оружие войска", true])
-	elif not opts.has("weapons"):
-		_watch_prompt(h, lines)
 	if opts.has("crew"):
 		var crew: Dictionary = opts["crew"]
 		lines.append([String(crew["key"]), _crew_hint(crew), crew["key"] != ""])
@@ -1839,6 +1837,10 @@ func _update_prompts(h: GameState.Hero, got: Dictionary, room: int) -> void:
 		if offer.s.kind != "forge" and (what != "wall" or st.has_building("forge")):
 			var cost: Dictionary = offer.get("cost", {})
 			lines.append(["F", String(offer.get("text", "")), Defs.can_pay(st.stock, cost)])
+	# Когда уже есть действие рядом или только что сработал приём, не
+	# перекрываем его подсказкой дальней вышки. Стройка под ногами выше.
+	if lines.is_empty() and _toast_t <= 0.0:
+		_watch_prompt(h, lines)
 	while _prompts.get_child_count() < lines.size():
 		var label := _label(19, INK)
 		label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER

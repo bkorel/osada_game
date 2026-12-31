@@ -541,7 +541,7 @@ func _process(dt: float) -> void:
 	_escort_view.sync(dt)
 	_berry_view.sync(st.berries, fog)
 	_sync_hero_effects(dt)
-	_numbers.advance(dt, cam, _heroes, fog, _soldiers)
+	_numbers.advance(dt, cam, _heroes, fog, _soldiers, _enemies)
 	_sync_burn()
 	_preview_outer_wall()
 	_update_light(dt)

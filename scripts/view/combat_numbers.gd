@@ -46,6 +46,7 @@ var _by_id := {}
 var _font := FontVariation.new()
 var _scale := 1.0
 var _taken: Array[Rect2] = []
+var _figures: Array[Rect2] = []
 
 
 func _ready() -> void:
@@ -154,7 +155,7 @@ func _caption(n: int) -> String:
 	return "%d %s" % [n, word]
 
 
-func advance(dt: float, cam: Camera3D, heroes: Dictionary, fog: FogView, soldiers: Dictionary) -> void:
+func advance(dt: float, cam: Camera3D, heroes: Dictionary, fog: FogView, soldiers: Dictionary, enemies: Dictionary = {}) -> void:
 	_by_id.clear()
 	# Подсказке нужны те же границы фигур и в кадрах без попаданий.
 	hero_rects.clear()
@@ -179,6 +180,18 @@ func advance(dt: float, cam: Camera3D, heroes: Dictionary, fog: FogView, soldier
 		elif not pop.count.is_empty():
 			pop.impact = _impact_point(pop, cam, fog)
 	_taken.assign(hero_rects)
+	_figures.clear()
+	# При попадании по соседу цифра тоже не должна закрыть здоровье цели.
+	# Берём только отрисованные полоски, чтобы не выдавать скрытых врагов.
+	if not _active.is_empty():
+		for units: Dictionary in [enemies, soldiers, heroes]:
+			for unit: UnitView in units.values():
+				if not is_instance_valid(unit) or not unit.visible:
+					continue
+				var bar := unit.health_rect(cam)
+				if bar.has_area():
+					_taken.append(bar.grow(3.0))
+					_figures.append(bar.expand(cam.unproject_position(unit.global_position)))
 	_scale = clampf(1280.0 / maxf(get_window().size.x, 1.0), 1.0, 1.20)
 
 
@@ -198,9 +211,13 @@ func _impact_point(pop: Pop, cam: Camera3D, fog: FogView) -> Vector2:
 	return point
 
 
-func _free(box: Rect2, area: Rect2) -> bool:
+func _free(box: Rect2, area: Rect2, spare_figures: bool) -> bool:
 	if not area.encloses(box):
 		return false
+	if spare_figures:
+		for figure in _figures:
+			if figure.intersects(box):
+				return false
 	for used in _taken:
 		if used.intersects(box):
 			return false
@@ -209,23 +226,26 @@ func _free(box: Rect2, area: Rect2) -> bool:
 
 ## Проверяем прошлое смещение первым: при движении камеры подписи не
 ## меняются местами. Удар в ногах героя можно подписать и сбоку от него.
-func _place(pop: Pop, point: Vector2, half: Vector2, area: Rect2) -> Vector2:
+func _place(pop: Pop, point: Vector2, half: Vector2, area: Rect2, spare_figures := true) -> Vector2:
 	var span := half * 2.0
-	if pop.offset.is_finite() and _free(Rect2(point + pop.offset - half, span), area):
+	if pop.offset.is_finite() and _free(Rect2(point + pop.offset - half, span), area, spare_figures):
 		return pop.offset
 	var base := point.clamp(area.position + half, area.end - half)
 	var step := half.x + 6.0 if pop.count != "" or pop.boulder_name != "" else span.x
 	for row in 6:
-		for col in [0, -1, 1, -2, 2]:
+		for col in [0, -1, 1, -2, 2, -3, 3]:
 			var center := base + Vector2(float(col) * step, -row * span.y)
-			if _free(Rect2(center - half, span), area):
+			if _free(Rect2(center - half, span), area, spare_figures):
 				return center - point
 			# Под верхней панелью подпись своего валуна может поместиться
 			# только ниже цели. Первый ряд снизу пришёлся бы прямо на неё.
 			if row > 0 and row <= 3 and (pop.boulder_name.is_empty() or row >= 2):
 				center.y = base.y + row * span.y
-				if _free(Rect2(center - half, span), area):
+				if _free(Rect2(center - half, span), area, spare_figures):
 					return center - point
+	# В плотном строю допустим текст на фигуре, но полоска остаётся свободна.
+	if spare_figures and not _figures.is_empty():
+		return _place(pop, point, half, area, false)
 	return Vector2.INF
 
 
