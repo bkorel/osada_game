@@ -379,6 +379,7 @@ func _suite() -> bool:
 	ok = _run("chronicle", _chronicle) and ok
 	ok = _run("tale_guard", _tale_guard) and ok
 	ok = _run("escort_routes", _escort_routes) and ok
+	ok = _run("escort_eta", _escort_eta) and ok
 	ok = _run("escort_guard", _escort_guard) and ok
 	ok = _run("escort_ambush", _escort_ambush) and ok
 	ok = _run("escort_dusk", _escort_dusk) and ok
@@ -26278,3 +26279,58 @@ func _crater_overlap() -> bool:
 		and is_equal_approx(after, client.map.dug_at(at.x, at.z)) \
 		and st.crater_orders.is_empty() and client.crater_orders.is_empty() \
 		and st.crater_offer(hero).is_empty() and client.crater_offer(peer).is_empty()
+
+
+## Время до выхода учитывает повороты, но не высоту дороги, засаду и ожидание героя.
+func _escort_eta() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	st.chronicle.routes[0] = -1
+	h.pos = st.escort_entry(h).target
+	st.phase_left = 11.5
+	var row := st.escort_entry(h)
+	var ok: bool = row.get("sunset") == 12
+	for i in 2:
+		var path: PackedVector3Array = row.paths[i]
+		var length := 0.0
+		for j in range(1, path.size()):
+			length += sim._xz(path[j - 1], path[j])
+		var a: Dictionary = row.actions[i]
+		var seconds := ceili(length / Defs.ESCORT_SPEED)
+		print("  %s, без боя %s с (ждём %d), до заката %s с, поздно %s" % [a.title, a.get("seconds"), seconds, row.get("sunset"), a.get("late")])
+		if not a.title.ends_with(" · %d м" % roundi(length)) or a.get("seconds") != seconds \
+				or a.get("late") != (i == 1) or not a.ok or a.cmd != ["escort", 1, -1, i + 1]:
+			ok = false
+	# Неглубокая воронка меняет только высоту, глубокая заставляет объехать её.
+	st.apply(["crater", 1.0, 47.0, 1.7, 3.0])
+	var slope := st.escort_entry(h)
+	st.apply(["crater", 1.0, 47.0, 1.7, 3.0])
+	var around := st.escort_entry(h)
+	var direct: Dictionary = row.actions[0]
+	var rerouted: Dictionary = around.actions[0]
+	print("  воронка: %s → %s → %s, теперь %s с" % [direct.title, slope.actions[0].title, rerouted.title, rerouted.get("seconds")])
+	if slope.actions != row.actions or around.paths[0] == row.paths[0] \
+			or rerouted.get("seconds", 0) <= direct.get("seconds", 0):
+		ok = false
+	st.phase_left = Defs.HORN_BEFORE
+	var late := st.escort_entry(h)
+	print("  после рога до заката %s с, поздно %s / %s" % [late.get("sunset"), late.actions[0].get("late"), late.actions[1].get("late")])
+	for a: Dictionary in late.actions:
+		if not a.ok or not a.get("late", false) or late.get("sunset") != ceili(st.phase_left):
+			ok = false
+	st.phase = "night"
+	var night := st.escort_entry(h)
+	if night.has("sunset") or night.actions[0].get("late", false) or night.actions[1].get("late", false):
+		ok = false
+	st.phase = "day"
+	# Перекрываем поворот вместе со всеми запасными точками обхода.
+	st.apply(["crater", 15.0, 45.0, 12.0, 10.0])
+	var blocked := st.escort_entry(h)
+	var detour: Dictionary = blocked.actions[1]
+	print("  обход закрыт, время %s, поздно %s" % [detour.get("seconds"), detour.get("late", false)])
+	if not blocked.paths[1].is_empty() or detour.ok or detour.has("seconds") or detour.get("late", false) \
+			or not detour.text.begins_with("Путь перекрыт") or not blocked.actions[0].ok:
+		ok = false
+	sim.command(h.id, direct.cmd)
+	return ok and st.escort.get("status") == "moving"

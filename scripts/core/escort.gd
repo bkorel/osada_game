@@ -91,20 +91,27 @@ static func entry(st: GameState, h: GameState.Hero) -> Dictionary:
 	row.hint = "%s · до заката дня %d" % [FROM[n], last]
 	if st.is_night():
 		row.hint = "Дождись утра · " + row.hint
+	else:
+		row.sunset = maxi(0, ceili(st.phase_left))
 	var ready := st.phase == "day" and st.phase_left > 0.0 and _near(h, row.target)
 	for i in 2:
 		var road: PackedVector3Array = row.paths[i]
-		var length := 0.0
-		for j in range(1, road.size()):
-			length += road[j - 1].distance_to(road[j])
-		var title := "Короткая дорога" if i == 0 else "Обход"
-		var info: String = "Напрямик" if i == 0 else VIA[n]
+		var action := {"title": "Короткая дорога" if i == 0 else "Обход",
+			"ok": ready and not road.is_empty(), "cmd": ["escort", st.day, choice, i + 1]}
+		var info := "Путь перекрыт"
 		if not road.is_empty():
-			title += " · %d м" % roundi(length)
-		else:
-			info = "Путь перекрыт"
-		row.actions.append({"title": title, "text": info + "\n" + _risk(n, i),
-			"ok": ready and not road.is_empty(), "cmd": ["escort", st.day, choice, i + 1]})
+			# Как в tick, на перепад высоты повозка не тратит ход.
+			var length := 0.0
+			for j in range(1, road.size()):
+				var step := road[j] - road[j - 1]
+				length += Vector2(step.x, step.z).length()
+			var travel := length / Defs.ESCORT_SPEED
+			action.title += " · %d м" % roundi(length)
+			action.seconds = ceili(travel)
+			action.late = st.phase == "day" and travel >= st.phase_left
+			info = "Напрямик" if i == 0 else VIA[n]
+		action.text = info + "\n" + _risk(n, i)
+		row.actions.append(action)
 	return row
 
 

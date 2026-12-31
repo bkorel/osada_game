@@ -377,20 +377,26 @@ func _draw() -> void:
 	_line(Vector2(x, 92), page.title, 34, PAPER, w)
 	draw_line(Vector2(x, 114), Vector2(PAGE.x - 30, 114), EDGE)
 	_wrap(Vector2(x, 152), page.lore, 21, PAPER, w, 4)
-	if page.has("paths"):
+	var road_choice := page.has("paths")
+	if road_choice:
 		_roads(page.paths, Rect2(x + w - 182, 232, 180, 97))
 		_wrap(Vector2(x, 258), page.effect, 18, JADE, w - 196, 3)
+		if page.has("sunset"):
+			draw_string(get_theme_default_font(), Vector2(x + w - 182, 347), "До заката %d с" % page.sunset,
+				HORIZONTAL_ALIGNMENT_CENTER, 180, 17, HONEY)
 	else:
 		_wrap(Vector2(x, 264), page.effect, 18, JADE, w, 3)
 	var visit: bool = page.get("tab") == "visit" and not page.actions.is_empty() and not st.is_night()
 	var guidance := String(page.hint)
 	if visit:
 		guidance += "\nЩелчок вдали ставит метку. На месте ты забираешь груз."
-	_wrap(Vector2(x, 340), guidance, 17, HONEY, w, 2)
+	_wrap(Vector2(x, 347 if road_choice else 340), guidance, 17, HONEY, w - 196 if page.has("sunset") else w, 2)
 	for i in page.actions.size():
 		var action: Dictionary = page.actions[i]
 		var span: float = (w + 12) / page.actions.size()
 		var r := Rect2(x + span * i, 389, span - 12, 88)
+		if road_choice:
+			r = r.grow_side(SIDE_TOP, 26)
 		_buttons.append(r)
 		var marked: bool = visit and _visit_pin == i
 		var hover: bool = _hot == 10 + i and (action.ok or visit)
@@ -398,8 +404,14 @@ func _draw() -> void:
 		draw_rect(r, HONEY if marked else JADE if action.ok else Color("#58646a"), false, 1.5)
 		var prefix := "◆  " if marked else ""
 		_line(r.position + Vector2(14, 30), prefix + String(action.title), 18, HONEY if marked else PAPER, r.size.x - 24)
-		if page.has("paths"):
+		if road_choice:
 			draw_rect(Rect2(r.position + Vector2(4, 6), Vector2(4, r.size.y - 12)), HONEY if i == 0 else JADE)
+			if action.has("seconds"):
+				var at := r.position + Vector2(14, 102)
+				_line(at, "От %d с без боя" % action.seconds, 16, PAPER if action.ok else ASH)
+				if action.late:
+					draw_string(get_theme_default_font(), at, "Не успеем!", HORIZONTAL_ALIGNMENT_RIGHT,
+						r.size.x - 28, 16, Color("#ffb698"))
 		_wrap(r.position + Vector2(14, 56), action.text, 15, JADE if action.ok else ASH, r.size.x - 24, 2)
 
 
