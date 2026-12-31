@@ -32,6 +32,7 @@ var _day := 0
 var _target := Vector3.INF
 var _alt := Vector3.INF
 var _visit_pin := -1
+var _trip_chapter := -1
 
 
 func setup(state: GameState, player: int, line: Label, mini: Minimap) -> void:
@@ -60,6 +61,9 @@ func _draw_landmark() -> void:
 		return
 	for p: Vector3 in [_target, _alt]:
 		if not p.is_finite() or not _fog.seen(p.x, p.z):
+			continue
+		# Подпись обоза уже стоит над повозкой.
+		if st.escort.get("status", "") in ["moving", "waiting", "ambush"] and p == st.escort.pos:
 			continue
 		var at := p + Vector3.UP * 3.3
 		if not cam.is_position_in_frustum(at):
@@ -101,8 +105,19 @@ func refresh(h: GameState.Hero, dt: float) -> void:
 	if not extra.is_empty():
 		extra.tab = "visit"
 		_sheets.append(extra)
+	var road := st.escort_entry(h)
+	if not road.is_empty():
+		road.tab = "road"
+		_sheets.append(road)
+		# Сразу после сдачи главы показываем продолжение. Выбор другого раздела сохраняем.
+		var chapter := Chronicle.chapter(st.day)
+		if _trip_chapter != chapter:
+			_trip_chapter = chapter
+			if _index == 0 and st.rescued[chapter] == 0:
+				tab = "road"
 	var notes := st.reinforcement_notes()
 	_sheets.append({"title": "Дозор" if notes.is_empty() else "Дозор  ·  %d" % notes.size(), "tab": "scout", "target": Vector3.INF, "actions": []})
+	_sheets.append({"title": "Лагеря", "tab": "camps", "target": Vector3.INF, "actions": []})
 	_sheets.append({"title": "Летопись", "tab": "log", "target": Vector3.INF, "actions": []})
 	if not tab.is_empty():
 		_index = 0
@@ -119,7 +134,8 @@ func refresh(h: GameState.Hero, dt: float) -> void:
 	if follows:
 		_target = page.actions[_visit_pin].target
 		_alt = Vector3.INF
-	_mark.visible = not st.is_night() and _target.is_finite()
+	var en_route: bool = st.escort.get("status", "") in ["moving", "waiting", "ambush"]
+	_mark.visible = not st.is_night() and (_target.is_finite() or en_route)
 	_mark.queue_redraw()
 	var active := false
 	for action: Dictionary in page.actions:
@@ -129,17 +145,28 @@ func refresh(h: GameState.Hero, dt: float) -> void:
 	var text := "Дневник"
 	if not st.is_night():
 		if _target.is_finite():
-			var delta: Vector3 = _target - h.pos
-			var direction := ("В" if delta.x > 0 else "З") if absf(delta.x) > absf(delta.z) else ("Ю" if delta.z > 0 else "С")
-			text = "%s · %s %d м" % [page.title, direction, ceili(_distance(h.pos, _target))]
+			text = "%s · %s %d м" % [page.title, _direction(_target - h.pos), ceili(_distance(h.pos, _target))]
 		if active:
 			text = "%s · здесь" % page.title
 		elif not extra.is_empty() and not extra.actions.is_empty() and page != extra:
 			text += "  ◆"
+		if en_route:
+			var trip := st.escort
+			var meters := ceili(_distance(h.pos, trip.pos))
+			var label := "Засада!" if trip.status == "ambush" else "Обоз ждёт" if trip.status == "waiting" else "Обоз"
+			var where := _direction(trip.pos - h.pos) + " " if meters > Defs.ESCORT_REACH else ""
+			text = "%s · %d/%d · %s%d м" % [label, ceili(trip.hp), int(trip.max_hp), where, meters]
+			active = trip.status == "moving"
+		elif page == road and not _target.is_finite():
+			text = page.stage
 	hint.text = "[J]  " + text
 	hint.add_theme_color_override("font_color", JADE if active else HONEY)
 	if visible:
 		queue_redraw()
+
+
+func _direction(delta: Vector3) -> String:
+	return ("В" if delta.x > 0 else "З") if absf(delta.x) > absf(delta.z) else ("Ю" if delta.z > 0 else "С")
 
 
 func _distance(a: Vector3, b: Vector3) -> float:
@@ -147,10 +174,23 @@ func _distance(a: Vector3, b: Vector3) -> float:
 
 
 func _pin() -> void:
+	var trip := st.escort
+	if trip.get("status", "") in ["moving", "waiting", "ambush"]:
+		var points := PackedVector2Array()
+		for pos: Vector3 in trip.path:
+			points.append(_map._to_map(pos))
+		if points.size() > 1:
+			_mark.draw_polyline(points, INK, 4.0, true)
+			_mark.draw_polyline(points, JADE, 2.0, true)
+		var dot := _map._to_map(trip.pos)
+		_mark.draw_circle(dot, 5, INK)
+		_mark.draw_circle(dot, 3.5, Color("#ff7750") if trip.status == "ambush" else JADE)
 	for p: Vector3 in [_target, _alt]:
 		if not p.is_finite():
 			continue
 		var at := _map._to_map(p)
+		if trip.get("status", "") in ["moving", "waiting", "ambush"] and p == trip.pos:
+			continue
 		var shape := PackedVector2Array([at + Vector2.UP * 7, at + Vector2.RIGHT * 6, at + Vector2.DOWN * 7, at + Vector2.LEFT * 6, at + Vector2.UP * 7])
 		_mark.draw_polyline(shape, Color("#111621"), 5.0, true)
 		_mark.draw_polyline(shape, HONEY, 2.2, true)
@@ -281,20 +321,32 @@ func _draw() -> void:
 	_buttons.clear()
 	_areas.clear()
 	for i in _sheets.size():
-		var r := Rect2(13, 102 + i * 55, LEFT - 26, 51)
+		var pitch := minf(55.0, floorf(324.0 / _sheets.size()))
+		var r := Rect2(13, 102 + i * pitch, LEFT - 26, pitch - 4)
 		_areas.append(r)
 		if i == _index or i == _hot:
 			draw_rect(r, Color("#344249") if i == _index else Color("#22303a"))
 		if i == _index:
 			draw_rect(Rect2(r.position, Vector2(3, r.size.y)), HONEY)
 		var tint := HONEY if i == _index else PAPER
-		_seal(r.position + Vector2(27, 25), tint, i)
-		_line(r.position + Vector2(49, 32), _sheets[i].title, 17, tint, r.size.x - 51)
+		_seal(r.position + Vector2(27, r.size.y * 0.5), tint, i)
+		_line(r.position + Vector2(49, r.size.y * 0.5 + 6), _sheets[i].title, 17, tint, r.size.x - 51)
 	_line(Vector2(24, 445), "Время идёт", 16, ASH)
 	_line(Vector2(24, 474), "◆   След на карте", 16, HONEY)
 	var page: Dictionary = _sheets[_index]
 	var x := LEFT + 32
 	var w := PAGE.x - x - 30
+	if page.get("tab") == "camps":
+		_line(Vector2(x, 52), "Подготовка лагерей", 27, PAPER)
+		var reports := st.camp_notes()
+		_wrap(Vector2(x, 96), "Запасы, носильщики и строители усиливают мастерские на рассвете. Снесённый дом теряет все ступени.", 18, ASH, w, 2)
+		if reports.is_empty():
+			_wrap(Vector2(x, 205), "Подойди днём к воротам лагеря, чтобы увидеть обе мастерские. Дозорные на вышках видят отряды, но не запасы.", 21, HONEY, w, 4)
+		for i in reports.size():
+			var y := 146 + 84 * i
+			draw_line(Vector2(x, y), Vector2(x + w, y), EDGE)
+			_wrap(Vector2(x, y + 32), reports[i], 18, PAPER, w, 2)
+		return
 	if page.get("tab") == "scout":
 		_line(Vector2(x, 52), "Дозор   ·   ночь %d" % st.day, 27, PAPER)
 		var notes := st.reinforcement_notes()
@@ -312,6 +364,8 @@ func _draw() -> void:
 		for i in Chronicle.chapter(st.day) + 1:
 			var y := 105 + i * 98
 			_line(Vector2(x, y), "Глава %d   ·   %s" % [i + 1, Chronicle.TITLES[i]], 19, HONEY)
+			if st.rescued[i] > 0:
+				_line(Vector2(x + w - 151, y), "Обоз спасён", 17, JADE)
 			_wrap(Vector2(x, y + 31), Chronicle.memory(st, i), 18, PAPER, w, 2)
 		return
 	_line(Vector2(x, 43), String(page.stage).to_upper(), 16, HONEY, w - 110)
@@ -323,7 +377,11 @@ func _draw() -> void:
 	_line(Vector2(x, 92), page.title, 34, PAPER, w)
 	draw_line(Vector2(x, 114), Vector2(PAGE.x - 30, 114), EDGE)
 	_wrap(Vector2(x, 152), page.lore, 21, PAPER, w, 4)
-	_wrap(Vector2(x, 264), page.effect, 18, JADE, w, 3)
+	if page.has("paths"):
+		_roads(page.paths, Rect2(x + w - 182, 232, 180, 97))
+		_wrap(Vector2(x, 258), page.effect, 18, JADE, w - 196, 3)
+	else:
+		_wrap(Vector2(x, 264), page.effect, 18, JADE, w, 3)
 	var visit: bool = page.get("tab") == "visit" and not page.actions.is_empty() and not st.is_night()
 	var guidance := String(page.hint)
 	if visit:
@@ -340,4 +398,31 @@ func _draw() -> void:
 		draw_rect(r, HONEY if marked else JADE if action.ok else Color("#58646a"), false, 1.5)
 		var prefix := "◆  " if marked else ""
 		_line(r.position + Vector2(14, 30), prefix + String(action.title), 18, HONEY if marked else PAPER, r.size.x - 24)
+		if page.has("paths"):
+			draw_rect(Rect2(r.position + Vector2(4, 6), Vector2(4, r.size.y - 12)), HONEY if i == 0 else JADE)
 		_wrap(r.position + Vector2(14, 56), action.text, 15, JADE if action.ok else ASH, r.size.x - 24, 2)
+
+
+## Общий масштаб и север сверху. Подсвечиваем дорогу под указателем.
+func _roads(paths: Array, box: Rect2) -> void:
+	var bounds := Rect2()
+	var found := false
+	for path: PackedVector3Array in paths:
+		for point: Vector3 in path:
+			var pos := Vector2(point.x, point.z)
+			bounds = bounds.expand(pos) if found else Rect2(pos, Vector2.ZERO)
+			found = true
+	if not found:
+		return
+	draw_rect(box, Color("#101921"))
+	var fit := (box.size - Vector2.ONE * 20) / bounds.size.max(Vector2.ONE)
+	var zoom := minf(fit.x, fit.y)
+	for i in paths.size():
+		var points := PackedVector2Array()
+		for point: Vector3 in paths[i]:
+			points.append(box.get_center() + (Vector2(point.x, point.z) - bounds.get_center()) * zoom)
+		if points.size() > 1:
+			var color := HONEY if i == 0 else JADE
+			draw_polyline(points, color, 4.0 if _hot == 10 + i else 2.0, true)
+			draw_circle(points[0], 4, PAPER, true, -1, true)
+			draw_rect(Rect2(points[-1] - Vector2.ONE * 4, Vector2.ONE * 8), PAPER)
