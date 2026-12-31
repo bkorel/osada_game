@@ -5,12 +5,14 @@ extends TitleScene
 signal menu_pressed
 
 const _RAISED := 3.35
+const EscortView := preload("res://scripts/view/escort_view.gd")
 
 
 ## Снимок до затемнения. Выход напарника уже не меняет состав строя и итоги.
 class Result:
 	var ending := []
 	var last_choice := 0
+	var rescued: Array[int] = []
 	var keepsakes := {}
 	var nights := Defs.NIGHTS
 	var levels: Dictionary[String, int] = {}
@@ -23,6 +25,8 @@ class Result:
 			return
 		ending = st.epilogue()
 		last_choice = st.chronicle.routes.back()
+		for i in st.rescued.size():
+			rescued.append(-st.chronicle.routes[i] if st.rescued[i] > 0 else 0)
 		nights = st.day
 		for h: GameState.Hero in st.heroes.values():
 			levels[h.look] = h.level
@@ -160,6 +164,19 @@ func _build_parade() -> void:
 		_guard("swordsman", side * (inner + 1.62), 2.62, side * 0.38)
 		_guard("swordsman", side * (inner + 3.13), 3.72, side * 0.54)
 		_guard("archer", side * (inner + 2.22) - 0.1, 5.42, side * 0.28)
+	# Между героями и строем видно по одному человеку от каждой спасённой группы.
+	for chapter in result.rescued.size():
+		var route := result.rescued[chapter]
+		if route == 0:
+			continue
+		var side := -1.0 if chapter % 2 == 0 else 1.0
+		var x := side * ((2.2 if pair else 1.25) + (0.94 if chapter >= 2 else 0.0))
+		var z := 5.6 if chapter < 2 else 5.0
+		_keep(Vector2(x, z))
+		var person := EscortView.resident(self, chapter, route, 0 if chapter == 0 and route == 1 else 1)
+		person.set_marks(false)
+		person.place(Vector3(x, 0, z), side * 0.34)
+		_figures.append(person)
 
 
 func _dress(view: UnitView, look: String, energy: float) -> void:

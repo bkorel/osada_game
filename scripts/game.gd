@@ -11,6 +11,7 @@ signal entered
 const BerryView := preload("res://scripts/view/berry_view.gd")
 const _DragonView := preload("res://scripts/view/dragon_view.gd")
 const CartView := preload("res://scripts/view/cart_view.gd")
+const EscortView := preload("res://scripts/view/escort_view.gd")
 const DepotPlacement := preload("res://scripts/view/depot_placement.gd")
 const _AutoTechniques := preload("res://scripts/core/auto_techniques.gd")
 
@@ -31,6 +32,7 @@ var _ditches := {}
 var terrain: TerrainView
 var nature: NatureView
 var _berry_view: BerryView
+var _escort_view: EscortView
 var critters: CrittersView
 var castle_torches: CastleTorchesView
 var fx: Fx
@@ -310,6 +312,7 @@ func _build_view() -> void:
 	nature.build(st, fx)
 	_berry_view = BerryView.new()
 	add_child(_berry_view)
+	_escort_view = EscortView.new(self)
 	critters = CrittersView.new()
 	add_child(critters)
 	critters.build(st)
@@ -443,6 +446,7 @@ func ready_view() -> void:
 	_sync_heroes(0.0)
 	_sync_enemies(0.0)
 	_sync_soldiers(0.0)
+	_escort_view.sync(0.0)
 	_sync_shots(0.0)
 	_sync_hero_effects(0.0)
 	_sync_bags()
@@ -531,6 +535,7 @@ func _process(dt: float) -> void:
 	_sync_bags()
 	_update_camera(dt)
 	_update_fog(dt)
+	_escort_view.sync(dt)
 	_berry_view.sync(st.berries, fog)
 	_sync_hero_effects(dt)
 	_numbers.advance(dt, cam, _heroes, fog, _soldiers)
