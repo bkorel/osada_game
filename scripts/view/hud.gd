@@ -872,10 +872,8 @@ func _setup_choice(root: Control) -> void:
 	box.add_child(title)
 	for kind: String in Defs.WEAPONS:
 		var button := Button.new()
-		button.custom_minimum_size = Vector2(410, 74)
+		button.custom_minimum_size = Vector2(410, 84)
 		button.add_theme_font_size_override("font_size", 17)
-		button.add_theme_color_override("font_color", INK)
-		button.add_theme_color_override("font_disabled_color", DIM)
 		var focus := StyleBoxFlat.new()
 		focus.bg_color = Color(0.9, 0.65, 0.2, 0.12)
 		focus.border_color = Color("edbd68")
@@ -883,13 +881,11 @@ func _setup_choice(root: Control) -> void:
 		focus.set_corner_radius_all(5)
 		button.add_theme_stylebox_override("focus", focus)
 		button.pressed.connect(_choose_weapon.bind(kind))
-		button.mouse_entered.connect(func() -> void:
-			if not button.disabled:
-				button.grab_focus())
+		button.mouse_entered.connect(button.grab_focus)
 		box.add_child(button)
 		_weapons[kind] = button
 	var help := _label(15, DIM)
-	help.text = "↑ ↓  Выбор      Enter  Установить      Esc  Отмена"
+	help.text = "На карте — дальность без учёта преград.\nКрасным отмечена мёртвая зона.\n↑ ↓  Выбор      Enter  Установить      Esc  Отмена"
 	help.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(help)
 
@@ -1113,6 +1109,7 @@ func open_journal() -> void:
 func close_choice() -> void:
 	journal.hide()
 	_tower = null
+	minimap.weapon_kind = ""
 	_depot_panel.hide()
 	_choice.hide()
 	_gear.hide()
@@ -1123,17 +1120,31 @@ func close_choice() -> void:
 
 
 func _refresh_choice() -> void:
-	var first: Button
+	var first := ""
+	var selected := ""
 	for kind: String in _weapons:
 		var button := _weapons[kind]
 		var w: Dictionary = Defs.WEAPONS[kind]
 		var reason := st.weapon_blocked(kind)
-		button.disabled = reason != ""
-		button.text = "%s%s\n%s" % [w["name"], "  ·  " + reason if button.disabled else "", Defs.cost_text(w["cost"])]
-		if not button.disabled and (first == null or button.has_focus()):
-			first = button
-	if first != null and not first.has_focus():
-		first.grab_focus()
+		# Сравнить орудия стрелками можно и до постройки мастерской.
+		# Установку по-прежнему проверяет _choose_weapon перед отправкой команды.
+		var low := float(w.get("min", 0.0))
+		var zone := "Мёртвая зона %d м" % low if low > 0.0 else "Мёртвой зоны нет"
+		var reach := String.num(st.weapon_range(kind), 1).trim_suffix(".0").replace(".", ",")
+		var title := String(w.name) + ("  ·  " + reason if reason != "" else "")
+		var caption := "%s\n%s\nДальность %s м  ·  %s" % [title, Defs.cost_text(w.cost), reach, zone]
+		if button.text != caption:
+			button.text = caption
+			button.add_theme_color_override("font_color", INK if reason == "" else DIM)
+		if reason == "" and first == "":
+			first = kind
+		if button.has_focus():
+			selected = kind
+	if selected == "":
+		selected = first if first != "" else _weapons.keys()[0]
+		_weapons[selected].grab_focus()
+	minimap.weapon_kind = selected
+	minimap.weapon_pos = _tower.pos
 
 
 func _choose_weapon(kind: String) -> void:
@@ -1522,6 +1533,8 @@ func _process(dt: float) -> void:
 	var h: GameState.Hero = st.heroes.get(my_id)
 	journal.refresh(h, dt)
 	_show_danger(h, dt)
+	if not minimap.watch_points.is_empty():
+		minimap.watch_points = []
 	var gather := _gather_hint(h)
 	var room := 0
 	if h != null:
@@ -1615,6 +1628,42 @@ func _crew_hint(crew: Dictionary) -> String:
 	return "%s   ·   %s" % [target, action]
 
 
+## На подходе сравниваем места до самого края обзора героя. В пределах стройки
+## группу задаёт действие E из GameState, а букву — ближайшая точка этой группы.
+func _watch_prompt(h: GameState.Hero, lines: Array, offer: Dictionary = {}) -> void:
+	if not h.alive or h.mount >= 0 or st.over != "" or abilities.selected != 0:
+		return
+	var site: GameState.Struct = offer.get("s")
+	var closest := Defs.HERO_SIGHT_NIGHT if st.is_night() else Defs.HERO_SIGHT_DAY
+	if site != null:
+		closest = INF
+	var hero := Vector2(h.pos.x, h.pos.z)
+	for s in st.structs:
+		if s.kind != "watchtower" or s.built or (site != null and site != s):
+			continue
+		var points := st.watch_candidates(s)
+		for i in points.size():
+			var p := points[i]
+			var d := hero.distance_to(Vector2(p.x, p.z))
+			if d >= closest or (site == null and not _fog.known(p.x, p.z)):
+				continue
+			closest = d
+			minimap.watch_points = points
+			minimap.watch_index = i
+	if minimap.watch_points.is_empty():
+		return
+	var selected: String = Minimap.WATCH_LABELS[minimap.watch_index]
+	var cost: Dictionary = offer.get("cost", Defs.STRUCT.watchtower.cost)
+	var title := "Построить вышку " + selected if site != null else "Дозорная вышка"
+	var places := "%s (%s)" % [title, Defs.cost_text(cost)]
+	for i in minimap.watch_points.size():
+		var p := minimap.watch_points[i]
+		places += "   ·   До %s %d м" % [Minimap.WATCH_LABELS[i], roundi(hero.distance_to(Vector2(p.x, p.z)))]
+	lines.append(["E" if site != null else "", places, Defs.can_pay(st.stock, cost)])
+	lines.append(["", "На карте — место %s   ·   Огонь с лучником %d м   ·   Обзор %d м (пунктир)" % [
+			selected, Defs.SOLDIERS.archer.range, Defs.WATCH_SIGHT], true])
+
+
 func _update_prompts(h: GameState.Hero, got: Dictionary, room: int) -> void:
 	var lines: Array = []
 	var opts := st.options_for(h)
@@ -1648,7 +1697,12 @@ func _update_prompts(h: GameState.Hero, got: Dictionary, room: int) -> void:
 	elif offers_spells(opts):
 		lines.append(["E", "Камень души   ·   Исцеление и заклинания", true])
 	elif opts.has("use"):
-		lines.append(["E", opts["use"]["text"], true if not opts["use"].has("cost") else Defs.can_pay(st.stock, opts["use"]["cost"])])
+		var use: Dictionary = opts["use"]
+		var site: GameState.Struct = use.get("s")
+		if site != null and site.kind == "watchtower" and not site.built:
+			_watch_prompt(h, lines, use)
+		else:
+			lines.append(["E", use["text"], not use.has("cost") or Defs.can_pay(st.stock, use["cost"])])
 	elif offers_storehouse(opts):
 		if opts.storehouse.tier >= 2:
 			var site: Dictionary = st.depot_offer(h, h.pos)
@@ -1660,6 +1714,8 @@ func _update_prompts(h: GameState.Hero, got: Dictionary, room: int) -> void:
 				lines.append(["", up.reason, false])
 	elif offers_gear(opts):
 		lines.append(["E", "Кузница   ·   Снаряжение, зачарования и оружие войска", true])
+	elif not opts.has("weapons"):
+		_watch_prompt(h, lines)
 	if opts.has("crew"):
 		var crew: Dictionary = opts["crew"]
 		lines.append([String(crew["key"]), _crew_hint(crew), crew["key"] != ""])

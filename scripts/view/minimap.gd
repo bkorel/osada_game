@@ -16,6 +16,15 @@ var _img: Image
 var _tex: ImageTexture
 var _wait := 0.0
 
+const WATCH_LABELS := ["А", "Б"]
+const FIRE := Color("ffce63")
+const SIGHT := Color("89f1ff")
+const OUTLINE := Color("181617")
+var watch_points: Array[Vector3] = []
+var watch_index := 0
+var weapon_kind := ""
+var weapon_pos := Vector3.ZERO
+
 
 func setup(p_state: GameState, p_fog: FogView, p_id: int) -> void:
 	st = p_state
@@ -141,6 +150,63 @@ func _draw_gates(pulse: float) -> void:
 			draw_circle(gate, 6.0 * pulse, Color(1.0, 0.2, 0.15, 0.85))
 
 
+## Это чертёж поверх тумана. Круги относятся только к выбранному месту:
+## на карте в 216 точек между огнём лучника и обзором чуть больше двух пикселей.
+func _draw_ranges() -> void:
+	var scale_m := size.x / (2.0 * Defs.HALF)
+	var center: Vector2
+	var reach: float
+	if weapon_kind != "":
+		center = _to_map(weapon_pos)
+		reach = st.weapon_range(weapon_kind) * scale_m
+	elif not watch_points.is_empty():
+		center = _to_map(watch_points[watch_index])
+		reach = float(Defs.SOLDIERS.archer.range) * scale_m
+		var sight := Defs.WATCH_SIGHT * scale_m
+		for i in 12:
+			var start := TAU * i / 12.0
+			var end := start + TAU / 20.0
+			draw_arc(center, sight, start, end, 5, OUTLINE, 3.0, true)
+			draw_arc(center, sight, start, end, 5, SIGHT, 1.6, true)
+	else:
+		return
+	draw_circle(center, reach, Color(FIRE, 0.13))
+	draw_arc(center, reach, 0, TAU, 64, OUTLINE, 3.4, true)
+	draw_arc(center, reach, 0, TAU, 64, FIRE, 1.8, true)
+
+
+func _draw_watch_points() -> void:
+	# Сами точки могут быть ближе диаметра значка героя. Буквы выносим в разные стороны.
+	for i in watch_points.size():
+		var at := _to_map(watch_points[i])
+		var dir := Vector2.RIGHT
+		if watch_points.size() == 2:
+			dir = (at - _to_map(watch_points[1 - i])).normalized()
+		var badge := at + dir * 30.0
+		var selected := i == watch_index
+		var ink := FIRE if selected else Color("e3e3df")
+		draw_line(at, badge, OUTLINE, 3.6, true)
+		draw_line(at, badge, ink, 1.6, true)
+		draw_circle(at, 4.0, OUTLINE)
+		draw_circle(at, 2.8, ink, selected, -1.0 if selected else 1.4, true)
+		draw_circle(badge, 11.0, OUTLINE)
+		draw_circle(badge, 9.0, ink, selected, -1.0 if selected else 1.5, true)
+		draw_string(ThemeDB.fallback_font, badge + Vector2(-9, 5), WATCH_LABELS[i],
+				HORIZONTAL_ALIGNMENT_CENTER, 18, 15, OUTLINE if selected else ink)
+
+
+func _draw_dead_zone() -> void:
+	var low := float(Defs.WEAPONS[weapon_kind].get("min", 0.0))
+	if low <= 0.0:
+		return
+	# У катапульты всего 5,6 пикселя. Под меткой героя граница потерялась бы.
+	var center := _to_map(weapon_pos)
+	var radius := low * size.x / (2.0 * Defs.HALF)
+	draw_circle(center, radius, Color("e3352138"))
+	draw_arc(center, radius, 0, TAU, 24, OUTLINE, 3.6, true)
+	draw_arc(center, radius, 0, TAU, 24, Color("ff785f"), 2.0, true)
+
+
 ## Красная стрелка на каждого живого участника штурма, пока остаток 1–4.
 ## Туман не проверяем: иначе метку на карте не найти.
 func _draw_wave_tail(pulse: float) -> void:
@@ -173,6 +239,7 @@ func _draw() -> void:
 		return
 	draw_rect(Rect2(Vector2(-3, -3), size + Vector2(6, 6)), Color(0.07, 0.06, 0.05, 0.9))
 	draw_texture_rect(_tex, Rect2(Vector2.ZERO, size), false)
+	_draw_ranges()
 	var t := Time.get_ticks_msec() * 0.001
 	var pulse := 1.0 + 0.12 * sin(t * 5.0)
 	_draw_gates(pulse)
@@ -218,10 +285,13 @@ func _draw() -> void:
 		var at := _to_map(plan.target.pos)
 		draw_arc(at, 7.0, 0, TAU, 20, Color("342719"), 4.0, true)
 		draw_arc(at, 7.0, 0, TAU, 20, CastlePlan.GOLD, 2.0, true)
+	_draw_watch_points()
 	for h in st.heroes.values():
 		var hero: GameState.Hero = h
 		var col := Color(0.35, 0.6, 1.0) if hero.slot == 0 else Color(1.0, 0.4, 0.35)
 		draw_circle(_to_map(hero.pos), 5.0, Color(0.05, 0.05, 0.05))
 		draw_circle(_to_map(hero.pos), 3.6, col if hero.alive else Color(0.5, 0.5, 0.5))
+	if weapon_kind != "":
+		_draw_dead_zone()
 	# поверх точек: в тумане кружка нет, стрелку иначе не найти
 	_draw_wave_tail(pulse)
