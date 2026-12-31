@@ -1563,13 +1563,15 @@ func _set_hero_gear(view: UnitView, state: String) -> void:
 		return
 	view.set_meta("gear_state", state)
 	var sword_stows := view.model.find_child("sword_belt", true, false) != null
+	var blade := state == "sword" or state == "dual"
+	var bow := state == "crossbow" or state == "dual"
 	var want := {
-		"sword_hand": state == "sword" or (not sword_stows and state != "pick" and state != "crossbow"),
-		"sword_belt": sword_stows and state != "sword",
+		"sword_hand": blade or (not sword_stows and state != "pick" and not bow),
+		"sword_belt": sword_stows and not blade,
 		"shield_hand": state == "sword",
 		"shield_back": state != "sword",
-		"crossbow_hand": state == "crossbow",
-		"crossbow_back": state != "crossbow",
+		"crossbow_hand": bow,
+		"crossbow_back": not bow,
 		"pick_hand": state == "pick",
 		"pick_back": state != "pick",
 	}
@@ -1611,6 +1613,30 @@ func _unit_in_frame(view: UnitView, feet: Vector3) -> bool:
 	var crown := feet
 	crown.y += view.height
 	return _point_in_frame(crown)
+
+
+## Две команды между кадрами дают один act, но два приращения счётчика.
+## Серия отличает меч от кирки, а один новый выстрел не повторяет старый взмах.
+func _hero_action(view: UnitView, h: GameState.Hero, knight: bool, changes: int) -> bool:
+	var pair := changes >= 2 and h.ability_slot == 0 and h.combo > 0
+	var slash := h.act == "attack" or (pair and h.act == "shoot" and h.attack_cd > Defs.SWORD_CD - HeroTools.SWING_TIME)
+	var shot := h.act == "shoot" or (pair and h.act == "attack" and h.shoot_cd > h.shoot_interval() - HeroTools.OFFHAND_TIME)
+	if slash:
+		_hero_effects.swing(h)
+		if knight and h.ability_slot > 0:
+			view.act(["spin", "charge", "shout"][h.ability_slot - 1], Defs.ABILITY_LOCK, true)
+		elif knight and h.combo > 0:
+			view.act(["attack", "attack2", "attack3"][h.combo - 1], HeroTools.SWING_TIME, true)
+		else:
+			view.act("attack", HeroTools.SWING_TIME)
+	elif shot:
+		if h.ability_slot > 0 or not (view.busy() and view.player.current_animation.begins_with("attack")):
+			var clip: String = HeroTools.SHOTS[h.ability_slot] if h.look == "hero_red" else "shoot"
+			view.act(clip, 0.4)
+	elif h.act == "work":
+		# Удар кирки — кадр 17 из 32. Рубка через 0.14 с, весь клип подогнан под эту долю.
+		view.act("work", 0.14 * 32.0 / 17.0)
+	return shot and h.ability_slot == 0
 
 
 func _sync_heroes(dt: float) -> void:
@@ -1671,34 +1697,24 @@ func _sync_heroes(dt: float) -> void:
 		else:
 			view.visible = shown
 			view.set_offscreen(not shown)
+			var dodge := maxf(h.dodge_left, _dodge) if id == my_id else h.dodge_left
 			if shown:
-				var walking := h.moving and h.alive and h.mount < 0 and h.dodge_left <= 0.0 and st.over == ""
+				var walking := h.moving and h.alive and h.mount < 0 and dodge <= 0.0 and st.over == ""
 				view.follow_hero(pos, yaw, walking, id != my_id, dt)
 			else:
 				view.place(pos, yaw)
 			if h.alive:
 				view.set_hp(h.hp / h.max_hp if id != my_id else 1.0)
-				if h.act_seq != int(view.get_meta("seq")):
+				var fired := false
+				var changes := h.act_seq - int(view.get_meta("seq"))
+				if changes != 0:
 					view.set_meta("seq", h.act_seq)
 					if shown:
-						if h.act == "attack":
-							_hero_effects.swing(h)
-							if knight and h.ability_slot > 0:
-								view.act(["spin", "charge", "shout"][h.ability_slot - 1], Defs.ABILITY_LOCK, true)
-							elif knight and h.combo > 0:
-								view.act(["attack", "attack2", "attack3"][h.combo - 1], 0.36, true)
-							else:
-								view.act("attack", 0.36)
-						elif h.act == "shoot":
-							var shot: String = HeroTools.SHOTS[h.ability_slot] if h.look == "hero_red" else "shoot"
-							view.act(shot, 0.4)
-						elif h.act == "work":
-							# Удар кирки — кадр 17 из 32. Рубка через 0.14 с, весь клип подогнан под эту долю.
-							view.act("work", 0.14 * 32.0 / 17.0)
+						fired = _hero_action(view, h, knight, changes)
 				if shown and h.working and not view.busy():
 					view.act("work", 0.55)
 				if shown and view.hero_tools != null:
-					view.hero_tools.stride(view.player, dt)
+					view.hero_tools.animate(view.player, dt, dodge, fired)
 				# Снаряжение показываем, только пока играет её анимация: меч — в замахе,
 				# арбалет — при выстреле, кирка — в работе (и между ударами).
 				var gear := "stow"
@@ -1712,6 +1728,8 @@ func _sync_heroes(dt: float) -> void:
 						gear = "pick"
 				elif h.working:
 					gear = "pick"
+				if view.hero_tools != null and view.hero_tools.offhand:
+					gear = "dual" if gear == "sword" else "crossbow"
 				_set_hero_gear(view, gear)
 			if not h.alive and not view.is_dead():
 				# Героя у орудия убивают на верху башни: тело остаётся там, а не падает внутрь её модели.
@@ -1795,8 +1813,12 @@ func _sync_enemies(dt: float) -> void:
 			view.set_marks(fog.seen(e.pos.x, e.pos.z))
 			if e.kind == "shieldbearer":
 				view.shield_down = e.shield_down
-			view.follow(pos, e.yaw, e.moving, dt)
-			var show_bar: bool = Defs.ENEMIES[e.kind].get("bar", false)
+			var spec: Dictionary = Defs.ENEMIES[e.kind]
+			if spec["move"] == "fly" or e.air:
+				view.follow(pos, e.yaw, e.moving, dt)
+			else:
+				view.follow_ground(pos, e.yaw, e.moving, dt, st.time, spec)
+			var show_bar: bool = spec.get("bar", false)
 			view.set_hp(e.hp / e.max_hp, show_bar)
 		else:
 			view.place(pos, e.yaw)

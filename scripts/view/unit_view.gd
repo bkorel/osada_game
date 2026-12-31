@@ -55,6 +55,9 @@ var _marks := true             # полоска, силуэт и вспышка;
 var _goal := Vector3.ZERO
 var _goal_yaw := 0.0
 var _placed := false
+var _stride_time := -1.0
+var _stride_age := 0.0
+var _stride_ratio := 1.0
 var _lean: Node3D
 var _light: OmniLight3D
 var _light_hold: Node3D
@@ -867,7 +870,8 @@ func _relight() -> void:
 
 func place(pos: Vector3, yaw: float) -> void:
 	if hero_tools != null:
-		hero_tools.reset_stride()
+		hero_tools.reset_actions()
+	_stride_time = -1.0
 	_goal = pos
 	_goal_yaw = yaw
 	position = pos
@@ -881,6 +885,28 @@ func follow_hero(pos: Vector3, yaw: float, walking: bool, remote: bool, dt: floa
 		walk_speed = hero_tools.pace(pos - _goal, walking and _placed, remote, dt)
 		walking = walk_speed > 0.0
 	follow(pos, yaw, walking, dt)
+
+
+## Время состояния меняется раз за тик или снимок. Между ними держим темп,
+## при упоре не считаем дотягивание модели к цели ещё одним шагом.
+func follow_ground(pos: Vector3, yaw: float, moving: bool, dt: float, now: float, spec: Dictionary) -> void:
+	var elapsed := now - _stride_time
+	_stride_age += dt
+	if not moving or _stride_time < 0.0 or elapsed < 0.0 or elapsed > 0.25:
+		_stride_ratio = 0.0
+	elif elapsed > 0.0:
+		var step := pos - _goal
+		if spec["move"] != "climb":
+			step.y = 0.0
+		var ratio := step.length() / (float(spec["speed"]) * elapsed)
+		# Паук карабкается быстрее, чем ходит. Переброс через стену шагом не считаем.
+		_stride_ratio = ratio if ratio <= 2.5 else 0.0
+	elif _stride_age > 2.5 * NetSession.SNAP_EVERY:
+		_stride_ratio = 0.0
+	if elapsed != 0.0:
+		_stride_age = 0.0
+	_stride_time = now
+	follow(pos, yaw, _stride_ratio > 0.0, dt)
 
 
 ## Каждый кадр: подтянуть фигуру к положению из состояния и выбрать анимацию.
@@ -904,7 +930,7 @@ func follow(pos: Vector3, yaw: float, moving: bool, dt: float) -> void:
 		if moving:
 			if _gait == "":
 				_gait = "run" if run_on_move and player != null and player.has_animation("run") else _variant("walk")
-			_play("walk_open" if shield_down else _gait, walk_speed)
+			_play("walk_open" if shield_down else _gait, walk_speed * _stride_ratio)
 		else:
 			_play("idle_open" if shield_down else "idle", 1.0)
 	if _light != null:
@@ -1158,6 +1184,8 @@ const _FALL_GAP := 0.8
 func die(bury: bool = true, ground_y: float = NAN, settled: bool = false) -> void:
 	if _dead:
 		return
+	if hero_tools != null:
+		hero_tools.reset_actions()
 	_dead = true
 	_clear_impact()
 	if _shooter != null:

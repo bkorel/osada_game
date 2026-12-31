@@ -17,6 +17,7 @@ class Trace:
 	var life := 0.0
 	var step := 0
 	var radius := 0.0
+	var hero_id := -1
 
 var _traces: Array[Trace] = []
 var _batch := ImmediateMesh.new()
@@ -52,6 +53,7 @@ func _trace(kind: String, a: Vector3, b: Vector3, life: float, step: int = 0) ->
 func swing(h: GameState.Hero) -> void:
 	if h.ability_slot == 0 and h.combo > 0:
 		_trace("blade", h.pos, Vector3.FORWARD.rotated(Vector3.UP, h.yaw), 0.29, h.combo)
+		_traces.back().hero_id = h.id
 
 
 func cast(fx: Fx, h: GameState.Hero, origin: Vector3, slot: int, target: Vector3) -> void:
@@ -141,11 +143,13 @@ func _sweep(item: Trace, t: float) -> void:
 	var top := item.a + Vector3.UP * 1.18
 	var reach := item.radius if spin else Defs.SWORD_RANGE * 0.86
 	var fade := smoothstep(0.0, 0.22, t) * (1.0 - smoothstep(0.62, 1.0, t))
+	# Яркая кромка пересекает направление удара в момент контакта.
+	var front := t * 1.6 if spin else 0.5 + (item.age - Defs.SWING_DELAY) * 1.6 / item.life
 	var prev := Vector3.ZERO
 	var inside := Vector3.ZERO
 	for i in 33:
 		var u := i / 32.0
-		var phase := clampf(t * 1.6 - (1.0 - u) * 0.69, 0.0, 1.0)
+		var phase := clampf(front - (1.0 - u) * 0.69, 0.0, 1.0)
 		var angle := lerpf(arc, -arc, phase) * (-1.0 if item.step == 2 else 1.0)
 		var dir := item.b.rotated(Vector3.UP, angle)
 		if heavy:
@@ -338,6 +342,11 @@ func sync(st: GameState, fog: FogView, dt: float, views: Dictionary, camera: Bas
 	_allies(st, fog, camera, soldiers, shots, aim, aura)
 	for i in range(_traces.size() - 1, -1, -1):
 		var item := _traces[i]
+		# До попадания герой может успеть сделать шаг. После — след остаётся на месте.
+		if item.kind == "blade" and item.age < Defs.SWING_DELAY:
+			var owner_hero: GameState.Hero = st.heroes.get(item.hero_id)
+			if owner_hero != null and owner_hero.alive:
+				item.a = owner_hero.pos
 		item.age += dt
 		if item.age >= item.life:
 			_traces.remove_at(i)

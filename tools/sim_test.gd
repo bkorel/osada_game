@@ -307,6 +307,10 @@ func _suite() -> bool:
 	ok = _run("relic_auto_range", _relic_auto_range) and ok
 	ok = _run("hero_kill_fx", _hero_kill_fx) and ok
 	ok = _run("combo_hit_fx", _combo_hit_fx) and ok
+	ok = _run("hero_dual_pose", _hero_dual_pose) and ok
+	ok = _run("hero_dodge_pose", _hero_dodge_pose) and ok
+	ok = _run("hero_shot_stride", _hero_shot_stride) and ok
+	ok = _run("enemy_stride", _enemy_stride) and ok
 	ok = _run("bark_pool", _bark_pool) and ok
 	ok = _run("voice_name", _voice_name) and ok
 	ok = _run("hit_cue", _hit_cue) and ok
@@ -25891,4 +25895,226 @@ func _combat_pan() -> bool:
 	sfx.hear_id = -1
 	ok = _pass("без героя звук по центру", is_zero_approx(sfx._pan_at(distant)) and is_equal_approx(sfx._hear_mul(distant), 1.0)) and ok
 	sfx.free()
+	return ok
+
+
+## Настоящие скелеты и та же смена оружия, что в партии, без камеры и ввода.
+func _march_view(st: GameState) -> Game:
+	var game := Game.new()
+	game.st = st
+	game.fog = FogView.new()
+	game.fog._mask.known.fill(255)
+	game.fog._mask.target.fill(255)
+	game._hero_effects = HeroEffects.new()
+	game._hero_light = OmniLight3D.new()
+	game.add_child(game.fog)
+	game.add_child(game._hero_effects)
+	game.add_child(game._hero_light)
+	game._sync_heroes(0.0)
+	return game
+
+
+func _march_weapon(view: UnitView, weapon: String) -> Transform3D:
+	view.player.advance(0.0)
+	var part := view.model.find_child(weapon, true, false) as MeshInstance3D
+	var hold := part.get_parent() as BoneAttachment3D
+	var pose := view.hero_tools._bone_pose(hold.bone_idx)
+	return Transform3D(view.hero_tools._frame.inverse(), Vector3.ZERO) * pose * part.transform
+
+
+func _march_sync(game: Game, st: GameState, dt: float) -> void:
+	if game.st != st:
+		for packet in st.pack_dynamic():
+			game.st.unpack_dynamic(packet, game.my_id)
+	game._sync_heroes(dt)
+
+
+## В одном снимке приходит только последнее действие. Ещё один выстрел
+## посреди следующего взмаха не должен запустить этот взмах с начала.
+func _hero_dual_pose() -> bool:
+	var map := WorldMap.new(7)
+	var ok := true
+	for id in [1, 2]:
+		var st := GameState.new(map)
+		var sim := Sim.new(st, 7)
+		var h := sim.add_hero(id, "hero_meshy" if id == 1 else "hero_red")
+		h.pos = Vector3(0, st.ground(0, 50), 50)
+		var game := _march_view(st if id == 1 else GameState.new(map))
+		_march_sync(game, st, 0.0)
+		var view: UnitView = game._heroes[h.id]
+		var target := _plant(sim, "orc", h.pos + Vector3.BACK * 1.5)
+		sim.command(h.id, ["atk", Vector3.BACK])
+		sim.command(h.id, ["shoot", Vector3.BACK])
+		var instant := h.act_seq == 2 and h.act == "shoot" and st.shots.size() == 1 and h.swing == Defs.SWING_DELAY
+		_march_sync(game, st, 0.0)
+		var blade := view.model.find_child("sword_hand", true, false) as Node3D
+		var bow := view.model.find_child("crossbow_hand", true, false) as Node3D
+		var both := blade.visible and bow.visible and view.player.current_animation.begins_with("attack")
+		both = both and (bow.get_parent() as BoneAttachment3D).bone_name == "hand_l"
+		var release := _march_weapon(view, "crossbow_hand")
+		game._sync_heroes(0.05)
+		view.player.advance(0.05)
+		var kick := _march_weapon(view, "crossbow_hand")
+		var recoil := -release.basis.z.dot(Vector3.FORWARD) > 0.95 and kick.basis.z.y < release.basis.z.y - 0.07
+		var trace := game._hero_effects._traces.size() == 1 and game._hero_effects._traces[0].kind == "blade"
+		sim._tick_heroes(Defs.SWING_DELAY - 0.001)
+		var contact := target.hp == target.max_hp
+		sim._tick_heroes(0.002)
+		contact = contact and target.hp < target.max_hp
+		# До контакта след доходит вместе с героем, а после не едет за ним.
+		var fighter: GameState.Hero = game.st.heroes[h.id]
+		fighter.pos += Vector3.RIGHT * 0.3
+		var at := fighter.pos
+		for delta: float in [Defs.SWING_DELAY, 0.03]:
+			game._hero_effects.sync(game.st, game.fog, delta, {}, Basis.IDENTITY, {}, {}, null)
+			trace = trace and game._hero_effects._traces[0].a == at
+			fighter.pos += Vector3.RIGHT * 0.3
+		# Вторая атака начнётся за 0,08 с до готовности арбалета.
+		var wait := h.shoot_cd - 0.08
+		sim._tick_heroes(wait)
+		view.player.advance(wait)
+		_march_sync(game, st, wait)
+		var stowed := not bow.visible and (bow.get_parent() as BoneAttachment3D).bone_name == "hand_r"
+		sim.command(h.id, ["atk", Vector3.BACK])
+		_march_sync(game, st, 0.0)
+		view.player.advance(0.09)
+		var name := view.player.current_animation
+		var time := view.player.current_animation_position
+		sim._tick_heroes(0.09)
+		sim.command(h.id, ["shoot", Vector3.BACK])
+		_march_sync(game, st, 0.09)
+		var kept := view.player.current_animation == name and time > 0.0 and view.player.current_animation_position == time
+		kept = kept and blade.visible and bow.visible and game._hero_effects._traces.size() == 2
+		print("  %s: меч и арбалет %s, отдача %s, след %s, замах продолжен %s" % [h.look, both, recoil, trace, kept])
+		print("  болт сразу %s, контакт в срок %s, арбалет убран %s" % [instant, contact, stowed])
+		ok = ok and instant and contact and stowed and both and recoil and trace and kept
+		game.free()
+	return ok
+
+
+func _hero_dodge_pose() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var ok := true
+	for h: GameState.Hero in [sim.add_hero(1), sim.add_hero(2)]:
+		var game := _march_view(st)
+		var view: UnitView = game._heroes[h.id]
+		var rig := view.hero_tools._rig
+		var head := rig.find_bone("head")
+		var foot := rig.find_bone("foot_l" if h.id == 1 else "LeftFoot")
+		var axes := view.hero_tools._frame.inverse()
+		view.player.advance(0.0)
+		var idle := axes * view.hero_tools._bone_pose(head).origin
+		h.moving = true
+		h.pos += Vector3.FORWARD * Defs.HERO_SPEED * Defs.TICK
+		game._sync_heroes(Defs.TICK)
+		view.player.advance(0.18)
+		sim.command(h.id, ["dodge", Vector3.FORWARD])
+		var start := h.pos
+		game._sync_heroes(0.05)
+		view.player.advance(0.05)
+		var planted := rig.get_bone_pose_rotation(foot)
+		var low := axes * view.hero_tools._bone_pose(head).origin
+		h.dodge_left -= 0.12
+		game._sync_heroes(0.12)
+		view.player.advance(0.12)
+		var fixed := planted.angle_to(rig.get_bone_pose_rotation(foot)) < 0.02 and not view.hero_tools.stepped
+		var crouch := idle.y - low.y
+		ok = ok and h.pos == start and fixed and crouch > 0.16
+		h.dodge_left = 0.0
+		h.pos += Vector3.FORWARD * Defs.HERO_SPEED * Defs.TICK
+		game._sync_heroes(Defs.TICK)
+		var resumed := view.player.current_animation == ("run" if h.id == 1 else "walk")
+		print("  %s: рывок ниже на %.2f м, стопа неподвижна %s, шаг возобновлён %s" % [h.look, crouch, fixed, resumed])
+		ok = ok and resumed
+		game.free()
+	return ok
+
+
+func _hero_shot_stride() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var ok := true
+	for h: GameState.Hero in [sim.add_hero(1), sim.add_hero(2)]:
+		var game := _march_view(st)
+		var view: UnitView = game._heroes[h.id]
+		h.moving = true
+		var steps := 0
+		var dt := 1.0 / 60.0
+		for frame in 60:
+			h.pos += Vector3.FORWARD * Defs.HERO_SPEED * dt
+			if frame == 12:
+				sim.command(h.id, ["shoot", Vector3.FORWARD])
+			game._sync_heroes(dt)
+			if frame == 12:
+				var bow := _march_weapon(view, "crossbow_hand")
+				print("  ", h.look, " — направление арбалета при выпуске ", -bow.basis.z)
+				ok = ok and view.player.current_animation == "shoot" and -bow.basis.z.dot(Vector3.FORWARD) > 0.97
+			if frame == 15:
+				var recoil := _march_weapon(view, "crossbow_hand")
+				ok = ok and -recoil.basis.z.y > 0.06
+			if view.hero_tools.stepped:
+				steps += 1
+			view.player.advance(dt)
+		print("  %s: одиночный выстрел с хода, касаний за секунду %d" % [h.look, steps])
+		ok = ok and steps == (5 if h.id == 1 else 2)
+		game.free()
+	return ok
+
+
+## У клиента нет e.slow. Между снимками несколько кадров с той же координатой.
+func _enemy_stride() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	st.enemies.clear()
+	var e := _plant(sim, "orc", Vector3(0, 0, 36))
+	var game := _march_view(GameState.new(st.map))
+	var d: Dictionary = Defs.ENEMIES[e.kind]
+	var ok := true
+	var speed := 0.0
+	var dt := NetSession.SNAP_EVERY / 4.0
+	for phase in 3:
+		e.slow = 0.0 if phase == 0 else 2.0
+		for frame in 32:
+			if frame % 4 == 0:
+				st.time += NetSession.SNAP_EVERY
+				if phase < 2:
+					sim._steer(e, d, e.pos + Vector3.FORWARD * 4.0, NetSession.SNAP_EVERY, 1.0)
+				else:
+					e.moving = true
+					e.yaw = 1.5
+				for packet in st.pack_dynamic():
+					game.st.unpack_dynamic(packet, 1)
+			game._sync_enemies(dt)
+			var view: UnitView = game._enemies[e.id]
+			view.player.advance(dt)
+			if frame < 24:
+				continue
+			if phase == 0:
+				speed = view.player.get_playing_speed()
+				ok = ok and speed > 0.0 and view.player.current_animation == "walk"
+			elif phase == 1:
+				ok = ok and view.player.current_animation == "walk" and absf(view.player.get_playing_speed() / speed - 0.5) < 0.08
+			else:
+				ok = ok and view.player.current_animation == "idle" and absf(view.rotation.y - e.yaw) < 0.05
+		var figure: UnitView = game._enemies[e.id]
+		print("  орк, %s: %s × %.2f" % [["ход", "лёд", "упор с поворотом"][phase], figure.player.current_animation, figure.player.get_playing_speed()])
+	var orc: UnitView = game._enemies[e.id]
+	var seen: GameState.Enemy = game.st.enemies[e.id]
+	game.fog._mask.known.fill(0)
+	seen.pos += Vector3.RIGHT * 12.0
+	game.st.time += NetSession.SNAP_EVERY
+	game._sync_enemies(dt)
+	var hidden := not orc.visible and not orc.player.active and orc.position == seen.pos
+	game.fog._mask.known.fill(255)
+	game.fog._mask.target.fill(0)
+	game._sync_enemies(dt)
+	var resumed := orc.visible and orc.player.active and orc.player.current_animation == "idle"
+	seen.pos += Vector3.RIGHT * float(d["speed"]) * NetSession.SNAP_EVERY
+	game.st.time += NetSession.SNAP_EVERY
+	game._sync_enemies(dt)
+	resumed = resumed and orc.player.current_animation == "walk" and not orc._marks
+	print("  путь вне обзора %s, шаг после возвращения %s" % [hidden, resumed])
+	ok = ok and hidden and resumed
+	game.free()
 	return ok
