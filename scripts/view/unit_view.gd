@@ -85,6 +85,7 @@ var _breath_hz := 0.0
 var _breath_day := 0.0
 var _breath_night := 0.0
 var _xray := Color(1.0, 0.25, 0.2, 0.26)
+var _is_hero := false
 var _infantry_side := 0.0
 var _charge: Node3D                 # сгусток заклинания у кистей на замахе
 var _charge_kind := ""
@@ -118,8 +119,9 @@ static var _snow_curve: Curve
 func setup(model_name: String, _tint: Color, bar_color: Color, fallback_height: float = 1.8, xray: Color = Color(1.0, 0.25, 0.2, 0.26), forced_height: bool = false) -> void:
 	_lean = Node3D.new()
 	_xray = xray
-	# Не перекрашиваем героев, зверей и крупные цели без силуэта.
-	if moon_rim > 0.0 and xray.a > 0.0 and not model_name.begins_with("hero_") \
+	# У следопытки красный силуэт, но на броне тот же тёплый свет, что у рыцаря.
+	_is_hero = model_name.begins_with("hero_")
+	if moon_rim > 0.0 and xray.a > 0.0 and not _is_hero \
 			and model_name not in ["wolf", "bat", "vurdalak_wolf", "restyle_necro/vampire_bat_meshy", "restyle_necro/griffin_meshy"]:
 		_infantry_side = signf(xray.b - xray.r)
 	add_child(_lean)
@@ -245,6 +247,8 @@ func _bind_shell() -> void:
 		mi.set_instance_shader_parameter("flash", _flash_peak * smoothstep(0.0, FLASH_TIME, _flash))
 		if moon_rim > 0.0:
 			mi.set_instance_shader_parameter("moon_rim", moon_rim)
+			if _is_hero:
+				mi.set_instance_shader_parameter("is_hero", true)
 
 
 ## Свет из записи Defs: висит на кости и мерцает. Тень включает Game, и только у ближайших.
