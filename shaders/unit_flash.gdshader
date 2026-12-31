@@ -5,6 +5,7 @@ render_mode blend_add, unshaded, depth_draw_never, shadows_disabled, fog_disable
 // Нулевой слот занимает xray, четвёртый — блик оружия стрелка.
 instance uniform float flash : instance_index(1) = 0.0;
 instance uniform float moon_rim : instance_index(2) = 0.0;
+instance uniform float infantry_side : instance_index(3) = 0.0;
 uniform float night = 0.0;
 uniform sampler2D fog_tex : hint_default_white, filter_linear, repeat_disable;
 uniform float half_size = 1.0;
@@ -29,6 +30,16 @@ void fragment() {
 	float gloss = smoothstep(0.78, 1.0, dot(NORMAL, normalize(key + VIEW)));
 	vec3 cool = vec3(0.40, 0.61, 0.90) * (0.035 * top + 0.085 * top * edge + 0.064 * gloss * gloss);
 	cool += COLOR.rgb * (0.045 + 0.14 * top);
+	// Мягкий свет неба поднимает тёмные плечи над травой. Цвет стороны
+	// заметнее на скосах щита и шлема, середина сохраняет цвет снаряжения.
+	if (infantry_side != 0.0) {
+		float up = dot(NORMAL, VIEW_MATRIX[1].xyz);
+		float sky = smoothstep(-0.5, 0.85, up);
+		float rim = smoothstep(0.20, 0.86, edge);
+		vec3 accent = infantry_side > 0.0 ? vec3(0.23, 0.68, 1.0) : vec3(1.0, 0.35, 0.14);
+		cool += (vec3(0.012, 0.014, 0.017) + 0.07 * COLOR.rgb) * (0.35 + sky);
+		cool += accent * (0.022 * sky + 0.105 * rim * (0.48 + 0.52 * sky));
+	}
 
 	// Добавляем отражение к уже освещённой броне. Цвет вершин сохраняет
 	// различие стали, латунной отделки и ткани даже на пике вспышки.

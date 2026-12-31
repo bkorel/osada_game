@@ -6,6 +6,7 @@ static var _scenes := {}
 static var _mats := {}
 static var _meshes := {}
 static var _chunks := {}
+static var _foliage: ShaderMaterial
 
 
 static func soldier_model(kind: String, knives: bool = false) -> String:
@@ -43,7 +44,7 @@ static func make(model: String) -> Node3D:
 	if packed == null:
 		return _placeholder()
 	var node: Node3D = packed.instantiate()
-	fix(node)
+	fix(node, model)
 	return node
 
 
@@ -52,7 +53,8 @@ static func has(model: String) -> bool:
 
 
 ## Заменить материалы всех мешей узла на общие.
-static func fix(node: Node) -> void:
+static func fix(node: Node, model: String = "") -> void:
+	var leafy := model in WorldMap.BROADLEAVES or model.begins_with("tree_thin_")
 	for item in node.find_children("*", "MeshInstance3D", true, false):
 		var mi: MeshInstance3D = item
 		var mesh := mi.mesh
@@ -60,8 +62,48 @@ static func fix(node: Node) -> void:
 			continue
 		for i in mesh.get_surface_count():
 			var src: Material = mesh.surface_get_material(i)
-			mesh.surface_set_material(i, material_for(src))
+			if leafy and src != null and src.resource_name == "matte":
+				mesh.surface_set_material(i, _leaf_material())
+			else:
+				mesh.surface_set_material(i, material_for(src))
 		mesh.set_meta("osada_fixed", true)
+
+
+## Один рисунок на весь лес. Три сложенных вдоль жилки листа растут из одной
+## точки. Повторяем крайние веточки за швом до построения уменьшенных копий.
+static func _leaf_material() -> ShaderMaterial:
+	if _foliage != null:
+		return _foliage
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 371
+	var svg := '<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256"><rect width="256" height="256" fill="#555"/>'
+	for row in 8:
+		for col in 8:
+			var x := col * 32 + (row % 2) * 16 + rng.randi_range(-8, 8)
+			var y := row * 32 + rng.randi_range(-8, 8)
+			var angle := rng.randi_range(-180, 180)
+			var scale := rng.randf_range(0.8, 1.19)
+			var tone := rng.randf_range(0.0, 0.17)
+			var shade := Color.from_hsv(0, 0, 0.37 + tone).to_html(false)
+			var sun := Color.from_hsv(0, 0, 0.67 + tone).to_html(false)
+			for dx in [-256, 0, 256]:
+				for dy in [-256, 0, 256]:
+					var p := Vector2i(x + dx, y + dy)
+					if p.x < -36 or p.y < -36 or p.x > 292 or p.y > 292:
+						continue
+					svg += """
+						<g transform="translate(%d %d) rotate(%d) scale(%.2f)">
+						<path fill="#%s" d="M0 9 Q-19 14 -26 -5 Q-8 -9 0 9 M0 9 Q8 -10 25 -6 Q21 12 0 9 M0 9 Q-16 -7 1 -24 Q16 -9 0 9"/>
+						<path fill="#%s" d="M0 9 L-26 -5 Q-8 -9 0 9 M0 9 Q8 -10 25 -6 Z M0 9 Q-16 -7 1 -24 Z"/>
+						</g>""" % [p.x, p.y, angle, scale, shade, sun]
+	var img := Image.new()
+	img.load_svg_from_string(svg + "</svg>")
+	img.convert(Image.FORMAT_R8)
+	img.generate_mipmaps()
+	_foliage = ShaderMaterial.new()
+	_foliage.shader = preload("res://shaders/foliage.gdshader")
+	_foliage.set_shader_parameter("leaves", ImageTexture.create_from_image(img))
+	return _foliage
 
 
 static func material_for(src: Material) -> Material:

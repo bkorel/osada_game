@@ -335,6 +335,9 @@ func _fell(n: GameState.ResNode, raw: Transform3D, silent: bool) -> void:
 		return
 	var tree := MeshInstance3D.new()
 	tree.mesh = _cut_mesh(n.model, cut, r)
+	# У спиленного дерева начало координат поднялось, рисунок листьев остаётся на ветках.
+	if tree.mesh.surface_get_material(0) is ShaderMaterial:
+		tree.set_instance_shader_parameter("cut_height", cut)
 	tree.transform = raw.translated_local(Vector3.UP * cut)
 	add_child(tree)
 	var start := tree.position
