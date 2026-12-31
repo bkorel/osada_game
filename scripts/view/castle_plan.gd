@@ -227,22 +227,51 @@ func _repair_text(cost: Dictionary) -> String:
 	return " и ".join(parts)
 
 
-func _remaining(cost: Dictionary, repair: bool, show_total := false) -> String:
+func _incoming() -> Dictionary:
+	var total := Vector3i.ZERO
+	# Без склада возчики ждут у хижины. Остановка в пути сама по себе рейс не отменяет.
+	if _st.has_building("storehouse"):
+		for u: GameState.Soldier in _st.soldiers.values():
+			if u.alive and u.kind == "worker" and u.depot_id >= 0 and not u.hidden:
+				total += _cargo(u)
+	return {"wood": total.x, "stone": total.y, "iron": total.z}
+
+
+func _remaining(cost: Dictionary, repair: bool, show_total := false) -> PackedStringArray:
 	var h: GameState.Hero = _st.heroes.get(_my_id)
+	var carts := _incoming()
 	var need := {}
+	var hauling := {}
 	var deliver := false
 	for res in cost:
 		var lack := int(cost[res]) - int(_st.stock.get(res, 0))
-		if lack > 0:
-			var bag := int(h.carry.get(res, 0)) if h != null else 0
-			if lack > bag:
-				need[res] = lack - bag
-			deliver = deliver or bag > 0
+		if lack <= 0:
+			continue
+		var bag := int(h.carry.get(res, 0)) if h != null else 0
+		deliver = deliver or bag > 0
+		lack -= bag
+		if lack <= 0:
+			continue
+		var incoming := mini(lack, int(carts.get(res, 0)))
+		if incoming > 0:
+			hauling[res] = incoming
+		if lack > incoming:
+			need[res] = lack - incoming
+	var lines := PackedStringArray()
 	if not need.is_empty():
-		return "Добрать · " + (_repair_text(need) if repair else Defs.cost_text(need))
-	if repair and show_total:
-		return _repair_text(cost) + (" · отнеси добычу в замок" if deliver else " · на складе хватает")
-	return "Отнеси добычу в замок" if deliver else "На складе хватает"
+		lines.append("Добыть · " + (_repair_text(need) if repair else Defs.cost_text(need)))
+	else:
+		var action := "На складе хватает"
+		if deliver:
+			action = "Отнеси добычу в замок"
+		elif not hauling.is_empty():
+			action = "Дождись разгрузки"
+		if repair and show_total:
+			action = _repair_text(cost) + " · " + action.to_lower()
+		lines.append(action)
+	if not hauling.is_empty():
+		lines.append("Везут · " + Defs.cost_text(hauling))
+	return lines
 
 
 func goal_finished() -> bool:
@@ -259,7 +288,8 @@ func _update_hint() -> void:
 	var name_text := _title(target)
 	if target.kind in WALLS:
 		name_text += " · " + _side(target)
-	_hint.text = "[Tab]  %s%s\n%s" % [name_text, report_hint, _remaining(_price(target), target.built, true)]
+	var lines := _remaining(_price(target), target.built, true)
+	_hint.text = "[Tab]  %s%s\n%s" % [name_text, report_hint, "\n".join(lines)]
 
 
 func _side(s: GameState.Struct) -> String:
@@ -463,10 +493,12 @@ func _draw_details(s: GameState.Struct) -> void:
 	var label := "Полная починка · округлено вверх" if s.built else "Постройка"
 	_text(Vector2(751, 269), 380, label, 17, MUTED)
 	_text(Vector2(751, 299), 380, _repair_text(cost) if s.built else Defs.cost_text(cost), 18, PAPER)
-	_text(Vector2(751, 336), 380, _remaining(cost, s.built), 17, MINT)
+	var lines := _remaining(cost, s.built)
+	for i in lines.size():
+		_text(Vector2(751, 331 + 24 * i), 380, lines[i], 16, MINT)
 	if not s.built and s.kind.begins_with("barracks_"):
 		var recruit := String(info.train[0])
-		_text(Vector2(751, 370), 380, "%s · %s" % [Defs.SOLDIERS[recruit].name, Defs.cost_text(_st.recruit_cost(recruit))], 17, MUTED)
+		_text(Vector2(751, 383), 380, "%s · %s" % [Defs.SOLDIERS[recruit].name, Defs.cost_text(_st.recruit_cost(recruit))], 17, MUTED)
 	var action := "Закрепить ремонт" if s.built else "Закрепить стройку"
 	if s == target:
 		action = "Снять цель"
