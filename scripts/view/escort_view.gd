@@ -3,6 +3,7 @@ extends RefCounted
 ## под Game: так CartView берёт высоту под каждым колесом у этой партии.
 
 const CartView := preload("res://scripts/view/cart_view.gd")
+const ChronicleView := preload("res://scripts/view/chronicle_view.gd")
 const COATS := [Color("#d99736"), Color("#438b89"), Color("#b36247"), Color("#8376b2")]
 const LOADS := [["sack_pile", "barrel"], ["crate", "sack_pile"], ["sack_pile", "crate"], ["barrel", "crate"]]
 const FAMILY := [Vector2(0, -0.65), Vector2(-1.15, -0.4), Vector2(1.08, -0.3),
@@ -20,6 +21,7 @@ var _yaw := 0.0
 var _pace := 1.0
 var _home := [0, 0, 0, 0]
 var _groups: Dictionary[int, Node3D] = {}
+var _chronicle := ChronicleView.new()
 
 
 func _init(game: Game) -> void:
@@ -33,6 +35,7 @@ func sync(dt: float) -> void:
 	elif not _people.is_empty():
 		_disband()
 	_courtyard(_game.st.rescued, dt)
+	_chronicle.sync(_game, _game.st, _game.fog)
 
 
 func _disband() -> void:
