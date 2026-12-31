@@ -420,6 +420,7 @@ func _build_view() -> void:
 	sfx = Sfx.new()
 	sfx.st = st
 	sfx.hear_id = my_id
+	sfx.seen = fog.seen
 	add_child(sfx)
 	ambient = Ambient.new()
 	ambient.name = "Ambient"
@@ -2342,6 +2343,8 @@ func _update_camera(dt: float) -> void:
 	cam.look_at(_cam_at + shake * 0.5, Vector3.UP)
 	if follow and show_reload:
 		_frame_catapult()
+	if sfx != null:
+		sfx.camera_right = cam.global_basis.x
 	if show_reload and not cam.is_position_behind(_aim_mark.position):
 		var left := st.structs[h.mount].cd if sim != null else float(_loaded_at.get(h.mount, 0.0)) - _clock
 		hud.catapult_hint(cam.unproject_position(_aim_mark.position), left, risk)

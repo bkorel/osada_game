@@ -9,6 +9,9 @@ const RESERVED_VOICES := 8
 const MIN_GAIN := 0.001
 ## Соседние кадры и сетевые пакеты могут принести части одного залпа.
 const COMBAT_WINDOW_MS := 45
+## У самого героя сторона меняется плавно. Даже на краю слышны оба канала.
+const PAN_CENTER_M := 3.0
+const PAN_LIMIT := 0.35
 const IMPORTANT := {
 	"horn": true, "dawn": true, "bell": true, "dusk": true, "boulder": true, "crack": true,
 	"orc_hurt": true, "ogre_hurt": true, "orc_die": true, "ogre_die": true, "die_big": true,
@@ -35,6 +38,45 @@ class Voice:
 	var player := AudioStreamPlayer.new()
 	var priority := Priority.STEP
 	var gain := 0.0
+	var _side: AudioStreamPlayer2D
+	var _pan := 0.0
+
+	func playing() -> bool:
+		return player.playing or (_side != null and _side.playing)
+
+	func start(stream: AudioStream, pitch: float, pan: float) -> void:
+		# Один слот играет либо обычный звук, либо направленный. Рог и голоса
+		# после вытеснения удара идут через прежний проигрыватель без панорамы.
+		if is_zero_approx(pan):
+			if _side != null:
+				_side.stop()
+			player.stream = stream
+			player.pitch_scale = pitch
+			player.volume_db = linear_to_db(gain)
+			player.play()
+			return
+		player.stop()
+		if _side == null:
+			_side = AudioStreamPlayer2D.new()
+			_side.area_mask = 0
+			# Расстояние уже учтено в gain. Здесь нужна только доля ширины экрана.
+			_side.attenuation = 0.0
+			# При штатной силе 2D 0,5 получаем веса (1 ± pan) / 2.
+			_side.panning_strength = 2.0
+			player.add_child(_side)
+			_side.get_viewport().size_changed.connect(_place)
+		_pan = pan
+		_place()
+		_side.stream = stream
+		_side.pitch_scale = pitch
+		# В центре Godot 2D даёт по 0,5 на канал. Сохраняем суммарную мощность.
+		_side.volume_linear = gain * 2.0 / sqrt(1.0 + pan * pan)
+		_side.play()
+
+	func _place() -> void:
+		var size := _side.get_viewport_rect().size
+		_side.max_distance = maxf(size.x, 1.0)
+		_side.position = size * Vector2(0.5 + _pan, 0.5)
 
 const WAR_CRY := ["for_the_castle", "for_our_own", "hold_the_line"]
 const BARK_CHANCE := 0.25
@@ -86,6 +128,8 @@ var _combat_pending := {}
 var st: GameState
 ## Чей герой слушает. Нет героя — удар на полную, сервер без вида сюда не доходит.
 var hear_id := -1
+var camera_right := Vector3.ZERO
+var seen: Callable
 ## Имя, которое выбрал SfxCombat. Пустое — у события нет отдельного удара.
 var combat_cue := ""
 var _hero_voice: AudioStreamPlayer
@@ -177,7 +221,7 @@ func has_cue(name: String) -> bool:
 	return not _clip_names(name).is_empty()
 
 
-func play(name: String, gain: float = 1.0, pitch: float = 1.0, priority: Priority = Priority.EFFECT) -> bool:
+func play(name: String, gain: float = 1.0, pitch: float = 1.0, priority: Priority = Priority.EFFECT, pan: float = 0.0) -> bool:
 	if gain <= MIN_GAIN:
 		return false
 	var choices := _clip_names(name)
@@ -201,11 +245,7 @@ func play(name: String, gain: float = 1.0, pitch: float = 1.0, priority: Priorit
 		_next_variant[name] = (index + 1) % choices.size()
 	voice.priority = priority
 	voice.gain = gain
-	voice.player.stream = stream
-	# После тяжёлого удара тот же канал может достаться огру или рогу.
-	voice.player.pitch_scale = pitch
-	voice.player.volume_db = linear_to_db(gain)
-	voice.player.play()
+	voice.start(stream, pitch, pan)
 	return true
 
 
@@ -224,7 +264,7 @@ func _pick_voice(priority: Priority, gain: float) -> Voice:
 	var weakest: Voice
 	for i in range(first, _voices.size()):
 		var voice := _voices[i]
-		if not voice.player.playing:
+		if not voice.playing():
 			return voice
 		if voice.priority == Priority.IMPORTANT or voice.priority > priority:
 			continue
@@ -241,7 +281,7 @@ func cue_length(name: String) -> float:
 
 
 ## Один клип на группу совпавших ударов или выстрелов, на громкости ближайшего.
-func _queue_combat(name: String, gain: float, pitch: float = 1.0, priority: Priority = Priority.EFFECT) -> bool:
+func _queue_combat(name: String, gain: float, pitch: float = 1.0, priority: Priority = Priority.EFFECT, pan: float = 0.0) -> bool:
 	if not has_cue(name):
 		return false
 	if gain > MIN_GAIN:
@@ -249,6 +289,9 @@ func _queue_combat(name: String, gain: float, pitch: float = 1.0, priority: Prio
 		_flush_combat(name, now)
 		if _combat_pending.has(name):
 			var pending: Dictionary = _combat_pending[name]
+			# Сторона учитывает весь залп, даже если первый и самый громкий слева.
+			pending["weight"] += gain
+			pending["pan"] = lerpf(pending["pan"], pan, gain / float(pending["weight"]))
 			# Громкость берём у ближайшей цели, акцент третьего удара сохраняем на весь взмах.
 			var current := int(pending["priority"])
 			var louder := gain > float(pending["gain"])
@@ -258,7 +301,7 @@ func _queue_combat(name: String, gain: float, pitch: float = 1.0, priority: Prio
 				pending["priority"] = priority
 		else:
 			_combat_pending[name] = {"until": now + COMBAT_WINDOW_MS, "gain": gain,
-				"pitch": pitch, "priority": priority}
+				"pitch": pitch, "priority": priority, "pan": pan, "weight": gain}
 	return true
 
 
@@ -267,7 +310,7 @@ func _flush_combat(name: String, now: int) -> void:
 	if pending.is_empty() or now < int(pending["until"]):
 		return
 	_combat_pending.erase(name)
-	play(name, float(pending["gain"]) * float(COMBAT_GAIN.get(name, 1.0)), pending["pitch"], pending["priority"])
+	play(name, float(pending["gain"]) * float(COMBAT_GAIN.get(name, 1.0)), pending["pitch"], pending["priority"], pending["pan"])
 
 
 ## События fx с сервера. Рог, колокол, закат и фраза героя без дистанции.
@@ -288,19 +331,23 @@ func on_fx(kind: String, pos: Vector3, a: Variant, b: Variant) -> void:
 	if kind == "rain":
 		# Тетива уже прозвучала при выпуске. Здесь слышны подлёт и касание.
 		var pitch := [1.08, 0.94, 1.0, 1.12, 0.9]
-		_queue_combat("ranger_rain", far * 0.34, pitch[(int(b) - 1) % pitch.size()], Priority.HERO)
+		_queue_combat("ranger_rain", far * 0.34, pitch[(int(b) - 1) % pitch.size()], Priority.HERO, _pan_at(pos))
 		return
 	if kind == "combo_hit":
 		# Между маркером и hit может прийти цифра урона. Снимка героя не ждём.
 		_combo_target = int(b)
 		return
+	var pan := 0.0
+	match kind:
+		"hit", "hero_hit", "soldier_hit", "struct_hit", "shoot", "combat_sound", "frost_hit", "boom":
+			pan = _pan_at(pos)
 	if kind == "hit" and _combo_target >= 0:
 		var heavy: bool = a == _combo_target and b == "sword"
 		_combo_target = -1
-		if heavy and _queue_combat(cue, far, 0.78, Priority.HERO):
+		if heavy and _queue_combat(cue, far, 0.78, Priority.HERO, pan):
 			return
 	# Каталог играет сам. Меч, баллиста и катапульта не дублируют его своим старым файлом.
-	var has_combat := _queue_combat(cue, far)
+	var has_combat := _queue_combat(cue, far, 1.0, Priority.EFFECT, pan)
 	match kind:
 		"horn":
 			play("horn")
@@ -311,7 +358,7 @@ func on_fx(kind: String, pos: Vector3, a: Variant, b: Variant) -> void:
 		"hit":
 			# Валун здесь не подменяем. Старый меч — только если каталожного файла нет.
 			if String(b) == "sword" and not has_combat:
-				_queue_combat("sword", far)
+				_queue_combat("sword", far, 1.0, Priority.EFFECT, pan)
 		"boom":
 			# Валун в _land: свой 1.6, вражеский 0.8. Шар 1.1 и бочка 1.3 — звук каталога выше.
 			var r := float(a)
@@ -343,7 +390,7 @@ func _ability(origin: Vector3, id: Variant, data: Variant) -> void:
 	if h.look == "hero_meshy":
 		match slot:
 			1:
-				if _queue_combat("sword_air", _hear_mul(origin) * 1.6, 0.76, Priority.HERO):
+				if _queue_combat("sword_air", _hear_mul(origin) * 1.6, 0.76, Priority.HERO, _pan_at(origin)):
 					_replaced_cue = "sword_air"
 			2:
 				_queue_combat("step_armor", _hear_mul(target) * 0.72, 0.8, Priority.HERO)
@@ -353,23 +400,33 @@ func _ability(origin: Vector3, id: Variant, data: Variant) -> void:
 		match slot:
 			1, 3:
 				var pitch := 1.16 if slot == 1 else 0.84
-				if _queue_combat("bow_loose", _hear_mul(origin), pitch, Priority.HERO):
+				if _queue_combat("bow_loose", _hear_mul(origin), pitch, Priority.HERO, _pan_at(origin)):
 					_replaced_cue = "xbow_hero"
 			2:
 				# Сам выстрел уже приходит с места отскока.
 				_queue_combat("step_leather", _hear_mul(target) * 0.6, 0.9, Priority.HERO)
 
 
-## 1, если героя этого игрока нет: сервер звук не крутит, а ранний fx не глушим в ноль.
-func _hear_mul(pos: Vector3) -> float:
+## Без слушателя ранний fx остаётся в центре на полной громкости.
+func _hear_offset(pos: Vector3) -> Vector3:
 	if hear_id < 0 or st == null:
-		return 1.0
+		return Vector3.ZERO
 	var h: GameState.Hero = st.heroes.get(hear_id)
 	if h == null:
-		return 1.0
-	var dx := pos.x - h.pos.x
-	var dz := pos.z - h.pos.z
-	return SfxCombat.hear_gain(sqrt(dx * dx + dz * dz))
+		return Vector3.ZERO
+	return Vector3(pos.x - h.pos.x, 0.0, pos.z - h.pos.z)
+
+
+func _hear_mul(pos: Vector3) -> float:
+	return SfxCombat.hear_gain(_hear_offset(pos).length())
+
+
+func _pan_at(pos: Vector3) -> float:
+	# В тумане сохраняем прежнюю слышимость, но не выдаём сторону цели.
+	if not seen.is_valid() or not seen.call(pos.x, pos.z):
+		return 0.0
+	var offset := _hear_offset(pos)
+	return PAN_LIMIT * offset.dot(camera_right) / sqrt(offset.length_squared() + PAN_CENTER_M * PAN_CENTER_M)
 
 
 func _bark(look: String, enemy: String) -> void:
@@ -450,12 +507,13 @@ func on_phase(phase: String, _day: Variant, left: Variant) -> void:
 func on_fire(weapon: String, at: Vector3) -> void:
 	var far := _hear_mul(at)
 	var name := SfxCombat.fire(weapon)
-	if _queue_combat(name, far):
+	var pan := _pan_at(at)
+	if _queue_combat(name, far, 1.0, Priority.EFFECT, pan):
 		return
 	if weapon == "ballista":
-		_queue_combat("ballista", far)
+		_queue_combat("ballista", far, 1.0, Priority.EFFECT, pan)
 	elif weapon == "catapult":
-		_queue_combat("catapult", far)
+		_queue_combat("catapult", far, 1.0, Priority.EFFECT, pan)
 
 
 ## Крупный для крика: техника, драконы, огр/циклоп/тролль. Не путать с bar (полоска HP).

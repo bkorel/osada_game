@@ -310,6 +310,7 @@ func _suite() -> bool:
 	ok = _run("bark_pool", _bark_pool) and ok
 	ok = _run("voice_name", _voice_name) and ok
 	ok = _run("hit_cue", _hit_cue) and ok
+	ok = _run("combat_pan", _combat_pan) and ok
 	ok = _run("combat_release_fx", _combat_release_fx) and ok
 	ok = _run("combat_magic_fx", _combat_magic_fx) and ok
 	ok = _run("spider_off_wall", _spider_off_wall) and ok
@@ -25819,3 +25820,75 @@ func _escort_dusk() -> bool:
 	sim._tick_phase(0.1)
 	print("  обоз разбит, пропажа врагов учтена, после ночи день ", st.day)
 	return st.day == 6 and st.call("escort_entry", h).is_empty() and st.get("escort").is_empty() and st.get("rescued") == [0, 0, 0, 0] and st.stock.wood == wood
+
+
+func _combat_pan() -> bool:
+	var sfx := Sfx.new()
+	sfx.st = GameState.new(WorldMap.new(7))
+	var h := Sim.new(sfx.st, 7).add_hero(1)
+	h.pos = Vector3(12, 2, -4)
+	sfx.hear_id = h.id
+	sfx.seen = func(_x: float, z: float) -> bool: return z < h.pos.z + 6.0
+	var side := Vector3.RIGHT * 8.0
+	var pans: Array[float] = []
+	for axis: Vector3 in [Vector3.RIGHT, Vector3.FORWARD, Vector3.LEFT, Vector3.RIGHT]:
+		sfx.camera_right = axis
+		sfx._combat_pending.clear()
+		sfx.on_fx("hit", h.pos + side, -1, "arrow")
+		var hit: Dictionary = sfx._combat_pending.get("bow_hit_flesh", {})
+		pans.append(float(hit.get("pan", 0.0)))
+	print("  попадание справа при поворотах 0°, 90°, 180°, 0°: ", pans)
+	var ok := _pass("поворот меняет сторону попадания и возвращает её", pans[0] > 0.0 and pans[0] < 1.0
+			and is_zero_approx(pans[1]) and is_equal_approx(pans[2], -pans[0]) and is_equal_approx(pans[3], pans[0]))
+	var near := sfx._pan_at(h.pos + Vector3.RIGHT)
+	ok = _pass("свой удар по центру, рядом с героем панорама мягче", near > 0.0 and near < pans[0]
+			and is_zero_approx(sfx._pan_at(h.pos + Vector3.UP * 6.0))
+			and is_equal_approx(sfx._pan_at(h.pos - side), -pans[0])) and ok
+	sfx.camera_right = Vector3.FORWARD
+	ok = _pass("после четверти оборота справа север", is_equal_approx(sfx._pan_at(h.pos + Vector3.FORWARD * 8.0), pans[0])) and ok
+	sfx.camera_right = Vector3.RIGHT
+	sfx._combat_pending.clear()
+	sfx.on_fx("hit", h.pos + side, -1, "arrow")
+	sfx.on_fx("hit", h.pos - side, -1, "arrow")
+	var pair: Dictionary = sfx._combat_pending["bow_hit_flesh"]
+	ok = _pass("два равных попадания с разных сторон дают один звук в центре",
+			sfx._combat_pending.size() == 1 and is_zero_approx(pair.pan) and is_equal_approx(pair.gain, 1.0)) and ok
+
+	# Дальний третий удар героя справа даёт акцент, ближний мечник слева — громкость.
+	var distant := h.pos + Vector3.RIGHT * 18.0
+	var expected := (0.5 * sfx._pan_at(distant) - pans[0]) / 1.5
+	for heavy_first in [true, false]:
+		sfx._combat_pending.clear()
+		if not heavy_first:
+			sfx.on_fx("hit", h.pos - side, -1, "sword")
+		sfx.on_fx("combo_hit", h.pos, h.id, 42)
+		sfx.on_fx("hit", distant, 42, "sword")
+		if heavy_first:
+			sfx.on_fx("hit", h.pos - side, -1, "sword")
+		var combo: Dictionary = sfx._combat_pending["sword_flesh"]
+		ok = _pass("панорама серии не зависит от порядка, громкость и акцент сохранены",
+				is_equal_approx(combo.pan, expected) and is_equal_approx(combo.gain, 1.0)
+				and is_equal_approx(combo.pitch, 0.78) and combo.priority == Sfx.Priority.HERO) and ok
+	print("  серия с двух сторон: поровну ", pair.pan, ", ближний слева ", sfx._combat_pending["sword_flesh"].pan)
+
+	sfx._combat_pending.clear()
+	sfx.on_fire("ballista", distant)
+	sfx.on_fx("combat_sound", h.pos - side, "musket_fire", null)
+	var gate := _struct_near(sfx.st, "gate", Vector3.ZERO)
+	sfx.on_fx("struct_hit", h.pos + side, gate.id, "ram")
+	sfx.on_fx("rain", h.pos - side, h.id, 1)
+	sfx.on_fx("boom", h.pos - side, 1.6, null)
+	sfx.on_fx("collapse", h.pos + side, gate.id, null)
+	sfx.on_fx("hit", h.pos + Vector3.RIGHT * SfxCombat.HEAR_FAR, -1, "arrow")
+	sfx.on_fx("shoot", h.pos + Vector3(4, 0, 6), null, null)
+	var cues := sfx._combat_pending
+	ok = _pass("сторона выстрела, попадания по воротам и дождя стрел", cues["ballista_shot"].pan > 0.0
+			and is_equal_approx(cues["ballista_shot"].gain, 0.5) and cues["musket_shot"].pan < 0.0
+			and cues["ram_wood"].pan > 0.0 and cues["ranger_rain"].pan < 0.0) and ok
+	ok = _pass("валун, треск и цель в тумане без направления, с 28 м тишина", is_zero_approx(cues["boulder"].pan)
+			and is_zero_approx(cues["crack"].pan) and is_zero_approx(cues["xbow_hero"].pan)
+			and is_equal_approx(cues["xbow_hero"].gain, 1.0) and not cues.has("bow_hit_flesh")) and ok
+	sfx.hear_id = -1
+	ok = _pass("без героя звук по центру", is_zero_approx(sfx._pan_at(distant)) and is_equal_approx(sfx._hear_mul(distant), 1.0)) and ok
+	sfx.free()
+	return ok
