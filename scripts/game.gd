@@ -40,6 +40,7 @@ var _hero_effects: HeroEffects
 var _magic: MagicEffects
 var _numbers: CombatNumbers
 var _impacts: Array[Array] = []
+var _blade_contacts := {}
 var sfx: Sfx
 var ambient: Ambient
 var fog: FogView
@@ -1277,6 +1278,13 @@ func _finish_impacts() -> void:
 		if fog.seen(pos.x, pos.z) and is_instance_valid(_enemies.get(id)):
 			_enemies[id].hit_flash(0.38 if main else 0.055)
 			var foe: GameState.Enemy = st.enemies.get(id)
+			# В событии ещё точка контакта, а в состоянии уже конец толчка.
+			# Один кадр ведём фигуру к удару, затем снова к позиции из снимка.
+			if impact[2] == "sword" and foe != null and foe.alive and foe.lift == 0.0 and not foe.air:
+				var contact := pos - Vector3.UP
+				var shift := Vector2(foe.pos.x - contact.x, foe.pos.z - contact.z).length()
+				if shift > Defs.COMBO_PUSH * 0.5 and shift <= Defs.SHIELD_PUSH + Defs.COMBO_PUSH:
+					_blade_contacts[id] = contact
 			if main and foe != null and foe.alive and foe.kind in ["knight", "shieldbearer"] \
 					and impact[2] in ["sword", "knife", "arrow", "bolt", "musket"] \
 					and not _enemies[id].is_dead() and _point_in_frame(pos):
@@ -1847,7 +1855,7 @@ func _sync_enemies(dt: float) -> void:
 			if spec["move"] == "fly" or e.air:
 				view.follow(pos, e.yaw, e.moving, dt)
 			else:
-				view.follow_ground(pos, e.yaw, e.moving, dt, st.time, spec)
+				view.follow_ground(_blade_contacts.get(eid, pos), e.yaw, e.moving, dt, st.time, spec)
 			if seen and roster != null and _under_roster(view, float(spec["r"]), roster_rect):
 				roster.mark_enemy_overlap()
 				roster = null # Для всей сводки достаточно одного пересечения за кадр.
@@ -1871,6 +1879,7 @@ func _sync_enemies(dt: float) -> void:
 			view.set_pose(e.pose)
 			if want_rise:
 				view.play_rise()
+	_blade_contacts.clear()
 	for id in _enemies.keys():
 		if st.enemies.has(id):
 			continue
