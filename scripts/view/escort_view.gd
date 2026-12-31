@@ -54,14 +54,9 @@ func _depart(e: Dictionary) -> void:
 	# В том числе при подключении посреди пути. Потом направление даёт сам шаг.
 	var path: PackedVector3Array = e.path
 	var next: Vector3 = e.goal
-	var nearest := INF
-	for i in path.size():
-		var dist := _last.distance_squared_to(path[i])
-		if dist < nearest:
-			nearest = dist
-			next = path[i + 1] if i + 1 < path.size() else e.goal
-	if not path.is_empty() and (_last - path[0]).dot(next - path[0]) < 0.0:
-		next = path[0]
+	var cursor := int(e.get("cursor", 1))
+	if cursor < path.size():
+		next = path[cursor]
 	_yaw = atan2(_last.x - next.x, _last.z - next.z)
 	# Кто едет и что везёт, определяет выбор в главе. Дорога меняет засаду.
 	var branch: int = -_game.st.chronicle.routes[e.chapter]
@@ -115,8 +110,7 @@ func _march(e: Dictionary, dt: float) -> void:
 			title = "Засада!"
 		elif e.status == "waiting":
 			title = "Обоз ждёт"
-		var goal: Vector3 = e.goal
-		var left := Vector2(at.x - goal.x, at.z - goal.z).length()
+		var left := _game.st.escort_remaining()
 		_mark.text = "%s · %d м" % [title, ceili(left)] if moving else title
 		_mark.modulate = Color("#ff785c") if e.status == "ambush" or hp < 0.35 else Color("#ffe3a2")
 	for i in range(1, _people.size()):

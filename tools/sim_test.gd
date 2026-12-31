@@ -378,6 +378,7 @@ func _suite() -> bool:
 	ok = _run("tale_deadline", _tale_deadline) and ok
 	ok = _run("chronicle", _chronicle) and ok
 	ok = _run("tale_guard", _tale_guard) and ok
+	ok = _run("escort_mileage", _escort_mileage) and ok
 	ok = _run("escort_routes", _escort_routes) and ok
 	ok = _run("escort_eta", _escort_eta) and ok
 	ok = _run("escort_guard", _escort_guard) and ok
@@ -26334,3 +26335,42 @@ func _escort_eta() -> bool:
 		ok = false
 	sim.command(h.id, direct.cmd)
 	return ok and st.escort.get("status") == "moving"
+
+
+## На обходе при повороте расстояние до ворот по прямой иногда даже растёт.
+func _escort_mileage() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	st.chronicle.routes[0] = -1
+	h.pos = st.escort_entry(h).target
+	sim.events.clear()
+	sim.command(h.id, st.escort_entry(h).actions[1].cmd)
+	var trip := st.escort
+	var path: PackedVector3Array = trip.path
+	var length := 0.0
+	for i in range(1, path.size()):
+		length += sim._xz(path[i - 1], path[i])
+	var chord := sim._xz(trip.pos, trip.goal)
+	var before := float(st.call("escort_remaining")) if st.has_method("escort_remaining") else chord
+	print("  обход %.2f м, по прямой %.2f м, над обозом %.2f м" % [length, chord, before])
+	if before < chord + 5.0 or not is_equal_approx(before, length):
+		return false
+	var covered := 0.0
+	for i in 120:
+		h.pos = trip.pos
+		sim.tick(0.1)
+		var left := float(st.call("escort_remaining"))
+		if trip.status == "ambush":
+			var client := GameState.new(WorldMap.new(7))
+			for ev: Array in sim.events:
+				if String(ev[0]).begins_with("escort"):
+					client.apply(bytes_to_var(var_to_bytes(ev)))
+			var joined := GameState.new(WorldMap.new(7))
+			joined.unpack_full(bytes_to_var(var_to_bytes(st.pack_full())))
+			print("  у засады осталось %.2f м, клиент %.2f м, при входе %.2f м" % [left, client.call("escort_remaining"), joined.call("escort_remaining")])
+			return left > 0.0 and left < before and left == client.call("escort_remaining") and left == joined.call("escort_remaining")
+		covered += 0.1 * Defs.ESCORT_SPEED
+		if absf(left + covered - length) > 0.002:
+			return false
+	return false

@@ -22,7 +22,6 @@ const SITES := [
 ]
 const SYNC_INTERVAL := 0.125
 
-var _next := 1
 var _sync := 0.0
 var _fought := false
 var _raiders := {}  # id → живой участник засады. Снимаем с учёта только после смертельного удара.
@@ -203,11 +202,10 @@ func accept(sim: Sim, h: GameState.Hero, cmd: Array) -> void:
 	for action: Dictionary in row.get("actions", []):
 		if not action.ok or action.cmd != cmd:
 			continue
-		_next = 1
 		_sync = 0.0
 		_fought = false
 		sim._emit(["escort", {"day": st.day, "chapter": Chronicle.chapter(st.day), "route": cmd[3],
-			"pos": row.target, "goal": row.other, "path": row.paths[cmd[3] - 1],
+			"pos": row.target, "cursor": 1, "goal": row.other, "path": row.paths[cmd[3] - 1],
 			"hp": Defs.ESCORT_HP, "max_hp": Defs.ESCORT_HP, "status": "moving"}])
 		return
 
@@ -217,7 +215,7 @@ func accept(sim: Sim, h: GameState.Hero, cmd: Array) -> void:
 func _report(sim: Sim, status: String) -> void:
 	var trip := sim.st.escort
 	_sync = 0.0
-	sim._emit(["escort_step", trip.day, trip.pos, trip.hp, status])
+	sim._emit(["escort_step", trip.day, trip.pos, trip.hp, status, trip.cursor])
 
 
 func dusk(sim: Sim) -> void:
@@ -279,7 +277,7 @@ func tick(sim: Sim, dt: float) -> void:
 	# Даже за длинный тик нельзя перескочить поворот, героя или новую преграду.
 	while left > 0.0:
 		var at: Vector3 = trip.pos
-		var dest := path[_next]
+		var dest := path[trip.cursor]
 		# Рельеф под точкой мог измениться после выстрела катапульты.
 		dest.y = at.y
 		var dist := at.distance_to(dest)
@@ -294,11 +292,11 @@ func tick(sim: Sim, dt: float) -> void:
 		left -= minf(step, dist)
 		if step < dist:
 			continue
-		_next += 1
-		if not _fought and _next > path.size() / 2:
+		trip.cursor += 1
+		if not _fought and trip.cursor > path.size() / 2:
 			_ambush(sim)
 			return
-		if _next == path.size():
+		if trip.cursor == path.size():
 			_deliver(sim)
 			return
 	if trip.status != "moving" or _sync >= SYNC_INTERVAL:
@@ -313,7 +311,7 @@ func _ambush(sim: Sim) -> void:
 	var center: Vector3 = trip.pos
 	var used := {}
 	for i in kinds.size():
-		var pos: Vector3 = trip.path[_next - 2]
+		var pos: Vector3 = trip.path[trip.cursor - 2]
 		for j in 8:
 			var angle := TAU * (float(i) / kinds.size() + j / 8.0)
 			var p := center + Vector3(cos(angle), 0, sin(angle)) * Defs.ESCORT_ATTACK_FROM

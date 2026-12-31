@@ -379,6 +379,23 @@ func escort_entry(h: Hero) -> Dictionary:
 	return Escort.entry(self, h)
 
 
+## Один и тот же поворот может встретиться на дороге дважды.
+## При входе в партию берём номер следующей точки из снимка хоста.
+func escort_remaining() -> float:
+	if escort.is_empty():
+		return 0.0
+	var at: Vector3 = escort.pos
+	if not escort.has("cursor"):
+		return Vector2(at.x - escort.goal.x, at.z - escort.goal.z).length()
+	var length := 0.0
+	var path: PackedVector3Array = escort.path
+	for i in range(escort.cursor, path.size()):
+		var step := path[i] - at
+		length += Vector2(step.x, step.z).length()
+		at = path[i]
+	return length
+
+
 func epilogue() -> Array:
 	return Chronicle.ending(self)
 
@@ -3312,6 +3329,8 @@ func apply(ev: Array) -> void:
 				escort.pos = ev[2]
 				escort.hp = ev[3]
 				escort.status = ev[4]
+				if ev.size() > 5:
+					escort.cursor = ev[5]
 				if escort.status == "success":
 					rescued[escort.chapter] = escort.route
 		"night_report":
