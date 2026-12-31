@@ -81,12 +81,21 @@ var _nodes_dirty := false
 var _nodes_ready := 0.0          # раньше этого времени поле из-за залежей не пересобираем
 var _sprout_dirty := false       # саженец стал деревом: клетка закрылась, пути своих устарели
 var _queue: Array = []
+var _draft: Array = []
+var _draft_day := -1
+var _draft_players := 0
+var _draft_rest := 0.0
+var _draft_start := 0
+var _draft_end := 0
 var _flank_days := {}    # ночь → ворота второй колонны
 var _retreated: Array = []  # виды ушедших по пределу ночи; вернутся в следующую волну
 var _field_out := PackedInt32Array()  # шаги до ворот для отступающих; пусто до первого предела
 var _plant_wait := Defs.PLANT_EVERY
 var _planted_today := 0
 var _scout_done := false  # доклад дозора уже был сегодня
+var _camp_intel := {}     # id мастерской → последнее подтверждение за день
+var _intel_day := -1
+var _post_report := false
 var _next_id := 1
 var _hash := {}
 var _sent_hp := {}
@@ -1574,6 +1583,8 @@ func tick(dt: float) -> void:
 	var explored := st.depots.explore(st)
 	if not explored.is_empty():
 		_emit(["depot_known", explored])
+	if st.phase == "day":
+		_tick_reinforcements()
 	st.sight_close()
 
 
@@ -1643,6 +1654,7 @@ func _tick_phase(dt: float) -> void:
 		_emit(["night_report", _tally.finish(st)])
 		_emit(["phase", "day", st.day + 1, Defs.DAY_LEN])
 		_scout_done = false
+		_post_report = false
 		_haul_fill_all()
 		_camp_build_all()
 		_planted_today = 0
@@ -1665,8 +1677,36 @@ func _scout_report_tick() -> void:
 		return
 	_scout_done = true
 	var rep: Dictionary = scout_report()
+	_post_report = not rep["dirs"].is_empty()
 	# Как say/fx: в состояние не кладём, клиент читает событие.
 	events.append(["scout", rep["faction"], rep["dirs"], rep["omen"], rep["title"], rep["sub"]])
+
+
+## Видеть участок раньше недостаточно: вне обзора там могла закончиться стройка.
+## Исключение — руины готового дома, которые лагерь чинит только на рассвете.
+func _observe_workshops(dirs: Array) -> Dictionary:
+	var post := _post_report and _watch_scout_alive()
+	var seen := {}
+	for site in st.camp_workshops:
+		if site.camp not in dirs:
+			continue
+		if post or st.sight_at(site.pos.x, site.pos.z, 0.0):
+			seen[site.id] = ("up" if site.alive() else "ruin") if site.built else "empty"
+		elif _intel_day == st.day and _camp_intel.has(site.id):
+			seen[site.id] = "ruin" if _camp_intel[site.id] == "ruin" else "stale"
+	return seen
+
+
+func _tick_reinforcements() -> void:
+	var plan: Dictionary = Defs.NIGHT_PLAN[clampi(st.day - 1, 0, Defs.NIGHT_PLAN.size() - 1)]
+	var dirs := _night_bases(plan["faction"])
+	var seen := _observe_workshops(dirs)
+	if seen.is_empty() or (_intel_day == st.day and _camp_intel == seen and _draft_players == players):
+		return
+	_intel_day = st.day
+	_camp_intel = seen
+	_prepare_wave(plan, dirs)
+	_emit(["reinforcements", st.day, "day", st.camp_report(dirs, _draft.size(), seen, false)])
 
 
 ## Живой дозорный на дозорной вышке (не расчёт на башне с орудием).
@@ -2007,22 +2047,16 @@ func _warn_flank(lane: int) -> void:
 		band.review = 0.0
 
 
-func _start_night() -> void:
-	_tally = NightTally.new()
-	st.night_time = 0.0
-	_tail_of.clear()
-	_tail_hero = -1
-	_tail_left = 0
-	for h: GameState.Hero in st.heroes.values():
-		if h.alive and not st.hero_sheltered(h.pos):
-			_tail_hero = h.id
-			_tail_left = Defs.WAVE_TAIL
-			break
-	var plan: Dictionary = Defs.NIGHT_PLAN[clampi(st.day - 1, 0, Defs.NIGHT_PLAN.size() - 1)]
+## Набор из основного бюджета делаем один раз. Дозор и закат получают одно число
+## свободных мест, даже если в промежутке герои сражались и генератор продвинулся.
+func _prepare_wave(plan: Dictionary, dirs: Array) -> void:
+	if _draft_day == st.day and _draft_players == players:
+		return
+	_draft_day = st.day
+	_draft_players = players
+	_draft_start = rng.state
 	var budget := float(plan["budget"]) * (1.0 + Defs.PARTY_BUDGET * (players - 1))
 	var mix: Dictionary = plan["mix"]
-	# Вся волна фракции выходит из своих ворот. Ночь всех сил делится на четыре базы.
-	var dirs: Array = _night_bases(String(plan["faction"]))
 	var total_w := 0.0
 	for kind in mix:
 		total_w += float(mix[kind])
@@ -2072,8 +2106,39 @@ func _start_night() -> void:
 			continue
 		budget -= cost
 		units.append(pick)
-	wave_rest = budget
+	_draft_rest = budget
 	units.sort_custom(func(a: String, b: String) -> bool: return float(Defs.ENEMIES[a]["speed"]) > float(Defs.ENEMIES[b]["speed"]))
+	_draft = units
+	# Разведка не должна менять дневные броски. Если с тех пор их не было,
+	# на закате продолжаем ровно с того же места, что и без доклада.
+	_draft_end = rng.state
+	rng.state = _draft_start
+
+
+func _start_night() -> void:
+	_tally = NightTally.new()
+	st.night_time = 0.0
+	_tail_of.clear()
+	_tail_hero = -1
+	_tail_left = 0
+	for h: GameState.Hero in st.heroes.values():
+		if h.alive and not st.hero_sheltered(h.pos):
+			_tail_hero = h.id
+			_tail_left = Defs.WAVE_TAIL
+			break
+	var plan: Dictionary = Defs.NIGHT_PLAN[clampi(st.day - 1, 0, Defs.NIGHT_PLAN.size() - 1)]
+	var dirs := _night_bases(String(plan["faction"]))
+	_prepare_wave(plan, dirs)
+	if rng.state == _draft_start:
+		rng.state = _draft_end
+	var units := _draft
+	var main_count := units.size()
+	wave_rest = _draft_rest
+	_draft = []
+	_draft_day = -1
+	var mix: Dictionary = plan["mix"]
+	var info: Dictionary
+	var key: String
 	# Круг i % число направлений режет пачку одной скорости на остатки и может оставить
 	# направление без света. Первым попавшимся per_dir раздаём направления явно.
 	var slot_of: Array[int] = []
@@ -2092,32 +2157,18 @@ func _start_night() -> void:
 			if placed < dirs.size():
 				slot_of[i] = placed
 				placed += 1
-	# Живые постройки баз этой ночи добавляют своих бойцов сверх бюджета, но не дороже
-	# доли CAMP_BONUS_SHARE от бюджета ночи: прибавка остаётся прибавкой. Слот бонусных —
-	# их база, в конец очереди: подкрепление выходит после основной волны.
-	var bonus_left := float(plan["budget"]) * Defs.CAMP_BONUS_SHARE
-	for slot_i in dirs.size():
-		var bi: int = dirs[slot_i]
-		var faction := String(Defs.BASES[bi]["faction"])
-		for s: GameState.Struct in st.structs:
-			if s.camp != bi or not s.alive():
-				continue
-			var bonus: Dictionary = Defs.CAMP_BONUS.get(s.kind, {})
-			var pair: Array = bonus.get(faction, [])
-			if pair.is_empty():
-				continue
-			var price := float(Defs.ENEMIES[String(pair[0])]["cost"])
-			for _n in int(pair[1]):
-				if units.size() >= Defs.WAVE_CAP or price > bonus_left:
-					break
-				bonus_left -= price
-				units.append(String(pair[0]))
-				slot_of.append(slot_i)
+	# Бонусы занимают оставшиеся места до лёгких групп и отступивших.
+	for site in st.camp_reinforcements(dirs, main_count):
+		var pair: Array = Defs.CAMP_BONUS[site.kind][Defs.BASES[site.camp]["faction"]]
+		units.append(pair[0])
+		slot_of.append(dirs.find(site.camp))
 	_queue.clear()
 	var span := minf(50.0, units.size() * 0.9)
 	for i in units.size():
 		var from: Vector3 = _base_gate(int(dirs[slot_of[i]]))
 		_queue.append({"t": 3.0 + span * i / maxf(units.size(), 1.0), "kind": units[i], "pos": from + Vector3(rng.randf_range(-5, 5), 0, rng.randf_range(-5, 5)), "lane": dirs[slot_of[i]]})
+	# Обход меняет ворота, но не источник бойцов. После заката снос уже не изменит очередь.
+	var notes := st.camp_report(dirs, main_count, _observe_workshops(dirs), true)
 	_queue_light_groups(dirs)
 	# Отступившие выходят первыми, если в волне ещё есть место.
 	# Щиты и знамёна набираются только по плану, иначе обе роли встретятся на шестую ночь.
@@ -2135,6 +2186,8 @@ func _start_night() -> void:
 	for u: GameState.Soldier in st.soldiers.values():
 		u.at_dusk = u.alive and u.kind != "worker"
 	_emit(["phase", "night", st.day, 0.0])
+	if not notes.is_empty():
+		_emit(["reinforcements", st.day, "night", notes])
 	_emit(["wave", plan["faction"], dirs, _queue.size()])
 	_fx("dusk", Vector3.ZERO)
 

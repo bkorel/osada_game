@@ -640,6 +640,7 @@ func _suite() -> bool:
 	ok = _run("camp_slots", _camp_slots) and ok
 	ok = _run("camp_builds", _camp_builds) and ok
 	ok = _run("camp_wave", _camp_wave) and ok
+	ok = _run("camp_sabotage", _camp_sabotage) and ok
 	ok = _run("camp_raid", _camp_raid) and ok
 	ok = _run("camp_alarm", _camp_alarm) and ok
 	ok = _run("camp_attacks", _camp_attacks) and ok
@@ -24905,4 +24906,169 @@ func _relic_landmark() -> bool:
 		if row.actions[0].ok != (hero == h):
 			return false
 	print("  южная вышка ", picked.pos, ", след и реликвии ", place)
+	return true
+
+
+## Зерно и план одни и те же. Убирается только добавочный тролль, знаменосец остаётся.
+func _camp_sabotage() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	var shop := _camp_of(st, 0, "camp_workshop")
+	_camp_up(_camp_of(st, 0, "camp_barracks"))
+	var plain: Dictionary = _camp_wave_kinds(sim, st, 6)["kinds"]
+	_camp_up(shop)
+	var rich: Dictionary = _camp_wave_kinds(sim, st, 6)["kinds"]
+	st.phase = "day"
+	h.pos = shop.pos + Vector3.RIGHT * 2.0
+	sim._damage_struct(shop, shop.hp, shop.pos, "sword", h.id)
+	var broke: Dictionary = _camp_wave_kinds(sim, st, 6)["kinds"]
+	st.phase = "day"
+	st.base_stock[0] = Defs.STRUCT["camp_workshop"]["cost"].duplicate()
+	sim._camp_build(0)
+	var rebuilt: Dictionary = _camp_wave_kinds(sim, st, 6)["kinds"]
+	print("  ночь 6, зерно 11, тролли: план %d, мастерская %d, снос %d, восстановление %d" % [plain.get("troll", 0), rich.get("troll", 0), broke.get("troll", 0), rebuilt.get("troll", 0)])
+	if not _sabotage_intel(st.map) or not _sabotage_mixed(st.map):
+		return false
+	return rich.get("troll", 0) == plain.get("troll", 0) + 1 and rich.get("banner_orc", 0) == 1 \
+		and broke == plain and shop.alive() and rebuilt == rich
+
+
+func _sabotage_intel(map: WorldMap) -> bool:
+	var st := GameState.new(map)
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	var shop := _camp_of(st, 0, "camp_workshop")
+	st.day = 6
+	_camp_up(shop)
+	sim.rng.seed = 11
+	sim.tick(Defs.TICK)
+	if not st.reinforcement_notes().is_empty():
+		return false
+	h.pos = shop.pos + Vector3.RIGHT * 2.0
+	sim.events.clear()
+	var saved := sim.rng.state
+	sim._tick_reinforcements()
+	var live := st.reinforcement_notes()
+	if live.size() != 1 or not live[0].contains("Тролль +1") or not live[0].contains("Снесите") or sim.rng.state != saved:
+		return false
+	var copy := GameState.new(map)
+	copy.unpack_full(st.pack_full())
+	if copy.reinforcement_notes() != live:
+		return false
+	h.pos = Vector3.ZERO
+	sim._tick_reinforcements()
+	var stale := st.reinforcement_notes()
+	if stale.size() != 1 or not stale[0].contains("Нет свежих данных"):
+		return false
+	h.pos = shop.pos + Vector3.RIGHT * 2.0
+	sim._damage_struct(shop, shop.hp, shop.pos, "sword", h.id)
+	sim._tick_reinforcements()
+	var lost := st.reinforcement_notes()
+	for ev: Array in sim.events:
+		copy.apply(ev)
+	if copy.reinforcement_notes() != lost or lost.size() != 1 or not lost[0].contains("Тролль −1"):
+		return false
+	sim._start_night()
+	if st.reinforcement_notes() != lost:
+		return false
+	st.apply(["phase", "day", 7, Defs.DAY_LEN])
+	for ev: Array in sim.events:
+		if ev[0] == "reinforcements":
+			st.apply(ev)
+	print("  разведка и копия: %s → %s → %s" % [live[0], stale[0], lost[0]])
+	return st.reinforcement_notes().is_empty()
+
+
+## Сравниваем доклад с разницей двух реальных очередей. Даже в обходе считаем
+## подкрепление по виду, а не по воротам, за которые его поставили после набора.
+func _sabotage_mixed(map: WorldMap) -> bool:
+	var st := GameState.new(map)
+	var sim := Sim.new(st, 7)
+	var tower := _watch_build(st)
+	if tower == null or not _bow_fill(sim, st):
+		return false
+	var scout: GameState.Soldier = _bow_archers(st)[0]
+	tower.post = 1
+	sim._bind_crew(tower, scout)
+	_watch_put(sim, tower, scout)
+	var kinds := ["troll", "wyvern", "ram", "lich"]
+	var sides := ["Юг", "Запад", "Восток", "Север"]
+	for day in [1, 5, 7, 8, 9, 10, 15, 20]:
+		for s in st.camp_workshops:
+			s.built = false
+			s.hp = Defs.CAMP_SITE_HP
+		var plain: Dictionary = _camp_wave_kinds(sim, st, day)["kinds"]
+		for s in st.camp_workshops:
+			_camp_up(s)
+		st.apply(["phase", "day", day, Defs.SCOUT_REPORT])
+		sim._scout_done = false
+		sim.rng.seed = 11
+		sim._scout_report_tick()
+		sim._tick_reinforcements()
+		var notes := st.reinforcement_notes()
+		var dirs := sim._night_bases(Defs.NIGHT_PLAN[day - 1]["faction"])
+		if notes.size() != dirs.size():
+			return false
+		sim.rng.randf()
+		var rich := {}
+		sim._start_night()
+		for item: Dictionary in sim._queue:
+			rich[item.kind] = int(rich.get(item.kind, 0)) + 1
+		var additions := []
+		for i in dirs.size():
+			var base: int = dirs[i]
+			var kind: String = kinds[base]
+			var extra := int(rich.get(kind, 0)) - int(plain.get(kind, 0))
+			additions.append(extra)
+			if not notes[i].begins_with(sides[base]) or notes[i].contains("Снесите") != (extra > 0):
+				return false
+			if extra > 0 and not notes[i].contains("%s +%d" % [Defs.ENEMIES[kind]["name"], extra]):
+				return false
+		print("  ночь %d, доклад и очередь %s, всего %d" % [day, additions, st.wave_total])
+		if day == 1 and additions != [0] or day == 15 and additions != [1, 1, 1, 1] or st.wave_total > Defs.WAVE_CAP:
+			return false
+	var lanes := [0, 1, 2, 3]
+	var last := st.camp_reinforcements(lanes, Defs.WAVE_CAP - 1)
+	if last.size() != 1 or last[0].camp != 0 or not st.camp_reinforcements(lanes, Defs.WAVE_CAP).is_empty():
+		return false
+	print("  при 109 и 110 занятых местах прибавка 1 и 0")
+	# Обе мастерские могут дать по троллю. Уничтожение одной не отменяет вторую.
+	st.apply(["phase", "day", 11, Defs.SCOUT_REPORT])
+	sim._scout_done = false
+	sim._scout_report_tick()
+	sim.rng.seed = 11
+	sim._tick_reinforcements()
+	var first := _camp_of(st, 0, "camp_workshop")
+	sim._damage_struct(first, first.hp, first.pos)
+	sim._tick_reinforcements()
+	var half := st.reinforcement_notes()
+	if half.size() != 1 or not half[0].contains("Тролль −1") or not half[0].contains("Ещё +1"):
+		return false
+	print("  две мастерские, снесли одну: %s" % half[0])
+	# Подключение второго игрока до заката меняет размер основного набора.
+	_camp_up(first)
+	st.apply(["phase", "day", 20, Defs.SCOUT_REPORT])
+	sim._scout_done = false
+	sim._scout_report_tick()
+	sim.add_hero(1)
+	sim.rng.seed = 11
+	sim._tick_reinforcements()
+	sim.add_hero(2)
+	sim._tick_reinforcements()
+	var room := Defs.WAVE_CAP - sim._draft.size()
+	var forecast := st.reinforcement_notes()
+	var base_wave := sim._draft.duplicate()
+	sim._start_night()
+	if room != 0 or st.wave_total != Defs.WAVE_CAP or forecast.size() != 4:
+		print("  вдвоём осталось мест %d, всего %d, доклад %s" % [room, st.wave_total, forecast])
+		return false
+	for line in forecast:
+		if line.contains("+") or line.contains("Снесите"):
+			return false
+	for item: Dictionary in sim._queue:
+		base_wave.erase(item.kind)
+	if not base_wave.is_empty():
+		return false
+	print("  ночь 20 вдвоём, основной набор %d, мастерские ничего не добавили" % st.wave_total)
 	return true

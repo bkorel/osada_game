@@ -84,8 +84,12 @@ func refresh(h: GameState.Hero, dt: float) -> void:
 	if _cooldown > 0.0 and _day == st.day:
 		return
 	_cooldown = 0.12
+	# Когда исчезает дорожная встреча, открытый доклад или летопись остаются на месте.
+	var tab := ""
 	if _day != st.day and Chronicle.chapter(_day) != Chronicle.chapter(st.day):
 		_index = 0
+	elif _index < _sheets.size():
+		tab = _sheets[_index].get("tab", "")
 	_day = st.day
 	var tale := st.story_entry(h)
 	var extra := st.encounter_entry(h)
@@ -93,8 +97,17 @@ func refresh(h: GameState.Hero, dt: float) -> void:
 	for relic: Dictionary in st.relic_entries(h):
 		_sheets.append(relic)
 	if not extra.is_empty():
+		extra.tab = "visit"
 		_sheets.append(extra)
-	_sheets.append({"title": "Летопись", "log": true, "target": Vector3.INF, "actions": []})
+	var notes := st.reinforcement_notes()
+	_sheets.append({"title": "Дозор" if notes.is_empty() else "Дозор  ·  %d" % notes.size(), "tab": "scout", "target": Vector3.INF, "actions": []})
+	_sheets.append({"title": "Летопись", "tab": "log", "target": Vector3.INF, "actions": []})
+	if not tab.is_empty():
+		_index = 0
+		for i in _sheets.size():
+			if _sheets[i].get("tab", "") == tab:
+				_index = i
+				break
 	_index = mini(_index, _sheets.size() - 1)
 	var page: Dictionary = _sheets[_index]
 	_target = page.target
@@ -225,7 +238,19 @@ func _draw() -> void:
 	var page: Dictionary = _sheets[_index]
 	var x := LEFT + 32
 	var w := PAGE.x - x - 30
-	if page.has("log"):
+	if page.get("tab") == "scout":
+		_line(Vector2(x, 52), "Дозор   ·   ночь %d" % st.day, 27, PAPER)
+		var notes := st.reinforcement_notes()
+		var desc := "Отряды уже выступили. Разрушение мастерской повлияет только на будущие волны." if st.is_night() else "Разрушь мастерскую до заката, чтобы убрать её подкрепление. На рассвете враг может её восстановить."
+		_wrap(Vector2(x, 98), desc, 18, ASH, w, 2)
+		if notes.is_empty():
+			_wrap(Vector2(x, 205), "Сведений нет. Днём разведай мастерские у базы врага или поставь дозорного на вышку и дождись вечернего доклада.", 21, HONEY, w, 4)
+		for i in notes.size():
+			var y := 150 + 82 * i
+			draw_line(Vector2(x, y), Vector2(x + w, y), EDGE)
+			_wrap(Vector2(x, y + 33), notes[i], 19, JADE if "Диверсия" in notes[i] else PAPER, w, 2)
+		return
+	if page.get("tab") == "log":
 		_line(Vector2(x, 52), "Судьба долины", 27, PAPER)
 		for i in Chronicle.chapter(st.day) + 1:
 			var y := 105 + i * 98

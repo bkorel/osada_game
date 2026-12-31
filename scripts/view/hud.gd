@@ -981,7 +981,7 @@ func _place_gather_mark(got: Dictionary, room: int) -> void:
 
 ## Временные надписи пропускают мышь, но место под ними для цифр занято.
 func number_panels() -> Array[Control]:
-	var panels: Array[Control] = [_banner, _banner_sub, _toast, _dead, _tip, _reload, plan, _choice, _gear, _army, _end]
+	var panels: Array[Control] = [_banner, _banner_sub, _toast, _dead, _tip, _reload, plan, journal, _choice, _gear, _army, _end]
 	panels.append_array(_panels)
 	return panels
 

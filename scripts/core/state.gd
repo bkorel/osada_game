@@ -336,6 +336,9 @@ var horn_by := 0                    # кто предложил закат, 0 �
 var night_time := 0.0
 var stock := {}
 var base_stock: Array = []        # склады четырёх баз: дерево, камень, железо. Ночь не тратит
+var camp_workshops: Array[Struct] = []
+var _camp_support: Array[Struct] = []
+var _reinforcements: Array[String] = []
 var structs: Array[Struct] = []
 var farms: Array[Struct] = []
 var depots := Depots.new()
@@ -428,6 +431,10 @@ func _init(p_map: WorldMap) -> void:
 		s.model = d.get("model", "?")
 		s.model_at = d.get("model_at", s.pos)
 		structs.append(s)
+		if s.kind == "camp_workshop":
+			camp_workshops.append(s)
+		elif Defs.CAMP_BONUS.has(s.kind):
+			_camp_support.append(s)
 		if s.kind == "farm":
 			farms.append(s)
 		if s.camp < 0 and s.kind != "hut" and Defs.STRUCT[s.kind].has("train"):
@@ -2078,6 +2085,120 @@ func horn_offer(id: int) -> Dictionary:
 	return {"cmd": ["horn", day, "confirm"], "text": "Напарник предлагает закат · Q — подтвердить"}
 
 
+## Одна запись на каждого бойца, включая повторные записи для пары из казармы.
+## Сначала по одной мастерской каждой базы, потом вторые, затем обычная пехота.
+## Для доклада можно подставить состояние разведанных площадок вместо настоящего.
+func camp_reinforcements(dirs: Array, main_count: int, shops: Dictionary = {}) -> Array[Struct]:
+	var plan: Dictionary = Defs.NIGHT_PLAN[clampi(day - 1, 0, Defs.NIGHT_PLAN.size() - 1)]
+	var left := float(plan["budget"]) * Defs.CAMP_BONUS_SHARE
+	var first: Array[Struct] = []
+	var second: Array[Struct] = []
+	var served := {}
+	for s in camp_workshops:
+		if s.camp not in dirs or not shops.get(s.id, s.alive()):
+			continue
+		if served.has(s.camp):
+			second.append(s)
+		else:
+			first.append(s)
+			served[s.camp] = true
+	var result: Array[Struct] = []
+	for s: Struct in first + second + _camp_support:
+		if s.camp not in dirs or (s.kind != "camp_workshop" and not s.alive()):
+			continue
+		var pair: Array = Defs.CAMP_BONUS[s.kind][Defs.BASES[s.camp]["faction"]]
+		var price := float(Defs.ENEMIES[pair[0]]["cost"])
+		for i in int(pair[1]):
+			if main_count + result.size() >= Defs.WAVE_CAP:
+				return result
+			if price > left:
+				break
+			left -= price
+			result.append(s)
+	return result
+
+
+## Источник подкрепления — лагерь. В какую колонну оно попадёт при обходе, дозор ещё не знает.
+func reinforcement_notes() -> Array[String]:
+	if over != "":
+		return []
+	return _reinforcements.duplicate()
+
+
+## В общей волне одна база может занять место другой. Сравниваем два набора целиком:
+## сколько пройдёт сейчас и сколько прошло бы, если бы все разрушенные дома уцелели.
+func _shop_counts(dirs: Array, main_count: int, intel: Dictionary, restore: bool, unknown_up: bool) -> PackedInt32Array:
+	var active := {}
+	for s in camp_workshops:
+		match intel.get(s.id, ""):
+			"up": active[s.id] = true
+			"ruin": active[s.id] = restore
+			"empty": active[s.id] = false
+			_: active[s.id] = unknown_up
+	var counts := PackedInt32Array()
+	counts.resize(Defs.BASES.size())
+	for site in camp_reinforcements(dirs, main_count, active):
+		if site.kind == "camp_workshop":
+			counts[site.camp] += 1
+	return counts
+
+
+func camp_report(dirs: Array, main_count: int, intel: Dictionary, night: bool) -> Array[String]:
+	var notes: Array[String] = []
+	if intel.is_empty():
+		return notes
+	# Незнакомые лагеря не читаем даже косвенно по остатку общих денег или мест.
+	var now := _shop_counts(dirs, main_count, intel, false, false)
+	var crowded := _shop_counts(dirs, main_count, intel, false, true)
+	var before := _shop_counts(dirs, main_count, intel, true, false)
+	var full := _shop_counts(dirs, main_count, intel, true, true)
+	for base: int in dirs:
+		var side: String = ["Юг", "Запад", "Восток", "Север"][base]
+		var seen := false
+		var incomplete := false
+		var live := 0
+		var ruins := 0
+		for s in camp_workshops:
+			if s.camp != base:
+				continue
+			seen = seen or intel.has(s.id)
+			match intel.get(s.id, ""):
+				"up": live += 1
+				"ruin": ruins += 1
+				"empty": pass
+				_: incomplete = true
+		if not seen:
+			continue
+		var pair: Array = Defs.CAMP_BONUS["camp_workshop"][Defs.BASES[base]["faction"]]
+		var unit := String(Defs.ENEMIES[pair[0]]["name"])
+		var lost := maxi(0, before[base] - now[base])
+		var parts: Array[String] = [side]
+		if incomplete or now[base] != crowded[base]:
+			if ruins > 0:
+				parts.append("Мастерская разрушена")
+			parts.append("Нет свежих данных")
+		else:
+			if ruins > 0 and lost > 0 and before[base] == full[base]:
+				parts.append("Диверсия")
+				parts.append("%s −%d" % [unit, lost])
+				if now[base] > 0:
+					parts.append("Ещё +%d" % now[base])
+			else:
+				if ruins > 0:
+					parts.append("Мастерская разрушена" if ruins == 1 else "Мастерские разрушены")
+				if now[base] > 0:
+					parts.append("%s +%d" % [unit, now[base]])
+				else:
+					parts.append("Без подкрепления мастерских" if ruins == 0 else "Без прибавки")
+			if now[base] > 0 and not night:
+				if ruins > 0:
+					parts.append("Снесите вторую")
+				else:
+					parts.append("Снесите мастерскую" if live == 1 else "Снесите обе мастерские")
+		notes.append(" · ".join(parts))
+	return notes
+
+
 ## Кэш источников на один тик. Вне тика каждый запрос собирает список заново.
 var _sight_src := PackedVector3Array()
 var _sight_lock := false
@@ -3081,6 +3202,9 @@ func apply(ev: Array) -> void:
 			if bi >= 0 and bi < base_stock.size():
 				var got: Dictionary = ev[2]
 				base_stock[bi] = got.duplicate()
+		"reinforcements":
+			if ev[1] == day and ev[2] == phase:
+				_reinforcements.assign(ev[3])
 		"meal":
 			var was_hearty := _hearty_active()
 			meal = ev[1]
@@ -3108,6 +3232,8 @@ func apply(ev: Array) -> void:
 				horn_by = ev[2]
 		"phase":
 			horn_by = 0
+			if day != ev[2] or phase != ev[1]:
+				_reinforcements.clear()
 			if day != ev[2]:
 				bow_side = -1
 				for h: Hero in heroes.values():
@@ -3705,7 +3831,7 @@ func pack_full() -> Dictionary:
 		if String(bags[id].kind) != "":
 			row.append(bags[id].kind)
 		bs.append(row)
-	return {"seed": map.seed_value, "chronicle": chronicle.duplicate(true), "structs": ss, "workshop": workshop_upgrades.duplicate(), "berries": berries, "depot_known": depots.known.duplicate(), "nodes": ns, "plants": plants, "craters": craters, "orders": crater_orders.duplicate(), "stock": stock, "bases": base_stock.duplicate(true), "phase": ["phase", phase, day, phase_left], "wave": ["wave", wave_faction, wave_dirs, wave_total], "wave_left": wave_left, "horn_by": horn_by, "bow_side": bow_side, "flank": flank_event(flank_dir, flank_left), "over": over, "bags": bs, "heroes": hero_rows, "soldiers": _pack_soldiers(), "trains": _pack_trains(), "army_orders": _army_orders.duplicate(), "specialties": specialties.duplicate(), "meal": meal, "forge_arms": forge_arms_event(), "castle_paths": castle_paths_event(), "torches": ["torches", torch_lit.duplicate()], "night_report": night_report.duplicate(true)}
+	return {"seed": map.seed_value, "chronicle": chronicle.duplicate(true), "structs": ss, "workshop": workshop_upgrades.duplicate(), "berries": berries, "depot_known": depots.known.duplicate(), "nodes": ns, "plants": plants, "craters": craters, "orders": crater_orders.duplicate(), "stock": stock, "bases": base_stock.duplicate(true), "phase": ["phase", phase, day, phase_left], "wave": ["wave", wave_faction, wave_dirs, wave_total], "wave_left": wave_left, "horn_by": horn_by, "bow_side": bow_side, "flank": flank_event(flank_dir, flank_left), "over": over, "bags": bs, "heroes": hero_rows, "soldiers": _pack_soldiers(), "trains": _pack_trains(), "army_orders": _army_orders.duplicate(), "specialties": specialties.duplicate(), "meal": meal, "forge_arms": forge_arms_event(), "castle_paths": castle_paths_event(), "torches": ["torches", torch_lit.duplicate()], "night_report": night_report.duplicate(true), "reinforcements": _reinforcements.duplicate()}
 
 
 func unpack_full(data: Dictionary) -> void:
@@ -3743,6 +3869,7 @@ func unpack_full(data: Dictionary) -> void:
 			base_stock[i] = row.duplicate()
 	apply(data["phase"])
 	horn_by = data.get("horn_by", 0)
+	_reinforcements.assign(data.get("reinforcements", []))
 	bow_side = data.get("bow_side", -1)
 	apply(data["wave"])
 	night_report = data.get("night_report", {}).duplicate(true)
