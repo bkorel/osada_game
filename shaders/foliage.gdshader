@@ -2,15 +2,41 @@ shader_type spatial;
 // Кора, яблоки и крона живут на одной непрозрачной поверхности.
 uniform sampler2D leaves : repeat_enable, filter_linear_mipmap;
 instance uniform float cut_height = 0.0;
+instance uniform vec2 cut_root = vec2(0.0);
+instance uniform vec2 tuft = vec2(1.0);
 varying vec3 branch;
 varying vec3 local_normal;
 
 void vertex() {
 	// Жёлтые шапки старого дуба краснее зелёного. От бересты и древесины
 	// их отличает одновременно малая доля синего и высокая доля зелёного.
-	COLOR.a = smoothstep(0.012, 0.040, COLOR.g - max(0.72 * COLOR.r, 1.5 * COLOR.b));
-	branch = (VERTEX + vec3(0.0, cut_height, 0.0)) / 3.6;
+	COLOR.a = step(0.02, COLOR.g - max(0.72 * COLOR.r, 1.5 * COLOR.b));
+	vec3 p = VERTEX + vec3(0.0, cut_height, 0.0);
+	branch = p / 3.6;
 	local_normal = NORMAL;
+	if (COLOR.a > 0.0) {
+		// От места ствола зависит весь облик дерева, в том числе при падении.
+		vec2 root = cut_height > 0.0 ? cut_root : MODEL_MATRIX[3].xz;
+		vec3 phase = root.x * vec3(1.37, -0.61, 0.43) + root.y * vec3(0.72, 1.13, -1.58);
+		float spread = sin(phase.x - phase.z);
+		float warmth = sin(phase.y + phase.z);
+
+		// Искривляем целые группы веток. По обе стороны шва координаты
+		// совпадают, даже если нормали или оттенки у вершин разные.
+		vec3 q = p / tuft.x;
+		vec3 bend = sin(phase + q.yzx * vec3(1.65, 1.10, 1.35) + q.zxy * vec3(0.95, 1.70, -1.60));
+		vec3 offset = bend * vec3(0.23, 0.31, 0.24);
+		offset.xz += q.xz * vec2(0.085, -0.075) * spread;
+		offset.y += 0.15 * bend.x * bend.z;
+		VERTEX += offset * tuft.y;
+
+		// На выступах светлее, в развилках зелень темнее и холоднее.
+		float lift = 0.6 * bend.y + 0.4 * bend.x * bend.z;
+		float tone = 0.65 * warmth + 0.35 * lift;
+		COLOR.r = min(COLOR.r, 0.68 * COLOR.g) * (0.70 + 0.20 * tone);
+		COLOR.b = max(COLOR.b, COLOR.g * (0.20 - 0.08 * tone));
+		COLOR.rgb *= 0.88 + 0.19 * lift + 0.07 * warmth;
+	}
 }
 
 void fragment() {
@@ -27,13 +53,12 @@ void fragment() {
 	// Крупные скосы ловят солнце. На нижних ветках сохраняется холодная тень.
 	vec3 face = normalize(cross(dFdx(VERTEX), dFdy(VERTEX)));
 	face *= sign(dot(face, NORMAL));
-	NORMAL = normalize(mix(NORMAL, face, COLOR.a * 0.36));
+	NORMAL = normalize(mix(NORMAL, face, COLOR.a * 0.50));
 	float sky = smoothstep(-0.45, 0.94, local_normal.y);
 	vec3 leaf = COLOR.rgb;
-	leaf.r = min(leaf.r, leaf.g * 0.83);
 	leaf *= mix(vec3(0.44, 0.63, 0.85), vec3(1.02, 1.05, 0.90), sky);
-	leaf.r += leaf.g * (0.085 * sky + 0.09 * fold);
-	leaf *= 1.0 + fold * 0.86;
+	leaf.r += leaf.g * (0.025 * sky + 0.06 * fold);
+	leaf *= 1.0 + fold * 0.74;
 	ALBEDO = mix(COLOR.rgb, leaf, COLOR.a);
 	ROUGHNESS = 0.84;
 	SPECULAR = mix(0.35, 0.16, COLOR.a);

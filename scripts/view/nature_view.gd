@@ -83,6 +83,7 @@ func build(p_state: GameState, p_fx: Fx) -> void:
 			stored.append(xf)
 		var mmi := MultiMeshInstance3D.new()
 		mmi.multimesh = mm
+		_set_crown(mmi, model)
 		add_child(mmi)
 		_groups[model] = {"mm": mm, "xf": stored, "raw": items}
 		if LIFE_MODELS.has(model):
@@ -288,6 +289,26 @@ func _spawn_flies(pos: Vector3) -> void:
 	_flies.append(swarm)
 
 
+## Масштаб изгиба и его размах в метрах модели. Длинные пряди ивы гнём
+## плавнее, а под яблоками оставляем листву на месте и меняем только цвет.
+func _set_crown(body: GeometryInstance3D, model: String) -> void:
+	var tuft := Vector2.ONE
+	if model == "tree_apple":
+		tuft.y = 0.0
+	elif model == "tree_willow":
+		tuft = Vector2(1.5, 0.9)
+	elif model.begins_with("tree_thin_"):
+		tuft *= 0.4
+	elif model == "tree_birch":
+		tuft *= 0.7
+	elif model in WorldMap.LARGE_OAKS:
+		tuft *= 1.35
+	elif model not in WorldMap.BROADLEAVES:
+		return
+	body.set_instance_shader_parameter("tuft", tuft)
+	body.extra_cull_margin = 0.8 * tuft.y
+
+
 ## Саженцы появляются по ходу партии, поэтому их нет в общем MultiMesh.
 ## Событие посадки игра не разбирает: фигура читает состояние сама.
 func _process(dt: float) -> void:
@@ -317,6 +338,8 @@ func _sync_planted() -> void:
 		var body: Node3D = _shoots.get(n.id) as Node3D
 		if body == null or not is_instance_valid(body):
 			body = Models.make(n.model)
+			for part: MeshInstance3D in body.find_children("*", "MeshInstance3D", true, false):
+				_set_crown(part, n.model)
 			add_child(body)
 			_shoots[n.id] = body
 		body.transform = Transform3D(Basis(Vector3.UP, n.yaw).scaled(Vector3.ONE * n.scale), n.pos)
@@ -352,9 +375,11 @@ func _fell(n: GameState.ResNode, raw: Transform3D, silent: bool) -> void:
 		return
 	var tree := MeshInstance3D.new()
 	tree.mesh = _cut_mesh(n.model, cut, r)
-	# У спиленного дерева начало координат поднялось, рисунок листьев остаётся на ветках.
+	# При падении меняется и высота начала меша, и положение комля в мире.
 	if tree.mesh.surface_get_material(0) is ShaderMaterial:
+		_set_crown(tree, n.model)
 		tree.set_instance_shader_parameter("cut_height", cut)
+		tree.set_instance_shader_parameter("cut_root", Vector2(raw.origin.x, raw.origin.z))
 	tree.transform = raw.translated_local(Vector3.UP * cut)
 	add_child(tree)
 	var start := tree.position
