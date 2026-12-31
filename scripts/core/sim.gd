@@ -203,6 +203,7 @@ func _init(p_state: GameState, p_seed: int) -> void:
 	rng.seed = p_seed * 31 + 5
 	st.berries = map.berry_sites(st.day)
 	_plan_flanks()
+	Chronicle.plan(self)
 	st.depots.start(st)
 	_rebuild_fields()
 	_spawn_camps()
@@ -712,6 +713,8 @@ func command(id: int, cmd: Array) -> void:
 	if h == null or st.over != "":
 		return
 	match cmd[0]:
+		"chronicle":
+			Chronicle.accept(self, h, cmd)
 		"ability_up":
 			_ability_up(h, cmd)
 		"mastery":
@@ -3244,6 +3247,8 @@ func _crystal_ground(at: Vector3) -> Vector3:
 
 func _damage_struct(s: GameState.Struct, amount: float, at: Vector3, by: String = "", hero_id: int = -1) -> void:
 	# Пустой вид оставляет в событии число урона. Имя нужно звуку поверх треска.
+	if s.kind in ["wall", "gate"] and s.camp < 0:
+		amount *= Chronicle.guard(st, s.kind)
 	var blow: Variant = by if by != "" else amount
 	var raising := _camp_raising(s)
 	if not raising and (not s.breakable() or not s.alive()):

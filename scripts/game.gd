@@ -323,6 +323,7 @@ func _build_view() -> void:
 	hud.weapon_chosen.connect(func(kind: String, tower_id: int) -> void:
 		_cmd(["weapon", kind, tower_id]))
 	hud.growth_requested.connect(_cmd)
+	hud.journal.requested.connect(_cmd)
 	hud.spell_requested.connect(_select_spell)
 	hud.abilities.dash_requested.connect(_shield_dash)
 	hud.army_requested.connect(_cmd)
@@ -366,7 +367,9 @@ func _build_view() -> void:
 	if me != null and me.pos.distance_to(Defs.HERO_SPAWN) < 2.0 and not args.has("cam") and not args.has("yaw"):
 		_spawn_view = 1.0
 	_update_light(100.0)
-	hud.banner("День 1", "Собери дерево и камень, укрепи замок. Ночью придёт орда.", 6.0)
+	if not st.is_night():
+		var first := "Собери дерево и камень, укрепи замок. Ночью придёт орда."
+		hud.banner("День %d" % st.day, first if st.day == 1 else "Дневник  ·  [J]  " + Chronicle.TITLES[Chronicle.chapter(st.day)], 6.0)
 	if args.has("cam"):
 		var parts: PackedStringArray = String(args["cam"]).split(",")
 		_free_cam = true
@@ -968,6 +971,13 @@ func _input(event: InputEvent) -> void:
 		return
 	if event is InputEventKey and not event.echo:
 		_held_in_menu.erase(event.physical_keycode)
+	if event is InputEventKey and event.physical_keycode == KEY_J and event.pressed and not event.echo:
+		if hud.journal.visible:
+			hud.close_choice()
+		elif _live and not hud.plan.visible and not hud.choice_open() and not _look and st.over == "":
+			hud.open_journal()
+		get_viewport().set_input_as_handled()
+		return
 	if event is InputEventKey and event.physical_keycode == KEY_TAB:
 		if not event.pressed:
 			hud.plan.hide()

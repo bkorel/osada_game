@@ -101,6 +101,26 @@ const BELL_BEFORE := 20.0      # колокол, когда до ночи ост
 const NIGHT_MIN := 25.0
 const NIGHT_MAX := 300.0       # предел ночи: неубитые отступают на базу и вернутся завтра
 const NIGHTS := 20
+
+# Четыре главы по пять дней. Все подарки поступают на склад только за завершённое дело.
+const CHAPTER_DAYS := 5
+const TALE_REACH := 6.0
+const TALE_WALL_GUARD := 10
+const TALE_GATE_GUARD := 20
+const TALE_REWARDS := [
+	[{"food": 16}, {"wood": 18}],
+	[{"iron": 8}, {"stone": 18}],
+	[{"food": 30}, {"crystal": 3}],
+	[{"crystal": 4}, {"iron": 15}],
+]
+const ENCOUNTER_START := 2
+const ENCOUNTER_SPAN := 2
+const ENCOUNTER_REWARDS := [
+	[{"wood": 15}, {"food": 12}],
+	[{"stone": 12}, {"crystal": 2}],
+	[{"iron": 6}, {"wood": 14}],
+	[{"food": 16}, {"stone": 14}],
+]
 const CORPSE_TIME := 30.0      # труп лежит и может встать, секунд
 
 # Герой

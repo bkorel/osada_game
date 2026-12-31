@@ -331,6 +331,20 @@ var bow_side := -1                 # сторона стены по ring_side, �
 var wave_left := 0
 var wave_total := 0
 var night_report := {}
+var chronicle := {"routes": [0, 0, 0, 0], "visits": [0, 0, 0, 0], "order": []}
+
+
+func story_entry(h: Hero) -> Dictionary:
+	return Chronicle.entry(self, h, false)
+
+
+func encounter_entry(h: Hero) -> Dictionary:
+	return Chronicle.entry(self, h, true)
+
+
+func epilogue() -> Array:
+	return Chronicle.ending(self)
+
 var wave_dirs: Array = []
 var wave_faction := ""
 var flank_dir: int = -1           # индекс ворот в Defs.BASES, только во время предупреждения
@@ -3009,6 +3023,8 @@ func apply(ev: Array) -> void:
 			flank_left = 0.0
 			if dusk and meal == "hearty":
 				_refresh_meal_hp()
+		"chronicle":
+			chronicle = ev[1].duplicate(true)
 		"night_report":
 			night_report = ev[1]
 		"wave":
@@ -3581,7 +3597,7 @@ func pack_full() -> Dictionary:
 		if String(bags[id].kind) != "":
 			row.append(bags[id].kind)
 		bs.append(row)
-	return {"seed": map.seed_value, "structs": ss, "workshop": workshop_upgrades.duplicate(), "berries": berries, "depot_known": depots.known.duplicate(), "nodes": ns, "plants": plants, "craters": craters, "orders": crater_orders.duplicate(), "stock": stock, "bases": base_stock.duplicate(true), "phase": ["phase", phase, day, phase_left], "wave": ["wave", wave_faction, wave_dirs, wave_total], "wave_left": wave_left, "bow_side": bow_side, "flank": flank_event(flank_dir, flank_left), "over": over, "bags": bs, "heroes": hero_rows, "soldiers": _pack_soldiers(), "trains": _pack_trains(), "army_orders": _army_orders.duplicate(), "specialties": specialties.duplicate(), "meal": meal, "forge_arms": forge_arms_event(), "castle_paths": castle_paths_event(), "torches": ["torches", torch_lit.duplicate()], "night_report": night_report.duplicate(true)}
+	return {"seed": map.seed_value, "chronicle": chronicle.duplicate(true), "structs": ss, "workshop": workshop_upgrades.duplicate(), "berries": berries, "depot_known": depots.known.duplicate(), "nodes": ns, "plants": plants, "craters": craters, "orders": crater_orders.duplicate(), "stock": stock, "bases": base_stock.duplicate(true), "phase": ["phase", phase, day, phase_left], "wave": ["wave", wave_faction, wave_dirs, wave_total], "wave_left": wave_left, "bow_side": bow_side, "flank": flank_event(flank_dir, flank_left), "over": over, "bags": bs, "heroes": hero_rows, "soldiers": _pack_soldiers(), "trains": _pack_trains(), "army_orders": _army_orders.duplicate(), "specialties": specialties.duplicate(), "meal": meal, "forge_arms": forge_arms_event(), "castle_paths": castle_paths_event(), "torches": ["torches", torch_lit.duplicate()], "night_report": night_report.duplicate(true)}
 
 
 func unpack_full(data: Dictionary) -> void:
@@ -3621,6 +3637,7 @@ func unpack_full(data: Dictionary) -> void:
 	bow_side = data.get("bow_side", -1)
 	apply(data["wave"])
 	night_report = data.get("night_report", {}).duplicate(true)
+	chronicle = data.get("chronicle", {"routes": [0, 0, 0, 0], "visits": [0, 0, 0, 0], "order": []}).duplicate(true)
 	wave_left = data.get("wave_left", wave_total)
 	_flank_seq = -1
 	apply(data.get("flank", ["flank", -1, 0.0, -1]))

@@ -453,6 +453,7 @@ var _res_dots: Dictionary[String, ColorRect] = {}
 var _deposit_t: Dictionary[String, float] = {}
 var _harvest: Label
 var _carry: Label
+var journal := ChronicleBook.new()
 var plan: CastlePlan
 var _clock: Label
 var _sub: Label
@@ -660,6 +661,11 @@ func setup(p_state: GameState, p_fog: FogView, p_id: int) -> void:
 	minimap.size = Vector2(216, 216)
 	minimap.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.add_child(minimap)
+	var tale := _label(16, CastlePlan.GOLD)
+	res_box.add_child(tale)
+	add_child(journal)
+	journal.setup(st, my_id, tale, minimap)
+	journal.dismissed.connect(close_choice)
 	# Сигнал draw самой миникарты приходит до отрисовки местности.
 	_depot_marks = Control.new()
 	_depot_marks.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -994,7 +1000,7 @@ func choosing_weapon() -> bool:
 
 
 func choice_open() -> bool:
-	return choosing_weapon() or _gear.visible or _army.visible or placing_depot()
+	return journal.visible or choosing_weapon() or _gear.visible or _army.visible or placing_depot()
 
 
 func placing_depot() -> bool:
@@ -1093,7 +1099,13 @@ func open_choice(tower: GameState.Struct) -> void:
 	_refresh_choice()
 
 
+func open_journal() -> void:
+	_begin_choice(journal)
+	journal.refresh(st.heroes.get(my_id), 1.0)
+
+
 func close_choice() -> void:
+	journal.hide()
 	_tower = null
 	_depot_panel.hide()
 	_choice.hide()
@@ -1502,6 +1514,7 @@ func _process(dt: float) -> void:
 	var fields := (yield_now - Defs.GARDEN_FOOD) / Defs.FARM_FOOD
 	_harvest.text = "Еда  +%d за %d с   ·   Поля  %d/%d" % [yield_now, int(Defs.FOOD_EVERY), fields, st.farms.size()]
 	var h: GameState.Hero = st.heroes.get(my_id)
+	journal.refresh(h, dt)
 	_show_danger(h, dt)
 	var gather := _gather_hint(h)
 	var room := 0
@@ -1601,6 +1614,8 @@ func _update_prompts(h: GameState.Hero, got: Dictionary, room: int) -> void:
 	var repair_target: GameState.Struct = opts.get("repair")
 	_tip_repair.visible = repair_target != null and repair_target == _tip_target
 	if choice_open():
+		if journal.visible and st.over == "":
+			return
 		if placing_depot() and st.over == "" and opts.has("storehouse") and opts.storehouse.tier >= 2:
 			return
 		if _army.visible and st.over == "" and _army.refresh(opts):

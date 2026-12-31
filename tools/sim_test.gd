@@ -362,6 +362,8 @@ func _suite() -> bool:
 	ok = _run("boulder_aim_people", _boulder_aim_people) and ok
 	ok = _run("boulder_aim_flight", _boulder_aim_flight) and ok
 	ok = _run("shot_parapet", _shot_parapet) and ok
+	ok = _run("chronicle", _chronicle) and ok
+	ok = _run("tale_guard", _tale_guard) and ok
 	ok = _run("shot_wall", _shot_wall) and ok
 	ok = _run("shot_ballista_over", _shot_ballista_over) and ok
 	ok = _run("shot_ballista_tower", _shot_ballista_tower) and ok
@@ -24177,4 +24179,109 @@ func _ring_paths() -> bool:
 				var c := s.cells[0]
 				print("  %s: штраф пешим %d → %d, лазающим %d" % [s.kind, full[c], walk[c], climb[c]])
 				ok = ok and full[c] > 0 and walk[c] == full[c] / 2 and climb[c] == 40
+	return ok
+
+
+## Два игрока видят общую историю. Старый клик, смерть и дальность не обходят второй этап.
+func _chronicle() -> bool:
+	var ok := true
+	var endings := {}
+	var events := {}
+	for seed_value in [3, 7, 11, 19, 23]:
+		var st := GameState.new(WorldMap.new(seed_value))
+		var sim := Sim.new(st, seed_value)
+		var a := sim.add_hero(1)
+		var b := sim.add_hero(2, "hero_red")
+		if not st.has_method("story_entry"):
+			print("  у вылазки нет истории и продолжения")
+			return false
+		var way := 0 if seed_value < 10 else 1
+		var first: Dictionary = st.call("story_entry", a)
+		if seed_value == 23:
+			st.day = 20
+			var missed: Dictionary = st.call("story_entry", a)
+			ok = missed.title != first.title and ok
+		else:
+			for chapter in 4:
+				st.day = 1 + chapter * 5
+				var step: Dictionary = st.call("story_entry", a)
+				var old: Array = step.actions[way].cmd
+				a.pos = Vector3(140, 0, 140)
+				sim.command(1, old)
+				a.pos = step.target
+				a.alive = false
+				sim.command(1, old)
+				a.alive = true
+				ok = st.call("story_entry", a).actions.size() == 2 and ok
+				sim.command(1, old)
+				var next: Dictionary = st.call("story_entry", b)
+				if next.actions.size() != 1 or next.target == step.target:
+					return false
+				b.pos = next.target
+				sim.command(2, old)
+				sim.command(2, next.actions[0].cmd)
+				var once := st.stock.duplicate()
+				sim.command(2, next.actions[0].cmd)
+				ok = st.stock == once and st.call("story_entry", a).actions.is_empty() and ok
+				st.day += 1
+				var chance: Dictionary = st.call("encounter_entry", a)
+				events[chance.title] = true
+				a.pos = chance.target
+				sim.command(1, chance.actions[0].cmd)
+				ok = st.call("encounter_entry", b).actions.is_empty() and ok
+		st.day = 20
+		st.phase = "night"
+		st.night_time = Defs.NIGHT_MAX
+		sim._tick_phase(0.1)
+		var client := GameState.new(WorldMap.new(seed_value))
+		for ev: Array in sim.events:
+			if ev[0] == "chronicle":
+				client.apply(ev)
+		ok = client.get("chronicle") == st.get("chronicle") and ok
+		client.unpack_full(bytes_to_var(var_to_bytes(st.pack_full())))
+		var end: Array = st.call("epilogue")
+		endings[end[0]] = true
+		ok = client.call("epilogue") == end and client.over == "victory" and ok
+	print("  исходы ", endings.keys(), ", встречи ", events.keys(), ", этапы и кооп ", ok)
+	return ok and endings.size() >= 3 and events.size() >= 3
+
+
+## Помощь из долины бережёт либо стену, либо ворота, только в общий штурм.
+func _tale_guard() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	var wall := _struct_near(st, "wall", Vector3(-16, 0, -Defs.WALL))
+	var gate := _struct_near(st, "gate", Vector3(0, 0, Defs.WALL))
+	var ok := true
+	var initial := st.pack_full()
+	for way in [0, 1]:
+		st.day = 1
+		st.phase = "day"
+		st.chronicle.routes[0] = 0
+		var step := st.story_entry(h)
+		h.pos = step.target
+		sim.command(1, ["chronicle", 1, false, 0, 0.5])
+		sim.command(1, ["chronicle", 1, false, 1, way])
+		sim.command(1, ["chronicle", 1, true, 0, way])
+		ok = st.chronicle.routes[0] == 0 and ok
+		sim.command(1, step.actions[way].cmd)
+		var next := st.story_entry(h)
+		h.pos = next.target
+		st.day = 2
+		sim.command(1, next.actions[0].cmd)
+		ok = st.chronicle.routes[0] == way + 1 and ok
+		sim.command(1, st.story_entry(h).actions[0].cmd)
+		st.phase = "night"
+		for night in [4, 5, 10]:
+			st.day = night
+			for section in [wall, gate]:
+				var before: float = section.hp
+				sim._damage_struct(section, 10.0, section.pos, "orc")
+				var damage: float = before - section.hp
+				var protected: bool = night == 5 and (section == wall if way == 0 else section == gate)
+				ok = is_equal_approx(damage, (9.0 if way == 0 else 8.0) if protected else 10.0) and ok
+				if night == 5:
+					print("  путь %d, %s, урон %.1f" % [way, section.kind, damage])
+	ok = initial.chronicle.routes[0] == 0 and ok
 	return ok

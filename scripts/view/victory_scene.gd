@@ -9,6 +9,8 @@ const _RAISED := 3.35
 
 ## Снимок до затемнения. Выход напарника уже не меняет состав строя и итоги.
 class Result:
+	var ending := []
+	var last_choice := 0
 	var nights := Defs.NIGHTS
 	var levels: Dictionary[String, int] = {}
 	var gear: Dictionary[String, String] = {}
@@ -18,6 +20,8 @@ class Result:
 	func _init(st: GameState = null) -> void:
 		if st == null:
 			return
+		ending = st.epilogue()
+		last_choice = st.chronicle.routes.back()
 		nights = st.day
 		for h: GameState.Hero in st.heroes.values():
 			levels[h.look] = h.level
@@ -127,6 +131,14 @@ func _build_castle() -> void:
 
 
 func _build_parade() -> void:
+	if result.last_choice == -1:
+		_prop("cart", Vector3(-3.2, 0.0, 8.8), 0.42, null, 0.9)
+		_prop("sack_pile", Vector3(-2.0, 0.0, 8.3), 0.35)
+		_prop("banner_red", Vector3(3.5, 0.0, 8.0), -0.30)
+	elif result.last_choice == -2:
+		for side: int in [-1, 1]:
+			_prop("banner_blue", Vector3(side * 3.2, 0.0, 8.0), side * 0.22)
+			_campfire(Vector3(side * 4.6, 0.0, 8.7), 1.2, 0.8)
 	var pair := result.levels.size() > 1
 	if result.levels.has("hero_meshy"):
 		var at := Vector3(0.74 if pair else 0.0, 0, 0)
@@ -405,6 +417,11 @@ class Honours extends Control:
 		draw_set_transform(center)
 		_text(heading, "ПОБЕДА", Vector2(3, 29), 82, CREAM, 5)
 		draw_set_transform(Vector2(size.x * 0.5, size.y - 62))
+		if not result.ending.is_empty():
+			draw_rect(Rect2(-621, -191, 1242, 118), Color("#0b1722e8"))
+			_text(get_theme_default_font(), result.ending[0], Vector2(0, -156), 26, GOLD, 2)
+			_text(get_theme_default_font(), result.ending[1], Vector2(0, -124), 21, CREAM, 2)
+			_text(get_theme_default_font(), result.ending[2], Vector2(0, -94), 17, CREAM, 2)
 		var facts := [["Пережито ночей", str(result.nights)]]
 		for look: String in ["hero_meshy", "hero_red"]:
 			if not result.levels.has(look):
