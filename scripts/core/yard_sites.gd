@@ -1,12 +1,33 @@
 class_name YardSites
 extends RefCounted
 ## Дом до покупки — лишь подсказка. Даже чужие колья не занимают землю.
-const KINDS := ["workshop", "forge", "infirmary", "storehouse", "barracks_sword",
+const KINDS := ["gun_platform", "workshop", "forge", "infirmary", "storehouse", "barracks_sword",
 	"barracks_bow", "hut", "mage_tower", "barracks_musket"]
 const STEP := [1, -1, Defs.GRID, -Defs.GRID]
 
 var houses: Array[GameState.Struct] = []
+var platforms: Array[GameState.Struct] = []
 var _reasons := {}
+
+
+## У пушки нет исходного участка на карте. Номер появится только после оплаты.
+static func platform(id: int, point: Vector3) -> GameState.Struct:
+	var s := GameState.Struct.new()
+	s.id = id
+	s.kind = "gun_platform"
+	s.built = id >= 0
+	s.slot = s.built
+	s.weapon = "yard_cannon" if s.built else ""
+	s.max_hp = Defs.STRUCT.gun_platform.hp
+	s.hp = s.max_hp if s.built else 0.0
+	s.top = Defs.STRUCT.gun_platform.top
+	var center := WorldMap.cell_of(point.x, point.z)
+	s.pos = WorldMap.cell_center(center)
+	s.model_at = s.pos
+	for z in range(-1, 2):
+		for x in range(-1, 2):
+			s.cells.append(center + z * Defs.GRID + x)
+	return s
 
 
 ## Сдвигаем исходный участок целыми клетками, сохраняя смещение модели
@@ -77,7 +98,7 @@ func _check(st: GameState, s: GameState.Struct, rect: Rect2) -> String:
 			if rect.grow(Defs.HERO_RADIUS).has_point(Vector2(wall.pos.x, wall.pos.z - Defs.DISMOUNT_DISTANCE)):
 				return "Здесь сходят с башни"
 	var occupied: Array[Rect2] = [rect]
-	for other in houses:
+	for other in houses + platforms:
 		if other == s or not other.built:
 			continue
 		var area := bounds(other, other.pos)

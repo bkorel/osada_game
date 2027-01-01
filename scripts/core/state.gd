@@ -380,6 +380,8 @@ var stock := {}
 var base_stock: Array = []        # склады четырёх баз: дерево, камень, железо. Ночь не тратит
 var camp_workshops: Array[Struct] = []
 var yards := YardSites.new()
+var cannon_unlocked: bool = false
+var cannon_site := YardSites.platform(-1, Vector3.ZERO)
 var camp_intel := {}              # база → день наблюдения, ступень, предел, потери, живые мастерские, план ремонта
 var _camp_plots: Array[Array] = [] # площадки каждой базы в порядке карты
 var _camp_support: Array[Struct] = []
@@ -415,7 +417,6 @@ var _wild_path := {}           # клетка → сосед к замку на 
 var _wild_checked := 0          # последняя проверенная смена проходимости воронок
 var wild := {}                  # облик → дело → личная запись
 var trophy := {}                # станок, оставшийся после гибели вражеской пушки
-var cannon_unlocked := false
 var chronicle := {"routes": [0, 0, 0, 0], "visits": [0, 0, 0, 0], "order": []}
 var escort: Dictionary = {}
 var escort_cargo: Array[float] = [1.0, 1.0, 1.0, 1.0]
@@ -1614,7 +1615,7 @@ func roster_caps() -> Dictionary:
 		# Закреплённого за постом считаем там уже по дороге.
 		if on_post(u):
 			var post: Struct = structs[u.crew]
-			if post.weapon == "ballista" or post.weapon == "catapult":
+			if post.weapon != "":
 				guns += 1
 				continue
 			if post.kind == "watchtower":
@@ -3404,6 +3405,84 @@ func crossbow_block(h: Hero, dir: Vector3) -> Vector3:
 	return Vector3.INF
 
 
+## Ядро летит по прямой через точку прицела. Для ручного выстрела
+## поднимаем ствол только по видимому летуну непосредственно под меткой.
+func cannon_aim(gun: Struct, target: Vector3, crew: Array = []) -> Vector3:
+	var aim := weapon_target(gun, target)
+	aim.y += 1.0
+	if not crew.is_empty():
+		aim.y = crew[1]
+		return aim
+	var nearest := INF
+	for e: Enemy in enemies.values():
+		if not e.alive or e.lift <= 0.0:
+			continue
+		var d := Vector2(aim.x - e.pos.x, aim.z - e.pos.z).length()
+		if d < nearest and d <= float(Defs.ENEMIES[e.kind].r) + Defs.SHOT_MARGIN and sight_at(e.pos.x, e.pos.z, 1.0 if is_night() else 0.0):
+			nearest = d
+			aim.y = e.pos.y + e.lift + 1.0
+	return aim
+
+
+func cannon_origin(gun: Struct) -> Vector3:
+	return gun.pos + Vector3.UP * (gun.top + 1.5)
+
+
+## Отрезок может пересечь сразу несколько целей. Сравниваем вход в объём
+## каждой с первой преградой, независимо от порядка появления врагов.
+func cannon_victim(gun: Struct, a: Vector3, b: Vector3, limit: float, visible_only := false) -> Enemy:
+	var ray := b - a
+	var length := ray.length()
+	if length < 0.0001:
+		return null
+	ray /= length
+	var best := limit * length
+	var victim: Enemy = null
+	var reach := weapon_range(gun.weapon)
+	for e: Enemy in enemies.values():
+		if not e.alive or Vector2(e.pos.x - gun.pos.x, e.pos.z - gun.pos.z).length() > reach:
+			continue
+		var to := e.pos + Vector3.UP * (1.0 + e.lift) - a
+		var along := to.dot(ray)
+		var radius := float(Defs.ENEMIES[e.kind].r) + Defs.SHOT_MARGIN
+		var inside := radius * radius - (to - ray * along).length_squared()
+		if inside < 0.0 or along < 0.0:
+			continue
+		var t := maxf(0.0, along - sqrt(inside))
+		if t > length or t >= best:
+			continue
+		if visible_only and not sight_at(e.pos.x, e.pos.z, 1.0 if is_night() else 0.0):
+			continue
+		best = t
+		victim = e
+	return victim
+
+
+func cannon_line(a: Vector3, b: Vector3, launch: int, shot: Shot = null) -> float:
+	var limit := shot_line(a, b, launch, shot)
+	var steps := maxi(1, ceili(a.distance_to(b) / (Defs.CELL * 0.5)))
+	for i in range(1, steps + 1):
+		var t := float(i) / steps
+		if t >= limit:
+			break
+		var p := a.lerp(b, t)
+		if p.y <= ground(p.x, p.z):
+			if shot != null:
+				shot.target_struct = -1
+			return t
+	return limit
+
+
+func cannon_block(gun: Struct, target: Vector3) -> Vector3:
+	var a := cannon_origin(gun)
+	var b := cannon_aim(gun, target)
+	var probe := Shot.new()
+	var limit := cannon_line(a, b, gun.id, probe)
+	if limit > 1.0 or probe.target_struct >= 0 or cannon_victim(gun, a, b, limit, true) != null:
+		return Vector3.INF
+	return a.lerp(b, limit)
+
+
 func weapon_range(kind: String) -> float:
 	return float(Defs.WEAPONS[kind]["range"]) * (1.0 + workshop_bonus("range"))
 
@@ -3537,6 +3616,8 @@ func _workshop_offers(site: Struct) -> Dictionary:
 
 ## Одна причина отказа для меню и для команды, пока второй игрок тоже тратит запас.
 func weapon_blocked(kind: String) -> String:
+	if kind == "yard_cannon":
+		return "Пушку ставят на плане двора"
 	if not has_building("workshop"):
 		return "Нужна мастерская"
 	if not Defs.can_pay(stock, Defs.WEAPONS[kind]["cost"]):
@@ -3592,9 +3673,11 @@ func depot_offer(h: Hero, pos: Vector3) -> Dictionary:
 ## На плане можно заранее выбрать место без материалов. Оплачиваем
 ## только при E у площадки, с теми же ценой и дальностью, что у кольев.
 func yard_offer(h: Hero, id: int, at: Vector3) -> Dictionary:
-	if id < 0 or id >= structs.size() or not at.is_finite() or not inside_walls(at):
+	if id < -1 or id >= structs.size() or not at.is_finite() or not inside_walls(at):
 		return {}
-	var s := structs[id]
+	if id == -1 and not cannon_unlocked:
+		return {}
+	var s := cannon_site if id == -1 else structs[id]
 	if s.built or s.kind not in YardSites.KINDS or not h.alive or h.mount >= 0:
 		return {}
 	var pos := YardSites.snap(s, at)
@@ -3663,7 +3746,7 @@ func options_for(h: Hero) -> Dictionary:
 			best_crew = d
 			crew_s = s
 		if s.slot:
-			if s.weapon != "" and s.user < 0 and d < best_use:
+			if s.alive() and s.weapon != "" and s.user < 0 and d < best_use:
 				best_use = d
 				out["use"] = {"what": "mount", "s": s, "text": "Встать к орудию: %s" % String(Defs.WEAPONS[s.weapon]["name"]).to_lower()}
 			elif s.weapon == "":
@@ -3840,10 +3923,19 @@ func _read_magic(h: Hero, ev: Array) -> void:
 ## Применить событие к состоянию. Сервер вызывает это сам, клиент — получив событие по сети.
 func apply(ev: Array) -> void:
 	match ev[0]:
+		"cannon_unlocked":
+			cannon_unlocked = bool(ev[1])
 		"depot_known":
 			depots.reveal(ev[1])
 		"struct":
 			var id := int(ev[1])
+			if id == structs.size() and ev[10] == "gun_platform" and ev.size() > 16:
+				var gun := YardSites.platform(id, ev[16])
+				structs.append(gun)
+				yards.platforms.append(gun)
+				for cell in gun.cells:
+					block[cell] = id + 1
+				yards.invalidate()
 			if id == structs.size() and ev[10] == "depot" and ev.size() >= 20:
 				var fresh := Depots.make(id, ev[16])
 				structs.append(fresh)
@@ -3886,7 +3978,7 @@ func apply(ev: Array) -> void:
 				s.crew = int(ev[14])
 			if ev.size() > 15:
 				s.post_kind = String(ev[15])
-			if s.kind in YardSites.KINDS:
+			if s.kind in YardSites.KINDS and s.kind != "gun_platform":
 				s.yard_shift = int(ev[16]) if ev.size() > 16 else 0
 				yards.place(self, s, s.yard_shift)
 				yards.invalidate()
@@ -4131,7 +4223,7 @@ func struct_event(s: Struct) -> Array:
 	var ev := ["struct", s.id, s.hp, s.max_hp, s.tier, s.built, s.weapon, s.user, s.blocks, s.burn, s.kind, s.model, s.mode, s.post, s.crew, s.post_kind]
 	if s.kind == "depot":
 		ev.append_array([s.pos, s.depot_wood, s.depot_stone, s.depot_iron])
-	elif s.kind == "watchtower":
+	elif s.kind in ["watchtower", "gun_platform"]:
 		ev.append(s.pos)
 	elif s.kind in YardSites.KINDS:
 		ev.append(s.yard_shift)
@@ -4624,7 +4716,8 @@ func _unpack_heroes(list: Array, own_id: int) -> void:
 		h.alive = a[6]
 		h.respawn = a[7]
 		h.carry = a[8]
-		h.mount = a[9]
+		# Подвижный снимок может обогнать надёжное событие строительства.
+		h.mount = a[9] if a[9] < structs.size() else -1
 		if h.id != own_id:
 			h.aim = a[10]
 		h.act = a[11]
@@ -4711,9 +4804,12 @@ func pack_full() -> Dictionary:
 
 func unpack_full(data: Dictionary) -> void:
 	# Снимок заменяет и хвост построек, и разведку предыдущей партии.
-	while structs.size() > map.structs.size() and structs.back().kind == "depot":
+	yards.platforms.clear()
+	yards.invalidate()
+	while structs.size() > map.structs.size() and structs.back().kind in ["depot", "gun_platform"]:
 		var old: Struct = structs.pop_back()
-		block[old.cells[0]] = 0
+		for cell in old.cells:
+			block[cell] = 0
 	depots = Depots.new()
 	if data.has("depot_known"):
 		depots.known = data["depot_known"].duplicate()

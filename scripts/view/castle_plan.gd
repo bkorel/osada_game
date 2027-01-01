@@ -19,6 +19,7 @@ const SHORT := {
 const SIDES := ["Юг", "Север", "Восток", "Запад"]
 const WALLS := ["wall", "gate", "cwall", "cdoor", "rwall", "rgate"]
 const TOWERS := ["tower", "gatetower", "turret"]
+const CANNON := Rect2(911, 598, 216, 31)
 const SUPPLY := Rect2(247, 17, 136, 44)
 const PREV_ROUTES := Rect2(986, 105, 40, 38)
 const NEXT_ROUTES := Rect2(1088, 105, 40, 38)
@@ -99,7 +100,7 @@ func pin(point: Vector2) -> void:
 			queue_redraw()
 		return
 	var s := _pick(point)
-	if s == null or _price(s).is_empty():
+	if s == null or _price(s).is_empty() or (s == _st.cannon_site and not _st.cannon_unlocked):
 		return
 	_supply = false
 	_show_report = false
@@ -118,6 +119,8 @@ func goal_position() -> Vector3:
 	if target == null:
 		return Vector3.INF
 	if _choosing():
+		if target == _st.cannon_site and not _site.is_finite():
+			return Vector3.INF
 		var pos := _site if _site.is_finite() else target.pos
 		return pos if _st.yards.reason(_st, target, pos, false) == "" else Vector3.INF
 	return target.pos
@@ -195,10 +198,12 @@ func _button(i: int) -> Rect2:
 
 func _pick(point: Vector2) -> GameState.Struct:
 	if not _supply and not _show_report:
+		if CANNON.has_point(point):
+			return _st.cannon_site
 		for i in _st.yards.houses.size():
 			if _button(i).has_point(point):
 				return _st.yards.houses[i]
-	for s in _tiles:
+	for s in _tiles + _st.yards.platforms:
 		if _rect(s).has_point(point):
 			return s
 	return null
@@ -455,6 +460,10 @@ func _remaining(cost: Dictionary, repair: bool, show_total := false) -> PackedSt
 
 
 func goal_finished() -> bool:
+	if target == _st.cannon_site and _site.is_finite():
+		for gun in _st.yards.platforms:
+			if gun.pos == _site:
+				return true
 	return target != null and (target.built if _building else target.hp >= target.max_hp)
 
 
@@ -543,8 +552,10 @@ func _draw() -> void:
 			var at := i * Defs.CELL * SCALE
 			draw_line(ORIGIN + Vector2(-edge, at), ORIGIN + Vector2(edge, at), LINE)
 			draw_line(ORIGIN + Vector2(at, -edge), ORIGIN + Vector2(at, edge), LINE)
-	for s in _tiles:
+	for s in _tiles + _st.yards.platforms:
 		_draw_tile(s)
+	if target == _st.cannon_site and goal_position().is_finite():
+		_draw_tile(target)
 	if _st.bow_side >= 0:
 		const DIRS := [Vector2.DOWN, Vector2.UP, Vector2.RIGHT, Vector2.LEFT]
 		var normal: Vector2 = DIRS[_st.bow_side]
@@ -616,7 +627,7 @@ func _draw_tile(s: GameState.Struct) -> void:
 
 
 func _draw_plot(s: GameState.Struct, rect: Rect2, tint: Color) -> void:
-	const NAMES := {"barracks_bow": "Луки", "barracks_sword": "Мечи", "barracks_musket": "Мушк.",
+	const NAMES := {"gun_platform": "Пушка", "barracks_bow": "Луки", "barracks_sword": "Мечи", "barracks_musket": "Мушк.",
 		"mage_tower": "Маги", "hut": "Хижина", "workshop": "Цех", "forge": "Кузня"}
 	draw_rect(rect, Color("1a2229") if s.built else Color("302d28"))
 	draw_rect(rect, tint.darkened(0.38), false, 1)
@@ -700,6 +711,12 @@ func _draw_store(s: GameState.Struct) -> void:
 		draw_rect(button, Color("514434") if house == target else Color("25323b"))
 		draw_rect(button, color if house == _hover or house == target else LINE, false, 1.5)
 		_text(button.position + Vector2(0, 23), button.size.x, SHORT.get(house.kind, _title(house)), 16, color, HORIZONTAL_ALIGNMENT_CENTER)
+	var selected := target == _st.cannon_site
+	var border := GOLD if selected or _hover == _st.cannon_site else LINE
+	draw_rect(CANNON, Color("514434") if selected else Color("25323b"))
+	draw_rect(CANNON, border, false, 1.5)
+	var label := "Пушка на помосте" if _st.cannon_unlocked else "Пушка · нужен трофей"
+	_text(CANNON.position + Vector2(0, 21), CANNON.size.x, label, 16, GOLD if _st.cannon_unlocked else MUTED, HORIZONTAL_ALIGNMENT_CENTER)
 	_text(Vector2(751, 621), 370, "Склад замка", 17, PAPER)
 	for i in Defs.RES.size():
 		var res: String = Defs.RES[i]
@@ -715,6 +732,10 @@ func _draw_details(s: GameState.Struct) -> void:
 	_text(Vector2(751, 127), 385, _title(s), 26, PAPER)
 	if s.kind in WALLS:
 		detail = "Сторона · " + _side(s)
+	elif s.kind == "gun_platform":
+		detail = "Урон %d · %d–%d м · %.1f с\nE — за пушку, C — назначить лучника" % [
+			_st.weapon_damage("yard_cannon"), Defs.WEAPONS.yard_cannon.min,
+			_st.weapon_range("yard_cannon"), _st.weapon_reload("yard_cannon")]
 	elif s.slot:
 		detail = Defs.WEAPONS[s.weapon].name if s.weapon != "" else "Место под орудие"
 	draw_multiline_string(ThemeDB.fallback_font, Vector2(751, 163), detail.left(1).to_upper() + detail.substr(1), HORIZONTAL_ALIGNMENT_LEFT, 375, 18, 2, MUTED)
@@ -736,7 +757,9 @@ func _draw_details(s: GameState.Struct) -> void:
 	var action := "Закрепить ремонт" if s.built else "Закрепить стройку"
 	if s == target:
 		action = "Снять цель"
-	if s.kind in YardSites.KINDS and not s.built:
+	if s == _st.cannon_site and not _st.cannon_unlocked:
+		_text(Vector2(751, 442), 380, "Сначала доставь трофей в замок", 17, GOLD)
+	elif s.kind in YardSites.KINDS and not s.built:
 		action = "ЛКМ снять цель  ·  ПКМ выбрать место" if s == target else "ЛКМ выбрать  ·  ПКМ указать место"
 		_text(Vector2(751, 442), 380, action, 17, GOLD)
 		_text(Vector2(751, 466), 380, "После выбора нажми E у флажка", 16, MUTED)
@@ -919,7 +942,7 @@ func _draw_route(s: GameState.Struct, number: int, y: int) -> void:
 
 
 func _draw_report(report: Dictionary) -> void:
-	const NAMES := {"hero_meshy": "Рыцарь", "hero_red": "Следопытка", "archer": "Лучники", "ballista": "Баллиста", "catapult": "Катапульта", "other": "Прочие"}
+	const NAMES := {"hero_meshy": "Рыцарь", "hero_red": "Следопытка", "archer": "Лучники", "ballista": "Баллиста", "catapult": "Катапульта", "yard_cannon": "Пушки", "other": "Прочие"}
 	var x := REPORT_BUTTON.position.x
 	var width := REPORT_BUTTON.size.x
 	_text(Vector2(x, 126), width, "Ночь %d  ·  Убито %d  ·  Урон %d" % [report.night, report.total, _total_damage(report)], 20, PAPER)

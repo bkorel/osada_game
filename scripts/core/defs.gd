@@ -249,6 +249,7 @@ const SHOT_LIFT := 4.0           # выше этой высоты снаряд �
 # false — как катапульта: выше SWORD_LIFT летун не задет. Чужие снаряды ключ не читают.
 # Новый вид оружия — одна строка здесь.
 const SHOTS := {
+	"yard_ball": {"air": true},
 	"bolt": {"air": true},
 	"arrow": {"air": true},
 	"boulder": {"air": false},
@@ -393,7 +394,9 @@ const CRATER_DIG_REACH := 3.4     # с какого расстояния раб�
 const CRATER_ORDER_REACH := 4.0   # с какого расстояния от края герой велит засыпать, м
 
 # Орудия на башнях
+const GUN_COST := {"wood": 30, "stone": 65, "iron": 24}
 const WEAPONS := {
+	"yard_cannon": {"name": "Пушка", "cost": GUN_COST, "cd": 3.2, "dmg": 280.0, "speed": 78.0, "range": 72.0, "min": 5.0},
 	"ballista": {"name": "Баллиста", "cost": {"wood": 20, "iron": 8}, "cd": 1.1, "dmg": 75.0, "speed": 62.0, "range": 60.0, "pierce": 3},
 	# own — с скольких своих в радиусе взрыва расчёт сдвигает точку; shift — длина сдвига, м.
 	"catapult": {"name": "Катапульта", "cost": {"wood": 25, "stone": 15, "iron": 10}, "cd": 3.0, "dmg": 110.0, "radius": 4.6, "min": 10.0, "range": 64.0, "own": 2, "shift": 3.2},
@@ -437,6 +440,7 @@ const STRUCT := {
 	# cap: 0 — до улучшения никого; ключ нужен общему коду слотов, живой предел он не задаёт.
 	"infirmary": {"name": "Лазарет", "hp": 300.0, "repair": "wood", "cost": {"wood": 30, "stone": 10, "crystal": 2}, "hint": "возрождение, лечение и доктора после улучшения", "top": 4.2, "train": ["doctor"], "cap": 0, "every": 20.0, "upgrade": {"wood": 40, "stone": 25, "crystal": 1}},
 	"storehouse": {"name": "Склад", "hp": 300.0, "repair": "wood", "cost": {"wood": 30}, "hint": "герой несёт вдвое больше", "top": 4.0, "upgrade": {"wood": 40, "stone": 20, "iron": 10}},
+	"gun_platform": {"name": "Пушка на помосте", "hp": 780.0, "repair": "stone", "cost": GUN_COST, "hint": "тяжёлое ядро бьёт первую цель. E — за орудие, C — назначить лучника", "top": 9.5},
 	"depot": {"name": "Мини-склад", "hp": 160.0, "repair": "wood", "cost": {"wood": 25, "stone": 10}, "hint": "принимает дерево, камень и железо", "top": 2.5},
 	# Прочность 350: вышка крепче прежней (было 200) и по-прежнему чинится деревом.
 	# upgrade — лёгкий самострел, клавиша F у целой вышки, один раз. Нужна живая

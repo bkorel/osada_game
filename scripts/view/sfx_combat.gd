@@ -107,7 +107,7 @@ static func cue(st: GameState, kind: String, a: Variant, b: Variant) -> String:
 static func fire(weapon: String) -> String:
 	if weapon == "ballista":
 		return "ballista_shot"
-	if weapon == "catapult":
+	if weapon in ["catapult", "yard_cannon"]:
 		return "cat_shot"
 	return ""
 
@@ -137,7 +137,7 @@ static func _hit(st: GameState, id: Variant, how_v: Variant) -> String:
 		return "knife_flesh"
 	if how == "arrow":
 		return "bow_hit_flesh"
-	if how == "bolt":
+	if how in ["bolt", "yard_ball"]:
 		return "ballista_hit"
 	if how == "musket":
 		return "musket_hit"

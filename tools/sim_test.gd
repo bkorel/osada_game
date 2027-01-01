@@ -646,6 +646,9 @@ func _suite() -> bool:
 	ok = _run("sight_archers", _sight_archers) and ok
 	ok = _run("sight_hero", _sight_hero) and ok
 	ok = _run("yard_pass", _yard_pass) and ok
+	ok = _run("yard_fire", _yard_fire) and ok
+	ok = _run("yard_gunner", _yard_gunner) and ok
+	ok = _run("yard_cannon", _yard_cannon) and ok
 	ok = _run("yard_site", _yard_site) and ok
 	ok = _run("yard_plan", _yard_plan) and ok
 	ok = _run("yard_supply", _yard_supply) and ok
@@ -30597,3 +30600,206 @@ func _elephant_march() -> bool:
 	tusks = tusks and _near(before - wall.hp, e.damage(spec.struct)) and _near(spec.alen, 1.6) and _near(spec.hit, 0.55)
 	print("  слон: шаг ", march, ", строго вперёд в стену и Камень ", target, ", урон ", hit, ", бивни ", tusks, ", клиент ", synced, ", отдача ", fx)
 	return march and target and hit and tusks and synced and fx
+
+
+func _yard_cannon() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	var pos := Vector3(-9, 0, 15)
+	var cmd := ["yard", -1, pos]
+	var count := st.structs.size()
+	h.pos = pos
+	st.stock = {"wood": 200, "stone": 200, "iron": 100, "crystal": 0}
+	var before := st.stock.duplicate()
+	sim.command(1, cmd)
+	if not Defs.STRUCT.has("gun_platform") or st.structs.size() != count or st.stock != before:
+		return _worker_fail("  Нет площадки или стройка открыта до трофея")
+	st.apply(["cannon_unlocked", true])
+	h.pos = Vector3.ZERO
+	sim.command(1, cmd)
+	h.pos = Vector3(0, 0, 17)
+	sim.command(1, ["yard", -1, h.pos])
+	h.pos = pos
+	st.stock.iron = 0
+	sim.command(1, cmd)
+	if st.structs.size() != count or st.stock.stone != before.stone:
+		return _worker_fail("  Купили издали, на дороге или без железа")
+	st.stock.iron = before.iron
+	sim.events.clear()
+	sim.command(1, cmd)
+	sim.command(1, cmd)
+	if st.structs.size() != count + 1:
+		return _worker_fail("  Ожидалась одна пушка")
+	var gun := st.structs[count]
+	if gun.weapon != "yard_cannon" or gun.pos != pos or gun.hp != Defs.STRUCT.gun_platform.hp or not st.hero_fits(h.pos.x, h.pos.z):
+		return false
+	for key in Defs.STRUCT.gun_platform.cost:
+		if st.stock[key] != before[key] - Defs.STRUCT.gun_platform.cost[key]:
+			return false
+	var client := GameState.new(WorldMap.new(7))
+	for ev: Array in sim.events:
+		client.apply(ev)
+	if client.block != st.block or client.structs[count].weapon != gun.weapon:
+		return _worker_fail("  Событие площадки не дошло")
+	print("  Пушка: покупка, цена, проходимость и событие")
+	var late := GameState.new(WorldMap.new(7))
+	late.unpack_full(st.pack_full())
+	if not late.cannon_unlocked or late.block != st.block or late.yards.platforms.size() != 1:
+		return _worker_fail("  Поздний вход потерял пушку или доступ")
+	var workshop := _of_kind(st, "workshop")
+	workshop.built = true
+	workshop.hp = workshop.max_hp
+	for tower in st.structs:
+		if tower.kind == "tower" and tower.slot and tower.weapon == "":
+			h.pos = tower.pos
+			sim.command(1, ["weapon", "yard_cannon", tower.id])
+			if tower.weapon != "":
+				return _worker_fail("  Пушку приняли на стеновую башню")
+			break
+	var plan := CastlePlan.new()
+	var title := Label.new()
+	plan._st = late
+	plan._hint = title
+	plan._my_id = h.id
+	plan.pin(CastlePlan.CANNON.get_center())
+	var next := Vector3(9, 0, 15)
+	plan.command_at(CastlePlan.ORIGIN + Vector2(next.x, next.z) * CastlePlan.SCALE)
+	h.pos = next
+	var action: Dictionary = plan.options_for(h).get("use", {})
+	var ok: bool = plan.goal_position() == next and action.get("cmd") == ["yard", -1, next]
+	plan.free()
+	title.free()
+	if not ok:
+		return _worker_fail("  План не передал место второй пушки")
+	sim.command(1, action.cmd)
+	late.unpack_full(st.pack_full())
+	if late.yards.platforms.size() != 2 or late.block != st.block:
+		return false
+	const Save := preload("res://scripts/core/solo_save.gd")
+	var restored := Save.Snapshot.new().restore(Save.Snapshot.new().capture(sim))
+	return restored != null and restored.st.cannon_unlocked and restored.st.yards.platforms.size() == 2 \
+		and restored.st.yards.platforms[0] == restored.st.structs[count] and restored.st.block == st.block
+
+
+func _yard_fire() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	h.pos = Vector3(-9, 0, 15)
+	st.cannon_unlocked = true
+	st.stock = st.stock.merged(Defs.GUN_COST, true)
+	sim.command(1, ["yard", -1, h.pos])
+	var gun := st.structs.back() as GameState.Struct
+	sim.command(1, ["use"])
+	if h.mount != gun.id:
+		return _worker_fail("  Герой не занял пушку")
+	var at := gun.pos + Vector3.BACK * 24.0
+	var far := _plant(sim, "orc", at + Vector3.BACK * 0.35)
+	var near := _plant(sim, "orc", at)
+	near.hp = 900.0
+	near.max_hp = near.hp
+	sim.command(1, ["fire", at])
+	sim.command(1, ["fire", at])
+	if st.shots.size() != 1 or not _near(gun.cd, Defs.WEAPONS.yard_cannon.cd):
+		return _worker_fail("  Двойной выстрел")
+	var late := GameState.new(WorldMap.new(7))
+	for part in st.pack_dynamic():
+		late.unpack_dynamic(part, -1)
+	if late.heroes[1].mount != -1:
+		return _worker_fail("  Герой встал на ещё не полученный помост")
+	late.unpack_full(st.pack_full())
+	for part in st.pack_dynamic():
+		late.unpack_dynamic(bytes_to_var(var_to_bytes(part)), -1)
+	if late.shots.size() != 1 or late.shots.values()[0].kind != "yard_ball" or late.heroes[1].mount != gun.id:
+		return _worker_fail("  Снимок потерял ядро или стрелка")
+	_fly_shots(sim, 2.0)
+	if not _near(900.0 - near.hp, st.weapon_damage(gun.weapon)) or far.hp != far.max_hp:
+		return _worker_fail("  Ядро не попало только в ближнего, жизни %s / %s" % [near.hp, far.hp])
+	gun.cd = 0.0
+	sim.command(1, ["fire", at + Vector3.RIGHT * 5.0])
+	_fly_shots(sim, 2.0)
+	if not _near(900.0 - near.hp, st.weapon_damage(gun.weapon)) or far.hp != far.max_hp:
+		return _worker_fail("  Прицел сам довернул на врага")
+	var wall := st.struct_at(WorldMap.cell_of(-9, Defs.WALL))
+	wall.tier = 2
+	if not st.cannon_block(gun, at).is_finite():
+		return _worker_fail("  Прицел не заметил второй ярус")
+	gun.cd = 0.0
+	sim.command(1, ["fire", at])
+	_fly_shots(sim, 2.0)
+	if not _near(900.0 - near.hp, st.weapon_damage(gun.weapon)):
+		return _worker_fail("  Ядро прошло через второй ярус")
+	wall.tier = 1
+	var close := _plant(sim, "orc", Vector3(-9, 0, 27))
+	var hp := wall.hp
+	var mark := st.cannon_block(gun, close.pos)
+	gun.cd = 0.0
+	sim.command(1, ["fire", close.pos])
+	_fly_shots(sim, 2.0)
+	if not mark.is_finite() or st.struct_at(WorldMap.cell_of(mark.x, mark.z)) != wall or close.hp != close.max_hp or wall.hp != hp:
+		return _worker_fail("  Стена и предупреждение расходятся: %s" % mark)
+	var guard := _plant(sim, "orc", gun.pos + Vector3.BACK * 7.0)
+	guard.lift = st.cannon_origin(gun).lerp(st.cannon_aim(gun, close.pos), 7.0 / 12.0).y - 1.0
+	if st.cannon_block(gun, close.pos).is_finite():
+		return _worker_fail("  Видимая цель перед стеной не сняла предупреждение")
+	gun.cd = 0.0
+	sim.command(1, ["fire", close.pos])
+	_fly_shots(sim, 2.0)
+	if guard.alive or close.hp != close.max_hp:
+		return _worker_fail("  Не задели первую цель перед стеной")
+	st.enemies.clear()
+	var reach := st.weapon_range(gun.weapon)
+	var edge := _plant(sim, "orc", gun.pos + Vector3.BACK * (reach + 0.1))
+	gun.cd = 0.0
+	sim.command(1, ["fire", edge.pos])
+	var shot: GameState.Shot = st.shots.values()[0]
+	var end := shot.pos + shot.dir * shot.speed * shot.dur
+	_fly_shots(sim, 2.0)
+	print("  Ядро: первая цель, промах, стена, предел ", reach, " м")
+	return _near(end.z - gun.pos.z, reach) and edge.hp == edge.max_hp and st.shots.is_empty()
+
+
+func _yard_gunner() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	h.pos = Vector3(-9, 0, 15)
+	st.cannon_unlocked = true
+	st.stock = st.stock.merged(Defs.GUN_COST, true)
+	sim.command(1, ["yard", -1, h.pos])
+	var gun := st.structs.back() as GameState.Struct
+	var archer := sim._spawn_soldier(_bow_arm(st), "archer")
+	sim.command(1, ["crew"])
+	if not st.on_post(archer):
+		return _worker_fail("  Лучника не назначили")
+	for i in 900:
+		sim._move_crew(archer, Defs.SOLDIERS.archer, Defs.TICK)
+		if st.on_platform(archer):
+			break
+	if not st.on_platform(archer):
+		return _worker_fail("  Лучник не поднялся: %s" % archer.pos)
+	st.phase = "night"
+	st.enemies.clear()
+	_plant(sim, "orc", Vector3(-9, 0, 27))
+	sim._crew_weapon(archer, gun)
+	if not st.shots.is_empty():
+		return _worker_fail("  Расчёт стреляет в стену")
+	_plant(sim, "orc", Vector3(-9, 0, 39))
+	sim.command(1, ["use"])
+	sim._crew_weapon(archer, gun)
+	if h.mount != gun.id or not st.shots.is_empty():
+		return _worker_fail("  Герой не сменил расчёт")
+	sim.command(1, ["use"])
+	sim._crew_weapon(archer, gun)
+	if not st.hero_fits(h.pos.x, h.pos.z) or st.shots.size() != 1 or st.shots.values()[0].soldier_id != archer.id:
+		return _worker_fail("  Расчёт не возобновил огонь")
+	sim.command(1, ["use"])
+	if h.mount != gun.id:
+		return _worker_fail("  Не вернулись к орудию")
+	sim._damage_struct(gun, gun.hp, gun.pos)
+	if gun.alive() or h.mount >= 0 or gun.user >= 0 or st.on_post(archer) or not st.hero_fits(h.pos.x, h.pos.z):
+		return _worker_fail("  После разрушения остались на помосте")
+	sim._repair(h, Defs.TICK)
+	print("  Расчёт: подход, стена, смена, выстрел, разрушение и починка")
+	return gun.alive() and gun.post > 0 and gun.weapon == "yard_cannon"

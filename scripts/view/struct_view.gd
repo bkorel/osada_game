@@ -57,6 +57,7 @@ var _weapon: Node3D
 var _weapon_kind := ""
 var _turret: Node3D
 var _arm: Node3D
+var _arm_rest := Vector3.ZERO
 var _bolt: Node3D
 var _stone: Node3D
 var _recoil := 0.0
@@ -162,6 +163,12 @@ func refresh() -> void:
 			add_child(_depot)
 		position.y = st.ground(position.x, position.z)
 		_depot.sync(s)
+	elif s.kind == "gun_platform":
+		if _static == null or _alive != s.alive():
+			if _static != null:
+				_static.queue_free()
+			_alive = s.alive()
+			_static = _gun_platform() if _alive else _add_model(_ruins_model())
 	elif _is_yard():
 		_refresh_yard()
 		_sync_castle_decor()
@@ -197,6 +204,8 @@ func refresh() -> void:
 			_update_soul()
 	if s.slot and s.weapon != _weapon_kind:
 		_make_weapon()
+	if s.kind == "gun_platform" and _weapon != null:
+		_weapon.visible = s.alive()
 	_sync_stair()
 	_sync_burn()
 	_sync_pitch(0.0)
@@ -723,6 +732,113 @@ func _apply_planks() -> void:
 
 # ---------- орудие на башне ----------
 
+## Винтовой марш огибает каменное ядро и целиком помещается в 3×3 клетки.
+## Одинаковые ступени, столбики и кольца собираем в один меш на помост.
+static var _gun_mesh: ArrayMesh
+
+
+static func _gun_part(tool: SurfaceTool, size: Vector3, at: Vector3, yaw: float, color: Color, sides := 0) -> void:
+	var part: PrimitiveMesh
+	if sides > 0:
+		var drum := CylinderMesh.new()
+		drum.top_radius = size.x * 0.5
+		drum.bottom_radius = size.z * 0.5
+		drum.height = size.y
+		drum.radial_segments = sides
+		drum.rings = 0
+		part = drum
+	else:
+		var box := BoxMesh.new()
+		box.size = size
+		part = box
+	var basis := Basis(Vector3.UP, yaw)
+	var arrays := part.get_mesh_arrays()
+	var verts: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+	var normals: PackedVector3Array = arrays[Mesh.ARRAY_NORMAL]
+	var tint := color.srgb_to_linear()
+	for i in arrays[Mesh.ARRAY_INDEX]:
+		tool.set_normal(basis * normals[i])
+		tool.set_color(tint)
+		tool.add_vertex(basis * (verts[i] + at))
+
+
+func _gun_platform() -> MeshInstance3D:
+	var node := MeshInstance3D.new()
+	add_child(node)
+	if _gun_mesh == null:
+		var tool := SurfaceTool.new()
+		tool.begin(Mesh.PRIMITIVE_TRIANGLES)
+		var bronze := Color("bb793d")
+		var brass := Color("edbd68")
+		var dark := Color("544e48")
+		var stone := Color("908578")
+		var deck := s.top
+		_gun_part(tool, Vector3(3.35, deck, 3.65), Vector3.UP * deck * 0.5, 0, dark, 16)
+		for row in 14:
+			var height := deck / 14.0
+			for i in 10:
+				var angle := TAU * (i + 0.5 * (row % 2)) / 10.0
+				var shade := stone.darkened(0.055 * ((i + row * 2) % 4))
+				_gun_part(tool, Vector3(1.12, height - 0.028, 0.22), Vector3(0, height * (row + 0.5), 1.67), angle, shade)
+		_gun_part(tool, Vector3(4.1, 0.45, 4.45), Vector3.UP * 0.22, 0, dark, 16)
+		_gun_part(tool, Vector3(5.6, 0.48, 4.2), Vector3.UP * (deck - 0.49), 0, dark, 16)
+		_gun_part(tool, Vector3(5.7, 0.27, 5.7), Vector3.UP * (deck - 0.135), 0, Color("b7a88c"), 16)
+		_gun_part(tool, Vector3(5.76, 0.09, 5.76), Vector3.UP * (deck - 0.26), 0, bronze, 16)
+		for i in 32:
+			var angle := TAU * i / 32.0
+			var y := deck * (i + 1) / 32.0
+			_gun_part(tool, Vector3(0.55, 0.32, 1.15), Vector3(0, y - 0.16, 2.26), angle, stone.lightened(0.12 if i % 2 else 0.0))
+			if i % 2 == 0:
+				_gun_part(tool, Vector3(0.12, 0.86, 0.12), Vector3(0, y + 0.37, 2.8), angle, bronze)
+				_gun_part(tool, Vector3.ONE * 0.19, Vector3(0, y + 0.8, 2.8), angle, brass)
+		for i in 16:
+			var angle := TAU * i / 16.0
+			_gun_part(tool, Vector3(0.15, 0.86, 0.15), Vector3(0, deck + 0.42, 2.66), angle, bronze)
+			_gun_part(tool, Vector3.ONE * 0.24, Vector3(0, deck + 0.88, 2.66), angle, brass)
+			if i != 15:
+				for h in [0.37, 0.79]:
+					_gun_part(tool, Vector3(1.06, 0.09, 0.09), Vector3(0, deck + h, 2.61), angle + PI / 16, bronze)
+		_gun_mesh = tool.commit()
+	node.mesh = _gun_mesh
+	_dress_wall(node)
+	node.material_override = _masonry
+	return node
+
+
+## Для копий без импортированного GLB сохраняем наводку и отдачу.
+func _simple_cannon() -> Node3D:
+	var root := Node3D.new()
+	var turret := Node3D.new()
+	turret.name = "turret"
+	root.add_child(turret)
+	var arm := Node3D.new()
+	arm.name = "arm"
+	arm.position.y = 1.5
+	turret.add_child(arm)
+	var tool := SurfaceTool.new()
+	tool.begin(Mesh.PRIMITIVE_TRIANGLES)
+	_gun_part(tool, Vector3(2.15, 0.5, 2.5), Vector3.UP * 0.25, 0, Color("373843"), 12)
+	for x in [-0.64, 0.64]:
+		_gun_part(tool, Vector3(0.32, 1.24, 1.7), Vector3(x, 1.04, 0), 0, Color("925435"))
+	var base := MeshInstance3D.new()
+	base.mesh = tool.commit()
+	base.material_override = _masonry
+	turret.add_child(base)
+	tool = SurfaceTool.new()
+	tool.begin(Mesh.PRIMITIVE_TRIANGLES)
+	_gun_part(tool, Vector3(0.72, 3.25, 1.0), Vector3.UP * 0.65, 0, Color("493d39"), 16)
+	for y in [-0.87, -0.48, 0.28, 2.16]:
+		var diameter := 1.12 if y < 0.5 else 0.92
+		_gun_part(tool, Vector3(diameter, 0.22, diameter), Vector3.UP * y, 0, Color("cc8845"), 16)
+	_gun_part(tool, Vector3(0.52, 0.03, 0.52), Vector3.UP * 2.28, 0, Color("161516"), 16)
+	var barrel := MeshInstance3D.new()
+	barrel.mesh = tool.commit()
+	barrel.rotation.x = -PI / 2
+	barrel.material_override = _masonry
+	arm.add_child(barrel)
+	return root
+
+
 func _make_weapon() -> void:
 	if _weapon != null:
 		_weapon.queue_free()
@@ -734,12 +850,14 @@ func _make_weapon() -> void:
 	_stone = null
 	if s.weapon == "":
 		return
-	_weapon = Models.make(s.weapon)
+	_weapon = _simple_cannon() if s.weapon == "yard_cannon" and not Models.has(s.weapon) else Models.make(s.weapon)
 	_weapon.position = Vector3(0, s.top, 0)
 	_weapon.rotation.y = -s.yaw + (PI if s.pos.z > 0.0 else 0.0)
 	add_child(_weapon)
 	_turret = _weapon.find_child("turret", true, false) as Node3D
 	_arm = _weapon.find_child("arm", true, false) as Node3D
+	if _arm != null:
+		_arm_rest = _arm.position
 	_bolt = _weapon.find_child("bolt", true, false) as Node3D
 	_stone = _weapon.find_child("stone", true, false) as Node3D
 
@@ -1638,14 +1756,21 @@ func _process(dt: float) -> void:
 		if s.user >= 0:
 			var hero: GameState.Hero = st.heroes.get(s.user)
 			if hero != null:
-				aim_at(Vector3(hero.aim.x - s.pos.x, 0, hero.aim.z - s.pos.z))
+				if s.weapon == "yard_cannon":
+					aim_at(st.cannon_aim(s, hero.aim) - st.cannon_origin(s))
+				else:
+					aim_at(Vector3(hero.aim.x - s.pos.x, 0, hero.aim.z - s.pos.z))
 		elif _have_aim:
 			# Выстрел расчёта задаёт направление один раз: доворот идёт теми же шагами, что у героя.
 			_turn_weapon(_aim_dir)
+		if s.weapon == "yard_cannon" and _arm != null and _have_aim:
+			_arm.rotation.x = lerp_angle(_arm.rotation.x, asin(_aim_dir.normalized().y), 0.35)
 		if _recoil > 0.0:
 			var total := st.weapon_reload(_weapon_kind)
 			_recoil = maxf(_recoil - dt / total, 0.0)
-			if _arm != null:
+			if _arm != null and s.weapon == "yard_cannon":
+				_arm.position = _arm_rest + _arm.basis.z * (0.38 * smoothstep(0.78, 1.0, _recoil))
+			elif _arm != null:
 				var swing := smoothstep(1.0, 0.93, _recoil) * (1.0 - smoothstep(0.75, 0.15, _recoil))
 				_arm.rotation.x = -swing * 1.257
 			if _recoil < 0.3:

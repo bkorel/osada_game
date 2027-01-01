@@ -991,6 +991,8 @@ func _setup_choice(root: Control) -> void:
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(title)
 	for kind: String in Defs.WEAPONS:
+		if kind == "yard_cannon":
+			continue
 		var button := Button.new()
 		button.custom_minimum_size = Vector2(410, 84)
 		button.add_theme_font_size_override("font_size", 17)
@@ -1073,7 +1075,8 @@ func _primary_hint(h: GameState.Hero) -> Dictionary:
 	var active := _can_switch_primary(h) and not plan.visible and abilities.selected == 0 and gather_dir != Vector3.ZERO
 	var got := primary_gather_target(h, gather_dir) if active and not shoot_only else {}
 	# Во время замаха gather_dir хранит старое направление инструмента.
-	_crossbow_mark.visible = active and ranged_primary and h.swing < 0.0 and got.is_empty() and _place_crossbow_hint(h)
+	var cannon := h != null and h.alive and h.mount >= 0 and st.structs[h.mount].weapon == "yard_cannon" and not plan.visible and st.over == ""
+	_crossbow_mark.visible = (cannon or (active and ranged_primary and h.swing < 0.0 and got.is_empty())) and _place_crossbow_hint(h)
 	_crossbow_label.visible = _crossbow_mark.visible
 	if not got.is_empty():
 		var pos: Vector3 = got["pos"]
@@ -1094,7 +1097,7 @@ func _place_crossbow_hint(h: GameState.Hero) -> bool:
 	var bounds := get_viewport().get_visible_rect()
 	if not bounds.has_point(crossbow_cursor) or over_panel(crossbow_cursor) or not _fog.seen(h.aim.x, h.aim.z):
 		return false
-	var hit := st.crossbow_block(h, gather_dir)
+	var hit := st.cannon_block(st.structs[h.mount], h.aim) if h.mount >= 0 else st.crossbow_block(h, gather_dir)
 	if not hit.is_finite() or not _fog.seen(hit.x, hit.z):
 		return false
 	var cam := get_viewport().get_camera_3d()
@@ -2039,6 +2042,11 @@ func _process(dt: float) -> void:
 	journal.refresh(h, dt)
 	_show_danger(h, dt)
 	minimap.road_post = null
+	if minimap.weapon_kind == "yard_cannon":
+		minimap.weapon_kind = ""
+	if not choosing_weapon() and plan.target == st.cannon_site and plan.goal_position().is_finite():
+		minimap.weapon_kind = "yard_cannon"
+		minimap.weapon_pos = plan.goal_position()
 	minimap.preview_road = false
 	if not minimap.watch_points.is_empty():
 		minimap.watch_points = []
@@ -2258,7 +2266,9 @@ func _update_prompts(h: GameState.Hero, got: Dictionary) -> void:
 		lines.append(["", line, ready])
 	if h.mount >= 0:
 		var weapon := st.structs[h.mount].weapon
-		if weapon != "":
+		if weapon == "yard_cannon":
+			lines.append(["", "Пушка  ·  Урон %d  ·  Дальность %d–%d м" % [st.weapon_damage(weapon), Defs.WEAPONS.yard_cannon.min, st.weapon_range(weapon)], true])
+		elif weapon != "":
 			lines.append(["", "%s  ·  Урон %s  ·  Дальность %s м" % [Defs.WEAPONS[weapon].name, str(st.weapon_damage(weapon)), str(st.weapon_range(weapon))], true])
 		lines.append(["ЛКМ / P", "Стрелять в метку прицела. Метку ведёт мышь, без мыши — WASD", true])
 	if opts.has("weapons"):

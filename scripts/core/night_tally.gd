@@ -64,6 +64,8 @@ func hit(e: GameState.Enemy, lost: float, how: String, hero: GameState.Hero, sol
 			source = "archer"
 	if how == "boulder":
 		source = "catapult"
+	elif how == "yard_ball":
+		source = "yard_cannon"
 	elif how == "bolt" and not watch:
 		source = "ballista"
 	var gunner := ""

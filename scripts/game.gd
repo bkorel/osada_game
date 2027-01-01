@@ -685,12 +685,32 @@ func _process(dt: float) -> void:
 		await save_shot(self, String(args["shot"]), "  врагов: %d" % st.enemies.size())
 
 
-## Сценарий без игрока — только для проверочных снимков (ключ auto=catapult|ballista|chop|mine|fight|keys|horn|die).
+## Сценарий без игрока — только для проверочных снимков (ключ auto=catapult|ballista|yard_cannon|chop|mine|fight|keys|horn|die).
 func _auto() -> void:
 	var h: GameState.Hero = st.heroes.get(my_id)
 	if h == null or sim == null:
 		return
 	var what := String(args["auto"])
+	if what == "yard_cannon" and mode == "solo" and args.has("shot"):
+		if not st.cannon_unlocked:
+			sim._emit(["cannon_unlocked", true])
+			sim._emit(["stock", st.stock.merged(Defs.GUN_COST, true)])
+			h.pos = Vector3(-9, 0, 15)
+			sim.command(my_id, ["yard", -1, h.pos])
+			if args.has("plan"):
+				hud.plan.pin(CastlePlan.CANNON.get_center())
+				hud.plan.command_at(CastlePlan.ORIGIN + Vector2(9, 15) * CastlePlan.SCALE)
+		elif args.has("plan"):
+			hud.plan.show()
+		elif not args.has("cam") and _clock > 0.5:
+			if h.mount < 0:
+				sim.command(my_id, ["use"])
+			_aim = Vector3(-9, 0, 27)
+			h.aim = _aim
+			hud.crossbow_cursor = cam.unproject_position(_aim)
+			if _clock > 1.5 and _clock < 2.0:
+				sim.command(my_id, ["fire", _aim])
+		return
 	if what == "catapult" or what == "ballista":
 		var tower_x := 4.0 if what == "catapult" else -4.0
 		if h.mount < 0 and _clock > 0.5:
@@ -962,8 +982,10 @@ func _combat_point(mouse: Vector2) -> Variant:
 	var origin := cam.project_ray_origin(mouse)
 	var dir := cam.project_ray_normal(mouse)
 	var hit: Variant = terrain.pick(origin, dir)
+	var h: GameState.Hero = st.heroes.get(my_id)
+	var cannon := h != null and h.mount >= 0 and st.structs[h.mount].weapon == "yard_cannon"
 	for e: GameState.Enemy in st.enemies.values():
-		if e.watch_id < 0 or not e.alive or not fog.seen(e.pos.x, e.pos.z):
+		if (e.watch_id < 0 and not (cannon and st.flies(e))) or not e.alive or not fog.seen(e.pos.x, e.pos.z):
 			continue
 		var t := _ray_enemy(origin, dir, e)
 		if t >= 0.0 and (hit == null or t < origin.distance_to(hit)):
@@ -1009,7 +1031,7 @@ func _input_frame(dt: float) -> void:
 			# пешком без мыши герой бьёт и стреляет туда, куда смотрит
 			_aim = h.pos + Vector3(-sin(h.yaw), 0, -cos(h.yaw)) * 6.0
 		_aim.y = st.ground(_aim.x, _aim.z)
-		if hud.ranged_primary and h.mount < 0 and not cam.is_position_behind(_aim):
+		if ((hud.ranged_primary and h.mount < 0) or (h.mount >= 0 and st.structs[h.mount].weapon == "yard_cannon")) and not cam.is_position_behind(_aim):
 			hud.crossbow_cursor = cam.unproject_position(_aim)
 	var aim_dir := Vector3(_aim.x - h.pos.x, 0, _aim.z - h.pos.z)
 	aim_dir = aim_dir.normalized() if aim_dir.length() > 0.2 else Vector3(0, 0, -1)
@@ -1397,6 +1419,13 @@ func _on_event(ev: Array, following: Array) -> void:
 				_structs[ev[1]].aim_at(ev[2])
 			if ev.size() >= 6 and ev[3] == my_id:
 				_mark_boulder(ev[4], ev[5])
+			if st.structs[ev[1]].weapon == "yard_cannon":
+				var muzzle := _structs[ev[1]].weapon_muzzle() + Vector3(ev[2]) * 2.0
+				if fog.seen(muzzle.x, muzzle.z):
+					fx.puff(muzzle, Color("d3b794"), 16, 3.5, 1.5)
+					fx.burst(muzzle, Color("ffae42"), 9, 4.0, 0.13, 0.32, 1.2, 60.0, false, 1.5)
+				if sim == null:
+					_loaded_at[ev[1]] = _clock + st.weapon_reload("yard_cannon") * (1.0 if st.structs[ev[1]].user >= 0 else Defs.CREW_CD)
 			if sim == null and st.structs[ev[1]].weapon == "catapult":
 				var duration := st.weapon_reload("catapult")
 				_loaded_at[ev[1]] = _clock + (duration if ev.size() >= 6 else duration * Defs.CREW_CD)
@@ -1466,7 +1495,7 @@ func _finish_impacts() -> void:
 				if shift > Defs.COMBO_PUSH * 0.5 and shift <= Defs.SHIELD_PUSH + Defs.COMBO_PUSH:
 					_blade_contacts[id] = contact
 			if main and foe != null and foe.alive and foe.kind in ["knight", "shieldbearer"] \
-					and impact[2] in ["sword", "knife", "arrow", "bolt", "musket"] \
+					and impact[2] in ["sword", "knife", "arrow", "bolt", "musket", "yard_ball"] \
 					and not _enemies[id].is_dead() and _point_in_frame(pos):
 				fx.armor_hit(pos, _enemies[id].rotation.y)
 				continue
@@ -1694,7 +1723,7 @@ func _on_fx(kind: String, pos: Vector3, a: Variant, b: Variant, following: Array
 		"bell":
 			hud.bell()
 		"stick":
-			if seen and a in ["arrow", "bolt", "musket"] and _point_in_frame(pos):
+			if seen and a in ["arrow", "bolt", "musket", "yard_ball"] and _point_in_frame(pos):
 				_shot_contact(pos)
 	if music != null:
 		music.on_fx(kind)
@@ -2405,14 +2434,24 @@ func _make_shot(kind: String) -> Node3D:
 	if kind == "cloud":
 		return LichCloud.new(fog.tex, terrain.noise_tex)
 	# У горящей стрелы и сгустков нет glb: собираются ниже. has() на пустое имя пишет «Нет модели».
-	if kind != "fire_arrow" and kind != "fireball" and kind != "blob" and Models.has(kind):
+	if kind not in ["fire_arrow", "fireball", "blob", "yard_ball"] and Models.has(kind):
 		return Models.make(kind)
 	if kind == "fireball" or kind == "blob" or kind == "frost":
 		return _make_spell_orb(kind)
 	var node := Node3D.new()
 	var mi := MeshInstance3D.new()
 	var mat := StandardMaterial3D.new()
-	if kind == "boulder":
+	if kind == "yard_ball":
+		var ball := SphereMesh.new()
+		ball.radius = 0.26
+		ball.height = 0.52
+		mi.mesh = ball
+		mat.albedo_color = Color("302b28")
+		mat.metallic = 0.65
+		mat.roughness = 0.36
+		mat.emission_enabled = true
+		mat.emission = Color("993812")
+	elif kind == "boulder":
 		var ball := SphereMesh.new()
 		ball.radius = 0.42
 		ball.height = 0.84
@@ -2654,7 +2693,7 @@ func _update_camera(dt: float) -> void:
 		var weapon: String = st.structs[h.mount].weapon
 		var spread := float(Defs.WEAPONS[weapon].get("radius", 1.2)) if weapon != "" else 1.2
 		var target := st.weapon_target(st.structs[h.mount], _aim)
-		show_reload = weapon == "catapult" and not hud.plan.visible and st.over == ""
+		show_reload = weapon in ["catapult", "yard_cannon"] and not hud.plan.visible and st.over == ""
 		risk = weapon == "catapult" and st.boulder_risk(target)
 		if risk:
 			_draw_aim_mark(target, spread, Color("ff332b", 0.97))
@@ -2708,7 +2747,7 @@ func _update_camera(dt: float) -> void:
 	# у южного края камера висит уже над горами за полем — не даём ей уйти в склон
 	cam.position.y = maxf(cam.position.y, map.height_any(cam.position.x, cam.position.z) + 3.0)
 	cam.look_at(_cam_at + shake * 0.5, Vector3.UP)
-	if follow and show_reload:
+	if follow and show_reload and st.structs[h.mount].weapon == "catapult":
 		_frame_catapult()
 	if sfx != null:
 		sfx.camera_right = cam.global_basis.x
@@ -3218,7 +3257,7 @@ func _struct_height(s: GameState.Struct) -> float:
 	# Луч к врагу над разметкой не должен упираться в ещё не построенную стену.
 	if s.kind == "rwall" and not s.built and _structs[s.id].wall_mark_visible():
 		return StructView.WALL_MARK_LIFT
-	if s.kind == "depot" and not s.alive():
+	if s.kind in ["depot", "gun_platform"] and not s.alive():
 		return 0.75
 	if s.top > 0.0:
 		return s.top

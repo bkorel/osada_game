@@ -1067,7 +1067,7 @@ func _use(h: GameState.Hero, opt: Dictionary = {}) -> void:
 			s.user = -1
 			h.mount = -1
 			var inward := Vector3(-signf(s.pos.x), 0, -signf(s.pos.z)) if s.kind == "tower" else Vector3(0, 0, -1)
-			h.pos = s.pos + inward.normalized() * Defs.DISMOUNT_DISTANCE
+			h.pos = _crew_foot(s) if s.kind == "gun_platform" else s.pos + inward.normalized() * Defs.DISMOUNT_DISTANCE
 			h.pos.y = st.ground(h.pos.x, h.pos.z)
 			h.mark = h.pos
 			_struct_changed(s)
@@ -1081,7 +1081,9 @@ func _use(h: GameState.Hero, opt: Dictionary = {}) -> void:
 				var pay: Dictionary = offer["cost"]
 				cost = pay
 			if _pay(h.id, cost):
-				if s.kind == "watchtower":
+				if s.kind == "gun_platform":
+					s = YardSites.platform(st.structs.size(), opt.pos)
+				elif s.kind == "watchtower":
 					s.pos = opt["pos"]
 				elif s.kind in YardSites.KINDS:
 					var delta: Vector3 = (opt.pos - s.pos) / Defs.CELL
@@ -1343,7 +1345,7 @@ func _fire(h: GameState.Hero, target: Vector3) -> void:
 
 ## Общий выстрел орудия: и герой, и расчёт. owner −1 — не герой, «задел своих» ему не сказать.
 func _loose_weapon(s: GameState.Struct, target: Vector3, owner: int, cd_mul: float, soldier_id: int = -1, crew_mark: Array = []) -> void:
-	if s.weapon == "" or s.cd > 0.0:
+	if s.weapon == "" or s.cd > 0.0 or (s.kind == "gun_platform" and (not s.alive() or not target.is_finite())):
 		return
 	var w: Dictionary = Defs.WEAPONS[s.weapon]
 	target = st.weapon_target(s, target)
@@ -1355,7 +1357,17 @@ func _loose_weapon(s: GameState.Struct, target: Vector3, owner: int, cd_mul: flo
 	var dir := flat / dist
 	s.cd = st.weapon_reload(s.weapon) * cd_mul
 	var fire := ["fire", s.id, dir]
-	if s.weapon == "ballista":
+	if s.weapon == "yard_cannon":
+		var shot := _shot("yard_ball", st.cannon_origin(s))
+		shot.dir = (st.cannon_aim(s, target, crew_mark) - shot.pos).normalized()
+		shot.speed = w.speed
+		shot.dur = st.weapon_range(s.weapon) / (shot.speed * Vector2(shot.dir.x, shot.dir.z).length())
+		shot.dmg = st.weapon_damage(s.weapon)
+		shot.owner = owner
+		shot.soldier_id = soldier_id
+		shot.launch = s.id
+		fire[2] = shot.dir
+	elif s.weapon == "ballista":
 		var shot := _shot("bolt", origin + dir * 1.6)
 		var aim := target + Vector3.UP * 0.9
 		if Defs.shot_air("bolt"):
@@ -3677,13 +3689,13 @@ func _damage_enemy(e: GameState.Enemy, amount: float, how: String, hero_id: int 
 		amount *= 1.0 + hero.mastery_bonus("damage") / 100.0
 	if how == "arrow":
 		amount *= 1.0 - float(Defs.ENEMIES[e.kind].get("armor", 0.0))
-	elif hero_id < 0 and (how == "bolt" or how == "boulder"):
+	elif hero_id < 0 and how in ["bolt", "boulder", "yard_ball"]:
 		amount *= 1.0 - st.artillery_protection(e)
 	elif e.kind == "shieldbearer" and amount > 0.0 and how in ["sword", "knife", "claw"]:
 		e.shield_down = true
 	var before := e.hp
 	e.hp -= amount
-	if hero_id < 0 and amount > 0.0 and _fire_marks.has(e.id) and how in ["arrow", "musket", "bolt"]:
+	if hero_id < 0 and amount > 0.0 and _fire_marks.has(e.id) and how in ["arrow", "musket", "bolt", "yard_ball"]:
 		for band: Band in _bands.values():
 			if band.shooter == e.id:
 				band.reply_by = 0.0
@@ -3831,6 +3843,8 @@ func _damage_struct(s: GameState.Struct, amount: float, at: Vector3, by: String 
 	if s.hp <= 0.0:
 		_fx("collapse", s.pos, s.id)
 		if s.slot:
+			if s.kind == "gun_platform" and st.heroes.has(s.user):
+				_use(st.heroes[s.user], {"what": "dismount", "s": s})
 			_drop_crew(s)
 	if s.kind == "sanctuary":
 		_stone_hit(hp, source if source != "" else by)
@@ -7737,14 +7751,20 @@ func _tick_shots(dt: float) -> void:
 		var prev := s.pos
 		# Последний шаг болта заканчивается на границе дальности, даже между тиками.
 		var flight := dt
-		if s.t > s.dur and s.kind == "bolt" and s.launch >= 0 and st.structs[s.launch].weapon == "ballista":
+		if s.t > s.dur and (s.kind == "yard_ball" or (s.kind == "bolt" and s.launch >= 0 and st.structs[s.launch].weapon == "ballista")):
 			flight -= s.t - s.dur
 		s.pos += s.dir * s.speed * flight
 		# Болт за тик пролетает около 2 м — смотрим весь отрезок, не одну конечную точку.
 		var hero_shot := not s.foe and s.owner >= 0 and st.heroes.has(s.owner)
-		var block_t := _shot_line(prev, s.pos, s.launch, s if hero_shot else null)
+		var probe := s if hero_shot else null
+		var block_t := st.cannon_line(prev, s.pos, s.launch, probe) if s.kind == "yard_ball" else _shot_line(prev, s.pos, s.launch, probe)
 		var done := false
-		if s.foe:
+		if s.kind == "yard_ball":
+			var victim := st.cannon_victim(st.structs[s.launch], prev, s.pos, block_t)
+			if victim != null:
+				_garrison_hit(victim, s.dmg, s.kind, s.soldier_id, s.owner)
+				done = true
+		elif s.foe:
 			for h: GameState.Hero in st.heroes.values():
 				if not h.alive:
 					continue
@@ -10442,10 +10462,10 @@ func _lead_stop(e: GameState.Enemy, dest: Vector3) -> Vector3:
 
 ## Время полёта до точки. Болт — по прямой, валун и стрела — своими формулами.
 func _flight_guess(origin: Vector3, at: Vector3, kind: String) -> float:
-	if kind == "bolt":
+	if kind in ["bolt", "yard_ball"]:
 		var chest_y := st.ground(at.x, at.z) + 0.9
 		var gap := Vector3(at.x - origin.x, chest_y - origin.y, at.z - origin.z)
-		return gap.length() / float(Defs.WEAPONS["ballista"]["speed"])
+		return gap.length() / float(Defs.WEAPONS["yard_cannon" if kind == "yard_ball" else "ballista"]["speed"])
 	var dist := _xz(origin, at)
 	if kind == "musket":
 		return maxf(dist, 0.5) / Defs.MUSKET_SPEED
@@ -10875,6 +10895,13 @@ func _crew_reached(u: GameState.Soldier, tower: GameState.Struct) -> bool:
 
 ## Подножие: у орудия — с внутренней стороны двора; у вышки — рядом с основанием снаружи.
 func _crew_foot(tower: GameState.Struct) -> Vector3:
+	if tower.kind == "gun_platform":
+		for step: int in YardSites.STEP:
+			for side in [0, -1, 1]:
+				var cell := tower.cells[4] + step * 2 + int(side) * (Defs.GRID if absi(step) == 1 else 1)
+				var p := WorldMap.cell_center(cell)
+				if st.yards.in_yard(p) and st.hero_fits(p.x, p.z):
+					return p
 	if tower.kind == "watchtower":
 		return _watch_foot(tower)
 	var inward := Vector3(-tower.pos.x, 0.0, -tower.pos.z)
@@ -11079,7 +11106,7 @@ func _crew_weapon(u: GameState.Soldier, tower: GameState.Struct) -> void:
 
 
 func _crew_mark(tower: GameState.Struct) -> Array:
-	if tower.weapon == "ballista":
+	if tower.weapon in ["ballista", "yard_cannon"]:
 		return _crew_mark_bolt(tower)
 	if tower.weapon == "catapult":
 		return _crew_mark_stone(tower)
@@ -11088,7 +11115,8 @@ func _crew_mark(tower: GameState.Struct) -> Array:
 
 ## Ближайший враг волны, до которого болт долетает. Разброс — поворот направления.
 func _crew_mark_bolt(tower: GameState.Struct) -> Array:
-	var origin := Vector3(tower.pos.x, tower.top + 1.5, tower.pos.z)
+	var cannon := tower.weapon == "yard_cannon"
+	var origin := st.cannon_origin(tower) if cannon else Vector3(tower.pos.x, tower.top + 1.5, tower.pos.z)
 	var best: GameState.Enemy = null
 	var best_aim := Vector3.ZERO
 	var best_y := 0.0
@@ -11105,11 +11133,17 @@ func _crew_mark_bolt(tower: GameState.Struct) -> Array:
 			continue
 		if not st.sight_at(e.pos.x, e.pos.z, night):
 			continue
-		var aim := _aim_ahead(origin, e, "bolt")
+		var aim := _aim_ahead(origin, e, "yard_ball" if cannon else "bolt")
+		if cannon and (_xz(origin, aim) < Defs.WEAPONS.yard_cannon.min or _xz(origin, aim) > reach):
+			continue
 		var chest := Vector3(aim.x, st.ground(aim.x, aim.z) + 0.9, aim.z)
 		if _flies(e) and Defs.shot_air("bolt"):
 			chest.y = _bolt_chest_y(aim, e)
-		if _shot_line(origin, chest, tower.id) <= 1.0:
+		if cannon:
+			chest.y = _bolt_chest_y(aim, e)
+			if st.cannon_line(origin, chest, tower.id) <= 1.0:
+				continue
+		elif _shot_line(origin, chest, tower.id) <= 1.0:
 			continue
 		best_d = dist
 		best = e
@@ -11126,7 +11160,7 @@ func _crew_mark_bolt(tower: GameState.Struct) -> Array:
 	flat = flat.rotated(Vector3.UP, ang)
 	# Высоту летуна берём в той же точке, что и при проверке препятствий.
 	# У наземной цели по-прежнему важен рельеф под точкой с разбросом.
-	return [origin + flat, best_y] if _flies(best) else [origin + flat]
+	return [origin + flat, best_y] if cannon or _flies(best) else [origin + flat]
 
 
 ## Враг, вокруг которого в радиусе взрыва больше всего других врагов волны. Свои выстрел не отменяют.
