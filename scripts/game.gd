@@ -99,6 +99,10 @@ var _loaded_at: Dictionary[int, float] = {}  # на клиенте нет тай
 var _boulder_marks: Dictionary[int, MeshInstance3D] = {}  # номер выпущенного валуна → точка удара
 var _hover_ring: MeshInstance3D
 var _shadow_tick := 0.0
+var _frame_start_us := 0
+var _frame_game_us := 0
+var _frame_sim_us := 0
+var _next_stall_us := 0
 var _perf_frames: Array[float] = [] # мс кадров текущей секунды (ключ запуска perf)
 var _perf_sec := 0.0
 var _warm: Array[String] = []   # модели врагов, которые ещё не прогреты; по одной за кадр
@@ -491,6 +495,24 @@ static func save_shot(from: Node, path: String, tail: String = "") -> void:
 	from.get_tree().quit()
 
 
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_PAUSED or what == NOTIFICATION_APPLICATION_FOCUS_OUT or what == NOTIFICATION_APPLICATION_FOCUS_IN:
+		_frame_start_us = 0
+
+
+## В обычном запуске оставляем в журнале только заметные задержки.
+## Интервал между началами кадров включает и ожидание вывода картинки.
+func _watch_frame() -> void:
+	var now := Time.get_ticks_usec()
+	var elapsed := now - _frame_start_us
+	if _frame_start_us > 0 and elapsed >= 50000 and _clock > 2.0 and now >= _next_stall_us and get_window().has_focus():
+		_next_stall_us = now + 1000000
+		print("ДОЛГИЙ КАДР t=%.2f день=%d фаза=%s режим=%s графика=%d кадр=%.1f мс Game=%.1f из них сим=%.1f врагов=%d своих=%d снарядов=%d" % [
+			_clock, st.day, st.phase, mode, GfxSettings.level, elapsed / 1000.0, _frame_game_us / 1000.0,
+			_frame_sim_us / 1000.0, st.enemies.size(), st.soldiers.size(), st.shots.size()])
+	_frame_start_us = now
+
+
 ## Ключ запуска perf: раз в секунду печатает статистику длины кадра,
 ## а кадры длиннее 33 мс — сразу отдельной строкой, чтобы поймать всплески.
 func _perf(dt: float) -> void:
@@ -531,6 +553,7 @@ func _process(dt: float) -> void:
 	# Лобби: слушать можно, а день и поле не запускаются, пока друг не нажмёт «В бой».
 	if not _shown or not _live:
 		return
+	_watch_frame()
 	_clock += dt
 	if not _warm.is_empty():
 		Models.scene(_warm[0])
@@ -543,8 +566,9 @@ func _process(dt: float) -> void:
 	if sim != null:
 		var sim_t0 := Time.get_ticks_usec()
 		_tick_sim(dt)
-		_perf_sim += (Time.get_ticks_usec() - sim_t0) / 1000.0
-		_perf_sim_max = maxf(_perf_sim_max, (Time.get_ticks_usec() - sim_t0) / 1000.0)
+		_frame_sim_us = Time.get_ticks_usec() - sim_t0
+		_perf_sim += _frame_sim_us / 1000.0
+		_perf_sim_max = maxf(_perf_sim_max, _frame_sim_us / 1000.0)
 		_perf_path = maxf(_perf_path, sim._us_path / 1000.0)
 	_finish_impacts()
 	_sync_heroes(dt)
@@ -574,6 +598,7 @@ func _process(dt: float) -> void:
 	if st.over == "":
 		_update_hover()
 	_watch_victory(dt)
+	_frame_game_us = Time.get_ticks_usec() - _frame_start_us
 	if args.has("nettest") and not _shot_done and _clock >= 9.0:
 		_shot_done = true
 		var me: GameState.Hero = st.heroes.get(my_id)
