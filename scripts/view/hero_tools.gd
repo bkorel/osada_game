@@ -407,7 +407,12 @@ func pace(delta: Vector3, walking: bool, remote: bool, dt: float) -> float:
 	if distance == 0.0 or distance > limit * 1.5:
 		reset_stride()
 		return 0.0
-	var rate := minf(distance / normal, 1.0) * (1.0 if _knight else 2.0)
+	# В walk два шага за длинный цикл. Считаем фазу от пройденных метров,
+	# чтобы остановки и замедление меняли ноги вместе с героиней, в том числе при выстреле.
+	const RANGER_STEP := 1.62
+	var rate := minf(distance / normal, 1.0)
+	if not _knight:
+		rate *= Defs.HERO_SPEED * _gait.length / (2.0 * RANGER_STEP)
 	_rate = lerpf(_rate, rate, 0.5) if remote and _rate > 0.0 else rate
 	_elapsed = 0.0
 	return _rate

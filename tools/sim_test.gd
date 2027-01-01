@@ -27587,7 +27587,7 @@ func _hero_shot_stride() -> bool:
 				steps += 1
 			view.player.advance(dt)
 		print("  %s: одиночный выстрел с хода, касаний за секунду %d" % [h.look, steps])
-		ok = ok and steps == (5 if h.id == 1 else 2)
+		ok = ok and steps == 5
 		game.free()
 	return ok
 
