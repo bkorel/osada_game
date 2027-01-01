@@ -346,6 +346,7 @@ func _build_view() -> void:
 	_magic.seen = fog.seen
 	add_child(fog)
 	fog.setup(terrain.noise_tex, cam)
+	_prepare_arrow()
 	UnitView.bind_fog(fog)
 	fog.reveal_all = args.has("reveal")
 	castle_torches.build(st, fog)
@@ -2167,6 +2168,25 @@ func _sync_arrow_glint(node: Node3D, s: GameState.Shot) -> void:
 		if glint != null:
 			glint.hide()
 		return
+	if glint == null:
+		glint = _add_arrow_glint(node, s.kind)
+	glint.show()
+	glint.transparency = 1.0 - smoothstep(0.0, 1.0, _night)
+
+
+## При первой видимой стреле Metal может задержать кадр на подготовку
+## материала блика. Собираем образец при загрузке, вне всех слоёв камеры.
+func _prepare_arrow() -> void:
+	var arrow := _make_shot("arrow")
+	_add_arrow_glint(arrow, "arrow")
+	for part: MeshInstance3D in arrow.find_children("*", "MeshInstance3D", true, false):
+		part.layers = 0
+	add_child(arrow)
+	# Держим до отрисовки первого кадра, иначе Godot успеет подготовить только сетку.
+	RenderingServer.frame_post_draw.connect(arrow.queue_free, CONNECT_ONE_SHOT)
+
+
+func _add_arrow_glint(node: Node3D, kind: String) -> MeshInstance3D:
 	if _arrow_glint_mesh == null:
 		var mat := ShaderMaterial.new()
 		mat.shader = preload("res://shaders/arrow_glint.gdshader")
@@ -2175,17 +2195,15 @@ func _sync_arrow_glint(node: Node3D, s: GameState.Shot) -> void:
 		_arrow_glint_mesh = PlaneMesh.new()
 		_arrow_glint_mesh.size = Vector2(0.24, 1.45)
 		_arrow_glint_mesh.material = mat
-	if glint == null:
-		glint = MeshInstance3D.new()
-		glint.name = "Glint"
-		glint.mesh = _arrow_glint_mesh
-		glint.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		glint.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
-		# Остриё смотрит в −Z, начало блика чуть заходит на оперение.
-		glint.position.z = (0.66 if s.kind == "bolt" else 0.31) + _arrow_glint_mesh.size.y * 0.5
-		node.add_child(glint)
-	glint.show()
-	glint.transparency = 1.0 - smoothstep(0.0, 1.0, _night)
+	var glint := MeshInstance3D.new()
+	glint.name = "Glint"
+	glint.mesh = _arrow_glint_mesh
+	glint.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	glint.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
+	# Остриё смотрит в −Z, начало блика чуть заходит на оперение.
+	glint.position.z = (0.66 if kind == "bolt" else 0.31) + _arrow_glint_mesh.size.y * 0.5
+	node.add_child(glint)
+	return glint
 
 
 func _make_shot(kind: String) -> Node3D:
