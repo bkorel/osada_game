@@ -619,6 +619,7 @@ func _suite() -> bool:
 	ok = _run("cyclops_club", _cyclops_club) and ok
 	ok = _run("cyclops_goblin", _cyclops_goblin) and ok
 	ok = _run("knight_shield", _knight_shield) and ok
+	ok = _run("knight_floor", _knight_floor) and ok
 	ok = _run("flight_skin", _flight_skin) and ok
 	ok = _run("griffin_rules", _griffin_rules) and ok
 	ok = _run("griffin_soft", _griffin_soft) and ok
@@ -19160,6 +19161,52 @@ func _knight_shield() -> bool:
 	game.free()
 	print("  щит рыцаря, снаружи жёлтых вершин ", yellow, ", чёрных ", black)
 	return yellow > 0 and black > 0
+
+
+## Край щита может удержать в воздухе всё тело. Проверяем вершины доспеха
+## и обуви в последнем кадре импортированного клипа, а не только корень модели.
+func _knight_floor() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var game := _march_view(st)
+	var foe := sim.spawn_enemy("knight", Vector3(0, 0, 12))
+	game._sync_enemies(0.02)
+	var view: UnitView = game._enemies[foe.id]
+	view.player.play("death")
+	view.player.seek(view.player.current_animation_length, true)
+	var low := {}
+	for mi: MeshInstance3D in view.model.find_children("*", "MeshInstance3D", true, false):
+		var rig := mi.get_node(mi.skeleton) as Skeleton3D
+		if rig == null or mi.skin == null:
+			continue
+		var poses: Array[Transform3D] = []
+		for bind in mi.skin.get_bind_count():
+			var bone := rig.find_bone(mi.skin.get_bind_name(bind))
+			# Вне дерева глобальная поза не пересчитывается автоматически.
+			var pose := mi.skin.get_bind_pose(bind)
+			while bone >= 0:
+				pose = rig.get_bone_pose(bone) * pose
+				bone = rig.get_bone_parent(bone)
+			poses.append(pose)
+		for surface in mi.mesh.get_surface_count():
+			var arr := mi.mesh.surface_get_arrays(surface)
+			var points: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
+			var bones: PackedInt32Array = arr[Mesh.ARRAY_BONES]
+			var weights: PackedFloat32Array = arr[Mesh.ARRAY_WEIGHTS]
+			for i in points.size():
+				var at := Vector3.ZERO
+				for j in 4:
+					var idx := 4 * i + j
+					at += (poses[bones[idx]] * points[i]) * weights[idx]
+				var name := mi.skin.get_bind_name(bones[4 * i])
+				low[name] = minf(low.get(name, INF), at.y)
+	game.free()
+	var floor_y: float = low.values().min() if not low.is_empty() else INF
+	print("  опора рыцаря, низ ", floor_y, " латы ", low.get(&"chest"), " обувь ", low.get(&"foot_l"), " и ", low.get(&"foot_r"))
+	for part in [&"chest", &"foot_l", &"foot_r"]:
+		if not low.has(part) or low[part] - floor_y > 0.03:
+			return false
+	return true
 
 
 # ---------- грифон ----------
