@@ -456,16 +456,19 @@ func _draw() -> void:
 		if page.has("sunset"):
 			draw_string(get_theme_default_font(), Vector2(x + w - 182, 347), "До заката %d с" % page.sunset,
 				HORIZONTAL_ALIGNMENT_CENTER, 180, 17, HONEY)
+	elif page.has("passive"):
+		_relic_effect(Vector2(x, 194), w, page.passive, false)
+		_relic_effect(Vector2(x, 249), w, page.effect, page.needs_unlock)
+		if page.needs_unlock:
+			_wrap(Vector2(x, 320), "%s  ·  «+» за %d очк." % [page.skill_hint, page.unlock_cost], 17, HONEY, w, 1)
 	else:
-		var locked: bool = page.get("needs_unlock", false)
-		_wrap(Vector2(x, 237 if locked else 264), page.effect, 18, JADE, w, 3)
-		if locked:
-			_line(Vector2(x, 312), page.skill_hint, 17, HONEY, w)
+		_wrap(Vector2(x, 264), page.effect, 18, JADE, w, 3)
 	var visit: bool = page.get("tab") == "visit" and not page.actions.is_empty() and not st.is_night()
 	var guidance := String(page.hint)
 	if visit:
 		guidance += "\nЩелчок вдали ставит метку. На месте ты забираешь груз."
-	_wrap(Vector2(x, 347 if road_choice else 340), guidance, 17, HONEY, w - 196 if page.has("sunset") else w, 2)
+	var hint_y := 347 if road_choice or page.has("passive") else 340
+	_wrap(Vector2(x, hint_y), guidance, 17, HONEY, w - 196 if page.has("sunset") else w, 2)
 	for i in page.actions.size():
 		var action: Dictionary = page.actions[i]
 		var span: float = (w + 12) / page.actions.size()
@@ -492,6 +495,25 @@ func _action_frame(r: Rect2, action: Dictionary, i: int, visit: bool = false) ->
 	draw_rect(r, HONEY if marked else JADE if action.ok else Color("#58646a"), false, 1.5)
 	var prefix := "◆  " if marked else ""
 	_line(r.position + Vector2(14, 30), prefix + String(action.title), 18, HONEY if marked else PAPER, r.size.x - 24)
+
+
+## Строка сохраняет место при открытии приёма. Замок и галочка дублируют цвет.
+func _relic_effect(at: Vector2, w: float, text: String, locked: bool) -> void:
+	var ink := HONEY if locked else JADE
+	draw_rect(Rect2(at, Vector2(w, 50)), ink * Color(1, 1, 1, 0.08))
+	var mark := at + Vector2(17, 25)
+	if locked:
+		draw_arc(mark + Vector2.UP * 2, 5, PI, TAU, 16, ink, 2, true)
+		draw_rect(Rect2(mark - Vector2(7, 2), Vector2(14, 10)), ink)
+		draw_circle(mark + Vector2.DOWN * 2, 1.6, INK)
+	else:
+		draw_line(mark + Vector2(-7, 0), mark + Vector2(-2, 5), ink, 2.5, true)
+		draw_line(mark + Vector2(-2, 5), mark + Vector2(7, -5), ink, 2.5, true)
+	_line(at + Vector2(34, 31), "Ждёт приёма" if locked else "Действует", 16, ink, 110)
+	var font := get_theme_default_font()
+	var bounds := font.get_multiline_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, w - 174, 17)
+	var baseline := roundf((50 - bounds.y) * 0.5 + font.get_ascent(17))
+	_wrap(at + Vector2(160, baseline), text, 17, ink, w - 174, 2)
 
 
 ## У обоих даров один срок. Нынешний и будущий эффекты стоят на одной высоте в обеих колонках.

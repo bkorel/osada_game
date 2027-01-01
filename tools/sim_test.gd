@@ -302,6 +302,7 @@ func _suite() -> bool:
 	ok = _run("relic_preview", _relic_preview) and ok
 	ok = _run("relic_gift_skills", _relic_gift_skills) and ok
 	ok = _run("relic_chosen_skill", _relic_chosen_skill) and ok
+	ok = _run("relic_effects", _relic_effects) and ok
 	ok = _run("relic_combat", _relic_combat) and ok
 	ok = _run("relic_net", _relic_net) and ok
 	ok = _run("relic_gear", _relic_gear) and ok
@@ -27531,3 +27532,65 @@ func _relic_preview_fits(row: Dictionary) -> bool:
 			print("  Не помещается в дневнике: ", block[0], " ", size)
 			return false
 	return true
+
+
+## При выборе меняется только вторая строка. Базовый эффект остаётся у героя,
+## даже когда нужного приёма ещё нет, а дар уже усилен.
+func _relic_effects() -> bool:
+	var pack := _forge_arms_world()
+	var st: GameState = pack.st
+	var sim: Sim = pack.sim
+	var width := ChronicleBook.PAGE.x - ChronicleBook.LEFT - 62
+	var font := ThemeDB.fallback_font
+	var checked := 0
+	var longest := 0.0
+	for status in ["Действует", "Ждёт приёма"]:
+		if font.get_string_size(status, HORIZONTAL_ALIGNMENT_LEFT, -1, 16).x > 110:
+			print("  Не помещается статус дара: ", status)
+			return false
+	for h: GameState.Hero in [pack.hero, sim.add_hero(2, "hero_red")]:
+		h.pos = pack.forge.pos
+		for i in HeroRelics.ITEMS[h.look].size():
+			var item: Dictionary = HeroRelics.ITEMS[h.look][i]
+			for choice in item.gifts.size():
+				h.ability_levels.assign([1, 0, 0])
+				h.ability_points = Defs.ABILITY_COST
+				h.relics = {item.key: 1}
+				st.day = 1
+				var passive: String = st.relic_entries(h)[i].effect
+				var key: String = item.gifts[choice]
+				var locked := key in ["spring", "shower"]
+				if not _relic_click(sim, h, i, choice):
+					return false
+				for rank in [1, 2]:
+					var row: Dictionary = st.relic_entries(h)[i]
+					var gift: Dictionary = Defs.RELIC_GIFTS[key]
+					var bonus: String = gift.text % String.num(gift.steps[rank], 2).replace(".", ",")
+					if row.get("passive", "") != passive or row.effect != bonus or row.needs_unlock != locked:
+						print("  ", row.stage, " · нет разделения постоянного бонуса и дара: ", row.effect)
+						return false
+					for line: String in [passive, bonus]:
+						var size := font.get_multiline_string_size(line, HORIZONTAL_ALIGNMENT_LEFT, width - 174, 17)
+						if size.x > width - 174 or size.y > 50:
+							print("  Не помещается в строку эффекта: ", line, " ", size)
+							return false
+					if locked:
+						var slot := 2 if key == "spring" else 3
+						if row.get("unlock_cost", 0) != st.ability_offer(h, slot).cost:
+							return false
+						var tip := "%s  ·  «+» за %d очк." % [row.skill_hint, row.unlock_cost]
+						longest = maxf(longest, font.get_string_size(tip, HORIZONTAL_ALIGNMENT_LEFT, -1, 17).x)
+						sim.command(h.id, st.ability_offer(h, slot).cmd)
+						var active: Dictionary = st.relic_entries(h)[i]
+						if active.needs_unlock or active.passive != passive or active.effect != bonus \
+								or active.hint != row.hint or active.actions != row.actions:
+							return false
+						h.ability_levels[slot - 1] = 0
+						h.ability_points = Defs.ABILITY_COST
+					checked += 1
+					if rank == 1:
+						st.day = 6
+						if not _relic_click(sim, h, i):
+							return false
+	print("  Отдельные строки реликвий и даров · проверено %d, подсказка %.0f из %.0f" % [checked, longest, width])
+	return checked == 16 and longest <= width

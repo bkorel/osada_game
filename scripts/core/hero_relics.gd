@@ -153,12 +153,15 @@ static func _forge(st: GameState, h: GameState.Hero, slot: int, item: Dictionary
 static func _strengthen(st: GameState, h: GameState.Hero, slot: int, gift: String, row: Dictionary, reason: String) -> void:
 	var rank: int = h.relics[gift]
 	row.stage = ("II · " if rank == 1 else "III · ") + Defs.RELIC_GIFTS[gift].title
-	row.effect += ". " + _gift_text(gift, rank)
+	# Находка работает и тогда, когда дар ещё ждёт открытия приёма.
+	row.passive = row.effect
+	row.effect = _gift_text(gift, rank)
 	_skill_hint(h, gift, row)
 	if row.needs_unlock:
 		row.skill_hint = "Дар пока не действует. " + row.skill_hint
+		row.unlock_cost = st.ability_offer(h, _GIFT_SKILLS[gift]).cost
 	if rank == 2:
-		row.hint = "Дар усилен до конца партии" if row.needs_unlock else "Дар раскрыт до конца партии"
+		row.hint = "Дар усилен до конца партии"
 		return
 	if reason == "":
 		reason = _upgrade_wait(st, h, slot)
