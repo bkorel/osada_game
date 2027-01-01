@@ -54,13 +54,59 @@ class Site extends Carving:
 
 	func _init(at: Vector2, extent: Vector2) -> void:
 		super()
-		position = Vector3(at.x, 0, at.y)
 		half = extent
+		_set_at(at)
+
+	func _set_at(at: Vector2) -> void:
+		position = Vector3(at.x, 0, at.y)
+		cells.clear()
 		var lo := WorldMap.cell_of(at.x - half.x, at.y - half.y)
 		var hi := WorldMap.cell_of(at.x + half.x, at.y + half.y)
 		for row in range(lo / Defs.GRID, hi / Defs.GRID + 1):
 			for col in range(lo % Defs.GRID, hi % Defs.GRID + 1):
 				cells.append(row * Defs.GRID + col)
+
+	# Расположение выбираем один раз по исходной сетке высот. У позднего
+	# гостя и при загрузке воронки уже вырыты, в том числе земляные валы.
+	func _original(map: WorldMap, x: float, z: float) -> float:
+		var ix := floorf(x)
+		var iz := floorf(z)
+		var a := lerpf(map._raw_height(ix, iz), map._raw_height(ix + 1, iz), x - ix)
+		var b := lerpf(map._raw_height(ix, iz + 1), map._raw_height(ix + 1, iz + 1), x - ix)
+		return lerpf(a, b, z - iz)
+
+	func choose(map: WorldMap, center: Vector2, offsets: Array) -> void:
+		var preferred := Vector2(position.x, position.z)
+		var occupied := map.cells.duplicate()
+		for node: Dictionary in map.nodes:
+			var p: Vector3 = node.pos
+			occupied[WorldMap.cell_of(p.x, p.z)] = 1
+		offsets.push_front(preferred - center)
+		for offset: Vector2 in offsets:
+			_set_at(center + offset)
+			var clear := true
+			for cell in cells:
+				if occupied[cell] != WorldMap.OPEN:
+					clear = false
+					break
+			if not clear:
+				continue
+			var x := position.x
+			var z := position.z
+			var y := _original(map, x, z)
+			var west := _original(map, x - half.x, z)
+			var east := _original(map, x + half.x, z)
+			var north := _original(map, x, z - half.y)
+			var south := _original(map, x, z + half.y)
+			if _slope(y, west, east, north, south) != Vector3.ZERO:
+				return
+		_set_at(preferred)
+
+	func _slope(y: float, west: float, east: float, north: float, south: float) -> Vector3:
+		var normal := Vector3((west - east) / (2 * half.x), 1, (north - south) / (2 * half.y))
+		if normal.length_squared() > 1.25 or absf(west + east - 2 * y) > 0.42 or absf(north + south - 2 * y) > 0.42:
+			return Vector3.ZERO
+		return normal
 
 	func place(st: GameState, fog: FogView) -> bool:
 		for cell in cells:
@@ -75,9 +121,17 @@ class Site extends Carving:
 		var south := st.ground(x, z + half.y)
 		# На покатом месте кладём предмет по склону. Над краем свежей
 		# воронки он не должен висеть мостом до следующей засыпки.
-		var slope := Vector3((west - east) / (2 * half.x), 1, (north - south) / (2 * half.y))
-		if slope.length_squared() > 1.25 or absf(west + east - 2 * y) > 0.42 or absf(north + south - 2 * y) > 0.42:
+		var slope := _slope(y, west, east, north, south)
+		if slope == Vector3.ZERO:
 			return false
+		# Широкий настил может потерять опору только под одной ногой.
+		if not st.craters.is_empty():
+			for i in 4:
+				var dx := half.x if i % 2 else -half.x
+				var dz := half.y if i < 2 else -half.y
+				var gap := y - slope.x * dx - slope.z * dz - st.ground(x + dx, z + dz)
+				if gap > 0.14 and st.map.crater_depth(x + dx, z + dz) > 0.08:
+					return false
 		var base := minf(y, minf(west + east, north + south) * 0.5) - 0.025
 		var pose := Transform3D(Basis(Quaternion(Vector3.UP, slope.normalized())), Vector3(x, base, z))
 		if transform != pose:
@@ -98,9 +152,13 @@ class Site extends Carving:
 func sync(parent: Node3D, st: GameState, fog: FogView) -> void:
 	# При подключении решение может прийти сразу в снимке, без события.
 	# Положительный номер — только начало пути, его следа ещё нет.
+	var moved := false
 	for chapter in _routes.size():
 		var route: int = st.chronicle.routes[chapter]
-		var changed: bool = _routes[chapter] != route
+		var changed: bool = moved or _routes[chapter] != route
+		# Как в Chronicle.entry, второй исход меняет место следующей находки.
+		# Полный снимок может заменить и предыдущую главу, и текущую разом.
+		moved = (_routes[chapter] == -2) != (route == -2)
 		# Герои могут перенести площадку уже после того, как сорвали печати.
 		if chapter == 1 and route == -1:
 			if _forge == null:
@@ -116,7 +174,7 @@ func sync(parent: Node3D, st: GameState, fog: FogView) -> void:
 				old.hide()
 				old.queue_free()
 			_routes[chapter] = route
-			_sites[chapter] = _build(chapter, route)
+			_sites[chapter] = _build(st.map, chapter, route)
 			for site: Site in _sites[chapter]:
 				site.finish()
 				parent.add_child(site)
@@ -126,19 +184,220 @@ func sync(parent: Node3D, st: GameState, fog: FogView) -> void:
 				flame.emitting = site.visible
 
 
-func _build(chapter: int, route: int) -> Array:
+func _build(map: WorldMap, chapter: int, route: int) -> Array:
 	if route != -1 and route != -2:
 		return []
+	var sites := []
+	var other_start: bool = chapter > 0 and _routes[chapter - 1] == -2
+	var first := route == -1
+	# Улики остаются у исходного ориентира, даже если дозорную вышку
+	# в итоге поставили на другом месте. Сами дороги и пашни свободны.
 	match chapter:
 		0:
-			return _beds() if route == -1 else [_beacon()]
+			sites = _beds() if first else [_beacon()]
+			var at: Vector2 = WorldMap.OUTPOSTS[0] + Vector2(3.8, 0)
+			var site := _hiding_place(at) if first else _rafters(at)
+			site.choose(map, WorldMap.OUTPOSTS[0], [Vector2(5.4, 0), Vector2(5.4, -2), Vector2(5.4, 2), Vector2(-5.8, 0), Vector2(-5.4, -2)])
+			sites.append(site)
 		1:
-			return _seals() if route == -1 else _abandoned_cart()
+			sites = _seals() if first else _abandoned_cart()
+			var at: Vector2 = WorldMap.OUTPOSTS[1] + Vector2(2.4, -5.0) if other_start else WorldMap.OUTPOSTS[2] + Vector2(-2.4, -4.2)
+			var site := _writ(at) if first else _detour(at)
+			var side := 1.0 if other_start else -1.0
+			site.choose(map, WorldMap.OUTPOSTS[1 if other_start else 2], [
+				Vector2(1.7 * side, -5.7), Vector2(side, -5.8), Vector2(2.8 * side, -5.2),
+				Vector2(2 * side, -4.5), Vector2(1.4 * side, -5.1), Vector2(0, -5.9)])
+			sites.append(site)
 		2:
-			return [_names()] if route == -1 else [_bell()]
+			sites = [_names()] if first else [_bell()]
+			var at: Vector2 = WorldMap.OUTPOSTS[3] + Vector2(0, 3.6) if other_start else _field_edge(1)
+			var site := _wreath(at) if first else _bell_mould(at)
+			if other_start:
+				site.choose(map, WorldMap.OUTPOSTS[3], [Vector2(1.5, 3.2), Vector2(-1.5, 3.2), Vector2(0, -3.8)])
+			sites.append(site)
 		3:
-			return _crossing() if route == -1 else [_standard()]
-	return []
+			sites = _crossing() if first else [_standard()]
+			var x: float = WorldMap.BRIDGE_X[0]
+			var at := _field_edge(0) if other_start else Vector2(x + 4.6, WorldMap.river_z(x) + 10.55)
+			var site := _boat(at) if first else _sentries(at)
+			if not other_start:
+				site.choose(map, Vector2(x, WorldMap.river_z(x) + 8.0), [
+					Vector2(4.6, 3.8), Vector2(4.3, 4.1), Vector2(-4.6, 2.55),
+					Vector2(-4.6, 3.8), Vector2(-4.3, 4.1), Vector2(4.5, 1.5),
+					Vector2(-4.5, 1.4), Vector2(4.25, 1.0), Vector2(-4.25, 1.0), Vector2(4, 0.5)])
+			sites.append(site)
+	return sites
+
+
+func _field_edge(side: int) -> Vector2:
+	# Левый конец западной ограды уже занят дощечками с именами.
+	return Defs.FARM_CENTERS[side] + Vector2(1.95, Defs.FARM_HALF.y + 1.32)
+
+
+## Пустой лаз под настилом. Лада оставила красный платок на крышке,
+## рядом с люком — детская лошадка на полозьях.
+func _hiding_place(at: Vector2) -> Site:
+	var deck := Site.new(at, Vector2(1.63, 1.05))
+	for side: float in [-1.0, 1.0]:
+		for end: float in [-1.0, 1.0]:
+			deck.board(Vector3(side * 1.42, 0.33, end * 0.84), Vector3(0.25, 0.96, 0.25), WOOD)
+		deck.board(Vector3(0, 0.62, side * 0.84), Vector3(3.22, 0.26, 0.20), WOOD)
+	for i in 5:
+		deck.board(Vector3(-0.97, 0.81, (i - 2) * 0.40), Vector3(1.30, 0.14, 0.37), OAK)
+		deck.board(Vector3(1.43, 0.81, (i - 2) * 0.40), Vector3(0.38, 0.14, 0.37), OAK)
+	var lid := Transform3D(Basis(Vector3.RIGHT, -0.34), Vector3(0.46, 1.60, -0.77))
+	for i in 4:
+		deck.board(lid * Vector3((i - 1.5) * 0.39, 0, 0), Vector3(0.36, 1.68, 0.15), OAK, lid.basis)
+	for side: float in [-1.0, 1.0]:
+		deck.board(lid * Vector3(0, side * 0.61, 0.09), Vector3(1.57, 0.13, 0.07), IRON, lid.basis)
+	deck.board(lid * Vector3(-0.29, 0.30, 0.14), Vector3(0.49, 1.13, 0.07), WAX, lid.basis)
+	deck.board(lid * Vector3(-0.29, -0.08, 0.18), Vector3(0.50, 0.09, 0.04), LINEN, lid.basis)
+	for side: float in [-1.0, 1.0]:
+		deck.board(Vector3(-0.96, 0.94, side * 0.19), Vector3(1.23, 0.12, 0.13), WAX)
+		deck.board(Vector3(-0.96 + side * 0.34, 1.16, 0), Vector3(0.14, 0.50, 0.35), LINEN)
+	deck.board(Vector3(-0.96, 1.40, 0), Vector3(1.0, 0.32, 0.45), LINEN)
+	deck.board(Vector3(-1.05, 1.54, 0), Vector3(0.42, 0.15, 0.52), BLUE)
+	deck.board(Vector3(-1.51, 1.40, 0), Vector3(0.14, 0.51, 0.21), WOOD, Basis(Vector3.BACK, -0.35))
+	deck.board(Vector3(-0.64, 1.75, 0), Vector3(0.29, 0.62, 0.38), LINEN)
+	deck.board(Vector3(-0.76, 1.93, 0), Vector3(0.16, 0.61, 0.25), WOOD)
+	deck.board(Vector3(-0.50, 2.01, 0), Vector3(0.60, 0.28, 0.35), LINEN, Basis(Vector3.BACK, -0.28))
+	deck.board(Vector3(-0.54, 2.04, 0), Vector3(0.09, 0.09, 0.40), IRON)
+	deck.board(Vector3(-0.34, 1.96, 0), Vector3(0.07, 0.32, 0.39), WAX, Basis(Vector3.BACK, -0.28))
+	return deck
+
+
+## Хуторяне ушли. От разобранной крыши остались край черепицы,
+## стропила и перетянутая верёвками вязанка досок.
+func _rafters(at: Vector2) -> Site:
+	var roof := Site.new(at, Vector2(1.64, 1.07))
+	for side: float in [-1.0, 1.0]:
+		var beam := Transform3D(Basis(Vector3.BACK, -side * 0.86), Vector3(side * 0.72, 0.80, -0.46))
+		roof.board(beam.origin, Vector3(2.40, 0.23, 0.82), WOOD, beam.basis)
+		for i in (5 if side < 0 else 2):
+			for j in 3:
+				var tile := beam * Vector3(side * (i * 0.43 - 0.85), 0.18, (j - 1) * 0.36)
+				roof.board(tile, Vector3(0.49, 0.14, 0.34), Color("#d05332") if (i + j) % 2 else WAX, beam.basis)
+		roof.board(Vector3(side * 0.88, 0.33, 0.56), Vector3(0.14, 0.90, 0.95), LINEN)
+	roof.board(Vector3(0, 0.69, -0.46), Vector3(2.0, 0.15, 0.86), OAK)
+	for i in 4:
+		for j in 3:
+			roof.board(Vector3(0.08 * (i % 2), 0.09 + i * 0.19, 0.26 + j * 0.30), Vector3(3.0, 0.16, 0.28), OAK if (i + j) % 2 else WOOD)
+	return roof
+
+
+## Подложный приказ прибит к щиту двумя обрывками. На каждом осталась
+## половина расколотой печати с золотым клеймом.
+func _writ(at: Vector2) -> Site:
+	var sign := Site.new(at, Vector2(1.36, 0.89))
+	for side: float in [-1.0, 1.0]:
+		sign.board(Vector3(side, 1.18, -0.18), Vector3(0.23, 2.68, 0.28), WOOD)
+		var scrap := Transform3D(Basis(Vector3.RIGHT, -0.37) * Basis(Vector3.BACK, -side * 0.11), Vector3(side * 0.60, 1.61, 0.08))
+		sign.board(scrap * Vector3(0, 0, -0.17), Vector3(1.23, 2.0, 0.22), OAK, scrap.basis)
+		sign.board(scrap.origin, Vector3(1.01, 1.80, 0.16), LINEN, scrap.basis)
+		for j in 3:
+			sign.board(scrap * Vector3(0, 0.60 - 0.20 * j, 0.09), Vector3(0.78 - 0.11 * j, 0.08, 0.04), WOOD, scrap.basis)
+		for j in range(-3, 4):
+			var w := 0.55 - j * j * 0.034
+			sign.board(scrap * Vector3(side * (w * 0.5 - 0.54), -0.40 + j * 0.15, 0.15), Vector3(w, 0.16, 0.14), WAX, scrap.basis)
+		sign.board(scrap * Vector3(-side * 0.37, -0.39, 0.23), Vector3(0.24, 0.36, 0.04), GOLD, scrap.basis)
+	return sign
+
+
+## Ложный след обоза. Над колесом свежее указание на запад,
+## прежняя стрелка сбита с гвоздя.
+func _detour(at: Vector2) -> Site:
+	var post := Site.new(at, Vector2(1.53, 0.95))
+	post.board(Vector3(0, 1.37, 0), Vector3(0.30, 3.03, 0.30), WOOD)
+	for side: float in [-1.0, 1.0]:
+		var arrow := Transform3D(Basis(Vector3.BACK, -0.86 if side > 0 else 0.08), Vector3(0, 1.44 if side > 0 else 2.37, 0.23))
+		var color := OAK if side > 0 else GOLD
+		post.board(arrow.origin, Vector3(2.10, 0.40, 0.16), color, arrow.basis)
+		for end: float in [-1.0, 1.0]:
+			post.board(arrow * Vector3(side * 1.09, end * 0.23, 0), Vector3(0.78, 0.26, 0.19), color, arrow.basis * Basis(Vector3.BACK, -side * end * 0.75))
+		post.band(arrow * Vector3(0, 0, 0.11), 0.17, 0.17, 0.09, WAX, Basis(Vector3.RIGHT, PI / 2))
+	var axle := Basis(Vector3.UP, -1.38).scaled(Vector3.ONE * 1.90)
+	CartView._stamp(post.parts, CartView._make_wheel(), Transform3D(axle, Vector3(-0.56, 0.65, 0.56)), Color.WHITE)
+	return post
+
+
+## Семьи связали венок из полевых цветов. Красные ленты перекликаются
+## с завязками на дощечках, оставленных на западном поле.
+func _wreath(at: Vector2) -> Site:
+	var wreath := Site.new(at, Vector2(1.25, 0.93))
+	var hoop := Transform3D(Basis(Vector3.RIGHT, -0.53), Vector3(0, 1.42, 0))
+	for side: float in [-1.0, 1.0]:
+		wreath.board(hoop * Vector3(side * 0.61, -0.49, 0), Vector3(0.15, 2.62, 0.18), WOOD, hoop.basis)
+		wreath.board(Vector3(side * 0.61, 0.59, -0.44), Vector3(0.15, 1.67, 0.18), WOOD, Basis(Vector3.RIGHT, 0.53))
+		var sash := hoop.basis * Basis(Vector3.BACK, side * 0.36)
+		wreath.board(hoop * Vector3(side * 0.24, -1.20, 0.19), Vector3(0.27, 0.80, 0.08), WAX, sash)
+	for i in 18:
+		var piece := hoop.rotated_local(Vector3.BACK, i * TAU / 18)
+		var leaf := piece.basis * Basis(Vector3.BACK, 0.27)
+		wreath.board(piece * Vector3(0, 0.87, 0.04), Vector3(0.54, 0.39, 0.29), Color("#477142") if i % 2 else Color("#6a943d"), leaf)
+		if i % 3 == 1:
+			continue
+		for petal in 5:
+			var offset := Vector3(0.12, 0, 0).rotated(Vector3.BACK, petal * TAU / 5)
+			wreath.band(piece * (offset + Vector3(0, 0.87, 0.21)), 0.10, 0.12, 0.11, WAX if i % 2 else LINEN, piece.basis * Basis(Vector3.RIGHT, PI / 2))
+		wreath.band(piece * Vector3(0, 0.87, 0.26), 0.11, 0.075, 0.12, GOLD, piece.basis * Basis(Vector3.RIGHT, PI / 2))
+	return wreath
+
+
+## Звонарь забрал отливку. В земле осталась глиняная форма,
+## на ней бронзовый обод и разомкнутые скобы кузнецов.
+func _bell_mould(at: Vector2) -> Site:
+	var mould := Site.new(at, Vector2(1.53, 1.07))
+	mould.band(Vector3(0, 0.22, 0), 1.05, 0.86, 0.60, COPPER)
+	mould.band(Vector3(0, 0.49, 0), 1.00, 1.00, 0.16, GOLD)
+	mould.band(Vector3(0, 0.81, 0), 0.97, 0.62, 0.55, COPPER)
+	mould.band(Vector3(0, 1.48, 0), 0.62, 0.54, 0.80, COPPER)
+	mould.band(Vector3(0, 1.88, 0), 0.56, 0.56, 0.15, GOLD)
+	mould.band(Vector3(0, 1.96, 0), 0.40, 0.40, 0.03, IRON)
+	for side: float in [-1.0, 1.0]:
+		var brace := Transform3D(Basis(Vector3.BACK, -side * 0.23), Vector3(side * 1.10, 0.87, 0))
+		mould.board(brace.origin, Vector3(0.18, 1.97, 0.25), IRON, brace.basis)
+		mould.board(brace * Vector3(-side * 0.23, 0.89, 0), Vector3(0.59, 0.19, 0.25), IRON, brace.basis)
+	for i in 12:
+		var strip := Transform3D(Basis(Vector3.UP, i * TAU / 12), Vector3.UP * 1.35)
+		mould.board(strip * Vector3(0, 0, 0.59), Vector3(0.12, 0.24, 0.06), GOLD, strip.basis)
+	return mould
+
+
+## Лодка на козлах у сборного места. Светлый планширь сужается
+## к обоим концам, а поперёк лавок положены два весла.
+func _boat(at: Vector2) -> Site:
+	var boat := Site.new(at, Vector2(1.91, 1.13))
+	for side: float in [-1.0, 1.0]:
+		boat.board(Vector3(side * 0.72, 0.16, 0), Vector3(0.24, 0.54, 1.86), WOOD)
+		boat.board(Vector3(side * 0.64, 0.79, 0), Vector3(0.38, 0.11, 1.29), OAK)
+	boat.board(Vector3(0, 0.48, 0), Vector3(2.76, 0.18, 1.23), WOOD)
+	for i in range(-2, 3):
+		for side: float in [-1.0, 1.0]:
+			var hull := Transform3D(Basis(Vector3.UP, side * 0.29 * i), Vector3(0.69 * i, 0.75 + 0.066 * i * i, side * (0.72 - 0.11 * i * i)))
+			boat.board(hull.origin, Vector3(0.86, 0.66, 0.15), Color("#288387"), hull.basis)
+			boat.board(hull * Vector3(0, 0.34, 0), Vector3(0.89, 0.10, 0.19), LINEN, hull.basis)
+	for side: float in [-1.0, 1.0]:
+		boat.board(Vector3(side * 1.75, 1.06, 0), Vector3(0.19, 0.84, 0.23), WOOD)
+		var oar := Transform3D(Basis(Vector3.UP, 0.53 * side), Vector3(0, 1.33 + 0.07 * side, 0))
+		boat.board(oar.origin, Vector3(2.85, 0.12, 0.12), GOLD, oar.basis)
+		boat.board(oar * Vector3(-1.58, 0, 0), Vector3(0.69, 0.18, 0.34), OAK, oar.basis)
+	return boat
+
+
+## Семьи стражей идут к Камню. Знакомый герб с ключом на двух
+## скрещённых копьях повторяет щит у знамени в цитадели.
+func _sentries(at: Vector2) -> Site:
+	var rack := Site.new(at, Vector2(1.37, 1.19))
+	for side: float in [-1.0, 1.0]:
+		var spear := Transform3D(Basis(Vector3.BACK, -side * 0.52), Vector3(0, 1.48, side * 0.10))
+		rack.board(spear.origin, Vector3(0.17, 3.95, 0.17), WOOD, spear.basis)
+		rack.band(spear * Vector3(0, 1.89, 0), 0.15, 0.15, 0.20, GOLD, spear.basis)
+		rack.band(spear * Vector3(0, 2.22, 0), 0.21, 0, 0.49, Color("#d0e1ea"), spear.basis)
+		rack.board(Vector3(side * 0.90, 0.15, 0), Vector3(0.51, 0.45, 0.76), IRON)
+		rack.board(Vector3(side * 0.66, 0.88, 0.18), Vector3(0.30, 1.24, 0.10), BLUE)
+	var face := Basis(Vector3.RIGHT, 1.14).scaled(Vector3.ONE * 1.45)
+	_guard(rack, Transform3D(face, Vector3(0, 1.58, 0.69)))
+	return rack
 
 
 ## Восточная сторона донжона, напротив огорода. Одна длинная постель
