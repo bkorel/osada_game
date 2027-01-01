@@ -574,6 +574,14 @@ func _build_menu() -> void:
 	_menu.add_child(scene)
 	scene.add_child(_TitleAudio.new())
 	_menu.add_child(_menu_veil())
+	var version := Label.new()
+	version.text = "Версия %s" % Defs.VERSION
+	version.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	version.add_theme_font_size_override("font_size", 18)
+	version.add_theme_color_override("font_color", Color(0.96, 0.9, 0.76))
+	_menu_outline(version, 5)
+	_menu.add_child(version)
+	version.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_RIGHT, Control.PRESET_MODE_MINSIZE, 20)
 	var panel := _menu_panel()
 	_home = panel
 	_menu.add_child(panel)
