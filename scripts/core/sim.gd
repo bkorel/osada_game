@@ -782,12 +782,8 @@ func command(id: int, cmd: Array) -> void:
 				h.yaw = atan2(-dir.x, -dir.z)
 				h.act = "shoot"
 				h.act_seq += 1
-				var origin := h.pos + Vector3(0, 1.3, 0) + dir * 0.6
-				var s := _shot("arrow", origin)
-				s.dir = _hero_arrow(h, s, dir)
-				s.speed = Defs.BOLT_SPEED
-				var span := Vector2(s.dir.x, s.dir.z).length()
-				s.dur = Defs.BOLT_RANGE / (Defs.BOLT_SPEED * maxf(span, 0.05))
+				var s := _shot("arrow", h.pos)
+				st.aim_crossbow(h, s, dir)
 				s.dmg = Defs.BOLT_DMG * _forge()
 				if h.gear == "power":
 					s.dmg *= 1.0 + Defs.SHOT_BONUS
@@ -2403,10 +2399,8 @@ func _camp_raise_base(base_i: int, dt: float) -> void:
 		started += 1
 
 
-## Недострой: уже оплачен, ещё не дом. Пустая площадка (полная прочность, не построена)
-## и руины готового дома сюда не входят.
 func _camp_raising(s: GameState.Struct) -> bool:
-	return s.camp >= 0 and not s.built and s.hp > 0.0 and s.hp < s.max_hp - 0.5
+	return st.camp_raising(s)
 
 
 ## Сколько домов база может растить одновременно. Дом строителя прибавляет места, пока жив.
@@ -2469,10 +2463,7 @@ func _camp_finish(s: GameState.Struct) -> void:
 
 
 func _watch_guard(tower: GameState.Struct) -> GameState.Enemy:
-	for e: GameState.Enemy in st.enemies.values():
-		if e.alive and e.watch_id == tower.id:
-			return e
-	return null
+	return st.watch_guard(tower)
 
 
 ## Первый дозор приходит вместе с помостом. Сменщика даёт только следующий рассвет.
@@ -5750,14 +5741,7 @@ func _climb_lift(e: GameState.Enemy, dt: float) -> void:
 
 
 func _wall_top(s: GameState.Struct) -> float:
-	match s.kind:
-		"wall", "rwall":
-			return Defs.WALL2_CREST if s.kind == "wall" and s.tier == 2 else Defs.WALL_TOP
-		"cwall":
-			return 3.7
-		"rgate":
-			return float(Defs.STRUCT["rgate"]["top"])
-	return 5.0
+	return st.wall_top(s)
 
 
 func _best_neighbor(field: PackedInt32Array, cell: int) -> int:
@@ -7006,9 +6990,7 @@ func _raise_near(e: GameState.Enemy, spec: Dictionary) -> void:
 # ---------- снаряды ----------
 
 func _flies(e: GameState.Enemy) -> bool:
-	if e.air:
-		return true
-	return String(Defs.ENEMIES[e.kind].get("move", "")) == "fly"
+	return st.flies(e)
 
 
 ## Летуна в воздухе достаёт только снаряд с air. Севший — до SWORD_LIFT, как меч.
@@ -7038,44 +7020,8 @@ func _flyer_under(at: Vector3) -> GameState.Enemy:
 	return best
 
 
-## Уклон болта задаёт только видимая цель. Свой парапет, как площадка
-## орудия, не перехватывает выстрел. Дальше все преграды проверяет _shot_line.
 func _hero_arrow(h: GameState.Hero, shot: GameState.Shot, dir: Vector3) -> Vector3:
-	var origin := shot.pos
-	var wall := st._outer_wall_at(h.pos.x, h.pos.z)
-	if wall != null and st.on_wall_walk(h.pos):
-		shot.launch = wall.id
-	var flat := Vector3(dir.x, 0.0, dir.z)
-	if flat.length() < 0.001:
-		return dir
-	flat = flat.normalized()
-	var best: GameState.Enemy = null
-	var best_t := Defs.BOLT_RANGE
-	for e in st.enemies.values():
-		var foe: GameState.Enemy = e
-		if not foe.alive or (shot.launch < 0 and foe.watch_id < 0 and not _flies(foe)):
-			continue
-		var rel := Vector3(foe.pos.x - origin.x, 0.0, foe.pos.z - origin.z)
-		var along := rel.dot(flat)
-		if along < 0.4 or along >= best_t:
-			continue
-		var off := rel - flat * along
-		var slack := float(Defs.ENEMIES[foe.kind]["r"]) + Defs.SHOT_MARGIN
-		if off.length() > slack:
-			continue
-		if not st.sight_at(foe.pos.x, foe.pos.z, 1.0 if st.is_night() else 0.0):
-			continue
-		best_t = along
-		best = foe
-	if best == null:
-		return dir
-	var to := best.pos + Vector3(0.0, 1.0 + best.lift, 0.0) - origin
-	# Для наземных целей сохраняем азимут игрока и раскрытие веера.
-	if best.watch_id < 0 and not _flies(best):
-		to = flat * best_t + Vector3.UP * to.y
-	if to.length() < 0.05:
-		return dir
-	return to.normalized()
+	return st.hero_arrow(h, shot, dir)
 
 
 func _shot(kind: String, pos: Vector3) -> GameState.Shot:
@@ -7147,18 +7093,7 @@ func _tick_shots(dt: float) -> void:
 			for e: GameState.Enemy in st.enemies.values():
 				if not e.alive or s.hit.has(e.id):
 					continue
-				if _flies(e) and e.lift > Defs.SWORD_LIFT and not Defs.shot_air(s.kind):
-					continue
-				var r := float(Defs.ENEMIES[e.kind]["r"])
-				var c: Vector3 = e.pos + Vector3(0, 1.0 + e.lift, 0)
-				if absf(c.x - s.pos.x) > 6.0 or absf(c.z - s.pos.z) > 6.0:
-					continue
-				if _seg_t(prev, s.pos, c) >= block_t:
-					continue
-				var gap := _seg_dist(prev, s.pos, c)
-				if _flies(e) and Defs.shot_air(s.kind):
-					gap = _seg_flat(prev, s.pos, c)
-				if gap < r + Defs.SHOT_MARGIN:
+				if st.shot_hits_enemy(s, prev, e, block_t):
 					s.hit[e.id] = true
 					var watch := s.kind == "bolt" and s.launch >= 0 and st.structs[s.launch].kind == "watchtower"
 					_garrison_hit(e, s.dmg, s.kind, s.soldier_id, s.owner, "foe", watch)
@@ -7266,124 +7201,24 @@ func _pitch_mouth(s: GameState.Struct) -> Vector3:
 
 
 func _seg_dist(a: Vector3, b: Vector3, p: Vector3) -> float:
-	var ab := b - a
-	var len2 := ab.length_squared()
-	var t := 0.0 if len2 < 0.0001 else clampf((p - a).dot(ab) / len2, 0.0, 1.0)
-	var q := a + ab * t
-	return Vector2(q.x - p.x, q.z - p.z).length() + maxf(absf(q.y - p.y) - 1.4, 0.0)
+	return st.seg_dist(a, b, p)
 
 
-## То же по карте: высота летуна прямому снаряду с air не мешает.
 func _seg_flat(a: Vector3, b: Vector3, p: Vector3) -> float:
-	var ab := Vector2(b.x - a.x, b.z - a.z)
-	var len2 := ab.length_squared()
-	var rel := Vector2(p.x - a.x, p.z - a.z)
-	var t := 0.0 if len2 < 0.0001 else clampf(rel.dot(ab) / len2, 0.0, 1.0)
-	var q := Vector2(a.x, a.z) + ab * t
-	return q.distance_to(Vector2(p.x, p.z))
+	return st.seg_flat(a, b, p)
 
 
 func _seg_t(a: Vector3, b: Vector3, p: Vector3) -> float:
-	var ab := b - a
-	var len2 := ab.length_squared()
-	if len2 < 0.0001:
-		return 0.0
-	return clampf((p - a).dot(ab) / len2, 0.0, 1.0)
+	return st.seg_t(a, b, p)
 
 
-## Доля отрезка, на которой прямая выстрела впервые проходит клетку стоящего строения
-## ниже его верха. Больше единицы — линия свободна. launch — башня орудия: с её
-## площадки болт уходит и о неё саму не гаснет. Навесные снаряды сюда не попадают.
 func _shot_line(a: Vector3, b: Vector3, launch: int, shot: GameState.Shot = null) -> float:
-	var dx := b.x - a.x
-	var dz := b.z - a.z
-	var cx := int(floor((a.x + Defs.HALF) / Defs.CELL))
-	var cz := int(floor((a.z + Defs.HALF) / Defs.CELL))
-	var step_x := 0
-	var step_z := 0
-	var t_max_x := 2.0
-	var t_max_z := 2.0
-	var t_delta_x := 2.0
-	var t_delta_z := 2.0
-	if dx > 0.0001:
-		step_x = 1
-		t_max_x = maxf(((cx + 1) * Defs.CELL - Defs.HALF - a.x) / dx, 0.0)
-		t_delta_x = Defs.CELL / dx
-	elif dx < -0.0001:
-		step_x = -1
-		t_max_x = maxf((cx * Defs.CELL - Defs.HALF - a.x) / dx, 0.0)
-		t_delta_x = -Defs.CELL / dx
-	if dz > 0.0001:
-		step_z = 1
-		t_max_z = maxf(((cz + 1) * Defs.CELL - Defs.HALF - a.z) / dz, 0.0)
-		t_delta_z = Defs.CELL / dz
-	elif dz < -0.0001:
-		step_z = -1
-		t_max_z = maxf((cz * Defs.CELL - Defs.HALF - a.z) / dz, 0.0)
-		t_delta_z = -Defs.CELL / dz
-	var t0 := 0.0
-	for _i in 48:
-		if cx < 0 or cz < 0 or cx >= Defs.GRID or cz >= Defs.GRID:
-			return 2.0
-		var t1 := minf(1.0, minf(t_max_x, t_max_z))
-		var cell := cz * Defs.GRID + cx
-		var hit := _cell_shot_hit(cell, a, b, t0, maxf(t1, t0), launch, shot != null)
-		if hit >= 0.0:
-			if shot != null:
-				var target := st.struct_at(cell)
-				shot.target_struct = target.id if target.camp >= 0 else -1
-			return hit
-		if t1 >= 1.0:
-			return 2.0
-		if t_max_x < t_max_z:
-			cx += step_x
-			t_max_x += t_delta_x
-		elif t_max_z < t_max_x:
-			cz += step_z
-			t_max_z += t_delta_z
-		else:
-			cx += step_x
-			cz += step_z
-			t_max_x += t_delta_x
-			t_max_z += t_delta_z
-		t0 = t1
-	return 2.0
+	return st.shot_line(a, b, launch, shot)
 
 
-func _cell_shot_hit(cell: int, a: Vector3, b: Vector3, t0: float, t1: float, launch: int, hero_shot: bool = false) -> float:
-	var s := st.struct_at(cell)
-	if s == null or s.id == launch or not (s.blocks and s.alive() or hero_shot and _camp_raising(s)):
-		return -1.0
-	# Сетка занимает 4×4 м, а сам помост открыт. Восходящий болт,
-	# направленный в дозорного, не должен застрять на внешней кромке клетки.
-	if s.kind == "camp_watch" and b.y > a.y:
-		var guard := _watch_guard(s)
-		if guard != null:
-			var chest := guard.pos + Vector3.UP * (guard.lift + 1.0)
-			var ray := (b - a).normalized()
-			if (chest - a).cross(ray).length() < float(Defs.ENEMIES[guard.kind]["r"]) + Defs.SHOT_MARGIN:
-				return -1.0
-	var top := _shot_top(s)
-	if lerpf(a.y, b.y, t0) < top:
-		return t0
-	if lerpf(a.y, b.y, t1) >= top:
-		return -1.0
-	var dy := b.y - a.y
-	if absf(dy) < 0.00001:
-		return -1.0
-	return (top - a.y) / dy
 
-
-## Верх строения для прямого выстрела. Стена — уже посчитанный ярус, башня — площадка.
 func _shot_top(s: GameState.Struct) -> float:
-	if s.camp >= 0:
-		return s.pos.y + s.top
-	if s.kind == "wall" or s.kind == "cwall" or s.kind == "rwall":
-		return _wall_top(s)
-	if s.kind == "tower" or s.kind == "gatetower":
-		return s.top
-	var info: Dictionary = Defs.STRUCT[s.kind]
-	return float(info.get("top", 0.0))
+	return st.shot_top(s)
 
 
 ## Попадание зажигает заново на полный срок. Камень и мост сюда не доходят: выстрел по ним не выпускается.

@@ -392,6 +392,7 @@ func _suite() -> bool:
 	ok = _run("escort_ambush", _escort_ambush) and ok
 	ok = _run("escort_dusk", _escort_dusk) and ok
 	ok = _run("shot_wall", _shot_wall) and ok
+	ok = _run("crossbow_block", _crossbow_block) and ok
 	ok = _run("shot_ballista_over", _shot_ballista_over) and ok
 	ok = _run("shot_ballista_tower", _shot_ballista_tower) and ok
 	ok = _run("shot_crossbow_wall", _shot_crossbow_wall) and ok
@@ -5834,6 +5835,61 @@ func _shot_wall() -> bool:
 	var gap := orc.hp
 	print("  арбалет героя: орк за стеной %.0f/%.0f, за проломом %.0f/%.0f" % [behind, full, gap, full])
 	return behind == full and gap < full
+
+
+## Сверяем метку на стене с настоящим выстрелом. В конце дальности тоже приходит stick.
+func _crossbow_block() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	if not st.has_method("crossbow_block"):
+		print("  нет прогноза попадания в своё строение")
+		return false
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	var client := GameState.new(WorldMap.new(7))
+	var yard := Vector3(-7.5, 0, 17.5)
+	var outside := Vector3(-11.7327, 0, 27.37357)
+	var foe := _plant(sim, "goblin", outside)
+	var wall := st._outer_wall_at(-11, Defs.WALL)
+	var ok := true
+	for place in ["стена", "перед стеной", "с настила", "вне дальности", "пролом"]:
+		h.pos = yard
+		h.shoot_cd = 0.0
+		foe.pos = outside
+		foe.hp = foe.max_hp
+		match place:
+			"перед стеной":
+				foe.pos = yard.move_toward(outside, 4.0)
+			"с настила":
+				h.pos = wall.pos + Vector3.UP * st._wall_deck(wall)
+			"вне дальности":
+				h.pos = wall.pos + Vector3.BACK * (Defs.BOLT_RANGE + 6.0)
+				foe.pos = wall.pos + Vector3.FORWARD * 4.0
+			"пролом":
+				wall.hp = 0.0
+		var dir := (foe.pos - h.pos).normalized()
+		sim.events.clear()
+		client.unpack_full(st.pack_full())
+		for packet: Array in st.pack_dynamic():
+			client.unpack_dynamic(packet, h.id)
+		var before := var_to_bytes(st.pack_full())
+		var mark: Vector3 = st.call("crossbow_block", h, dir)
+		var remote: Vector3 = client.call("crossbow_block", client.heroes[h.id], dir)
+		ok = before == var_to_bytes(st.pack_full()) and h.shoot_cd == 0.0 and st.shots.is_empty() and foe.hp == foe.max_hp and ok
+		sim.command(h.id, ["shoot", dir])
+		_fly_shots(sim, 1.0)
+		var stick := Vector3.INF
+		for ev: Array in sim.events:
+			if ev[0] == "fx" and ev[1] == "stick" and ev[3] == "arrow":
+				stick = ev[2]
+		var hit := foe.hp < foe.max_hp
+		print("  арбалет, %s: метка %s, клиент %s, болт %s, ранен %s" % [place, mark, remote, stick, hit])
+		if place == "стена":
+			ok = not hit and stick.distance_to(Vector3(-10.28648, 1.3, 24)) < 0.01 and ok
+			ok = mark.distance_to(stick) < 0.01 and remote.distance_to(stick) < 0.01 and ok
+		else:
+			ok = mark == Vector3.INF and remote == Vector3.INF and ok
+			ok = hit == (place != "вне дальности") and stick.is_finite() == (place == "вне дальности") and ok
+	return ok
 
 
 ## Болт с надвратной башни над стеной достаёт врага в поле.

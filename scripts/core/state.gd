@@ -2826,6 +2826,257 @@ func workshop_bonus(key: String) -> float:
 	return float(Defs.WORKSHOP_UPGRADES[key].bonus) if key in workshop_upgrades else 0.0
 
 
+# ---------- прямой выстрел ----------
+
+func wall_top(s: Struct) -> float:
+	match s.kind:
+		"wall", "rwall":
+			return Defs.WALL2_CREST if s.kind == "wall" and s.tier == 2 else Defs.WALL_TOP
+		"cwall":
+			return 3.7
+		"rgate":
+			return float(Defs.STRUCT["rgate"]["top"])
+	return 5.0
+
+
+## Недострой: уже оплачен, ещё не дом. Пустая площадка (полная прочность, не построена)
+## и руины готового дома сюда не входят.
+func camp_raising(s: Struct) -> bool:
+	return s.camp >= 0 and not s.built and s.hp > 0.0 and s.hp < s.max_hp - 0.5
+
+
+func watch_guard(tower: Struct) -> Enemy:
+	for e: Enemy in enemies.values():
+		if e.alive and e.watch_id == tower.id:
+			return e
+	return null
+
+
+func flies(e: Enemy) -> bool:
+	if e.air:
+		return true
+	return String(Defs.ENEMIES[e.kind].get("move", "")) == "fly"
+
+
+func seg_t(a: Vector3, b: Vector3, p: Vector3) -> float:
+	var ab := b - a
+	var len2 := ab.length_squared()
+	if len2 < 0.0001:
+		return 0.0
+	return clampf((p - a).dot(ab) / len2, 0.0, 1.0)
+
+
+func seg_dist(a: Vector3, b: Vector3, p: Vector3) -> float:
+	var ab := b - a
+	var len2 := ab.length_squared()
+	var t := 0.0 if len2 < 0.0001 else clampf((p - a).dot(ab) / len2, 0.0, 1.0)
+	var q := a + ab * t
+	return Vector2(q.x - p.x, q.z - p.z).length() + maxf(absf(q.y - p.y) - 1.4, 0.0)
+
+
+## То же по карте: высота летуна прямому снаряду с air не мешает.
+func seg_flat(a: Vector3, b: Vector3, p: Vector3) -> float:
+	var ab := Vector2(b.x - a.x, b.z - a.z)
+	var len2 := ab.length_squared()
+	var rel := Vector2(p.x - a.x, p.z - a.z)
+	var t := 0.0 if len2 < 0.0001 else clampf(rel.dot(ab) / len2, 0.0, 1.0)
+	var q := Vector2(a.x, a.z) + ab * t
+	return q.distance_to(Vector2(p.x, p.z))
+
+
+## Верх строения для прямого выстрела. Стена — уже посчитанный ярус, башня — площадка.
+func shot_top(s: Struct) -> float:
+	if s.camp >= 0:
+		return s.pos.y + s.top
+	if s.kind == "wall" or s.kind == "cwall" or s.kind == "rwall":
+		return wall_top(s)
+	if s.kind == "tower" or s.kind == "gatetower":
+		return s.top
+	var info: Dictionary = Defs.STRUCT[s.kind]
+	return float(info.get("top", 0.0))
+
+
+## Доля отрезка, на которой прямая выстрела впервые проходит клетку стоящего строения
+## ниже его верха. Больше единицы — линия свободна. launch — башня орудия: с её
+## площадки болт уходит и о неё саму не гаснет. Навесные снаряды сюда не попадают.
+func shot_line(a: Vector3, b: Vector3, launch: int, shot: Shot = null) -> float:
+	var dx := b.x - a.x
+	var dz := b.z - a.z
+	var cx := int(floor((a.x + Defs.HALF) / Defs.CELL))
+	var cz := int(floor((a.z + Defs.HALF) / Defs.CELL))
+	var step_x := 0
+	var step_z := 0
+	var t_max_x := 2.0
+	var t_max_z := 2.0
+	var t_delta_x := 2.0
+	var t_delta_z := 2.0
+	if dx > 0.0001:
+		step_x = 1
+		t_max_x = maxf(((cx + 1) * Defs.CELL - Defs.HALF - a.x) / dx, 0.0)
+		t_delta_x = Defs.CELL / dx
+	elif dx < -0.0001:
+		step_x = -1
+		t_max_x = maxf((cx * Defs.CELL - Defs.HALF - a.x) / dx, 0.0)
+		t_delta_x = -Defs.CELL / dx
+	if dz > 0.0001:
+		step_z = 1
+		t_max_z = maxf(((cz + 1) * Defs.CELL - Defs.HALF - a.z) / dz, 0.0)
+		t_delta_z = Defs.CELL / dz
+	elif dz < -0.0001:
+		step_z = -1
+		t_max_z = maxf((cz * Defs.CELL - Defs.HALF - a.z) / dz, 0.0)
+		t_delta_z = -Defs.CELL / dz
+	var t0 := 0.0
+	for _i in 48:
+		if cx < 0 or cz < 0 or cx >= Defs.GRID or cz >= Defs.GRID:
+			return 2.0
+		var t1 := minf(1.0, minf(t_max_x, t_max_z))
+		var cell := cz * Defs.GRID + cx
+		var hit := _cell_shot_hit(cell, a, b, t0, maxf(t1, t0), launch, shot != null)
+		if hit >= 0.0:
+			if shot != null:
+				var target := struct_at(cell)
+				shot.target_struct = target.id if target.camp >= 0 else -1
+			return hit
+		if t1 >= 1.0:
+			return 2.0
+		if t_max_x < t_max_z:
+			cx += step_x
+			t_max_x += t_delta_x
+		elif t_max_z < t_max_x:
+			cz += step_z
+			t_max_z += t_delta_z
+		else:
+			cx += step_x
+			cz += step_z
+			t_max_x += t_delta_x
+			t_max_z += t_delta_z
+		t0 = t1
+	return 2.0
+
+
+func _cell_shot_hit(cell: int, a: Vector3, b: Vector3, t0: float, t1: float, launch: int, hero_shot: bool = false) -> float:
+	var s := struct_at(cell)
+	if s == null or s.id == launch or not (s.blocks and s.alive() or hero_shot and camp_raising(s)):
+		return -1.0
+	# Сетка занимает 4×4 м, а сам помост открыт. Восходящий болт,
+	# направленный в дозорного, не должен застрять на внешней кромке клетки.
+	if s.kind == "camp_watch" and b.y > a.y:
+		var guard := watch_guard(s)
+		if guard != null:
+			var chest := guard.pos + Vector3.UP * (guard.lift + 1.0)
+			var ray := (b - a).normalized()
+			if (chest - a).cross(ray).length() < float(Defs.ENEMIES[guard.kind]["r"]) + Defs.SHOT_MARGIN:
+				return -1.0
+	var top := shot_top(s)
+	if lerpf(a.y, b.y, t0) < top:
+		return t0
+	if lerpf(a.y, b.y, t1) >= top:
+		return -1.0
+	var dy := b.y - a.y
+	if absf(dy) < 0.00001:
+		return -1.0
+	return (top - a.y) / dy
+
+
+## Уклон болта задаёт только видимая цель. Свой парапет, как площадка
+## орудия, не перехватывает выстрел. Дальше все преграды проверяет shot_line.
+func hero_arrow(h: Hero, shot: Shot, dir: Vector3) -> Vector3:
+	var origin := shot.pos
+	var wall := _outer_wall_at(h.pos.x, h.pos.z)
+	if wall != null and on_wall_walk(h.pos):
+		shot.launch = wall.id
+	var flat := Vector3(dir.x, 0.0, dir.z)
+	if flat.length() < 0.001:
+		return dir
+	flat = flat.normalized()
+	var best: Enemy = null
+	var best_t := Defs.BOLT_RANGE
+	for e in enemies.values():
+		var foe: Enemy = e
+		if not foe.alive or (shot.launch < 0 and foe.watch_id < 0 and not flies(foe)):
+			continue
+		var rel := Vector3(foe.pos.x - origin.x, 0.0, foe.pos.z - origin.z)
+		var along := rel.dot(flat)
+		if along < 0.4 or along >= best_t:
+			continue
+		var off := rel - flat * along
+		var slack := float(Defs.ENEMIES[foe.kind]["r"]) + Defs.SHOT_MARGIN
+		if off.length() > slack:
+			continue
+		if not sight_at(foe.pos.x, foe.pos.z, 1.0 if is_night() else 0.0):
+			continue
+		best_t = along
+		best = foe
+	if best == null:
+		return dir
+	var to := best.pos + Vector3(0.0, 1.0 + best.lift, 0.0) - origin
+	# Для наземных целей сохраняем азимут игрока и раскрытие веера.
+	if best.watch_id < 0 and not flies(best):
+		to = flat * best_t + Vector3.UP * to.y
+	if to.length() < 0.05:
+		return dir
+	return to.normalized()
+
+
+func shot_hits_enemy(s: Shot, prev: Vector3, e: Enemy, block_t: float) -> bool:
+	if flies(e) and e.lift > Defs.SWORD_LIFT and not Defs.shot_air(s.kind):
+		return false
+	var r := float(Defs.ENEMIES[e.kind]["r"])
+	var c: Vector3 = e.pos + Vector3(0, 1.0 + e.lift, 0)
+	if absf(c.x - s.pos.x) > 6.0 or absf(c.z - s.pos.z) > 6.0:
+		return false
+	if seg_t(prev, s.pos, c) >= block_t:
+		return false
+	var gap := seg_dist(prev, s.pos, c)
+	if flies(e) and Defs.shot_air(s.kind):
+		gap = seg_flat(prev, s.pos, c)
+	return gap < r + Defs.SHOT_MARGIN
+
+
+## Старт, уклон и срок полёта обычного болта одинаковы у хоста и под прицелом.
+func aim_crossbow(h: Hero, s: Shot, dir: Vector3) -> void:
+	s.pos = h.pos + Vector3(0, 1.3, 0) + dir * 0.6
+	s.dir = hero_arrow(h, s, dir)
+	s.speed = Defs.BOLT_SPEED
+	var span := Vector2(s.dir.x, s.dir.z).length()
+	s.dur = Defs.BOLT_RANGE / (Defs.BOLT_SPEED * maxf(span, 0.05))
+
+
+## Прогноз только по видимым противникам на их нынешних местах.
+## Короткие отрезки важны: цель вплотную к стене болт может задеть на предыдущем шаге.
+func crossbow_block(h: Hero, dir: Vector3) -> Vector3:
+	if h == null or not h.alive or h.mount >= 0:
+		return Vector3.INF
+	var flat := Vector3(dir.x, 0.0, dir.z)
+	if flat.length() <= 0.001:
+		return Vector3.INF
+	var s := Shot.new()
+	s.kind = "arrow"
+	aim_crossbow(h, s, flat.normalized())
+	var until := s.pos + s.dir * (s.speed * (s.dur + Defs.TICK))
+	var possible: Array[Enemy] = []
+	for e: Enemy in enemies.values():
+		if e.alive and seg_flat(s.pos, until, e.pos) < float(Defs.ENEMIES[e.kind]["r"]) + Defs.SHOT_MARGIN:
+			possible.append(e)
+	var night := 1.0 if is_night() else 0.0
+	var step := s.dir * s.speed * Defs.TICK
+	while s.t < s.dur:
+		var prev := s.pos
+		s.pos += step
+		s.t += Defs.TICK
+		var block_t := shot_line(prev, s.pos, s.launch, s)
+		for e in possible:
+			if shot_hits_enemy(s, prev, e, block_t) and sight_at(e.pos.x, e.pos.z, night):
+				return Vector3.INF
+		if block_t <= 1.0:
+			# Лагерь — разрушаемая цель. Предупреждаем лишь о бесполезном выстреле.
+			return prev.lerp(s.pos, block_t) if s.target_struct < 0 else Vector3.INF
+		if s.pos.y < ground(s.pos.x, s.pos.z) - 0.1:
+			break
+	return Vector3.INF
+
+
 func weapon_range(kind: String) -> float:
 	return float(Defs.WEAPONS[kind]["range"]) * (1.0 + workshop_bonus("range"))
 

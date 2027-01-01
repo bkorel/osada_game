@@ -34,6 +34,9 @@ var primary_button: PrimaryWeaponButton
 var ranged_primary := false
 var gather_dir := Vector3.ZERO
 var _gather_mark: Control
+var crossbow_cursor := Vector2.INF
+var _crossbow_mark: Control
+var _crossbow_label: Label
 var _weapon_help: String
 var _battle_help: String
 var hero_rects: Array[Rect2] = []
@@ -558,6 +561,8 @@ func _notification(what: int) -> void:
 	if what == NOTIFICATION_PAUSED:
 		_goal_flag.hide()
 		_repair_mark.hide()
+		_crossbow_mark.hide()
+		_crossbow_label.hide()
 		_danger.hide()
 	_prompts.modulate.a = alpha
 	_tip.modulate.a = alpha
@@ -592,6 +597,26 @@ func setup(p_state: GameState, p_fog: FogView, p_id: int) -> void:
 	_gather_mark.draw.connect(_draw_gather_mark)
 	_gather_mark.hide()
 	root.add_child(_gather_mark)
+
+	_crossbow_mark = Control.new()
+	_crossbow_mark.size = Vector2(26, 26)
+	_crossbow_mark.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_crossbow_mark.draw.connect(_draw_crossbow_mark)
+	_crossbow_mark.hide()
+	root.add_child(_crossbow_mark)
+	_crossbow_label = _label(17, Color("ffe1ae"))
+	_crossbow_label.text = "Преграда"
+	var backing := StyleBoxFlat.new()
+	backing.bg_color = Color("30170cec")
+	backing.set_corner_radius_all(5)
+	backing.content_margin_left = 9
+	backing.content_margin_right = 9
+	backing.content_margin_top = 2
+	backing.content_margin_bottom = 2
+	_crossbow_label.add_theme_stylebox_override("normal", backing)
+	_crossbow_label.hide()
+	root.add_child(_crossbow_label)
+	_crossbow_label.reset_size()
 
 	_hurt = ColorRect.new()
 	_hurt.set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -1014,16 +1039,60 @@ func _draw_gather_mark() -> void:
 
 ## Один поиск для текста и метки: gather_target уже выбрал дерево через node_in_reach,
 ## сравнил его с шахтой и кустом, а прицел арбалета учёл видимых врагов.
-func _gather_hint(h: GameState.Hero) -> Dictionary:
-	if h == null or not h.alive or h.mount >= 0 or st.over != "" or choice_open() or plan.visible \
-			or abilities.selected != 0 or gather_dir == Vector3.ZERO:
-		return {}
-	var got := primary_gather_target(h, gather_dir)
+func _primary_hint(h: GameState.Hero) -> Dictionary:
+	var active := _can_switch_primary(h) and not plan.visible and abilities.selected == 0 and gather_dir != Vector3.ZERO
+	var got := primary_gather_target(h, gather_dir) if active else {}
+	# Во время замаха gather_dir хранит старое направление инструмента.
+	_crossbow_mark.visible = active and ranged_primary and h.swing < 0.0 and got.is_empty() and _place_crossbow_hint(h)
+	_crossbow_label.visible = _crossbow_mark.visible
 	if not got.is_empty():
 		var pos: Vector3 = got["pos"]
 		if not _fog.seen(pos.x, pos.z):
 			return {}
 	return got
+
+
+func _draw_crossbow_mark() -> void:
+	var center := _crossbow_mark.size * 0.5
+	_crossbow_mark.draw_circle(center, 12.0, Color("321611df"), true, -1.0, true)
+	_crossbow_mark.draw_circle(center, 10.5, Color("ff8860"), false, 1.8, true)
+	for line in [Vector2(4.5, 4.5), Vector2(4.5, -4.5)]:
+		_crossbow_mark.draw_line(center - line, center + line, Color("ffe3b5"), 2.6, true)
+
+
+func _place_crossbow_hint(h: GameState.Hero) -> bool:
+	var bounds := get_viewport().get_visible_rect()
+	if not bounds.has_point(crossbow_cursor) or over_panel(crossbow_cursor) or not _fog.seen(h.aim.x, h.aim.z):
+		return false
+	var hit := st.crossbow_block(h, gather_dir)
+	if not hit.is_finite() or not _fog.seen(hit.x, hit.z):
+		return false
+	var cam := get_viewport().get_camera_3d()
+	if cam == null or not cam.is_position_in_frustum(hit):
+		return false
+	var at := cam.unproject_position(hit)
+	if over_panel(at):
+		return false
+	_crossbow_mark.position = at - _crossbow_mark.size * 0.5
+	var sz := _crossbow_label.size
+	# Под прицелом, при тесноте сверху или сбоку. Оставляем саму преграду видимой.
+	var offsets := [Vector2(-sz.x * 0.5, 22.0), Vector2(-sz.x * 0.5, -sz.y - 18.0),
+			Vector2(20, -sz.y * 0.5), Vector2(-sz.x - 20, -sz.y * 0.5)]
+	for offset: Vector2 in offsets:
+		var pos := (crossbow_cursor + offset).round()
+		pos.x = clampf(pos.x, 5.0, bounds.end.x - sz.x - 5.0)
+		var rect := Rect2(pos, sz)
+		if not bounds.encloses(rect) or rect.intersects(_crossbow_mark.get_rect()) or rect.has_point(crossbow_cursor):
+			continue
+		var free := true
+		for panel in _panels:
+			if panel.is_visible_in_tree() and panel.get_global_rect().intersects(rect):
+				free = false
+				break
+		if free:
+			_crossbow_label.position = pos
+			return true
+	return false
 
 
 ## Одни и те же подписи в подсказке и над домиком после удара.
@@ -1082,7 +1151,8 @@ func battle_roster() -> Roster:
 
 ## Временные надписи пропускают мышь, но место под ними для цифр занято.
 func number_panels() -> Array[Control]:
-	var panels: Array[Control] = [_banner, _banner_sub, _toast, _dead, _tip, _reload, plan, journal, _choice, _gear, _army]
+	var panels: Array[Control] = [_banner, _banner_sub, _toast, _dead, _tip, _reload,
+			_crossbow_mark, _crossbow_label, plan, journal, _choice, _gear, _army]
 	panels.append_array(_panels)
 	return panels
 
@@ -1933,7 +2003,7 @@ func _process(dt: float) -> void:
 	minimap.preview_road = false
 	if not minimap.watch_points.is_empty():
 		minimap.watch_points = []
-	var gather := _gather_hint(h)
+	var gather := _primary_hint(h)
 	var carried := h.carried() if h != null else 0
 	var capacity := st.carry_cap()
 	if h != null:

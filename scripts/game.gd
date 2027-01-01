@@ -863,6 +863,7 @@ func _combat_point(mouse: Vector2) -> Variant:
 
 func _input_frame(dt: float) -> void:
 	var h: GameState.Hero = st.heroes.get(my_id)
+	hud.crossbow_cursor = Vector2.INF
 	if h == null or st.over != "":
 		return
 	if not hud.placing_depot() and hud.abilities.selected == 0 and (_key(KEY_P) or _key(KEY_O)):
@@ -877,6 +878,7 @@ func _input_frame(dt: float) -> void:
 			var hit: Variant = _combat_point(mouse)
 			if hit != null:
 				_aim = hit
+				hud.crossbow_cursor = mouse
 				if hold_target:
 					_catapult_mouse = mouse
 	var dir := _movement_input()
@@ -897,6 +899,8 @@ func _input_frame(dt: float) -> void:
 			# пешком без мыши герой бьёт и стреляет туда, куда смотрит
 			_aim = h.pos + Vector3(-sin(h.yaw), 0, -cos(h.yaw)) * 6.0
 		_aim.y = st.ground(_aim.x, _aim.z)
+		if hud.ranged_primary and h.mount < 0 and not cam.is_position_behind(_aim):
+			hud.crossbow_cursor = cam.unproject_position(_aim)
 	var aim_dir := Vector3(_aim.x - h.pos.x, 0, _aim.z - h.pos.z)
 	aim_dir = aim_dir.normalized() if aim_dir.length() > 0.2 else Vector3(0, 0, -1)
 	# На клиенте холод тикает между снимками; хост подставит своё значение следующим пакетом.
