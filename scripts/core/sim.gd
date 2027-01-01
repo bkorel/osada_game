@@ -12239,77 +12239,104 @@ func _dial_friend(goal: int, need: PackedInt32Array, marks: PackedByteArray = Pa
 	if goal < 0 or goal >= n or open[goal] != 1:
 		_dial_full = true
 		return dist
-	var mark := PackedByteArray()
-	mark.resize(n)
-	var left := 0
-	for c in need:
-		var i := int(c)
-		if i < 0 or i >= n or mark[i] != 0:
-			continue
-		mark[i] = 1
-		left += 1
+	# При неизменной цели отряд использует поле и для тех, кто позже выйдет
+	# из казармы. Если все уже на цели, как и при пустом списке, оставляем полное поле.
+	var seek_units := false
+	for i in need:
+		if i >= 0 and i < n and i != goal:
+			seek_units = true
+			break
+	# В копии сетки 1 — свободна, 2 — закрыта, 0 — уже в очереди. Каждая
+	# клетка попадает туда один раз, поэтому места под всю карту достаточно.
+	var pending := open.duplicate()
+	pending[goal] = 0
 	var q := PackedInt32Array()
 	q.resize(n)
-	var qh := 0
-	var qt := 0
+	q[0] = goal
 	dist[goal] = 0
-	q[qt] = goal
-	qt += 1
-	if mark[goal] == 1:
-		left -= 1
-	# Обрыв на первом своём оставлял дыру в шаге от него: клетка есть, соседей нет, отряд вставал.
-	# Досчитываем ещё несколько шагов, чтобы обойти угол ворот. Нет своих в проходимых клетках — весь двор.
-	var guard := left
+	var qh := 0
+	var qt := 1
+	var depth := 0
 	var limit := INF
 	var best := INF
-	var has_marks := not marks.is_empty()
-	if has_marks and goal < marks.size() and marks[goal] > 0:
-		best = marks[goal] - 1
+	var marks_size := marks.size()
 	var full := true
 	while qh < qt:
-		var c := q[qh]
-		qh += 1
-		var dc: int = dist[c]
-		if dc > limit or (span >= 0 and dc > span) or (has_marks and best < INF and dc > best):
+		# В очереди целиком лежит слой одной длины. Проверяем остановку для
+		# всего слоя до раскрытия соседей, чтобы не захватить лишнюю полосу.
+		var end := qt
+		if marks_size > 0:
+			for i in range(qh, end):
+				var at := q[i]
+				if at < marks_size and marks[at] > 0:
+					best = mini(best, depth + marks[at] - 1)
+		if depth >= limit or depth >= best:
 			full = false
 			break
-		# Слой ближайшей цели уже в очереди: соседей за ним не раскрываем.
-		# Очередь тут кончается сама, break по dc > best не срабатывает. Без пометки
-		# обход числится полным, хотя клетки дальше цели не считали.
-		if has_marks and best < INF and dc >= best:
-			full = false
-			continue
-		if span >= 0 and dc >= span:
-			continue
-		var cx := c % g
-		var cz := int(c / g)
-		var base := dist[c] + 1
-		for k in 8:
-			var dx := int(STEP_X[k])
-			var dz := int(STEP_Z[k])
-			var nx: int = cx + dx
-			var nz: int = cz + dz
-			if nx < 0 or nz < 0 or nx >= g or nz >= g:
-				continue
-			var nc := nz * g + nx
-			if open[nc] != 1 or dist[nc] < INF:
-				continue
-			if dx != 0 and dz != 0:
-				if open[cz * g + nx] != 1 or open[nz * g + cx] != 1:
-					continue
-			dist[nc] = base
-			if has_marks and nc < marks.size() and marks[nc] > 0 and base < best and (span < 0 or base <= span):
-				best = mini(best, base + marks[nc] - 1)
-			if qt >= q.size():
-				full = false
-				break
-			q[qt] = nc
-			qt += 1
-			if mark[nc] == 1:
-				mark[nc] = 2
-				left -= 1
-		if guard > 0 and left <= 0 and limit == INF:
-			limit = dist[c] + 6
+		if span >= 0 and depth >= span:
+			break
+		if seek_units and limit == INF:
+			# За последним бойцом оставляем прежние шесть шагов на обход ворот.
+			limit = depth + 6
+			for i in need:
+				if i >= 0 and i < n and dist[i] == INF:
+					limit = INF
+					break
+		depth += 1
+		while qh < end:
+			var c := q[qh]
+			qh += 1
+			# На краю карты заменяем отсутствующий шаг нулевым.
+			# В таком случае диагональ совпадёт с уже проверенной прямой.
+			var x := c % g
+			var east := 1 if x < g - 1 else 0
+			var west := 1 if x > 0 else 0
+			var right := c + east
+			var left := c - west
+			var down := c + g if c < n - g else c
+			var up := c - g if c >= g else c
+			if pending[right] == 1:
+				pending[right] = 0
+				dist[right] = depth
+				q[qt] = right
+				qt += 1
+			if pending[left] == 1:
+				pending[left] = 0
+				dist[left] = depth
+				q[qt] = left
+				qt += 1
+			if pending[down] == 1:
+				pending[down] = 0
+				dist[down] = depth
+				q[qt] = down
+				qt += 1
+			if pending[up] == 1:
+				pending[up] = 0
+				dist[up] = depth
+				q[qt] = up
+				qt += 1
+			# Все проходимые стороны уже отмечены нулём. Диагональ разрешена,
+			# только если обе её стороны открыты.
+			if pending[down + east] == 1 and pending[down] == 0 and pending[right] == 0:
+				pending[down + east] = 0
+				dist[down + east] = depth
+				q[qt] = down + east
+				qt += 1
+			if pending[up + east] == 1 and pending[up] == 0 and pending[right] == 0:
+				pending[up + east] = 0
+				dist[up + east] = depth
+				q[qt] = up + east
+				qt += 1
+			if pending[down - west] == 1 and pending[down] == 0 and pending[left] == 0:
+				pending[down - west] = 0
+				dist[down - west] = depth
+				q[qt] = down - west
+				qt += 1
+			if pending[up - west] == 1 and pending[up] == 0 and pending[left] == 0:
+				pending[up - west] = 0
+				dist[up - west] = depth
+				q[qt] = up - west
+				qt += 1
 	_dial_full = full
 	return dist
 

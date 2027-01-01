@@ -413,6 +413,7 @@ func _suite() -> bool:
 	ok = _run("veteran_net", _veteran_net) and ok
 	ok = _run("hero_gate", _hero_gate) and ok
 	ok = _run("north_gate", _north_gate) and ok
+	ok = _run("friend_paths", _friend_paths) and ok
 	ok = _run("army_sortie", _army_sortie) and ok
 	ok = _run("army_at_wall", _army_at_wall) and ok
 	ok = _run("army_around", _army_around) and ok
@@ -6926,6 +6927,43 @@ func _wait_south(sim: Sim, st: GameState, seconds: float) -> bool:
 		if leader != null and _south_meet(leader.pos):
 			return true
 	return false
+
+
+## В углу карты одна закрытая клетка не даёт срезать угол. Соседей через край ряда нет.
+## Подкрепление пользуется тем же полем, даже если весь отряд уже стоял на цели.
+func _friend_paths() -> bool:
+	var sim := Sim.new(GameState.new(WorldMap.new(7)), 7)
+	var g := Defs.GRID
+	var n := g * g
+	sim._open.resize(n)
+	sim._open.fill(1)
+	sim._open[1] = 2
+	sim._open_gen = sim._pass_gen
+	var all := sim._dial_friend(0, PackedInt32Array([0, 0]))
+	if not sim._dial_full or all[1] != Sim.INF or all[g + 1] != 2 or all[g - 1] != g or all[n - 1] != g:
+		return false
+	var last := g * 8 + 2
+	var near := sim._dial_friend(0, PackedInt32Array([0, last, last]))
+	if sim._dial_full or near[last] != 8 or near[g * 14] != 14 or near[g * 15] != Sim.INF:
+		return false
+	# Метка в двух шагах разрешает ещё четыре шага. Метка в пяти останавливает раньше.
+	var marks := PackedByteArray()
+	marks.resize(n)
+	marks[g + 1] = 5
+	marks[g * 5] = 1
+	var marked := sim._dial_friend(0, PackedInt32Array(), marks)
+	if sim._dial_full or marked[g * 5] != 5 or marked[g * 6] != Sim.INF:
+		return false
+	var capped := sim._dial_friend(0, PackedInt32Array(), marks, 3)
+	for c in n:
+		if near[c] != (all[c] if all[c] <= 14 else Sim.INF):
+			return false
+		if marked[c] != (all[c] if all[c] <= 5 else Sim.INF):
+			return false
+		if capped[c] != (all[c] if all[c] <= 3 else Sim.INF):
+			return false
+	print("  путь своих: угол, подкрепление, запас шагов, две метки и предел совпали")
+	return true
 
 
 ## Ночь, враг с юга: командир снаружи у южных ворот, мечники при нём, враг ранен солдатами.
