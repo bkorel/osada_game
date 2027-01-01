@@ -1351,7 +1351,7 @@ func _fire(h: GameState.Hero, target: Vector3) -> void:
 
 ## Общий выстрел орудия: и герой, и расчёт. owner −1 — не герой, «задел своих» ему не сказать.
 func _loose_weapon(s: GameState.Struct, target: Vector3, owner: int, cd_mul: float, soldier_id: int = -1, crew_mark: Array = []) -> void:
-	if s.weapon == "" or s.cd > 0.0 or (s.kind == "gun_platform" and (not s.alive() or not target.is_finite())):
+	if s.weapon == "" or s.cd > 0.0 or s.hot_until > st.time or (s.kind == "gun_platform" and (not s.alive() or not target.is_finite())):
 		return
 	var w: Dictionary = Defs.WEAPONS[s.weapon]
 	target = st.weapon_target(s, target)
@@ -1918,6 +1918,10 @@ func _wave_retreat() -> void:
 	_field_out_build()
 	for e: GameState.Enemy in st.enemies.values():
 		if not e.alive or e.camp >= 0:
+			continue
+		if e.egg_time > 0.0:
+			# На рассвете огонь гаснет. Возвращаться на базу некому.
+			_forget_enemy(e)
 			continue
 		e.retreat = true
 		e.attack_t = -1.0
@@ -3687,17 +3691,19 @@ func _garrison_hit(e: GameState.Enemy, amount: float, how: String, soldier_id: i
 	if u == null or hero_id >= 0:
 		_damage_enemy(e, amount, how, hero_id, tone)
 		return
-	if not e.alive or amount <= 0.0:
+	if not e.alive or amount <= 0.0 or e.egg_time > Defs.PHOENIX_HATCH:
 		return
 	# Добивший не помогает сам себе. Выживет цель — вернём бойца в список.
 	e.helpers.erase(u.id)
 	var before := e.hp
+	var egg := e.egg_time
 	_striker = u
 	_from_watch = watch
 	_damage_enemy(e, amount, how, hero_id, tone)
 	_striker = null
 	_from_watch = false
-	_earn_xp(u, (before - e.hp) * Defs.XP_DAMAGE)
+	var lost := before if egg == 0.0 and e.egg_time > 0.0 else before - e.hp
+	_earn_xp(u, lost * Defs.XP_DAMAGE)
 	if e.alive:
 		e.helpers[u.id] = true
 	else:
@@ -3707,7 +3713,7 @@ func _garrison_hit(e: GameState.Enemy, amount: float, how: String, soldier_id: i
 # ---------- враги ----------
 
 func _damage_enemy(e: GameState.Enemy, amount: float, how: String, hero_id: int = -1, tone: String = "foe") -> void:
-	if not e.alive:
+	if not e.alive or e.egg_time > Defs.PHOENIX_HATCH:
 		return
 	var hero: GameState.Hero = st.heroes.get(hero_id)
 	if hero != null:
@@ -3726,15 +3732,19 @@ func _damage_enemy(e: GameState.Enemy, amount: float, how: String, hero_id: int 
 				band.reply_by = 0.0
 	if e.hp < 0.0:
 		e.hp = 0.0
+	var falls := e.hp <= 0.0 and e.kind == "phoenix" and e.egg_time == 0.0 and not e.retreat
 	if st.is_night():
-		_tally.hit(e, before - e.hp, how, hero, _striker, _from_watch)
+		_tally.hit(e, before - e.hp, how, hero, _striker, _from_watch, falls)
 	if e.wild_owner != "" and e.hp < before and hero != null and hero.look == e.wild_owner:
 		WildQuests.contact(self, e)
-	if hero != null and e.hp < before and e.hp > 0.0:
+	if hero != null and e.hp < before and (e.hp > 0.0 or falls):
 		e.hero_helpers[hero.look] = true
 	# Броня стрелы уже в amount. Цифра — сколько жизни реально ушло, не замах.
 	_float_hurt(_num_key("e", e.id), before - e.hp, e.pos + Vector3(0, 1.0 + e.lift, 0), tone, e.hp <= 0.0)
 	_fx("hit", e.pos + Vector3(0, 1.0 + e.lift, 0), e.id, how)
+	if falls:
+		Phoenix.fall(self, e)
+		return
 	if e.hp <= 0.0:
 		e.alive = false
 		e.hp = 0.0
@@ -3747,6 +3757,10 @@ func _damage_enemy(e: GameState.Enemy, amount: float, how: String, hero_id: int 
 			CannonTrophy.drop(self, e.pos)
 		if e.trophy_guard:
 			CannonTrophy.killed(self, e)
+		if e.kind == "phoenix":
+			e.spent = true
+			if e.egg_time > 0.0:
+				_fx("phoenix", e.pos, "broken")
 		if e.ambusher:
 			_escort.killed(e)
 		# Некромант не должен поднимать труп внутри непроходимой вышки.
@@ -3886,6 +3900,9 @@ func _tick_enemy(e: GameState.Enemy, dt: float) -> void:
 			e.pos.y = st.ground(e.pos.x, e.pos.z)
 		if st.time - e.died > Defs.CORPSE_TIME:
 			_forget_enemy(e)
+		return
+	if e.egg_time > 0.0:
+		Phoenix.incubate(self, e, dt)
 		return
 	if e.watch_id >= 0:
 		_watch_step(e, d, dt)
@@ -4032,6 +4049,9 @@ func _move_enemy(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
 	if not st.deep_moats.is_empty() and _fill_crossing(e, d, dt):
 		return
 	# Раньше выбора героя: иначе лучник бросит ворота и пойдёт стрелять в людей.
+	if d["role"] == "phoenix":
+		Phoenix.step(self, e, d, dt)
+		return
 	if d["role"] == "incendiary":
 		_incendiary(e, d, dt)
 		return
@@ -4348,7 +4368,7 @@ func _shaman_tend(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
 
 
 func _shaman_patient(e: GameState.Enemy, o: GameState.Enemy, radius: float) -> bool:
-	if o == e or not o.alive or o.camp >= 0:
+	if o == e or not o.alive or o.camp >= 0 or o.egg_time > 0.0:
 		return false
 	var od: Dictionary = Defs.ENEMIES[o.kind]
 	if od.get("machine", false):
@@ -4742,6 +4762,9 @@ func _strike(e: GameState.Enemy, d: Dictionary) -> void:
 		e.cannon_fired = fire_enemy_ball(e, muzzle, e.cannon_aim, e.damage(float(d["struct"]))) != null
 		if not e.cannon_fired:
 			e.target_struct = -1
+		return
+	if e.kind == "phoenix":
+		Phoenix.hit(self, e, d)
 		return
 	if e.wild_owner != "" and e.kind != "wolf":
 		WildQuests.hit(self, e, d)
@@ -11148,7 +11171,7 @@ func _crew_mage(u: GameState.Soldier, spec: Dictionary) -> void:
 
 ## Ночью и только пока герой не у орудия. Цель уже с разбросом, стреляет тот же код, что у героя.
 func _crew_weapon(u: GameState.Soldier, tower: GameState.Struct) -> void:
-	if st.phase != "night" or tower.user >= 0 or tower.cd > 0.0 or tower.weapon == "":
+	if st.phase != "night" or tower.user >= 0 or tower.cd > 0.0 or tower.hot_until > st.time or tower.weapon == "":
 		return
 	var marks: Array = _crew_mark(tower)
 	if marks.is_empty():

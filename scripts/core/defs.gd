@@ -699,6 +699,13 @@ const WEB_CD := 9.0
 const WEB_GRACE := 3.0
 const WEB_RANGE := 7.0
 const WEB_RADIUS := 0.8
+const PHOENIX_FALL := 0.8
+const PHOENIX_HATCH := 8.0
+const PHOENIX_EGG_HP := 96.0
+const PHOENIX_RISE := 0.55
+const PHOENIX_HEAT := 8.0
+const PHOENIX_SEEK := 0.35
+const PHOENIX_CLIMB := 8.0
 
 const ENEMIES := {
 	"goblin": {"h": 1.3, "name": "Гоблин", "faction": "horde", "hp": 34.0, "speed": 5.4, "r": 0.4, "dmg": 6.0, "struct": 5.0, "cd": 0.85, "reach": 1.5, "hit": 0.43, "alen": 0.45, "pace": 2.0, "move": "ground", "role": "melee", "cost": 1.0, "wood_bonus": 1.6, "light": {"bone": "hand_l", "off": Vector3(0, 0.45, 0), "color": TORCH_COLOR, "range": 9.0, "atten": 1.3, "day": 0.5, "night": 2.4, "flick": TORCH_FLICK, "fire": {"kind": "flame", "at": [Vector3(0, 0.45, 0)]}}},
@@ -750,6 +757,7 @@ const ENEMIES := {
 	"cursed_archer": {"h": 1.85, "name": "Проклятый лучник", "hint": "Павший защитник. Стреляет в бывших товарищей.", "faction": "necropolis", "hp": 55.0, "speed": 3.5, "r": 0.42, "dmg": 10.0, "struct": 4.0, "cd": 1.7, "reach": 1.4, "range": 19.0, "hit": 0.58, "alen": 0.8, "pace": 1.3, "move": "ground", "role": "shooter", "shot": "arrow", "cost": 2.5, "back": true, "raise": "never"},
 	"broodmother": {"h": 3.8, "name": "Паучиха", "faction": "beasts", "hp": 740.0, "speed": 3.7, "r": 1.45, "dmg": 26.0, "struct": 42.0, "cd": 1.1, "reach": 2.0, "hit": 0.58, "alen": 0.7, "pace": 5.0, "move": "climb", "role": "melee", "cost": 32.0, "big": true, "crystals": 2},
 	"centipede": {"h": 2.9, "name": "Мохнатая сколопендра", "hint": "Роет ход под стеной. У входа или выхода обрушь его клавишей E.", "faction": "beasts", "hp": 1450.0, "speed": 3.25, "r": 1.25, "dmg": 32.0, "struct": 62.0, "cd": 1.3, "reach": 2.6, "hit": 0.48, "alen": 0.88, "move": "ground", "role": "melee", "cost": 38.0, "big": true, "bar": true, "crystals": 3},
+	"phoenix": {"h": 2.35, "name": "Феникс", "faction": "horde", "hp": 610.0, "speed": 8.2, "r": 1.04, "dmg": 30.0, "struct": 52.0, "cd": 1.6, "reach": 2.65, "hit": 0.5, "alen": 0.84, "pace": 8.2, "move": "fly", "role": "phoenix", "cost": 35.0, "alt": 7.6, "bar": true, "big": true, "crystals": 3, "light": {"bone": "", "off": Vector3.ZERO, "color": Color(1.0, 0.39, 0.075), "range": 15.8, "atten": 1.15, "day": 0.0, "night": 5.3, "flick": TORCH_FLICK}},
 }
 
 const FACTION_NAME := {"horde": "Орда", "beasts": "Чудовища", "humans": "Осаждающие", "necropolis": "Некрополис", "all": "Все силы врага"}

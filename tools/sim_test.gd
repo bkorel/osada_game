@@ -352,6 +352,9 @@ func _suite() -> bool:
 	ok = _run("bat_one_hit", _bat_one_hit) and ok
 	ok = _run("bat_swarm", _bat_swarm) and ok
 	ok = _run("wyvern_gap", _wyvern_gap) and ok
+	ok = _run("phoenix_egg", _phoenix_egg) and ok
+	ok = _run("phoenix_rise", _phoenix_rise) and ok
+	ok = _run("phoenix_raid", _phoenix_raid) and ok
 	ok = _run("shaman_heals", _shaman_heals) and ok
 	ok = _run("shaman_behind", _shaman_behind) and ok
 	ok = _run("shaman_alone", _shaman_alone) and ok
@@ -1670,6 +1673,187 @@ func _bat_swarm() -> bool:
 	print("  стая у орудия: герой %.0f из %.0f за %.1f с" % [h.hp, Defs.HERO_HP, float(ticks) * Defs.TICK])
 	print("  стая не сливается: мин. расстояние %.2f м" % min_d)
 	return h.alive and h.hp < Defs.HERO_HP and min_d >= 1.0
+
+
+## Последний феникс ещё держит ночь, пока вместо него лежит яйцо.
+func _phoenix_egg() -> bool:
+	if not Defs.ENEMIES.has("phoenix"):
+		print("  У Орды нет феникса")
+		return false
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	var friend := sim.add_hero(2, "hero_red")
+	st.apply(["phase", "night", 11, 0.0])
+	st.night_time = Defs.NIGHT_MIN
+	var bird := sim.spawn_enemy("phoenix", Vector3(0, 0, 56))
+	var count := st.enemies.size()
+	if not st.flies(bird) or st.shot_hits(bird, "boulder"):
+		return false
+	sim._damage_enemy(bird, bird.hp * 2.0, "arrow", h.id)
+	for i in ceili(Defs.PHOENIX_FALL / Defs.TICK) + 1:
+		sim._tick_enemy(bird, Defs.TICK)
+	sim._tick_phase(Defs.TICK)
+	if not st.is_night() or st.wave_left != 1 or st.enemies.size() != count or not bird.alive \
+			or st.flies(bird) or not st.shot_hits(bird, "boulder") or h.xp != 0 or not _crystal_bags(st).is_empty():
+		return false
+	print("  Последняя цель · яйцо ", bird.hp, " ОЗ, целей ", st.wave_left)
+	sim._damage_enemy(bird, bird.hp * 2, "sword", friend.id)
+	sim._tick_phase(Defs.TICK)
+	print("  После удара по яйцу · ", st.phase, ", опыт ", h.xp, " + ", friend.xp)
+	return not st.is_night() and st.day == 12 and st.night_report.total == 1 \
+		and h.xp == Defs.HERO_XP_ASSIST and friend.xp == Defs.HERO_XP_KILL and not bird.alive \
+		and bird.spent and _crystal_bags(st).size() == 1
+
+
+## Над рекой нельзя оставить яйцо ни в воде, ни на мосту. При позднем
+## входе сохраняются ярус, число героев на старте и остаток вылупления.
+func _phoenix_rise() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	sim.add_hero(1)
+	sim.add_hero(2)
+	st.apply(["phase", "night", 26, 0.0])
+	st.night_time = Defs.NIGHT_MIN
+	var bridge := st.bridges[0]
+	sim._damage_struct(bridge, bridge.max_hp, bridge.pos)
+	var bird := sim.spawn_enemy("phoenix", bridge.pos)
+	var full := bird.hp
+	var u := GameState.Soldier.new()
+	u.kind = "archer"
+	u.id = 80001
+	st.soldiers[u.id] = u
+	sim._garrison_hit(bird, full, "arrow", u.id)
+	if not bird.alive or bird.egg_time <= 0.0 or u.kills != 0 or u.xp != floori(full * Defs.XP_DAMAGE):
+		return false
+	for i in ceili(Defs.PHOENIX_FALL / Defs.TICK) + 3:
+		sim._tick_enemy(bird, Defs.TICK)
+	var at := bird.pos
+	var cell := WorldMap.cell_of(at.x, at.z)
+	if st.map.cells[cell] != WorldMap.OPEN or st.moat_at(cell) or not st.hero_fits(at.x, at.z) or bird.lift > 0.0:
+		return false
+	var copy := GameState.new(WorldMap.new(7))
+	copy.unpack_full(bytes_to_var(var_to_bytes(st.pack_full())))
+	for part in st.pack_dynamic():
+		copy.unpack_dynamic(bytes_to_var(var_to_bytes(part)), 2)
+	var shell: GameState.Enemy = copy.enemies[bird.id]
+	if copy.flies(shell) or shell.max_hp != bird.max_hp or absf(shell.egg_time - bird.egg_time) > 0.101:
+		return false
+	sim._emit(["crater", at.x, at.z, 2.8, 5.0])
+	sim._tick_enemy(bird, Defs.TICK)
+	if not st.hero_fits(bird.pos.x, bird.pos.z) or bird.egg_time <= 0.0:
+		return false
+	print("  Над мостом ", bridge.pos, " · на берегу ", at, " · после воронки ", bird.pos)
+	for i in ceili(Defs.PHOENIX_HATCH / Defs.TICK) + 2:
+		sim._tick_enemy(bird, Defs.TICK)
+		if bird.egg_time < 0.0:
+			break
+	for part in st.pack_dynamic():
+		copy.unpack_dynamic(bytes_to_var(var_to_bytes(part)), 2)
+	if not st.flies(bird) or not copy.flies(shell) or shell.egg_time >= 0 or shell.max_hp != full or bird.hp != full * Defs.PHOENIX_RISE:
+		return false
+	sim._garrison_hit(bird, full, "arrow", u.id)
+	if u.kills != 1 or bird.alive or not bird.spent or _crystal_bags(st).size() != 1:
+		return false
+	var final := sim.spawn_enemy("phoenix", at)
+	sim._damage_enemy(final, final.hp * 2, "arrow")
+	st.night_time = Defs.NIGHT_MAX
+	sim._tick_phase(Defs.TICK)
+	print("  Второе падение · добиваний ", st.night_report.total, ", рассвет ", st.day)
+	return not st.enemies.has(final.id) and st.day == 27 and st.night_report.total == 1
+
+
+## Живой огневой пост или стрелок важнее ближайшего мечника. На несокрушимой
+## башне страдают расчёт и орудие, на пустой площадке удар тоже имеет смысл.
+func _phoenix_raid() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	var bow := _crew_gate(st, "ballista")
+	var cat := _crew_gate(st, "catapult")
+	var watch := _watch_build(st)
+	if bow == null or cat == null or watch == null:
+		return false
+	var bird := sim.spawn_enemy("phoenix", watch.pos + Vector3.BACK * 12.0)
+	var u := GameState.Soldier.new()
+	u.id = 4133
+	u.pos = bird.pos + Vector3.LEFT
+	u.hp = 200.0
+	u.max_hp = u.hp
+	st.soldiers[u.id] = u
+	h.pos = bird.pos
+	for role in ["archer", "longbow", "musketeer", "mage"]:
+		u.kind = role
+		var before := u.hp
+		bird.cd = 0.0
+		bird.attack_t = -1
+		bird.repath = 0.0
+		for i in 24:
+			sim._tick_enemy(bird, Defs.TICK)
+		if u.hp >= before or bird.target_soldier != u.id:
+			print("  Не атаковал ", role)
+			return false
+	u.kind = "doctor"
+	var hp := watch.hp
+	for i in 150:
+		sim._tick_enemy(bird, Defs.TICK)
+		if watch.hp < hp:
+			break
+	if watch.hp >= hp or u.hp != u.max_hp - 4 * Defs.ENEMIES.phoenix.dmg:
+		return false
+	# Разрушаемая площадка тоже с оружием, даже если в этой сборке такого ключа ещё нет.
+	watch.kind = "gun_platform"
+	watch.weapon = "yard_cannon"
+	hp = watch.hp
+	for i in 115:
+		sim._tick_enemy(bird, Defs.TICK)
+		if watch.hp < hp:
+			break
+	if watch.hp >= hp or watch.hot_until != 0.0:
+		return false
+	watch.kind = "watchtower"
+	watch.weapon = ""
+	watch.hp = 0
+	var peer := GameState.new(WorldMap.new(7))
+	for tower: GameState.Struct in [bow, cat]:
+		if tower == cat:
+			u.kind = "archer"
+			u.crew = tower.id
+			tower.post = 1
+			tower.crew = u.id
+			_watch_put(sim, tower, u)
+		bird.pos = tower.pos + Vector3.BACK
+		bird.lift = tower.top
+		bird.repath = 0
+		bird.cd = 0
+		bird.attack_t = -1
+		var before := u.hp
+		sim.events.clear()
+		for i in 24:
+			sim._tick_enemy(bird, Defs.TICK)
+		for ev: Array in sim.events:
+			if ev[0] == "struct":
+				peer.apply(ev)
+		print("  ", tower.weapon, " · перегрев ", tower.hot_until - st.time, " с, урон расчёту ", before - u.hp)
+		if tower.hot_until != st.time + 8.0 or peer.structs[tower.id].hot_until != tower.hot_until or (u.hp < before) != (tower == cat):
+			return false
+		sim._loose_weapon(tower, tower.pos + Vector3.BACK * 40.0, h.id, 1.0)
+		if not st.shots.is_empty():
+			return false
+	peer.unpack_full(bytes_to_var(var_to_bytes(st.pack_full())))
+	if peer.structs[bow.id].hot_until != bow.hot_until:
+		return false
+	u.hidden = true
+	hp = st.sanctuary.hp
+	for i in 300:
+		sim._tick_enemy(bird, Defs.TICK)
+		if st.sanctuary.hp < hp:
+			break
+	if st.sanctuary.hp >= hp:
+		return false
+	st.time += Defs.PHOENIX_HEAT
+	sim._loose_weapon(bow, bow.pos + Vector3.BACK * 40.0, h.id, 1.0)
+	return not st.shots.is_empty()
 
 
 ## Три виверны из одной точки. На подходе центры дальше 4 м и не ближе зазора из Defs.

@@ -21,6 +21,7 @@ class Struct:
 	var top := 0.0
 	var weapon := ""
 	var cd := 0.0
+	var hot_until := 0.0          # орудие перегрето фениксом до этого времени партии
 	var user := -1
 	var post := 0                  # порядок назначения расчёта; 0 — поста нет
 	var crew := -1                 # id бойца на этом посту; −1 — поста нет или он ещё не вышел
@@ -200,6 +201,7 @@ class Enemy:
 	var cd := 0.0
 	var howdah_cd := 0.0          # пушка слона, только у хоста. Клиенту приходит событие выстрела.
 	var lift := 0.0                # высота над землёй (лезет по стене, летит)
+	var egg_time := 0.0           # >0 падение и яйцо, <0 феникс уже возрождался
 	var watch_id := -1             # дозор на вышке базы, отдельно от стоянок и носильщиков
 	var camp := -1                 # стоянка или база фракции, -1 — участник штурма
 	var guard_post := -1           # id казармы охраны, на клиенте только признак (0)
@@ -239,7 +241,8 @@ class Enemy:
 	var haul_node := -1            # залежь, к которой идёт; −1 — несёт на склад или стоит
 
 	func full_hp() -> float:
-		var base := float(Defs.ENEMIES[kind].hp) * (1.0 + Defs.PARTY_HP * int(pair))
+		var base := Defs.PHOENIX_EGG_HP if egg_time > 0.0 else float(Defs.ENEMIES[kind].hp)
+		base *= 1.0 + Defs.PARTY_HP * int(pair)
 		return base * (1.0 + wave_rank * Defs.RANK_HP / 100.0)
 
 	func damage(base: float) -> float:
@@ -3156,6 +3159,8 @@ func bow_target(foe: Enemy, origin: Vector3, reach: float, night: float) -> bool
 
 
 func flies(e: Enemy) -> bool:
+	if e.egg_time > 0.0:
+		return e.egg_time > Defs.PHOENIX_HATCH
 	if e.air:
 		return true
 	return String(Defs.ENEMIES[e.kind].get("move", "")) == "fly"
@@ -4016,6 +4021,8 @@ func apply(ev: Array) -> void:
 			# Вид меняется, когда стену прорубают воротами. Модель портала — вместе с ним,
 			# иначе клиент оставит каменный сегмент или чужие створки.
 			s.kind = String(ev[10])
+			if s.kind in ["tower", "gatetower"]:
+				s.hot_until = float(ev[16]) if ev.size() > 16 else 0.0
 			if s.camp >= 0:
 				s.raid_day = int(ev[16]) if ev.size() > 16 else -1
 			s.model = String(ev[11])
@@ -4284,6 +4291,8 @@ func struct_event(s: Struct) -> Array:
 		ev.append(s.moat_fill)
 	elif s.kind == "bridge":
 		ev.append(s.bridge_work)
+	elif s.kind in ["tower", "gatetower"] and s.hot_until > 0.0:
+		ev.append(s.hot_until)
 	return ev
 
 
@@ -4445,6 +4454,11 @@ func pack_dynamic() -> Array:
 			buf.put_u8(int(clampf(e.lift, 0.0, 25.0) * 10.0))
 			if e.wave_rank > 0:
 				_write_rank(buf, e)
+			# Только у феникса. Младшие биты: 0 — вторая жизнь, 1 — первая,
+			# дальше десятые секунды до вылупления. Старший нужен до рангов.
+			if e.kind == "phoenix":
+				var egg := 0 if e.egg_time < 0.0 else 1 + ceili(e.egg_time * 10.0)
+				buf.put_u8(egg | (128 if e.pair else 0))
 		var troops := _pack_soldiers() if part == 0 else PackedByteArray()
 		# Доля подготовки едет здесь, а не событием struct: таймер меняется каждый тик.
 		var trains := _pack_trains() if part == 0 else PackedByteArray()
@@ -4721,7 +4735,11 @@ func unpack_dynamic(data: Array, own_id: int) -> void:
 		e.yaw = yaw
 		e.wave_rank = rank >> 1
 		e.pair = (rank & 1) != 0
-		e.max_hp = e.full_hp() if e.wave_rank > 0 else 1.0
+		if kind == "phoenix":
+			var egg := buf.get_u8()
+			e.pair = (egg & 128) != 0
+			e.egg_time = -1.0 if (egg & 127) == 0 else ((egg & 127) - 1) / 10.0
+		e.max_hp = e.full_hp() if e.wave_rank > 0 or kind == "phoenix" else 1.0
 		e.hp = hp * e.max_hp
 		e.alive = (flags & 1) != 0
 		e.moving = (flags & 2) != 0

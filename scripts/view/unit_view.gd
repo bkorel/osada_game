@@ -132,9 +132,11 @@ func setup(model_name: String, _tint: Color, bar_color: Color, fallback_height: 
 			and model_name not in ["wolf", "bat", "vurdalak_wolf", "restyle_necro/vampire_bat_meshy", "restyle_necro/griffin_meshy"]:
 		_infantry_side = signf(xray.b - xray.r)
 	add_child(_lean)
-	# Файла нет — make отдаёт розовую коробку. Отдельную заглушку не заводим.
-	var known := Models.has(model_name)
-	model = Models.make(model_name)
+	# Процедурная фигура может принести готовые меши. Трафарет, полоса
+	# здоровья и свет у неё такие же, как у загруженной модели.
+	var known := model != null or Models.has(model_name)
+	if model == null:
+		model = Models.make(model_name)
 	_lean.add_child(model)
 	player = Models.animation_player(model)
 	for item in model.find_children("*", "MeshInstance3D", true, false):

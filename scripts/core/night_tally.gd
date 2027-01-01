@@ -50,7 +50,7 @@ func ice_assist(e: GameState.Enemy, look: String) -> void:
 	helpers.get_or_add(look, [look, ""])
 
 
-func hit(e: GameState.Enemy, lost: float, how: String, hero: GameState.Hero, soldier: GameState.Soldier, watch: bool) -> void:
+func hit(e: GameState.Enemy, lost: float, how: String, hero: GameState.Hero, soldier: GameState.Soldier, watch: bool, survives := false) -> void:
 	if lost <= 0.0 or e.camp >= 0 or e.retreat or how in ["siege", "collapse"]:
 		return
 	var source := "other"
@@ -74,7 +74,7 @@ func hit(e: GameState.Enemy, lost: float, how: String, hero: GameState.Hero, sol
 		_row(_gunners, gunner).damage += lost
 	var row := _row(_rows, source)
 	row.damage += lost
-	if e.hp > 0.0:
+	if e.hp > 0.0 or survives:
 		if actor != "":
 			if not _hits.has(e.id):
 				_hits[e.id] = {}

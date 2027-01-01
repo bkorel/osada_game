@@ -16,6 +16,7 @@ const _FlierView := preload("res://scripts/view/flier_view.gd")
 const _DragonView := preload("res://scripts/view/dragon_view.gd")
 const _CentipedeView := preload("res://scripts/view/centipede_view.gd")
 const _BurrowView := preload("res://scripts/view/burrow_view.gd")
+const _PhoenixView := preload("res://scripts/view/phoenix_view.gd")
 const CartView := preload("res://scripts/view/cart_view.gd")
 const EscortView := preload("res://scripts/view/escort_view.gd")
 const WildView := preload("res://scripts/view/wild_view.gd")
@@ -499,7 +500,7 @@ func _build_view(local: Dictionary = {}) -> void:
 	for kind in Defs.ENEMIES:
 		if kind in ["cursed_swordsman", "cursed_archer"]:
 			_warm.append(Models.soldier_model(String(kind).trim_prefix("cursed_")))
-		elif kind != "archlich": # lich уже в списке
+		elif kind not in ["archlich", "phoenix"]: # lich уже в списке
 			_warm.append(kind)
 	_warm.append("skeleton_archer")
 	_warm.append("vurdalak_wolf")
@@ -1120,7 +1121,7 @@ func _input_frame(dt: float) -> void:
 	var shoot := can_attack and ((right and not _wait_mouse_release) or _key(KEY_O))
 	if primary:
 		if h.mount >= 0:
-			if st.structs[h.mount].cd <= 0.0:
+			if st.structs[h.mount].cd <= 0.0 and st.structs[h.mount].hot_until <= st.time:
 				_cmd(["fire", _aim])
 		elif hud.ranged_primary and hud.primary_gather_target(h, aim_dir).is_empty():
 			shoot = true
@@ -1633,6 +1634,13 @@ func _on_fx(kind: String, pos: Vector3, a: Variant, b: Variant, following: Array
 			if seen:
 				fx.puff(pos + Vector3.UP * 0.3, Color("a57655"), 12, 2.1, 1.15)
 				fx.burst(pos, Color("764733"), 16, 5.8, 0.27, 0.85, -14.0, 68.0, true)
+		"phoenix":
+			if seen:
+				var burst: bool = a in ["rise", "broken"]
+				fx.puff(pos + Vector3.UP * 0.65, Color("#ff7323"), 19 if burst else 10, 2.35 if burst else 1.35, 0.61)
+				fx.puff(pos + Vector3.UP, Color("#fff8ae"), 9, 1.35, 0.38)
+				if a == "heat":
+					hud.toast("Феникс перегрел орудие · %d с" % ceili(Defs.PHOENIX_HEAT))
 		"combat_sound":
 			if seen and a == "watch_bow":
 				# У эффекта есть точка выстрела, но нет номера расчёта.
@@ -1837,6 +1845,8 @@ func _make_enemy(e: GameState.Enemy, model_name: String) -> UnitView:
 		view = _CentipedeView.new(st, e.id)
 	elif d["role"] == "drake":
 		view = _DragonView.new(st, e, _structs)
+	elif e.kind == "phoenix":
+		view = _PhoenixView.new(e.egg_time > 0.0)
 	elif e.kind == "vampire" and e.air:
 		view = _FlierView.new(st, e.id, true)
 	else:
@@ -2125,7 +2135,8 @@ func _sync_enemies(dt: float) -> void:
 			_rising.erase(eid)
 		var pos := e.pos + Vector3(0, e.lift, 0)
 		var feet := view.position if view is _DragonView and not e.alive else pos
-		var shown := fog.known(e.pos.x, e.pos.z) and _unit_in_frame(view, feet)
+		var known := fog.seen(e.pos.x, e.pos.z) if view is _PhoenixView else fog.known(e.pos.x, e.pos.z)
+		var shown := known and _unit_in_frame(view, feet)
 		if e.kind == "archlich":
 			view.get_node("Aura").visible = e.alive and fog.seen(e.pos.x, e.pos.z)
 		if not e.alive:
@@ -2165,6 +2176,8 @@ func _sync_enemies(dt: float) -> void:
 			var spec: Dictionary = Defs.ENEMIES[e.kind]
 			if spec["move"] == "fly" or e.air:
 				view.follow(pos, e.yaw, e.moving, dt)
+				if view is _PhoenixView:
+					view.animate(st, e, fog, dt, seen and st.over == "")
 			else:
 				view.follow_ground(_blade_contacts.get(eid, pos), e.yaw, e.moving, dt, st.time, spec)
 			if seen and roster != null and _under_roster(view, float(spec["r"]), roster_rect):
@@ -2767,7 +2780,7 @@ func _update_camera(dt: float) -> void:
 		var weapon: String = st.structs[h.mount].weapon
 		var spread := float(Defs.WEAPONS[weapon].get("radius", 1.2)) if weapon != "" else 1.2
 		var target := st.weapon_target(st.structs[h.mount], _aim)
-		show_reload = weapon in ["catapult", "yard_cannon"] and not hud.plan.visible and st.over == ""
+		show_reload = (weapon in ["catapult", "yard_cannon"] or st.structs[h.mount].hot_until > st.time) and not hud.plan.visible and st.over == ""
 		risk = weapon == "catapult" and st.boulder_risk(target)
 		if risk:
 			_draw_aim_mark(target, spread, Color("ff332b", 0.97))
@@ -2827,6 +2840,7 @@ func _update_camera(dt: float) -> void:
 		sfx.camera_right = cam.global_basis.x
 	if show_reload and not cam.is_position_behind(_aim_mark.position):
 		var left := st.structs[h.mount].cd if sim != null else float(_loaded_at.get(h.mount, 0.0)) - _clock
+		left = maxf(left, st.structs[h.mount].hot_until - st.time)
 		hud.catapult_hint(cam.unproject_position(_aim_mark.position), left, risk)
 	else:
 		hud.catapult_hint(Vector2.ZERO, 0.0, false)
@@ -3172,6 +3186,8 @@ func _struct_lines(s: GameState.Struct) -> PackedStringArray:
 	# Орудие на башне. Стена и ворота оружия не несут — строки атаки у них нет.
 	if s.weapon != "":
 		var w: Dictionary = Defs.WEAPONS.get(s.weapon, {})
+		if s.hot_until > st.time:
+			lines.append("Перегрев · ещё %.1f с" % (s.hot_until - st.time))
 		if w.has("dmg"):
 			lines.append("Атака %d" % roundi(st.weapon_damage(s.weapon)))
 	var note := _structs[s.id].chapter_note()
@@ -3267,6 +3283,15 @@ func _enemy_lines(e: GameState.Enemy) -> PackedStringArray:
 		lines.append("Пушка на ходу · урон %d" % roundi(e.damage(info.howdah.damage)))
 		lines.append("Стреляет прямо перед собой на %d м." % roundi(info.howdah.reach))
 		return lines
+	if e.kind == "phoenix":
+		if e.egg_time > 0.0:
+			lines[0] = "Огненное яйцо" if e.egg_time <= Defs.PHOENIX_HATCH else "Феникс падает"
+			lines.append("Разбейте яйцо до вылупления!")
+			lines.append("До возрождения %.1f с" % e.egg_time)
+			return lines
+		lines.append("Охотится на стрелков, магов и орудия.")
+		lines.append("Перегревает орудия на башнях на %d с." % ceili(Defs.PHOENIX_HEAT))
+		lines.append("Больше не возродится." if e.egg_time < 0.0 else "После падения разбейте яйцо.")
 	lines.append("Атака %d" % roundi(e.damage(info.dmg)))
 	if e.watch_id >= 0 or info.get("role", "") in ["shooter", "incendiary"]:
 		var reach := Defs.CAMP_WATCH_RANGE if e.watch_id >= 0 else float(info["range"])
