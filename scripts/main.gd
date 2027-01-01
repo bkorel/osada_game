@@ -527,7 +527,7 @@ func _open_update_offer(version: String, url: String) -> void:
 		notes = String(_update.call("notes_text"))
 	# Длинный текст уходит в прокрутку: кнопки остаются под ним.
 	if notes != "":
-		box.add_child(_notes_scroll(notes, 440, 190))
+		box.add_child(_notes_scroll(notes, 820, 370))
 	_offer_update = _button("Обновить", func() -> void: _begin_update(url))
 	box.add_child(_offer_update)
 	box.add_child(_button("Позже", _dismiss_update))
@@ -753,17 +753,20 @@ func _open_versions(host: Control, back_to: Control) -> void:
 		return
 	back_to.visible = false
 	var panel := _menu_panel()
+	var paper := panel.get_theme_stylebox("panel").duplicate() as StyleBoxFlat
+	paper.bg_color = Color(0.055, 0.057, 0.068, 0.93)
+	panel.add_theme_stylebox_override("panel", paper)
 	_versions_panel = panel
 	host.add_child(panel)
 	var box := VBoxContainer.new()
 	box.name = "VersionsBox"
-	box.custom_minimum_size = Vector2(570, 0)
+	box.custom_minimum_size = Vector2(840, 0)
 	box.add_theme_constant_override("separation", 14)
 	panel.add_child(box)
 	var title := Label.new()
-	title.text = "Что нового"
+	title.text = "Что нового в «Осаде»"
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	title.add_theme_font_size_override("font_size", 64)
+	title.add_theme_font_size_override("font_size", 42)
 	title.add_theme_color_override("font_color", Color(0.96, 0.9, 0.76))
 	_menu_outline(title, 10)
 	box.add_child(title)
@@ -788,10 +791,14 @@ func _on_releases_ready() -> void:
 	var slot := _versions_panel.get_node_or_null("VersionsBox/Slot")
 	if slot == null:
 		return
+	# Список из сети может прийти, пока игрок читает встроенную заметку.
+	var current := slot.get_child(0) as ScrollContainer if slot.get_child_count() else null
+	var offset := current.scroll_vertical if current != null else 0
 	for child in slot.get_children():
 		slot.remove_child(child)
 		child.free()
 	_fill_version_slot(slot)
+	slot.get_child(0).set_deferred("scroll_vertical", offset)
 
 
 func _fill_version_slot(slot: Node) -> void:
@@ -800,7 +807,7 @@ func _fill_version_slot(slot: Node) -> void:
 		var got: Variant = _update.call("release_items")
 		if got is Array:
 			items = got
-	slot.add_child(_notes_scroll(_GameUpdate.installed_history(items), 560, 315))
+	slot.add_child(_notes_scroll(_GameUpdate.installed_history(items), 840, 546))
 
 
 ## Прокрутка фиксированной высоты: длинное описание не выталкивает кнопки.
@@ -819,7 +826,7 @@ func _notes_scroll(text: String, width: float, height: float) -> ScrollContainer
 			var title := line.begins_with("✓ ") or (line.length() < 39 and not line.ends_with("."))
 			var label := _note_label(line, width - 24.0, false)
 			if title:
-				label.add_theme_font_size_override("font_size", 22)
+				label.add_theme_font_size_override("font_size", 24)
 				label.add_theme_color_override("font_color", Color("ffcd7a"))
 			paper.add_child(label)
 	return scroll
@@ -833,7 +840,7 @@ func _note_label(text: String, width: float, center: bool) -> Label:
 	label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	if center:
 		label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	label.add_theme_font_size_override("font_size", 18)
+	label.add_theme_font_size_override("font_size", 20)
 	label.add_theme_color_override("font_color", Color(0.86, 0.82, 0.74))
 	_menu_outline(label, 5)
 	return label
