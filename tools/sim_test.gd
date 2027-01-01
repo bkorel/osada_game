@@ -442,6 +442,7 @@ func _suite() -> bool:
 	ok = _run("army_busy", _army_busy) and ok
 	ok = _run("bow_order", _bow_order) and ok
 	ok = _run("bow_status", _bow_status) and ok
+	ok = _run("sword_light", _sword_light) and ok
 	ok = _run("hud_battle", _hud_battle) and ok
 	ok = _run("army_march_switch", _army_march_switch) and ok
 	ok = _run("army_post_switch", _army_post_switch) and ok
@@ -28137,4 +28138,27 @@ func _escort_detour() -> bool:
 			return false
 		if copy.escort != st.escort or sim._escort._raiders.size() != Defs.ESCORT_RAIDERS[0][route - 1].size():
 			return false
+	return true
+
+
+func _sword_light() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	st.enemies.clear()
+	var e := sim.spawn_enemy("orc", h.pos)
+	if not st.has_method("sword_reaches"):
+		return false
+	var limit := Defs.SWORD_RANGE + float(Defs.ENEMIES.orc.r)
+	h.swing_dir = Vector3.FORWARD
+	for offset in [Vector3.FORWARD * (limit - 0.01), Vector3.FORWARD * (limit + 0.01), Vector3.BACK, Vector3.LEFT * 0.4]:
+		e.pos = h.pos + offset
+		for lift in [0.0, Defs.SWORD_LIFT + 1.0]:
+			e.lift = lift
+			e.hp = e.max_hp
+			var active: bool = st.call("sword_reaches", h, e, h.swing_dir)
+			sim._sword_hit(h)
+			if active != (e.hp < e.max_hp) or active != (lift == 0.0 and offset.length() < limit and offset != Vector3.BACK):
+				print("  подсветка меча ", offset, " ", lift, " ", active, " ", e.hp)
+				return false
 	return true

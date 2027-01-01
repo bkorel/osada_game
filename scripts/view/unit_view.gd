@@ -49,6 +49,7 @@ var _bar: MeshInstance3D
 var _meshes: Array = []
 var _flash := 0.0
 var _flash_peak := 0.0
+var _in_reach := false
 const FLASH_TIME := 0.14
 var _reaction: HitReaction
 var _ladder: LadderPose
@@ -1174,6 +1175,14 @@ func set_hp(frac: float, show_full: bool = false) -> void:
 
 
 ## Полоска, силуэт, лунный свет и вспышка. В серой зоне их нет: они рисуются поверх тумана.
+func sword_light(on: bool) -> void:
+	if _in_reach == on:
+		return
+	_in_reach = on
+	for mi: MeshInstance3D in _meshes:
+		mi.set_instance_shader_parameter("in_reach", on)
+
+
 func set_marks(on: bool) -> void:
 	if _marks != on:
 		_marks = on
@@ -1390,6 +1399,7 @@ const _FALL_GAP := 0.8
 ## settled — фигуру увидели уже мёртвой: сразу последний кадр, без второго падения.
 ## ground_y — высота земли в точке фигуры. Выше неё тело падает сюда же, закапывание считается от земли.
 func die(bury: bool = true, ground_y: float = NAN, settled: bool = false) -> void:
+	sword_light(false)
 	if _dead:
 		return
 	if hero_tools != null:

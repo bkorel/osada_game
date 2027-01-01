@@ -1860,6 +1860,10 @@ func _under_roster(view: UnitView, radius: float, rect: Rect2) -> bool:
 
 
 func _sync_enemies(dt: float) -> void:
+	var wielder: GameState.Hero = st.heroes.get(my_id)
+	var blade := wielder != null and wielder.alive and wielder.mount < 0 and st.over == "" \
+		and hud != null and not hud.ranged_primary and not hud.plan.visible and hud.abilities.selected == 0 \
+		and not hud.choice_open() and not hud.gather_dir.is_zero_approx()
 	var roster: Hud.Roster = hud.battle_roster() if hud != null and cam != null else null
 	var roster_rect := roster.get_global_rect() if roster != null else Rect2()
 	for id in st.enemies:
@@ -1929,6 +1933,7 @@ func _sync_enemies(dt: float) -> void:
 			# В серой зоне фигура есть, но полоска и силуэт поверх тумана не рисуются. Факел остаётся.
 			var seen := fog.seen(e.pos.x, e.pos.z)
 			view.set_marks(seen and st.over == "")
+			view.sword_light(blade and seen and st.sword_reaches(wielder, e, hud.gather_dir))
 			if e.kind == "shieldbearer":
 				view.shield_down = e.shield_down
 			var spec: Dictionary = Defs.ENEMIES[e.kind]

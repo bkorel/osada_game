@@ -791,6 +791,16 @@ func drake_on_wall(e: Enemy) -> bool:
 
 
 ## Между соседними секциями боевого хода зубцы не перекрывают взмах вдоль стены.
+func sword_reaches(h: Hero, e: Enemy, dir: Vector3) -> bool:
+	if not e.alive or (e.lift > Defs.SWORD_LIFT and Defs.ENEMIES[e.kind]["role"] != "drake"):
+		return false
+	var to := Vector3(e.pos.x - h.pos.x, 0, e.pos.z - h.pos.z)
+	var d := to.length()
+	if d - float(Defs.ENEMIES[e.kind]["r"]) > Defs.SWORD_RANGE:
+		return false
+	return d <= 0.7 or to.dot(dir) / d >= Defs.SWORD_ARC
+
+
 func sword_along_wall(pos: Vector3, e: Enemy) -> bool:
 	if not drake_on_wall(e) or absf(e.pos.y + e.lift - pos.y) > Defs.SWORD_LIFT:
 		return false

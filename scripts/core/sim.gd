@@ -3085,13 +3085,7 @@ func _sword_hit(h: GameState.Hero) -> void:
 		dmg *= 1.0 + Defs.BLADE_BONUS
 	var first_hit := true
 	for e: GameState.Enemy in st.enemies.values():
-		if not e.alive or (e.lift > Defs.SWORD_LIFT and Defs.ENEMIES[e.kind]["role"] != "drake"):
-			continue
-		var to := Vector3(e.pos.x - h.pos.x, 0, e.pos.z - h.pos.z)
-		var d := to.length()
-		if d - float(Defs.ENEMIES[e.kind]["r"]) > Defs.SWORD_RANGE:
-			continue
-		if d > 0.7 and to.dot(dir) / d < Defs.SWORD_ARC:
+		if not st.sword_reaches(h, e, dir):
 			continue
 		if HeroTechniques.sword_hit(self, h, e, dmg, first_hit):
 			first_hit = false

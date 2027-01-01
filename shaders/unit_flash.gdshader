@@ -7,13 +7,14 @@ instance uniform float flash : instance_index(1) = 0.0;
 instance uniform float moon_rim : instance_index(2) = 0.0;
 instance uniform float infantry_side : instance_index(3) = 0.0;
 instance uniform bool is_hero : instance_index(5) = false;
+instance uniform bool in_reach : instance_index(6) = false;
 uniform float night = 0.0;
 uniform sampler2D fog_tex : hint_default_white, filter_linear, repeat_disable;
 uniform float half_size = 1.0;
 
 void fragment() {
 	float moon = moon_rim * night;
-	if (moon + flash <= 0.0) {
+	if (!in_reach && moon + flash <= 0.0) {
 		discard;
 	}
 	// Накладка идёт после тумана. Даже если ноги в обзоре, копьё может быть за его краем.
@@ -57,6 +58,8 @@ void fragment() {
 	float facet = max(dot(NORMAL, vec3(-0.45, 0.62, 0.64)), 0.0);
 	vec3 warm = vec3(1.0, 0.73, 0.46) * (0.075 + COLOR.rgb * 0.92);
 	warm *= 0.20 + 0.85 * facet + 0.56 * edge * edge;
-	ALBEDO = (moon * reflected + flash * warm) * smoothstep(0.05, 0.95, seen);
+	// Янтарный край только на видимой части врага в дуге меча.
+	vec3 marked = in_reach ? vec3(1.0, 0.51, 0.08) * (0.08 + 0.88 * smoothstep(0.28, 0.90, edge)) : vec3(0.0);
+	ALBEDO = (moon * reflected + flash * warm + marked) * smoothstep(0.05, 0.95, seen);
 	ALPHA = 1.0;
 }
