@@ -4,6 +4,7 @@ extends RefCounted
 ## Принимает команды игроков, двигает врагов и снаряды, меняет GameState и
 ## складывает в events всё, что должно увидеть представление или уйти по сети.
 
+const Archlich := preload("res://scripts/core/archlich.gd")
 const DepotHaul := preload("res://scripts/core/depot_haul.gd")
 const INF := 1 << 28
 const WALLISH := ["wall", "cwall", "gate", "cdoor", "rwall", "rgate"]
@@ -1661,7 +1662,7 @@ func tick(dt: float) -> void:
 			# Вид по этому событию играет вылезание из земли. Сам кадр здесь не рисуем.
 			events.append(["rise", fresh.id, fresh.pos, fresh.kind])
 			match fresh.kind:
-				"skeleton", "skel_archer", "zombie", "lich":
+				"skeleton", "skel_archer", "zombie", "lich", "cursed_swordsman", "cursed_archer":
 					_fx("combat_rise", fresh.pos, fresh.kind)
 	_born.clear()
 	for item in _eat:
@@ -4015,6 +4016,9 @@ func _move_enemy(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
 	var role_name: String = d["role"]
 	if role_name == "vamp":
 		_vamp_step(e, d, dt)
+		return
+	if role_name == "archlich":
+		Archlich.step(self, e, d, dt)
 		return
 	if role_name == "lich":
 		_lich_step(e, d, dt)
@@ -7583,6 +7587,9 @@ func _raise_near(e: GameState.Enemy, spec: Dictionary) -> void:
 		best_foe = true
 		best_pos = o.pos
 		best_offer = offer
+	# Предводитель в первую очередь обращает гарнизон, даже если ближе лежит враг.
+	if e.kind == "archlich":
+		best_d = radius
 	for u: GameState.Soldier in st.soldiers.values():
 		if u.alive or u.spent or u.hidden or u.died < 0.0:
 			continue
@@ -7602,7 +7609,9 @@ func _raise_near(e: GameState.Enemy, spec: Dictionary) -> void:
 	if best_id < 0:
 		return
 	var bulk := best_offer == "bulk"
-	var kind := _raise_pick(spec, bulk)
+	var kind := ""
+	if best_foe or e.kind != "archlich":
+		kind = _raise_pick(spec, bulk)
 	if best_foe:
 		var dead: GameState.Enemy = st.enemies.get(best_id)
 		if dead == null:
@@ -7613,6 +7622,8 @@ func _raise_near(e: GameState.Enemy, spec: Dictionary) -> void:
 		if man == null:
 			return
 		man.spent = true
+		if e.kind == "archlich":
+			kind = "cursed_archer" if man.kind in ["archer", "longbow", "musketeer", "mage"] else "cursed_swordsman"
 	if kind == "":
 		return
 	_eat.append({"foe": best_foe, "id": best_id})
@@ -7731,6 +7742,9 @@ func _tick_enemy_ball(s: GameState.Shot) -> void:
 
 func _tick_shots(dt: float) -> void:
 	for s: GameState.Shot in st.shots.values():
+		if s.kind == "curse":
+			Archlich.tick_mark(self, s)
+			continue
 		if s.kind == "cloud":
 			_tick_cloud(s, dt)
 			continue

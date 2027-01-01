@@ -68,6 +68,7 @@ var _light: OmniLight3D
 var _light_hold: Node3D
 var _light_phase := 0.0
 var _light_off := Vector3.ZERO
+var _light_local := false
 var _light_shadow := true
 var _light_active := true
 var _light_day := 0.0
@@ -311,6 +312,7 @@ func add_light(spec: Dictionary) -> void:
 	_light_shadow = bool(spec.get("shadow", true))
 	var off: Vector3 = spec["off"]
 	_light_off = off
+	_light_local = spec.get("local", false)
 	var bone: String = spec["bone"]
 	if _light_shadow:
 		# Вплотную к древку и объёмному пламени их грани заслоняют целые
@@ -1005,7 +1007,10 @@ func follow(pos: Vector3, yaw: float, moving: bool, dt: float) -> void:
 	if _light != null:
 		if _light_hold != null:
 			# Смещение едет вместе с фигурой: у машины факелы на носу, и при развороте свет должен идти за ними.
-			_light.global_position = _light_hold.global_position + Basis(Vector3.UP, rotation.y) * _light_off
+			if _light_local:
+				_light.global_position = _light_hold.to_global(_light_off)
+			else:
+				_light.global_position = _light_hold.global_position + Basis(Vector3.UP, rotation.y) * _light_off
 		if _light_active:
 			_light_phase += dt * _flick_hz
 			var flicker := _flick_base + _flick_a * sin(_light_phase) + _flick_b * sin(_light_phase * _flick_k)

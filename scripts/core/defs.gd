@@ -720,6 +720,12 @@ const ENEMIES := {
 		"faction": "humans", "hp": 1350.0, "speed": 1.75, "pace": 1.25, "r": 1.75, "dmg": 55.0, "struct": 110.0,
 		"cd": 2.1, "reach": 4.0, "hit": 0.55, "alen": 1.6, "move": "ground", "role": "melee", "cost": 38.0,
 		"big": true, "bar": true, "crystals": 3, "howdah": {"muzzle": Vector3(0, 5.5, -3.65), "reach": 34.0, "damage": 85.0, "reload": 4.2, "seek": 0.18}},
+	"archlich": {"h": 6.5, "name": "Великий Лич", "hint": "Поднимает павших против замка. Выйдите из круга или укройтесь за стеной.", "faction": "necropolis",
+		"hp": 1850.0, "speed": 2.8, "r": 0.95, "dmg": 36.0, "struct": 145.0, "cd": 2.0, "reach": 2.6, "range": 19.0, "splash": 6.6, "hit": 0.72, "alen": 2.0, "pace": 3.6, "move": "ground", "role": "archlich", "cost": 48.0, "bar": true, "crystals": 4,
+		"raise": {"range": 22.0, "every": 3.0, "cap": 8, "big": 2, "p": 0.5, "mob": {"skeleton": 3, "skel_archer": 2, "zombie": 2}, "rare": {"lich": 1, "vampire": 1}},
+		"light": {"bone": "hand_r", "shadow": false, "local": true, "off": Vector3(-0.06, -0.11, 0.59), "color": Color(0.32, 1.0, 0.66), "range": 9.0, "atten": 1.3, "day": 0.35, "night": 2.6, "flick": {"hz": 2.2, "base": 0.9, "a": 0.1, "b": 0.0, "k": 2.0}}},
+	"cursed_swordsman": {"h": 1.95, "name": "Проклятый мечник", "hint": "Павший защитник. Теперь сражается за Некрополис.", "faction": "necropolis", "hp": 95.0, "speed": 3.6, "r": 0.46, "dmg": 14.0, "struct": 16.0, "cd": 1.15, "reach": 1.9, "hit": 0.45, "alen": 0.75, "pace": 1.7, "move": "ground", "role": "melee", "cost": 3.0, "raise": "never"},
+	"cursed_archer": {"h": 1.85, "name": "Проклятый лучник", "hint": "Павший защитник. Стреляет в бывших товарищей.", "faction": "necropolis", "hp": 55.0, "speed": 3.5, "r": 0.42, "dmg": 10.0, "struct": 4.0, "cd": 1.7, "reach": 1.4, "range": 19.0, "hit": 0.58, "alen": 0.8, "pace": 1.3, "move": "ground", "role": "shooter", "shot": "arrow", "cost": 2.5, "back": true, "raise": "never"},
 }
 
 const FACTION_NAME := {"horde": "Орда", "beasts": "Чудовища", "humans": "Осаждающие", "necropolis": "Некрополис", "all": "Все силы врага"}
@@ -765,7 +771,7 @@ const ELITE_VETERAN_HP_BONUS := 0.15
 # line — прямая пуля: идёт с отрядом мечников, пробивает pierce целей подряд, своих не задевает.
 const ARMY_ROLES := ["commander", "swordsman", "archer", "musketeer", "mage", "doctor", "griffin"]
 const SWORD_ROLES := ["swordsman", "commander", "guardian", "greatsword"]
-const LONGBOW_PRIORITY := ["shooter", "incendiary", "mage", "healer", "raiser", "lich"]
+const LONGBOW_PRIORITY := ["shooter", "incendiary", "mage", "healer", "raiser", "lich", "archlich"]
 const GUARDIAN_LEAD := 1.5       # щит на посту перед командиром
 const GUARDIAN_REDUCTION := 0.5
 const GUARDIAN_FRONT := 0.5      # косинус половины сектора в 120°

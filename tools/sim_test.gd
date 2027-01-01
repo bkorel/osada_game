@@ -695,6 +695,10 @@ func _suite() -> bool:
 	ok = _run("crater_only_path", _crater_only_path) and ok
 	ok = _run("crater_refill", _crater_refill) and ok
 	ok = _run("necro_nights", _necro_nights) and ok
+	ok = _run("archlich_strike", _archlich_strike) and ok
+	ok = _run("archlich_raise", _archlich_raise) and ok
+	ok = _run("archlich_client", _archlich_client) and ok
+	ok = _run("archlich_combat", _archlich_combat) and ok
 	ok = _run("corpse_lie", _corpse_lie) and ok
 	ok = _run("necro_raise", _necro_raise) and ok
 	ok = _run("necro_hp", _necro_hp) and ok
@@ -30803,3 +30807,165 @@ func _yard_gunner() -> bool:
 	sim._repair(h, Defs.TICK)
 	print("  Расчёт: подход, стена, смена, выстрел, разрушение и починка")
 	return gun.alive() and gun.post > 0 and gun.weapon == "yard_cannon"
+
+
+func _archlich_strike() -> bool:
+	if not Defs.ENEMIES.has("archlich"):
+		return false
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	var yard := _army_arm(st)
+	var near := sim._spawn_soldier(yard, "swordsman")
+	var behind := sim._spawn_soldier(yard, "archer")
+	var e := _plant(sim, "archlich", Vector3(0, 0, -36))
+	e.cd = 0.0
+	h.pos = Vector3(0, 0, -27)
+	near.pos = Vector3(1, 0, -26.5)
+	behind.pos = Vector3(0, 0, -23)
+	var hp := h.hp
+	var open_hp := near.hp
+	var safe_hp := behind.hp
+	sim._tick_enemy(e, Defs.TICK)
+	if st.shots.size() != 1 or h.hp != hp:
+		return false
+	var mark: GameState.Shot = st.shots.values()[0]
+	if mark.kind != "curse" or mark.pos.distance_to(behind.pos) > mark.radius:
+		return false
+	h.pos.x += 10.0
+	for i in ceili(mark.dur / Defs.TICK) + 2:
+		sim._tick_enemy(e, Defs.TICK)
+		sim._tick_shots(Defs.TICK)
+	var clear := h.hp == hp and near.hp < open_hp and behind.hp == safe_hp and st.shots.is_empty()
+	# За угловой башней цель в том же круге, что и открытая перед ней.
+	e.pos = Vector3(25, 0, -36)
+	e.attack_t = -1.0
+	e.cd = 0.0
+	h.pos = Vector3(25, 0, -28.2)
+	behind.pos = Vector3(25, 0, -21.8)
+	sim._tick_enemy(e, Defs.TICK)
+	for i in ceili(mark.dur / Defs.TICK) + 2:
+		sim._tick_enemy(e, Defs.TICK)
+		sim._tick_shots(Defs.TICK)
+	var tower := h.hp < hp and behind.hp == safe_hp
+	h.pos = Vector3(0, 0, -23)
+	near.pos = h.pos
+	e.pos = Vector3(0, 0, -28)
+	e.attack_t = -1.0
+	e.cd = 0.0
+	var wall := _south_wall(st)
+	var before := wall.hp
+	for i in 150:
+		sim.tick(Defs.TICK)
+		if wall.hp < before:
+			break
+	print("  Великий Лич: круг и стена %s, башня %s, осада %s" % [clear, tower, wall.hp < before])
+	return clear and tower and wall.hp < before
+
+
+func _archlich_raise() -> bool:
+	if not Defs.ENEMIES.has("archlich"):
+		return false
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var yard := _army_arm(st)
+	var e := _plant(sim, "archlich", Vector3(0, 0, -34))
+	var necro := _plant(sim, "necromancer", e.pos)
+	var hero := sim.add_hero(1)
+	hero.pos = e.pos
+	sim._damage_hero(hero, hero.hp + 1.0)
+	for role: String in ["swordsman", "archer", "orc"]:
+		if role == "orc":
+			var orc := _plant(sim, role, e.pos)
+			sim._damage_enemy(orc, orc.hp + 1.0, "sword")
+		else:
+			var u := sim._spawn_soldier(yard, role)
+			u.pos = e.pos
+			sim._damage_soldier(u, u.hp + 1.0)
+		sim._rite.clear()
+		sim.tick(Defs.TICK)
+		var raised: GameState.Enemy = null
+		for foe: GameState.Enemy in st.enemies.values():
+			if foe.risen and foe.alive:
+				if raised != null:
+					return false
+				raised = foe
+		if raised == null or (role != "orc" and raised.kind != "cursed_" + role):
+			return false
+		sim._damage_enemy(raised, raised.hp + 1.0, "sword")
+		sim._rite.clear()
+		sim.tick(Defs.TICK)
+		if sim._risen_living(false) != 0 or hero.alive or not necro.alive:
+			return false
+	return true
+
+
+func _archlich_client() -> bool:
+	if not Defs.ENEMIES.has("archlich"):
+		return false
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	h.pos = Vector3(0, 0, -30)
+	var e := _plant(sim, "archlich", Vector3(0, 0, -38))
+	e.cd = 0.0
+	sim._tick_enemy(e, Defs.TICK)
+	sim._tick_enemy(e, 0.4)
+	sim._tick_shots(0.4)
+	var bow := _plant(sim, "cursed_archer", Vector3(4, 0, -35))
+	bow.risen = true
+	var peer := GameState.new(WorldMap.new(7))
+	peer.unpack_full(st.pack_full())
+	for part in st.pack_dynamic():
+		peer.unpack_dynamic(part, 2)
+	if peer.shots.size() != 1 or peer.enemies[e.id].kind != e.kind or peer.enemies[bow.id].kind != bow.kind:
+		return false
+	var mark: GameState.Shot = peer.shots.values()[0]
+	var original: GameState.Shot = st.shots[mark.id]
+	print("  Метка у клиента: %s, центр %s, время %.2f/%.2f" % [mark.kind, mark.pos, mark.t, mark.dur])
+	if mark.kind != "curse" or mark.from != e.pos or mark.pos != original.pos or mark.t != original.t or mark.t <= 0.0 or mark.dur <= mark.t or mark.radius != original.radius:
+		return false
+	var save: Variant = load("res://scripts/core/solo_save.gd")
+	var restored: Sim = save.Snapshot.new().restore(save.Snapshot.new().capture(sim))
+	print("  Сохранение замаха: %s" % (restored != null))
+	if restored == null or not restored.st.enemies[bow.id].risen or restored.st.shots[mark.id].t != mark.t:
+		return false
+	sim._damage_enemy(e, e.hp + 1.0, "sword")
+	sim._tick_shots(Defs.TICK)
+	for part in st.pack_dynamic():
+		peer.unpack_dynamic(part, 2)
+	return peer.shots.is_empty() and not peer.enemies[e.id].alive
+
+
+func _archlich_combat() -> bool:
+	if not Defs.ENEMIES.has("archlich"):
+		return false
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	h.pos = Vector3(0, st.ground(0, -32), -32)
+	var yard := _army_arm(st)
+	var leader := _plant(sim, "archlich", Vector3(0, 0, -40))
+	for role: String in ["swordsman", "archer"]:
+		var u := sim._spawn_soldier(yard, role)
+		u.pos = h.pos + Vector3.FORWARD * (1.5 if role == "swordsman" else 7.0)
+		sim._damage_soldier(u, u.hp + 1.0)
+		sim._rite.erase(leader.id)
+		sim.tick(Defs.TICK)
+		var foe: GameState.Enemy = null
+		for other: GameState.Enemy in st.enemies.values():
+			if other.risen and other.alive:
+				foe = other
+		if foe == null or foe.kind != "cursed_" + role:
+			return false
+		var before := h.hp
+		for i in 50:
+			sim._tick_enemy(foe, Defs.TICK)
+			sim._tick_shots(Defs.TICK)
+			if h.hp < before:
+				break
+		print("  Проклятый %s: урон герою %d" % [role, before - h.hp])
+		if h.hp >= before:
+			return false
+		sim._damage_enemy(foe, foe.hp + 1.0, "sword")
+	return true

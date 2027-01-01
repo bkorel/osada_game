@@ -3191,10 +3191,21 @@ func shot_top(s: Struct) -> float:
 	return float(info.get("top", 0.0))
 
 
+## Проклятие идёт по земле. Высота посоха и высота цели не помогают
+## перебросить его через стену. Отдельно проверяем путь от центра круга.
+func curse_clear(a: Vector3, b: Vector3) -> bool:
+	var end := struct_at(WorldMap.cell_of(b.x, b.z))
+	return (end == null or not (end.blocks and end.alive())) and shot_line(a, b, -1, null, true) > 1.0
+
+
+func curse_exposed(origin: Vector3, center: Vector3, at: Vector3) -> bool:
+	return curse_clear(origin, at) and curse_clear(center, at)
+
+
 ## Доля отрезка, на которой прямая выстрела впервые проходит клетку стоящего строения
 ## ниже его верха. Больше единицы — линия свободна. launch — башня орудия: с её
 ## площадки болт уходит и о неё саму не гаснет. Навесные снаряды сюда не попадают.
-func shot_line(a: Vector3, b: Vector3, launch: int, shot: Shot = null) -> float:
+func shot_line(a: Vector3, b: Vector3, launch: int, shot: Shot = null, ground_only: bool = false) -> float:
 	var ball := shot != null and shot.kind == "enemy_ball"
 	if ball:
 		shot.target_struct = -1
@@ -3231,7 +3242,11 @@ func shot_line(a: Vector3, b: Vector3, launch: int, shot: Shot = null) -> float:
 			return 2.0
 		var t1 := minf(1.0, minf(t_max_x, t_max_z))
 		var cell := cz * Defs.GRID + cx
-		var hit := _cell_shot_hit(cell, a, b, t0, maxf(t1, t0), launch, shot != null and not ball)
+		if ground_only:
+			var obstacle := struct_at(cell)
+			if obstacle != null and obstacle.blocks and obstacle.alive():
+				return t0
+		var hit := -1.0 if ground_only else _cell_shot_hit(cell, a, b, t0, maxf(t1, t0), launch, shot != null and not ball)
 		if ball:
 			# Скала закрывает всю клетку. Насыпь может подняться между её краями.
 			if map.cells[cell] == WorldMap.ROCK:
@@ -4362,8 +4377,9 @@ func pack_dynamic() -> Array:
 	var ss := []
 	for id in shots:
 		var s: Shot = shots[id]
-		# Только облако меняет вид после приземления и продолжает наносить урон.
-		if s.kind == "cloud":
+		if s.kind == "curse":
+			ss.append([s.id, s.kind, s.pos, s.dir, s.from, s.radius, s.t, s.dur])
+		elif s.kind == "cloud":
 			ss.append([s.id, s.kind, s.pos, s.dir, s.arc, s.radius, s.t, s.dur])
 		elif s.enchant != "" and s.soldier_id >= 0:
 			ss.append([s.id, s.kind, s.pos, s.dir, s.enchant, day, s.soldier_id])
@@ -4766,8 +4782,11 @@ func _unpack_shots(list: Array) -> void:
 		if s.kind == "arrow":
 			s.enchant = a[4] if a.size() >= 7 and a[5] == day else ""
 			s.soldier_id = a[6] if s.enchant != "" else -1
-		if s.kind == "cloud" and a.size() >= 8:
-			s.arc = a[4]
+		if s.kind in ["cloud", "curse"] and a.size() >= 8:
+			if s.kind == "curse":
+				s.from = a[4]
+			else:
+				s.arc = a[4]
 			s.radius = a[5]
 			s.t = a[6]
 			s.dur = a[7]

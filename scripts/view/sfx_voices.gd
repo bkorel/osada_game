@@ -58,6 +58,9 @@ const ENEMY_PREFIX := {
 	"zombie": "zom",
 	"ghoul": "ghoul",
 	"vampire": "vamp",
+	"archlich": "lich",
+	"cursed_swordsman": "skel",
+	"cursed_archer": "skarch",
 	"lich": "lich",
 	"necromancer": "necro",
 	"dark_mage": "dark",
@@ -83,6 +86,7 @@ const CRY := {
 const CAST := {
 	"shaman": "sham_cast",
 	"necromancer": "necro_cast",
+	"archlich": "lich_cast",
 	"lich": "lich_cast",
 	"dark_mage": "dark_cast",
 }
@@ -90,6 +94,8 @@ const RISE := {
 	"skeleton": "skel_rise",
 	"skel_archer": "skarch_rise",
 	"zombie": "zom_rise",
+	"cursed_swordsman": "skel_rise",
+	"cursed_archer": "skarch_rise",
 	"lich": "lich_rise",
 }
 ## Шаг только у тех, кого каталог назвал. Вражеский рыцарь — латы, не голос героя.

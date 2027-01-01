@@ -9,6 +9,7 @@ signal finished
 signal entered
 
 const _ShooterTrim := preload("res://scripts/view/shooter_trim.gd")
+const _ArchlichView := preload("res://scripts/view/archlich_view.gd")
 const _WaveAura := preload("res://scripts/view/wave_aura.gd")
 const BerryView := preload("res://scripts/view/berry_view.gd")
 const _FlierView := preload("res://scripts/view/flier_view.gd")
@@ -216,6 +217,13 @@ func start(p_mode: String, seed_value: int, lobby: bool = false) -> void:
 		hero.pos = Vector3(float(at[0]), 0, float(at[1]))
 		if at.size() > 2:
 			_zoom = float(at[2])
+	# Кадр без зависимости от состава волны: solo archlich hero=0,-31,13.
+	if mode == "solo" and args.has("archlich"):
+		var leader := sim.spawn_enemy("archlich", Vector3(0, 0, -40))
+		leader.cd = 0.0
+		for side in [-1, 1]:
+			var guard := sim.spawn_enemy("cursed_archer" if side < 0 else "cursed_swordsman", Vector3(side * 3, 0, -37))
+			guard.risen = true
 	# «Ждать друга»: порт уже слушает, фазу дня не запускаем, пока друг не нажмёт «В бой».
 	if lobby:
 		_live = false
@@ -484,7 +492,10 @@ func _build_view(local: Dictionary = {}) -> void:
 	# Прогрев моделей врагов: по одной за кадр в _process, иначе первый выход
 	# нового вида в ночной волне встаёт кадром на загрузку glb.
 	for kind in Defs.ENEMIES:
-		_warm.append(kind)
+		if kind in ["cursed_swordsman", "cursed_archer"]:
+			_warm.append(Models.soldier_model(String(kind).trim_prefix("cursed_")))
+		elif kind != "archlich": # lich уже в списке
+			_warm.append(kind)
 	_warm.append("skeleton_archer")
 	_warm.append("vurdalak_wolf")
 	_warm.append("vampire_bat")
@@ -1461,6 +1472,10 @@ func _on_event(ev: Array, following: Array) -> void:
 				_show_end()
 		"rise":
 			_queue_rise(int(ev[1]))
+			if ev.size() > 3 and ev[3] in ["cursed_swordsman", "cursed_archer"]:
+				var at: Vector3 = ev[2]
+				if fog.seen(at.x, at.z):
+					fx.burst(at, _ArchlichView.VIOLET, 16, 3.0, 0.12, 0.65, -5.0, 35.0, false, 1.5)
 		"fx":
 			var boulder: Array = ev[5] if ev[1] == "num" and ev.size() > 5 else []
 			var gain2 := int(ev[5]) if ev[1] == "chop" and ev.size() > 5 else 0
@@ -1588,6 +1603,9 @@ func _on_fx(kind: String, pos: Vector3, a: Variant, b: Variant, following: Array
 				fx.dust_hit(pos, outward)
 				fx.burst(pos, Color("d4b691"), 12, 5.5, 0.20, 0.7, -13.0, 60.0, true, 0.0, outward)
 				fx.puff(pos, Color("a39684"), 9, 1.1, 0.85)
+		"curse":
+			if seen:
+				fx.burst(pos + Vector3.UP * 0.25, _ArchlichView.MINT, 24, 6.0, 0.16, 0.55, -8.0, 80.0, false, 2.0)
 		"combat_sound":
 			if seen and a == "watch_bow":
 				# У эффекта есть точка выстрела, но нет номера расчёта.
@@ -1754,6 +1772,10 @@ func _queue_rise(id: int) -> void:
 
 ## Вид в файле не равен виду в правилах. Мышь и волк — та же запись, другая модель.
 func _enemy_model(e: GameState.Enemy) -> String:
+	if e.kind == "archlich":
+		return "lich"
+	if e.kind in ["cursed_swordsman", "cursed_archer"]:
+		return Models.soldier_model(e.kind.trim_prefix("cursed_"))
 	# Проба зомби от Meshy (adapt_ai.py): если не зайдёт, убрать эти две строки.
 	if e.kind == "zombie":
 		return "zombie_meshy"
@@ -1796,6 +1818,8 @@ func _make_enemy(e: GameState.Enemy, model_name: String) -> UnitView:
 		view.moon_rim = 1.0 if d["faction"] == "beasts" or e.kind in ["knight", "shieldbearer"] else 0.78
 	var big: bool = float(d.get("h", 1.8)) > 2.4 or float(d["r"]) > 0.7
 	view.setup(model_name, Color(0.7, 0.2, 0.2), Color(0.86, 0.2, 0.15), float(d.get("h", 1.8)), Color(1.0, 0.25, 0.2, 0.0 if big else 0.26), true)
+	if e.kind in ["archlich", "cursed_swordsman", "cursed_archer"]:
+		_ArchlichView.dress(view, e.kind, fog)
 	view.walk_speed = clampf(float(d["speed"]) / float(d.get("pace", 1.3 * pow(view.height, 0.7))), 0.45, 2.3)
 	if view is _DragonView:
 		view.bind_body()
@@ -2068,6 +2092,8 @@ func _sync_enemies(dt: float) -> void:
 		var pos := e.pos + Vector3(0, e.lift, 0)
 		var feet := view.position if view is _DragonView and not e.alive else pos
 		var shown := fog.known(e.pos.x, e.pos.z) and _unit_in_frame(view, feet)
+		if e.kind == "archlich":
+			view.get_node("Aura").visible = e.alive and fog.seen(e.pos.x, e.pos.z)
 		if not e.alive:
 			if not view.is_dead():
 				# За кадром труп уже лежит. В кадре — одно падение, свежий труп сразу на земле.
@@ -2355,6 +2381,9 @@ func _sync_shots(dt: float) -> void:
 			node.position = s.pos
 			_shots[id] = node
 		node.position = node.position.lerp(s.pos, minf(dt * 40.0, 1.0)) if sim == null else s.pos
+		if s.kind == "curse":
+			(node as _ArchlichView).sync(s, st, fog)
+			continue
 		if s.kind == "cloud":
 			# На земле нельзя ни наклонять круг по последней касательной, ни догонять центр.
 			node.visible = fog.known(s.pos.x, s.pos.z)
@@ -2431,6 +2460,8 @@ func _add_arrow_glint(node: Node3D, kind: String) -> MeshInstance3D:
 func _make_shot(kind: String) -> Node3D:
 	if kind == "enemy_ball":
 		return Fx.enemy_ball()
+	if kind == "curse":
+		return _ArchlichView.new()
 	if kind == "cloud":
 		return LichCloud.new(fog.tex, terrain.noise_tex)
 	# У горящей стрелы и сгустков нет glb: собираются ниже. has() на пустое имя пишет «Нет модели».
@@ -3178,7 +3209,7 @@ func _enemy_lines(e: GameState.Enemy) -> PackedStringArray:
 	lines.append("Дозорный · " + String(info["name"]) if e.watch_id >= 0 else String(info["name"]))
 	if e.wave_rank > 0:
 		lines.append(Defs.rank_note(e.wave_rank))
-	if (e.watch_id >= 0 or e.bridge_builder) and e.max_hp == 1.0:
+	if (e.watch_id >= 0 or e.bridge_builder or e.kind in ["archlich", "cursed_swordsman", "cursed_archer"]) and e.max_hp == 1.0:
 		# Клиент получает только долю здоровья.
 		lines.append("Здоровье %d%%" % ceili(e.hp * 100.0))
 	else:
@@ -3199,6 +3230,8 @@ func _enemy_lines(e: GameState.Enemy) -> PackedStringArray:
 		_bow_lines(lines, e.pos + Vector3.UP * e.lift, reach, true, e.watch_id >= 0)
 	if e.wave_rank > 0 and info.struct > 0.0:
 		lines.append("По постройкам %d" % roundi(e.damage(info.struct)))
+	if e.kind in ["archlich", "cursed_swordsman", "cursed_archer"]:
+		lines.append_array(String(info.hint).split(". ", false))
 	var reduction := _hero_effects.visible_protection(e)
 	if e.kind == "shieldbearer":
 		if e.shield_down:
