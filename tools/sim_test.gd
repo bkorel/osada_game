@@ -459,6 +459,7 @@ func _suite() -> bool:
 	ok = _run("army_post_switch", _army_post_switch) and ok
 	ok = _run("guardian_cover", _guardian_cover) and ok
 	ok = _run("greatsword_arc", _greatsword_arc) and ok
+	ok = _run("high_ground", _high_ground) and ok
 	ok = _run("longbow_aim", _longbow_aim) and ok
 	ok = _run("guard_sortie", _guard_sortie) and ok
 	ok = _run("bow_stone", _bow_stone) and ok
@@ -29309,3 +29310,61 @@ func _terraces() -> bool:
 		if cuts < 30 or starts < 4 or peak < 4.0 or banks < 2.5:
 			return false
 	return true
+
+
+## Одна дистанция, разные опоры. Цель видит разведчик, второй герой стреляет с берега.
+func _high_ground() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	var scout := sim.add_hero(2, "hero_red")
+	var foe := _plant(sim, "skel_archer", Vector3(0, 0, 80))
+	scout.pos = foe.pos + Vector3.RIGHT * 9.0
+	var u := sim._spawn_soldier(_bow_arm(st), "archer")
+	var base := float(Defs.SOLDIERS[u.kind]["range"])
+	var near := foe.pos + Vector3.FORWARD * (base + 4.0)
+	var sides: Array[bool] = []
+	for rise: float in [-6.0, 0.0, 6.0]:
+		u.pos = near + Vector3.UP * rise
+		sides.append(sim._archer_aim(u, u.pos, false, true) == foe)
+	u.target = foe.id
+	sim._loose_archer(u, Defs.SOLDIERS[u.kind])
+	print("  лучник в гору, ровно, вниз ", sides, " стрел ", st.shots.size())
+	if sides != [false, false, true] or st.shots.size() != 1 or not sim._bow_targets.has(foe.id):
+		return false
+	st.shots.clear()
+	h.pos = u.pos
+	var bolt := sim._shot("arrow", h.pos)
+	bolt.owner = h.id
+	bolt.dmg = 5.0
+	st.aim_crossbow(h, bolt, Vector3.BACK)
+	var before := foe.hp
+	for i in 45:
+		sim._tick_shots(Defs.TICK)
+	print("  арбалет с высоты: урон ", before - foe.hp)
+	if foe.hp >= before:
+		return false
+	h.pos = near
+	var flat := GameState.Shot.new()
+	st.aim_crossbow(h, flat, Vector3.BACK)
+	if not is_equal_approx(flat.speed * flat.dur, Defs.BOLT_RANGE):
+		return false
+	scout.alive = false
+	u.alive = false
+	var spec: Dictionary = Defs.ENEMIES[foe.kind]
+	h.pos = foe.pos + Vector3.FORWARD * (float(spec.range) + 3.0)
+	sim._pick_aim(foe, spec)
+	if sim._aim_ok:
+		return false
+	foe.pos.y += 6.0
+	sim._pick_aim(foe, spec)
+	if not sim._aim_ok or sim._aim.hero != h:
+		return false
+	foe.cd = 0.0
+	sim._begin(foe, h.id, -1)
+	sim._strike(foe, spec)
+	var health := h.hp
+	for i in 45:
+		sim._tick_shots(Defs.TICK)
+	print("  ответ скелета с высоты: урон ", health - h.hp)
+	return h.hp < health

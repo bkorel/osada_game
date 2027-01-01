@@ -3087,10 +3087,19 @@ func shot_hits(e: Enemy, kind: String) -> bool:
 	return e.lift <= Defs.SHOT_LIFT
 
 
+## Меряем от ног, чтобы сам рост лучника не давал бонус на равнине.
+## У летуна и у дозорного засчитывается высота над землёй.
+static func bow_reach(base: float, feet: float, target: float) -> float:
+	var drop := feet - target
+	if drop < Defs.BOW_HEIGHT_MIN:
+		return base
+	return base + minf(drop * Defs.BOW_HEIGHT_GAIN, base * Defs.BOW_HEIGHT_CAP)
+
+
 func bow_target(foe: Enemy, origin: Vector3, reach: float, night: float) -> bool:
 	if not foe.alive or foe.camp >= 0 or not shot_hits(foe, "arrow"):
 		return false
-	if Vector2(foe.pos.x - origin.x, foe.pos.z - origin.z).length() > reach:
+	if Vector2(foe.pos.x - origin.x, foe.pos.z - origin.z).length() > bow_reach(reach, origin.y, foe.pos.y + foe.lift):
 		return false
 	return sight_at(foe.pos.x, foe.pos.z, night)
 
@@ -3222,7 +3231,7 @@ func _cell_shot_hit(cell: int, a: Vector3, b: Vector3, t0: float, t1: float, lau
 	return (top - a.y) / dy
 
 
-## Уклон болта задаёт только видимая цель. Свой парапет, как площадка
+## Уклон и время полёта обычного болта и веера задаёт только видимая цель. Свой парапет, как площадка
 ## орудия, не перехватывает выстрел. Дальше все преграды проверяет shot_line.
 func hero_arrow(h: Hero, shot: Shot, dir: Vector3) -> Vector3:
 	var origin := shot.pos
@@ -3231,17 +3240,24 @@ func hero_arrow(h: Hero, shot: Shot, dir: Vector3) -> Vector3:
 		shot.launch = wall.id
 	var flat := Vector3(dir.x, 0.0, dir.z)
 	if flat.length() < 0.001:
+		shot.dur = Defs.BOLT_RANGE / Defs.BOLT_SPEED
 		return dir
 	flat = flat.normalized()
 	var best: Enemy = null
-	var best_t := Defs.BOLT_RANGE
+	var best_t := INF
+	var reach := Defs.BOLT_RANGE
 	for e in enemies.values():
 		var foe: Enemy = e
-		if not foe.alive or (shot.launch < 0 and foe.watch_id < 0 and not flies(foe)):
+		if not foe.alive:
 			continue
 		var rel := Vector3(foe.pos.x - origin.x, 0.0, foe.pos.z - origin.z)
 		var along := rel.dot(flat)
 		if along < 0.4 or along >= best_t:
+			continue
+		var span := bow_reach(Defs.BOLT_RANGE, h.pos.y, foe.pos.y + foe.lift)
+		if along > span:
+			continue
+		if shot.launch < 0 and foe.watch_id < 0 and not flies(foe) and span == Defs.BOLT_RANGE:
 			continue
 		var off := rel - flat * along
 		var slack := float(Defs.ENEMIES[foe.kind]["r"]) + Defs.SHOT_MARGIN
@@ -3250,7 +3266,9 @@ func hero_arrow(h: Hero, shot: Shot, dir: Vector3) -> Vector3:
 		if not sight_at(foe.pos.x, foe.pos.z, 1.0 if is_night() else 0.0):
 			continue
 		best_t = along
+		reach = span
 		best = foe
+	shot.dur = reach / Defs.BOLT_SPEED
 	if best == null:
 		return dir
 	var to := best.pos + Vector3(0.0, 1.0 + best.lift, 0.0) - origin
@@ -3259,7 +3277,9 @@ func hero_arrow(h: Hero, shot: Shot, dir: Vector3) -> Vector3:
 		to = flat * best_t + Vector3.UP * to.y
 	if to.length() < 0.05:
 		return dir
-	return to.normalized()
+	var aim := to.normalized()
+	shot.dur /= maxf(Vector2(aim.x, aim.z).length(), 0.05)
+	return aim
 
 
 func shot_hits_enemy(s: Shot, prev: Vector3, e: Enemy, block_t: float) -> bool:
@@ -3287,8 +3307,6 @@ func aim_crossbow(h: Hero, s: Shot, dir: Vector3) -> void:
 	s.pos = h.pos + Vector3(0, 1.3, 0) + dir * 0.6
 	s.dir = hero_arrow(h, s, dir)
 	s.speed = Defs.BOLT_SPEED
-	var span := Vector2(s.dir.x, s.dir.z).length()
-	s.dur = Defs.BOLT_RANGE / (Defs.BOLT_SPEED * maxf(span, 0.05))
 
 
 ## Прогноз только по видимым противникам на их нынешних местах.

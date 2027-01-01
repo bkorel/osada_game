@@ -2590,12 +2590,14 @@ func _watch_step(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
 	var origin := e.pos + Vector3.UP * (e.lift + 1.0)
 	e.cd = maxf(e.cd - dt, 0.0)
 	var target: GameState.Hero = null
-	var best := Defs.CAMP_WATCH_RANGE
+	var best := 1.0e9
 	for h: GameState.Hero in st.heroes.values():
 		if not h.alive or (e.attack_t >= 0.0 and e.target_hero != h.id):
 			continue
 		var dist := _xz(e.pos, h.pos)
-		if dist > best or _shot_line(origin, h.pos + Vector3.UP, e.watch_id) <= 1.0:
+		if dist > best or dist > GameState.bow_reach(Defs.CAMP_WATCH_RANGE, e.pos.y + e.lift, h.pos.y):
+			continue
+		if _shot_line(origin, h.pos + Vector3.UP, e.watch_id) <= 1.0:
 			continue
 		best = dist
 		target = h
@@ -3667,7 +3669,7 @@ func _move_enemy(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
 	if _aim_ok:
 		var aim_pos := _aim.pos
 		var dist := _xz(e.pos, aim_pos)
-		var reach := float(d["range"]) if d["role"] == "shooter" else float(d["reach"]) + _aim.radius
+		var reach := GameState.bow_reach(float(d["range"]), e.pos.y, aim_pos.y) if d["role"] == "shooter" else float(d["reach"]) + _aim.radius
 		if dist <= reach:
 			_face(e, aim_pos, dt)
 			_begin(e, _hid, -1, _sid)
@@ -3844,13 +3846,13 @@ func _pick_aim(e: GameState.Enemy, d: Dictionary) -> void:
 	elif role == "healer":
 		# Посох бьёт, только если цель уже вплотную: сам шаман за ней не идёт.
 		aggro = float(d["reach"]) + Defs.HERO_RADIUS
-	var best_d := aggro
+	var best_d: float = INF if role == "shooter" else aggro
 	var ranged: bool = role == "shooter" or d["move"] == "fly"
 	for h: GameState.Hero in st.heroes.values():
 		if not h.alive:
 			continue
 		var dist := _xz(e.pos, h.pos)
-		if dist > best_d:
+		if dist > best_d or (role == "shooter" and dist > GameState.bow_reach(aggro, e.pos.y, h.pos.y)):
 			continue
 		if h.mount >= 0 and not ranged:
 			continue
@@ -3879,6 +3881,8 @@ func _pick_aim(e: GameState.Enemy, d: Dictionary) -> void:
 			if dist >= best_d:
 				continue
 		elif dist > best_d:
+			continue
+		if role == "shooter" and dist > GameState.bow_reach(aggro, e.pos.y, u.pos.y):
 			continue
 		if not _aim_clear(e, d, u.pos):
 			continue
@@ -4921,15 +4925,15 @@ func _wood_target(s: GameState.Struct) -> bool:
 	return String(Defs.STRUCT[s.kind].get("repair", "")) == "wood"
 
 
-func _nearest_wood(from: Vector3, limit: float) -> GameState.Struct:
+func _nearest_wood(from: Vector3, limit: float, bow := false) -> GameState.Struct:
 	var best: GameState.Struct = null
-	var best_d := limit
+	var best_d: float = INF if bow else limit
 	for s: GameState.Struct in st.structs:
 		if not _wood_target(s):
 			continue
 		# До края, не до центра: ворота в четыре метра, лучник у кромки уже достаёт.
 		var dist := _dist_struct(from, s)
-		if dist > best_d:
+		if dist > best_d or (bow and dist > GameState.bow_reach(limit, from.y, s.pos.y)):
 			continue
 		best_d = dist
 		best = s
@@ -4940,7 +4944,7 @@ func _nearest_wood(from: Vector3, limit: float) -> GameState.Struct:
 ## Солдат занимает цель, только если он строго ближе уже выбранного героя.
 func _aim_in(e: GameState.Enemy, limit: float, strict: bool) -> bool:
 	_clear_aim()
-	var best_d := limit
+	var best_d: float = limit if strict else INF
 	for h: GameState.Hero in st.heroes.values():
 		if not h.alive:
 			continue
@@ -4949,6 +4953,8 @@ func _aim_in(e: GameState.Enemy, limit: float, strict: bool) -> bool:
 			if dist >= best_d:
 				continue
 		elif dist > best_d:
+			continue
+		if not strict and dist > GameState.bow_reach(limit, e.pos.y, h.pos.y):
 			continue
 		best_d = dist
 		_set_hero_aim(h)
@@ -4966,6 +4972,8 @@ func _aim_in(e: GameState.Enemy, limit: float, strict: bool) -> bool:
 				continue
 		elif dist > best_d:
 			continue
+		if not strict and dist > GameState.bow_reach(limit, e.pos.y, u.pos.y):
+			continue
 		best_d = dist
 		_set_soldier_aim(u)
 	return _aim_ok
@@ -4976,7 +4984,7 @@ func _incendiary(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
 	if _wood_job == 0 and _wood_wait <= 0.0:
 		_wood_start()
 	var reach := float(d["range"])
-	var wood := _nearest_wood(e.pos, reach)
+	var wood := _nearest_wood(e.pos, reach, true)
 	if wood != null:
 		_face(e, wood.pos, dt)
 		_begin(e, -1, wood.id)
@@ -9975,7 +9983,7 @@ func _loose_archer(u: GameState.Soldier, spec: Dictionary) -> void:
 	var foe: GameState.Enemy = st.enemies.get(u.target)
 	if foe == null or not foe.alive or not _shot_hits(foe, "arrow"):
 		return
-	if _xz(u.pos, foe.pos) > float(spec["range"]) + 3.0:
+	if _xz(u.pos, foe.pos) > GameState.bow_reach(float(spec["range"]), u.pos.y, foe.pos.y + foe.lift) + 3.0:
 		return
 	# Замах уже начат, но цель ушла в серое: стрелу не выпускаем. Летящая долетает сама.
 	if not st.sight_at(foe.pos.x, foe.pos.z, 1.0 if st.is_night() else 0.0):
@@ -10525,7 +10533,7 @@ func _crew_bow(u: GameState.Soldier, spec: Dictionary) -> void:
 		return
 	var reach := float(spec["range"])
 	var best: GameState.Enemy = null
-	var best_d := reach
+	var best_d := 1.0e9
 	var night := 1.0 if st.is_night() else 0.0
 	for e: GameState.Enemy in st.enemies.values():
 		if not e.alive or e.camp >= 0:
@@ -10533,7 +10541,7 @@ func _crew_bow(u: GameState.Soldier, spec: Dictionary) -> void:
 		if not st.sight_at(e.pos.x, e.pos.z, night):
 			continue
 		var dist := _xz(u.pos, e.pos)
-		if dist > reach or e.pos.y - st.ground(e.pos.x, e.pos.z) > Defs.SHOT_LIFT:
+		if dist > GameState.bow_reach(reach, u.pos.y, e.pos.y + e.lift) or e.pos.y - st.ground(e.pos.x, e.pos.z) > Defs.SHOT_LIFT:
 			continue
 		if dist > best_d and not _fire_marks.has(e.id):
 			continue
@@ -11222,6 +11230,7 @@ func _archer_aim(u: GameState.Soldier, anchor: Vector3, from_pad: bool, count_ta
 	var marked: GameState.Enemy = null
 	var reach := float(Defs.SOLDIERS[u.kind]["range"])
 	var origin := anchor if from_pad and u.kind != "longbow" else u.pos
+	origin.y = u.pos.y
 	if count_targets:
 		u.bow_origin = origin
 	var best: GameState.Enemy = null
@@ -11245,7 +11254,7 @@ func _archer_aim(u: GameState.Soldier, anchor: Vector3, from_pad: bool, count_ta
 				best = foe
 				best_d = near
 			continue
-		if _fire_marks.has(foe.id) and _xz(foe.pos, u.pos) <= reach:
+		if _fire_marks.has(foe.id) and _xz(foe.pos, u.pos) <= GameState.bow_reach(reach, u.pos.y, foe.pos.y + foe.lift):
 			if not count_targets:
 				return foe
 			marked = foe
@@ -12110,7 +12119,11 @@ func _cover_band(band: Band, muster: Vector3) -> void:
 		band.shooter = -1
 		return
 	# Дальность считаем до прежнего места, иначе первый шаг назад сразу отменит отход.
-	if _xz(e.pos, band.exposed) > float(Defs.ENEMIES[e.kind]["range"]):
+	var spec: Dictionary = Defs.ENEMIES[e.kind]
+	var reach := float(spec["range"])
+	if spec["role"] in ["incendiary", "shooter"]:
+		reach = GameState.bow_reach(reach, e.pos.y, band.exposed.y)
+	if _xz(e.pos, band.exposed) > reach:
 		band.shooter = -1
 		return
 	if band.shelter:
