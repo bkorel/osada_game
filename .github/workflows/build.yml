@@ -108,7 +108,12 @@ jobs:
           ln -s /Applications "$STAGE/Applications"
           # Подписи разработчика нет: ad-hoc, чтобы бандл был целым. Gatekeeper скачанный файл всё равно спросит.
           codesign --force --deep --sign - "$STAGE/Osada.app"
-          hdiutil create -volname "Осада" -srcfolder "$STAGE" -ov -format UDZO build/Osada-macOS.dmg
+          # Авторазмер hdiutil иногда оставляет слишком мало места под Osada.pck.
+          # Считаем логические байты, включая клоны APFS, плюс 128 МиБ на разметку и каталог.
+          BYTES=$(find "$STAGE" -type f -exec stat -f %z {} + | awk '{n += $1} END {printf "%.0f", n}')
+          SIZE_MB=$(( (BYTES + 1048575) / 1048576 + 128 ))
+          hdiutil create -fs HFS+ -size "${SIZE_MB}m" -volname "Осада" -srcfolder "$STAGE" -ov -format UDZO build/Osada-macOS.dmg
+          hdiutil verify build/Osada-macOS.dmg
           test -f build/Osada-macOS.dmg
           mkdir -p build/upload-mac
           cp build/Osada-macOS.dmg build/upload-mac/
