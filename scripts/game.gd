@@ -1398,6 +1398,9 @@ func _on_event(ev: Array, following: Array) -> void:
 			var boulder: Array = ev[5] if ev[1] == "num" and ev.size() > 5 else []
 			var gain2 := int(ev[5]) if ev[1] == "chop" and ev.size() > 5 else 0
 			_on_fx(ev[1], ev[2], ev[3], ev[4], following, boulder, gain2)
+		"chronicle":
+			for view: StructView in _structs:
+				view.sync_chapter()
 		"forge_arms":
 			# Уровни уже в состоянии через apply; вид кузницы включает вымпелы.
 			for view: StructView in _structs:
@@ -2976,6 +2979,9 @@ func _struct_lines(s: GameState.Struct) -> PackedStringArray:
 		var w: Dictionary = Defs.WEAPONS.get(s.weapon, {})
 		if w.has("dmg"):
 			lines.append("Атака %d" % roundi(st.weapon_damage(s.weapon)))
+	var note := _structs[s.id].chapter_note()
+	if note != "":
+		lines.append(note)
 	return lines
 
 

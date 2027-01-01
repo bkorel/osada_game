@@ -28,6 +28,7 @@ const _SPIRE_TIP := 5.69
 const _SPIRE_SY := 0.51
 const _SPIRE_S := 0.34
 
+const ChronicleView := preload("res://scripts/view/chronicle_view.gd")
 const DepotView := preload("res://scripts/view/depot_view.gd")
 
 var _depot: DepotView
@@ -66,6 +67,9 @@ var _soul_mat: StandardMaterial3D
 var _form := ""                  # plot — площадка, house — здание, ruins — руины
 var _house := ""                 # модель дома: у улучшенной хижины это hut_big
 var _decor_pending := false
+var _chapter := -1
+var _route := 0
+var _chapter_mark: MeshInstance3D
 var _alive := true
 var _tier := 0
 var _rng := RandomNumberGenerator.new()
@@ -108,6 +112,7 @@ var _stair_key := -2
 
 func setup(p_struct: GameState.Struct, p_state: GameState, p_fx: Fx) -> void:
 	s = p_struct
+	_chapter = ChronicleView.building_chapter(s)
 	st = p_state
 	fx = p_fx
 	_rng.seed = s.id * 977 + 13
@@ -196,9 +201,35 @@ func refresh() -> void:
 	_sync_burn()
 	_sync_pitch(0.0)
 	_sync_forge_arms()
+	sync_chapter()
 	_sync_watch_bow()
 	_sync_spire()
 	set_process(_wants_process())
+
+
+## Дело могли закончить до постройки дома или уже после. Навершие растёт
+## вместе с моделью и появляется вновь при восстановлении на выбранном месте.
+func sync_chapter() -> void:
+	if _chapter < 0:
+		return
+	var route: int = st.chronicle.routes[_chapter] if s.alive() and _static != null else 0
+	var attached := is_instance_valid(_chapter_mark) and _chapter_mark.get_parent() == _static
+	if route == _route and (route >= 0 or attached):
+		return
+	if is_instance_valid(_chapter_mark):
+		_chapter_mark.hide()
+		_chapter_mark.queue_free()
+		_chapter_mark = null
+	_route = route
+	if route == -1 or route == -2:
+		_chapter_mark = ChronicleView.decorate(s.kind, route)
+		_static.add_child(_chapter_mark)
+
+
+func chapter_note() -> String:
+	if not is_instance_valid(_chapter_mark):
+		return ""
+	return Chronicle.RESULT[_chapter][-_route - 1]
 
 
 ## Вымпелы на крыше кузницы: ур.1 — нижний, ур.2 — гребень. Штоки всегда видны у целой кузницы.

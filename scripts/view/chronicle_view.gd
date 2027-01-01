@@ -13,18 +13,47 @@ const BLUE := Color("#315490")
 
 var _routes := [0, 0, 0, 0]
 var _sites := [[], [], [], []]
+var _forge: GameState.Struct
+var _forge_at := Vector3.INF
+
+
+## По одной непрозрачной поверхности на основание. Вся резьба попадает
+## под тот же туман, что и камень здания, и не требует собственных огней.
+class Carving extends MeshInstance3D:
+	var parts := SurfaceTool.new()
+
+	func _init() -> void:
+		parts.begin(Mesh.PRIMITIVE_TRIANGLES)
+		parts.set_material(Models.material_for(null))
+
+	func board(p: Vector3, size: Vector3, color: Color, axes := Basis.IDENTITY) -> void:
+		CartView._box(parts, p, size, color.srgb_to_linear(), axes)
+
+	func band(p: Vector3, bottom: float, top: float, height: float, color: Color, axes := Basis.IDENTITY) -> void:
+		var ring := CylinderMesh.new()
+		ring.radial_segments = 12
+		ring.rings = 0
+		ring.bottom_radius = bottom
+		ring.top_radius = top
+		ring.height = height
+		CartView._stamp(parts, ring, Transform3D(axes, p), color.srgb_to_linear())
+
+	func finish() -> void:
+		parts.index()
+		mesh = parts.commit()
+		parts = null
 
 
 ## У каждой опоры своя высота и свой обзор. Дальние фонари не зажигаются
 ## в тумане вместе с ближними, даже если игрок уже знает исход главы.
-class Site extends Node3D:
+class Site extends Carving:
 	var cells := PackedInt32Array()
 	var half: Vector2
 	var light: OmniLight3D
 	var flames: Array[CPUParticles3D] = []
-	var parts := SurfaceTool.new()
 
 	func _init(at: Vector2, extent: Vector2) -> void:
+		super()
 		position = Vector3(at.x, 0, at.y)
 		half = extent
 		var lo := WorldMap.cell_of(at.x - half.x, at.y - half.y)
@@ -32,8 +61,6 @@ class Site extends Node3D:
 		for row in range(lo / Defs.GRID, hi / Defs.GRID + 1):
 			for col in range(lo % Defs.GRID, hi % Defs.GRID + 1):
 				cells.append(row * Defs.GRID + col)
-		parts.begin(Mesh.PRIMITIVE_TRIANGLES)
-		parts.set_material(Models.material_for(null))
 
 	func place(st: GameState, fog: FogView) -> bool:
 		for cell in cells:
@@ -59,26 +86,6 @@ class Site extends Node3D:
 			light.light_energy = 1.55 * UnitView.night
 		return true
 
-	# Одна непрозрачная поверхность на всю мелкую столярку, без трафарета фигур.
-	func board(p: Vector3, size: Vector3, color: Color, axes := Basis.IDENTITY) -> void:
-		CartView._box(parts, p, size, color.srgb_to_linear(), axes)
-
-	func band(p: Vector3, bottom: float, top: float, height: float, color: Color, axes := Basis.IDENTITY) -> void:
-		var ring := CylinderMesh.new()
-		ring.radial_segments = 12
-		ring.rings = 0
-		ring.bottom_radius = bottom
-		ring.top_radius = top
-		ring.height = height
-		CartView._stamp(parts, ring, Transform3D(axes, p), color.srgb_to_linear())
-
-	func finish() -> void:
-		parts.index()
-		var mesh := MeshInstance3D.new()
-		mesh.mesh = parts.commit()
-		add_child(mesh)
-		parts = null
-
 	func glow(y: float, reach: float) -> void:
 		light = OmniLight3D.new()
 		light.position.y = y
@@ -93,7 +100,18 @@ func sync(parent: Node3D, st: GameState, fog: FogView) -> void:
 	# Положительный номер — только начало пути, его следа ещё нет.
 	for chapter in _routes.size():
 		var route: int = st.chronicle.routes[chapter]
-		if _routes[chapter] != route:
+		var changed: bool = _routes[chapter] != route
+		# Герои могут перенести площадку уже после того, как сорвали печати.
+		if chapter == 1 and route == -1:
+			if _forge == null:
+				for s: GameState.Struct in st.structs:
+					if s.kind == "forge":
+						_forge = s
+						break
+			if _forge != null and _forge_at != _forge.pos:
+				_forge_at = _forge.pos
+				changed = true
+		if changed:
 			for old: Site in _sites[chapter]:
 				old.hide()
 				old.queue_free()
@@ -167,8 +185,11 @@ func _beacon() -> Site:
 ## разошлись вместе с лентой, золотой оттиск тоже расколот.
 func _seals() -> Array:
 	var boxes := []
+	if _forge == null:
+		return boxes
+	var edge := Vector2(_forge_at.x - 3.92, _forge_at.z - 0.05)
 	for side: float in [-1.0, 1.0]:
-		var box := Site.new(Vector2(13.08, 16.95 + side * 0.76), Vector2(0.82, 0.82))
+		var box := Site.new(edge + Vector2(0, side * 0.76), Vector2(0.82, 0.82))
 		var crate := Models.make("crate")
 		crate.scale = Vector3.ONE * 1.65
 		box.add_child(crate)
@@ -213,6 +234,11 @@ func _abandoned_cart() -> Array:
 func _names() -> Site:
 	var at: Vector2 = Defs.FARM_CENTERS[0] + Vector2(-2.32, Defs.FARM_HALF.y + 0.55)
 	var rack := Site.new(at, Vector2(1.60, 0.55))
+	_tablets(rack)
+	return rack
+
+
+static func _tablets(rack: Carving) -> void:
 	for side: float in [-1.0, 1.0]:
 		rack.board(Vector3(side * 1.35, 0.82, -0.22), Vector3(0.18, 1.92, 0.22), WOOD)
 	rack.board(Vector3(0, 1.61, -0.14), Vector3(3.16, 0.20, 0.23), OAK)
@@ -227,11 +253,15 @@ func _names() -> Site:
 		for j in 3:
 			var width := 0.43 - 0.075 * ((i + j) % 3)
 			rack.board(face * Vector3(0, 0.1 - j * 0.18, 0.09), Vector3(width, 0.065, 0.02), WOOD, face.basis)
-	return rack
 
 
 func _bell() -> Site:
 	var bell := Site.new(Vector2(-7.16, -3.78), Vector2(1.52, 0.91))
+	_belfry(bell)
+	return bell
+
+
+static func _belfry(bell: Carving) -> void:
 	for side: float in [-1.0, 1.0]:
 		var x := side * 1.16
 		bell.board(Vector3(x, 0.10, 0), Vector3(0.48, 0.34, 1.72), IRON)
@@ -246,7 +276,6 @@ func _bell() -> Site:
 	bell.band(Vector3(0, 1.19, 0), 0.91, 0.88, 0.12, GOLD)
 	bell.band(Vector3(0, 1.03, 0), 0.08, 0.08, 0.30, IRON)
 	bell.band(Vector3(0, 0.82, 0), 0.17, 0.20, 0.20, GOLD)
-	return bell
 
 
 ## Две пары фонарей на берегах восточного моста. Столбы стоят за
@@ -296,10 +325,163 @@ func _standard() -> Site:
 	post.add_child(flag)
 	post.band(Vector3(0, 0.10, 0), 0.63, 0.53, 0.32, IRON)
 	var shield := Transform3D(Basis(Vector3.RIGHT, 1.16), Vector3(0, 0.64, 0.43))
+	_guard(post, shield)
+	return post
+
+
+static func _guard(post: Carving, shield: Transform3D) -> void:
 	post.band(shield.origin, 0.68, 0.68, 0.12, GOLD, shield.basis)
 	post.band(shield * Vector3(0, 0.07, 0), 0.60, 0.60, 0.07, BLUE, shield.basis)
 	post.band(shield * Vector3(0, 0.12, -0.23), 0.20, 0.20, 0.05, GOLD, shield.basis)
 	post.band(shield * Vector3(0, 0.15, -0.23), 0.09, 0.09, 0.03, BLUE, shield.basis)
 	post.board(shield * Vector3(0, 0.13, 0.18), Vector3(0.12, 0.05, 0.52), GOLD, shield.basis)
 	post.board(shield * Vector3(0.11, 0.13, 0.34), Vector3(0.24, 0.05, 0.12), GOLD, shield.basis)
-	return post
+
+
+## В цитадели виден каждый исход, даже если кузницу или лазарет ещё не
+## построили. Вторая пара башенок за донжоном остаётся без колоколен.
+static func building_chapter(s: GameState.Struct) -> int:
+	match s.kind:
+		"keep":
+			return 0
+		"cdoor", "forge":
+			return 1
+		"turret":
+			return 2 if s.pos.z > 0 else -1
+		"infirmary":
+			return 2
+		"sanctuary":
+			return 3
+	return -1
+
+
+## Все размеры здесь местные, от основания модели. У домов фасад смотрит
+## в -Z. Башенки и кольцо святилища стоят без разворота к югу.
+static func decorate(kind: String, route: int) -> MeshInstance3D:
+	var mark := Carving.new()
+	mark.name = "Chronicle"
+	var first := route == -1
+	match kind:
+		"keep":
+			mark.rotation.y = PI
+			_keep(mark, first)
+		"cdoor", "forge":
+			mark.rotation.y = PI
+			if kind == "forge":
+				# На навесе горна, в стороне от трёх вымпелов оружейников.
+				mark.position = Vector3(1.72, 2.27, -0.35)
+				mark.scale = Vector3.ONE * 0.65
+			else:
+				mark.position.y = 4.72
+			_seal_or_wheel(mark, first)
+		"turret", "infirmary":
+			if kind == "turret":
+				mark.position = Vector3(0, 4.93, 2.16)
+				mark.scale = Vector3.ONE * 0.88
+				for side: float in [-1.0, 1.0]:
+					mark.board(Vector3(side, -0.55, -0.81), Vector3(0.23, 0.21, 2.04), WOOD, Basis(Vector3.RIGHT, -0.62))
+				mark.board(Vector3(0, 0, -0.43), Vector3(3.25, 0.28, 2.84), OAK)
+			else:
+				mark.rotation.y = PI
+				mark.position = Vector3(-0.28, 4.22, 1.05)
+				mark.scale = Vector3.ONE * 0.63
+				mark.board(Vector3.ZERO, Vector3(3.18, 0.32, 1.55), OAK)
+			if first:
+				_tablets(mark)
+			else:
+				_belfry(mark)
+		"sanctuary":
+			_crown(mark, first)
+	mark.finish()
+	return mark
+
+
+## Над дверью — полог из семи полотнищ тех же цветов, что и постели.
+## Если спасли хутор, под окнами донжона подняты два сигнальных огня.
+static func _keep(mark: Carving, family: bool) -> void:
+	for side: float in [-1.0, 1.0]:
+		var edge := Vector3(2.65 * side, 6.28, 4.48)
+		mark.board(edge, Vector3(0.23, 0.22, 2.25), WOOD)
+		mark.board(edge - Vector3(0, 0.57, 0.24), Vector3(0.19, 0.20, 2.04), OAK, Basis(Vector3.RIGHT, -0.64))
+		mark.band(edge + Vector3(0, 0, 1.08), 0.19, 0.19, 0.08, GOLD, Basis(Vector3.RIGHT, PI * 0.5))
+		if not family:
+			var pan := edge + Vector3(0, 0.24, 0.16)
+			mark.band(pan, 0.42, 0.91, 0.56, IRON)
+			mark.band(pan + Vector3.UP * 0.32, 0.94, 0.94, 0.13, COPPER)
+			# Огненный знак отлит из меди. Решётка отличает его от фонарей.
+			mark.band(pan + Vector3.UP * 0.62, 0.69, 0.46, 0.69, Color("#cb3d19"))
+			for i in 8:
+				var brace := Vector3(0, 0.60, 0.79).rotated(Vector3.UP, i * PI / 4)
+				mark.band(pan + brace, 0.07, 0.05, 0.68, IRON)
+			var rim := TorusMesh.new()
+			rim.rings = 16
+			rim.ring_segments = 5
+			rim.inner_radius = 0.72
+			rim.outer_radius = 0.87
+			CartView._stamp(mark.parts, rim, Transform3D(Basis.IDENTITY, pan + Vector3.UP * 0.91), IRON.srgb_to_linear())
+			mark.band(pan + Vector3(0.12, 1.19, -0.05), 0.55, 0.03, 1.75, Color("#f97719"), Basis(Vector3.BACK, -0.22))
+			mark.band(pan + Vector3(-0.28, 1.08, 0.18), 0.36, 0.02, 1.06, GOLD, Basis(Vector3.BACK, 0.38))
+			mark.band(pan + Vector3(0.05, 1.14, 0.33), 0.22, 0.02, 0.83, Color("#fff2a2"), Basis(Vector3.BACK, -0.14))
+	if not family:
+		return
+	var cloth := [BLUE, Color("#318883"), GOLD, WAX, GOLD, Color("#318883"), BLUE]
+	mark.board(Vector3(0, 6.35, 5.43), Vector3(6.78, 0.16, 0.14), WOOD)
+	for i in cloth.size():
+		var x := (i - 3) * 0.94
+		var tilt := Basis(Vector3.RIGHT, 0.40)
+		var panel := Vector3(x, 6.90, 4.46)
+		mark.board(panel, Vector3(0.94, 0.12, 2.34), cloth[i], tilt)
+		mark.board(panel + tilt * Vector3(0, 0.07, 0.91), Vector3(0.94, 0.02, 0.08), LINEN, tilt)
+		mark.board(panel + tilt * Vector3(0, 0.07, 0.48), Vector3(0.28, 0.03, 0.28), LINEN, tilt * Basis(Vector3.UP, PI / 4))
+		mark.board(Vector3(x, 6.22, 5.54), Vector3(0.90, 0.51, 0.10), cloth[i])
+		mark.board(Vector3(x, 6.00, 5.54), Vector3(0.90, 0.10, 0.13), LINEN)
+
+
+## У литейщика расколотый оттиск на оборванных лентах, у подменённого
+## приказа — колесо телеги над развернутой грамотой.
+static func _seal_or_wheel(mark: Carving, smith: bool) -> void:
+	mark.board(Vector3(0, 0.92, 0), Vector3(0.24, 2.02, 0.26), WOOD)
+	mark.board(Vector3(0, 1.34, 0), Vector3(3.04, 0.21, 0.26), GOLD)
+	var face := Transform3D(Basis(Vector3.RIGHT, 1.02), Vector3(0, 1.67, 0.36))
+	if smith:
+		for side: float in [-1.0, 1.0]:
+			var ribbon := Basis(Vector3.BACK, side * 0.22)
+			mark.board(Vector3(side * 0.95, 1.04, 0.23), Vector3(0.68, 1.60, 0.11), WAX, ribbon)
+			mark.board(Vector3(side * 1.10, 0.43, 0.24), Vector3(0.68, 0.12, 0.14), GOLD, ribbon)
+		mark.band(face.origin, 1.07, 1.05, 0.26, WAX, face.basis)
+		mark.band(face * Vector3(0, 0.14, 0), 0.88, 0.84, 0.07, GOLD, face.basis)
+		mark.band(face * Vector3(0, 0.18, 0), 0.75, 0.75, 0.05, WAX, face.basis)
+		for side: float in [-1.0, 1.0]:
+			mark.board(face * Vector3(side * 0.32, 0.22, 0.22), Vector3(0.50, 0.06, 0.20), GOLD, face.basis)
+			mark.board(face * Vector3(side * 0.44, 0.22, -0.05), Vector3(0.22, 0.06, 0.55), GOLD, face.basis)
+		var crack := [Vector2(-0.08, -1.07), Vector2(0.14, -0.12), Vector2(-0.14, 0.07), Vector2(0.07, 1.05)]
+		for i in 3:
+			var segment: Vector2 = crack[i + 1] - crack[i]
+			var mid: Vector2 = (crack[i] + crack[i + 1]) * 0.5
+			var axes := face.basis * Basis(Vector3.UP, atan2(segment.x, segment.y))
+			mark.board(face * Vector3(mid.x, 0.26, mid.y), Vector3(0.12, 0.04, segment.length() + 0.05), IRON, axes)
+	else:
+		mark.board(Vector3(0, 1.20, 0.11), Vector3(2.65, 1.58, 0.12), LINEN)
+		for side: float in [-1.0, 1.0]:
+			mark.band(Vector3(side * 1.29, 1.20, 0.17), 0.13, 0.13, 1.69, OAK)
+		var axle := face.basis * Basis(Vector3.BACK, PI * 0.5)
+		CartView._stamp(mark.parts, CartView._make_wheel(), Transform3D(axle.scaled(Vector3.ONE * 2.72), face.origin), Color.WHITE)
+
+
+## Открытая переправа — янтарные фонари над колоннами. Клятва стражи —
+## щиты с ключом и копья. Центр кольца открыт, Камень виден с любой стороны.
+static func _crown(mark: Carving, crossing: bool) -> void:
+	for i in 6:
+		var turn := Basis(Vector3.UP, i * TAU / 6.0)
+		var p := turn * Vector3(0, 4.46, 2.30)
+		if crossing:
+			mark.band(p + Vector3.UP * 0.10, 0.42, 0.34, 0.22, COPPER)
+			mark.band(p + Vector3.UP * 0.63, 0.37, 0.43, 0.88, Color("#ffcf56"))
+			for side: float in [-1.0, 1.0]:
+				mark.board(p + turn * Vector3(side * 0.38, 0.63, 0), Vector3(0.08, 0.95, 0.08), IRON, turn)
+			mark.band(p + Vector3.UP * 1.24, 0.58, 0.08, 0.38, Color("#208c84"))
+			mark.band(p + Vector3.UP * 1.48, 0.11, 0.04, 0.17, GOLD)
+		else:
+			mark.band(p + Vector3.UP * 0.90, 0.09, 0.09, 1.96, WOOD)
+			mark.band(p + Vector3.UP * 1.92, 0.21, 0.015, 0.58, GOLD)
+			_guard(mark, Transform3D(turn * Basis(Vector3.RIGHT, 1.02), p + turn * Vector3(0, 0.65, 0.20)))
