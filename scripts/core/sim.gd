@@ -2125,6 +2125,9 @@ func _reserve_flank(dirs: Array, returned: int) -> void:
 	# В начале очереди стоят вернувшиеся с прошлой ночи. Их выпуск не задерживаем.
 	for item: Dictionary in _queue.slice(returned):
 		var info: Dictionary = Defs.ENEMIES[item["kind"]]
+		# Взвод выходит с одного рубежа, не оставляем одно орудие в резерве.
+		if item["kind"] == "cannon":
+			continue
 		# У каждой основной колонны оставляем её первого факелоносца.
 		if info.get("per_dir", false) and not lit.has(item["lane"]):
 			lit[item["lane"]] = true
@@ -2240,6 +2243,36 @@ func _prepare_wave(plan: Dictionary, dirs: Array) -> void:
 	rng.state = _draft_start
 
 
+## Сами орудия уже оплачены из бюджета и учтены в очереди. Поставим их
+## рядом у ворот Осаждающих. Если те оставлены для обхода, берём открытые.
+func _form_battery(dirs: Array) -> void:
+	var guns := []
+	var first := -1
+	for i in _queue.size():
+		if _queue[i].kind == "cannon":
+			if first < 0:
+				first = i
+			guns.append(_queue[i])
+	if guns.is_empty():
+		return
+	var lane: int = dirs[0]
+	for gate: int in dirs:
+		if Defs.BASES[gate].faction == "humans":
+			lane = gate
+			break
+	var origin := _base_gate(lane)
+	var slots := battery_points(origin, guns.size())
+	var when: float = guns[0].t
+	for gun: Dictionary in guns:
+		_queue.erase(gun)
+	for i in guns.size():
+		var row: Dictionary = guns[i]
+		row.lane = lane
+		row.t = when
+		row.pos = slots[i] if i < slots.size() else origin
+		_queue.insert(first + i, row)
+
+
 func _start_night() -> void:
 	_escort.dusk(self)
 	_tally = NightTally.new()
@@ -2305,13 +2338,15 @@ func _start_night() -> void:
 	for kind in _retreated:
 		if _queue.size() >= Defs.wave_cap(st.day):
 			break
-		if kind == "shieldbearer" or kind == "banner_orc":
+		if kind in ["shieldbearer", "banner_orc", "cannon", "elephant"]:
 			continue
 		var lane_i: int = int(dirs[rng.randi() % dirs.size()])
 		_queue.push_front({"t": 3.0, "kind": String(kind), "pos": _base_gate(lane_i) + Vector3(rng.randf_range(-5, 5), 0, rng.randf_range(-5, 5)), "lane": lane_i})
 	_retreated.clear()
 	dirs = _main_dirs(dirs)
 	_reserve_flank(dirs, _queue.size() - fresh)
+	if plan.get("sure", {}).has("cannon"):
+		_form_battery(dirs)
 	for u: GameState.Soldier in st.soldiers.values():
 		u.at_dusk = u.alive and u.kind != "worker"
 	_emit(["phase", "night", st.day, 0.0])
@@ -2357,6 +2392,8 @@ func _tick_spawns(_dt: float) -> void:
 			var at: Vector3 = item["pos"]
 			lane = _lane_of(at)
 		born.lane = lane
+		if born.kind == "cannon":
+			born.battery_axis = _battery_axis(_base_gate(lane))
 		_tail_take(born)
 
 

@@ -371,6 +371,7 @@ func _suite() -> bool:
 	ok = _run("fire_bridge", _fire_bridge) and ok
 	ok = _run("wood_slow", _wood_slow) and ok
 	ok = _run("tower_docks", _tower_docks) and ok
+	ok = _run("battery_wave", _battery_wave) and ok
 	ok = _run("wave_fill", _wave_fill) and ok
 	ok = _run("wave_ranks", _wave_ranks) and ok
 	ok = _run("rank_hits", _rank_hits) and ok
@@ -3585,6 +3586,50 @@ func _rank_flank() -> bool:
 		if last < 98:
 			return false
 	print("  обходы до сотой ночи на семи зёрнах · между ними одна или две ночи")
+	return true
+
+
+## Колонна Осаждающих идёт с одной стороны, даже если в общем штурме
+## ворота лагеря оставлены в резерве. Старые орудия не возвращаются поодиночке.
+func _battery_wave() -> bool:
+	for world: int in [1, 7, 23, 42]:
+		var st := GameState.new(WorldMap.new(world))
+		var sim := Sim.new(st, world)
+		for party in [1, 2]:
+			sim.players = party
+			for night in [7, 8, 9, 10, 13, 15, 18, 20, 23, 25, 100]:
+				st.day = night
+				st.phase = "day"
+				sim._start_night()
+				var day := Defs.wave_day(night)
+				var guns := 0
+				var beasts := 0
+				var lane := -1
+				var at := -1.0
+				var pads := PackedVector3Array()
+				for row: Dictionary in sim._queue:
+					if row.kind == "elephant":
+						beasts += 1
+					if row.kind != "cannon":
+						continue
+					if guns == 0:
+						lane = row.lane
+						at = row.t
+					if row.lane != lane or row.t != at or lane not in st.wave_dirs:
+						return false
+					for p in pads:
+						if p.distance_to(row.pos) < 3.0:
+							return false
+					pads.append(row.pos)
+					guns += 1
+				if guns != {8: 2, 15: 2, 18: 3, 20: 3}.get(day, 0) or beasts != int(day in [13, 18, 20]):
+					print("  Ночь ", night, " пушек ", guns, " слонов ", beasts)
+					return false
+				if st.wave_total > Defs.wave_cap(night):
+					return false
+				sim.events.clear()
+				sim._retreated.assign(["cannon", "elephant"])
+	print("  Батарея и слон · 88 штурмов, один и два героя, четыре карты")
 	return true
 
 
