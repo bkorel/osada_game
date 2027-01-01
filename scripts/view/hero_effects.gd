@@ -106,6 +106,9 @@ class Trace:
 var _traces: Array[Trace] = []
 var _batch := ImmediateMesh.new()
 var _drawing := false
+var _ink: StandardMaterial3D
+var _deck_ink: StandardMaterial3D
+var _on_deck := false
 var _banners: Array[GameState.Enemy] = []
 var _directions: Array[Vector3] = []
 
@@ -121,7 +124,11 @@ func _ready() -> void:
 	mat.vertex_color_use_as_albedo = true
 	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-	material_override = mat
+	_ink = mat
+	# Под крышей галереи лента на досках пропала бы. Показываем её поверх
+	# крыши там же, где виден силуэт бойца. Туман по-прежнему режет дугу.
+	_deck_ink = mat.duplicate()
+	_deck_ink.no_depth_test = true
 
 
 func _trace(kind: String, a: Vector3, b: Vector3, life: float, step: int = 0) -> void:
@@ -160,10 +167,16 @@ func cast(fx: Fx, h: GameState.Hero, origin: Vector3, slot: int, target: Vector3
 
 func _vertex(pos: Vector3, color: Color, strength: float) -> void:
 	if not _drawing:
-		_batch.surface_begin(Mesh.PRIMITIVE_TRIANGLES)
+		_batch.surface_begin(Mesh.PRIMITIVE_TRIANGLES, _deck_ink if _on_deck else _ink)
 		_drawing = true
 	_batch.surface_set_color(Color(color, strength))
 	_batch.surface_add_vertex(pos)
+
+
+func _finish_surface() -> void:
+	if _drawing:
+		_batch.surface_end()
+		_drawing = false
 
 
 func _quad(a: Vector3, b: Vector3, c: Vector3, d: Vector3, color: Color, bright: float, dim: float) -> void:
@@ -175,16 +188,20 @@ func _quad(a: Vector3, b: Vector3, c: Vector3, d: Vector3, color: Color, bright:
 	_vertex(a, color, bright)
 
 
-## Клич измеряет расстояние по прямой. Землю и каждый настил обводим отдельно,
+## Клич и чары проверяют расстояние до бойца по прямой. Землю и каждый настил обводим отдельно,
 ## чтобы на краю стены лента не срезала угол между уровнями.
-func _cry_circle(st: GameState, fog: FogView, at: Vector3, radius: float, width: float, color: Color, alpha: float) -> void:
+func _ally_circle(st: GameState, fog: FogView, at: Vector3, radius: float, width: float, color: Color, alpha: float) -> void:
 	_circle(st, fog, at, radius, width, color, alpha, true)
 	if absf(maxf(absf(at.x), absf(at.z)) - Defs.WALL) > radius + Defs.CELL * 0.5:
 		return
+	_finish_surface()
+	_on_deck = true
 	for deck: float in [Defs.WALL_TOP, Defs.WALL2_TOP]:
 		var dy := at.y - deck
 		if absf(dy) < radius:
 			_circle(st, fog, at, sqrt(radius * radius - dy * dy), width, color, alpha, false, deck)
+	_finish_surface()
+	_on_deck = false
 
 
 ## Лента повторяет рельеф. Вне открытой части карты её сегменты не видны.
@@ -311,9 +328,7 @@ func _draw_trail(item: Trace, fog: FogView) -> void:
 		prev_ridge = ridge
 		prev_inner = inner
 		prev_alpha = alpha
-	if _drawing:
-		_batch.surface_end()
-		_drawing = false
+	_finish_surface()
 
 
 func _sweep(item: Trace, t: float) -> void:
@@ -457,9 +472,8 @@ func _allies(st: GameState, fog: FogView, camera: Basis, soldiers: Dictionary, s
 			tint = FIRE if aim.enchant == "fire" else FROST
 		if aim.look == "hero_meshy":
 			aura = aim
-			_cry_circle(st, fog, aim.pos, Defs.AURA_RADIUS, 0.18, tint, 0.62)
-		elif aim.enchant != "":
-			_circle(st, fog, aim.pos, Defs.AURA_RADIUS, 0.18, tint, 0.62)
+		if aim.look == "hero_meshy" or aim.enchant != "":
+			_ally_circle(st, fog, aim.pos, Defs.AURA_RADIUS, 0.18, tint, 0.62)
 	for u: GameState.Soldier in st.soldiers.values():
 		var haste := aura != null and HeroTechniques.aura_ally(u, aura.pos)
 		var bow := u.volley != "" or preview.has(u.id)
@@ -509,7 +523,7 @@ func sync(st: GameState, fog: FogView, dt: float, views: Dictionary, camera: Bas
 		if h.aura_left > 0.0:
 			aura = h
 			var pulse := 0.52 + 0.17 * sin(h.aura_left * 4.0)
-			_cry_circle(st, fog, h.pos, Defs.AURA_RADIUS, 0.28, GOLD, pulse * minf(h.aura_left * 2.0, 1.0))
+			_ally_circle(st, fog, h.pos, Defs.AURA_RADIUS, 0.28, GOLD, pulse * minf(h.aura_left * 2.0, 1.0))
 		if h.rain_left > 0.0:
 			_rain(st, fog, h)
 	_allies(st, fog, camera, soldiers, shots, aim, aura)
@@ -541,7 +555,7 @@ func sync(st: GameState, fog: FogView, dt: float, views: Dictionary, camera: Bas
 			"spin":
 				_sweep(item, t)
 			"cry":
-				_cry_circle(st, fog, item.a, Defs.AURA_RADIUS * t, 0.64, GOLD, 1.0 - t)
+				_ally_circle(st, fog, item.a, Defs.AURA_RADIUS * t, 0.64, GOLD, 1.0 - t)
 			"jump", "charge":
 				if not fog.seen(item.b.x, item.b.z):
 					continue
@@ -551,6 +565,4 @@ func sync(st: GameState, fog: FogView, dt: float, views: Dictionary, camera: Bas
 					var end := item.b + offset
 					var start := item.a.lerp(item.b, t) + offset
 					_quad(end, end + Vector3.UP * 0.17, start + Vector3.UP * 0.17, start, FROST if item.kind == "charge" else FIRE, 1.0 - t, 0.0)
-	if _drawing:
-		_batch.surface_end()
-		_drawing = false
+	_finish_surface()
