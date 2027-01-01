@@ -392,6 +392,7 @@ func _suite() -> bool:
 	ok = _run("escort_eta", _escort_eta) and ok
 	ok = _run("escort_clock", _escort_clock) and ok
 	ok = _run("escort_guard", _escort_guard) and ok
+	ok = _run("escort_detour", _escort_detour) and ok
 	ok = _run("escort_ambush", _escort_ambush) and ok
 	ok = _run("escort_cargo", _escort_cargo) and ok
 	ok = _run("escort_dusk", _escort_dusk) and ok
@@ -26919,6 +26920,10 @@ func _escort_guard() -> bool:
 	if updates >= 10 or client.get("escort").pos.distance_to(trip.pos) > 0.6 or client.get("escort").path != trip.path:
 		print("  события обоза разошлись с хостом")
 		return false
+	# Выезд за границы местного объезда запрещён. Обычную яму проверяет escort_detour.
+	for x in range(-Defs.ESCORT_BYPASS - 1, Defs.ESCORT_BYPASS + 2):
+		var gap: Vector3 = trip.path[3] + Vector3.RIGHT * (Defs.CELL * float(x))
+		sim._emit(["crater", gap.x, gap.z, 1.15, 7.0])
 	var pit: Vector3 = trip.path[3]
 	sim._emit(["crater", pit.x, pit.z, 1.7, 5.0])
 	for i in 40:
@@ -28093,5 +28098,43 @@ func _escort_cargo() -> bool:
 		st.apply(["phase", "day", 2, Defs.DAY_LEN])
 		copy.unpack_full(bytes_to_var(var_to_bytes(st.pack_full())))
 		if Chronicle._gift({"wood": got}) not in copy.escort_entry(h).effect:
+			return false
+	return true
+
+
+## После выхода обоз возвращается на ту же дорогу, противники засады остаются.
+func _escort_detour() -> bool:
+	for route in [1, 2]:
+		var st := GameState.new(WorldMap.new(7))
+		var sim := Sim.new(st, 7)
+		var h := sim.add_hero(1)
+		st.chronicle.routes[0] = -2
+		var row := st.escort_entry(h)
+		h.pos = row.target
+		sim.command(h.id, row.actions[route - 1].cmd)
+		var path: PackedVector3Array = st.escort.path
+		var pit := path[3]
+		var copy := GameState.new(WorldMap.new(7))
+		copy.unpack_full(st.pack_full())
+		sim.events.clear()
+		sim._emit(["crater", pit.x, pit.z, 1.7, 5.0])
+		var arrived := false
+		for i in 280:
+			var at: Vector3 = st.escort.pos
+			h.pos = at
+			sim.tick(0.1)
+			var next: Vector3 = st.escort.pos
+			if at.distance_to(next) > 0.6 or not st.hero_fits(next.x, next.z):
+				return false
+			if st.escort.status == "ambush":
+				arrived = true
+				break
+		for ev: Array in sim.events:
+			if String(ev[0]).begins_with("escort"):
+				copy.apply(bytes_to_var(var_to_bytes(ev)))
+		print("  путь %d, узлов %d → %d, исход %s" % [route, path.size(), st.escort.path.size(), st.escort.status])
+		if not arrived or st.escort.route != route or st.escort.goal != path[-1] or st.escort.path == path:
+			return false
+		if copy.escort != st.escort or sim._escort._raiders.size() != Defs.ESCORT_RAIDERS[0][route - 1].size():
 			return false
 	return true

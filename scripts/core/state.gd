@@ -3705,6 +3705,9 @@ func apply(ev: Array) -> void:
 			chronicle = ev[1].duplicate(true)
 		"escort":
 			escort = ev[1].duplicate(true)
+		"escort_path":
+			if not escort.is_empty() and escort.day == ev[1] and escort.route == ev[2]:
+				escort.path = ev[3]
 		"escort_step":
 			if not escort.is_empty() and escort.day == ev[1]:
 				escort.pos = ev[2]

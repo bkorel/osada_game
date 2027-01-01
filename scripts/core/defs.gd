@@ -126,6 +126,7 @@ const ENCOUNTER_REWARDS := [
 # Обоз. Груз зависит от решения в главе, состав засады — от дороги.
 const ESCORT_SPEED := 2.6
 const ESCORT_REACH := 5.0
+const ESCORT_BYPASS := 5  # клеток от места схода с дороги
 const ESCORT_HP := 140.0
 const ESCORT_RADIUS := 0.8
 const ESCORT_ATTACK_FROM := 5.0

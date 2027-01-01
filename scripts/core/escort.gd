@@ -46,6 +46,7 @@ const SITES := [
 ]
 const SYNC_INTERVAL := 0.125
 
+var _avoid_revision := -1
 var _sync := 0.0
 var _fought := false
 var _raiders := {}  # id → живой участник засады. Снимаем с учёта только после смертельного удара.
@@ -249,6 +250,7 @@ func accept(sim: Sim, h: GameState.Hero, cmd: Array) -> void:
 		if not action.ok or action.cmd != cmd:
 			continue
 		_sync = 0.0
+		_avoid_revision = -1
 		_fought = false
 		sim._emit(["escort", {"day": st.day, "chapter": Chronicle.chapter(st.day), "route": cmd[3],
 			"pos": row.target, "cursor": 1, "goal": row.other, "path": row.paths[cmd[3] - 1],
@@ -298,6 +300,63 @@ func _guarded(st: GameState, pos: Vector3) -> bool:
 	return false
 
 
+## Если на оставшемся пути появилась яма, ищем короткую дугу назад
+## к этому же пути. Не срезаем дальний поворот обходной дороги.
+func _avoid_pit(sim: Sim) -> void:
+	var st := sim.st
+	if st.map.deep_revision == _avoid_revision:
+		return
+	_avoid_revision = st.map.deep_revision
+	if st.map.deep_cells == 0:
+		return
+	var trip := st.escort
+	var path: PackedVector3Array = trip.path
+	var out := path.slice(0, trip.cursor)
+	var changed := false
+	var i: int = trip.cursor
+	while i < path.size():
+		var c := WorldMap.cell_of(path[i].x, path[i].z)
+		if not st.map.crater_blocks(c):
+			out.append(path[i])
+			i += 1
+			continue
+		var before: Vector3 = trip.pos if i == trip.cursor else out[-1]
+		var cell := WorldMap.cell_of(before.x, before.z)
+		var start := Vector2i(cell % Defs.GRID, cell / Defs.GRID)
+		var grid := AStarGrid2D.new()
+		var box := Rect2i(start, Vector2i.ONE).grow(Defs.ESCORT_BYPASS)
+		grid.region = box
+		grid.diagonal_mode = AStarGrid2D.DIAGONAL_MODE_ONLY_IF_NO_OBSTACLES
+		grid.default_compute_heuristic = AStarGrid2D.HEURISTIC_OCTILE
+		grid.default_estimate_heuristic = AStarGrid2D.HEURISTIC_OCTILE
+		grid.update()
+		for y in range(box.position.y, box.end.y):
+			for x in range(box.position.x, box.end.x):
+				var idx := y * Defs.GRID + x
+				var point := WorldMap.cell_center(idx)
+				if maxf(absf(point.x), absf(point.z)) <= Defs.RING or not st.hero_can_enter(idx) or st.node_blocks(idx):
+					grid.set_point_solid(Vector2i(x, y))
+		_avoid_nodes(st, grid)
+		var bypass := PackedVector3Array()
+		for k in range(i + 1, mini(i + Defs.ESCORT_BYPASS + 1, path.size())):
+			var dest := WorldMap.cell_of(path[k].x, path[k].z)
+			var end := Vector2i(dest % Defs.GRID, dest / Defs.GRID)
+			if not box.has_point(end):
+				break
+			bypass = _leg(st, grid, start, end)
+			if bypass.size() >= 2:
+				i = k + 1
+				break
+		if bypass.size() < 2:
+			return
+		# Целая клетка до поворота нужна даже при начале объезда между узлами.
+		var shift := Vector2(before.x - bypass[0].x, before.z - bypass[0].z)
+		out.append_array(bypass.slice(1) if shift.is_zero_approx() else bypass)
+		changed = true
+	if changed:
+		sim._emit(["escort_path", trip.day, trip.route, out])
+
+
 func tick(sim: Sim, dt: float) -> void:
 	var st := sim.st
 	var trip := st.escort
@@ -316,6 +375,7 @@ func tick(sim: Sim, dt: float) -> void:
 		_fought = true
 		_report(sim, "moving" if _guarded(st, trip.pos) else "waiting")
 		return
+	_avoid_pit(sim)
 	var path: PackedVector3Array = trip.path
 	var left := Defs.ESCORT_SPEED * dt
 	var origin: Vector3 = trip.pos
