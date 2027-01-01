@@ -17,7 +17,15 @@ var _wait := 0.0
 var reveal_all := false
 
 
-func setup(noise_tex: Texture2D, camera: Camera3D) -> void:
+func explored() -> PackedByteArray:
+	return _mask.known
+
+
+func setup(noise_tex: Texture2D, camera: Camera3D, explored_cells: PackedByteArray = PackedByteArray()) -> void:
+	if explored_cells.size() == _mask.known.size():
+		_mask.known = explored_cells
+		for cell in explored_cells.size():
+			_mask.data[cell * 2] = explored_cells[cell]
 	_img = Image.create_from_data(Defs.GRID, Defs.GRID, false, Image.FORMAT_RG8, _mask.data)
 	tex = ImageTexture.create_from_image(_img)
 	mat = ShaderMaterial.new()

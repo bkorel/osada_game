@@ -268,6 +268,7 @@ func _suite() -> bool:
 		var night := day + 1
 		ok = _run("night_flow(%d)" % night, _night_flow.bind(night)) and ok
 	ok = _run("late_nights", _late_nights) and ok
+	ok = _run("solo_dawn", _solo_dawn) and ok
 	ok = _run("dawn_tally", _dawn_tally) and ok
 	ok = _run("fall_tally", _fall_tally) and ok
 	ok = _run("hero_xp", _hero_xp) and ok
@@ -28476,3 +28477,128 @@ func _yard_supply() -> bool:
 			break
 	print("  двор: возчик у склада ", store.pos, ", разгрузка ", driver.pos, ", хижина ", hut.pos)
 	return _xy(driver.pos, store.pos) <= Defs.REACH and st.stock.wood == stock_before + Defs.DEPOT_CART_CAP
+
+
+## Сравниваем продолжение с той же партией, которая не прерывалась.
+func _solo_dawn() -> bool:
+	const SCRIPT := "res://scripts/core/solo_save.gd"
+	if not ResourceLoader.exists(SCRIPT):
+		print("  нет сохранения на рассвете")
+		return false
+	var save: RefCounted = load(SCRIPT).new()
+	var path := "user://test-dawn-%d-%d" % [OS.get_process_id(), Time.get_ticks_usec()]
+	var ok := _check_solo_dawn(save, path)
+	if FileAccess.file_exists(path):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+	return ok
+
+
+func _check_solo_dawn(save: Variant, path: String) -> bool:
+	var st := GameState.new(WorldMap.new(93))
+	var sim := Sim.new(st, 93)
+	sim.require_horn_day = true
+	var h := sim.add_hero(1, "hero_red")
+	sim.fill_army2()
+	sim.fill_hut()
+	h.xp = 371
+	h.relics.shuttle = 1
+	h.gear = "speed"
+	h.ability_cd[1] = 0.3456789
+	st.chronicle.routes[0] = 1
+	st.stock.crystal = 31
+	var wall := _south_wall(st)
+	wall.hp -= 217.25
+	var known := PackedByteArray()
+	known.resize(Defs.GRID * Defs.GRID)
+	known[7] = 255
+	var local := {"known": known, "auto": 3, "ranged": true, "target": wall.id}
+	if save.can_write(sim, "solo"):
+		return false
+	sim._start_night()
+	if save.can_write(sim, "solo"):
+		return false
+	# Отступление оставляет очередь следующей ночи, летящий снаряд и незавершённый пересчёт путей.
+	sim.spawn_enemy("orc", Vector3(3, 0, 57))
+	var cloud := sim._shot("cloud", h.pos)
+	cloud.to = h.pos
+	cloud.hang = 2.5
+	cloud.dmg = 4.5
+	cloud.radius = 4.0
+	sim._emit(["crater", 1.0, 49.0, 2.7, 5.0])
+	st.night_time = Defs.NIGHT_MAX
+	sim.tick(Defs.TICK)
+	sim.events.clear()
+	if st.day != 2 or not save.can_write(sim, "solo") or sim._retreated.is_empty():
+		return false
+	for mode in ["host", "server", "client"]:
+		if save.can_write(sim, mode):
+			return false
+	# Совпадение значений не гарантирует, что соседние стрелы больше не заденут ту же цель.
+	var first := sim._next_id
+	HeroTechniques._fan(sim, h, Vector3.BACK)
+	var second := sim._next_id
+	HeroTechniques._fan(sim, h, Vector3.RIGHT)
+	var started := Time.get_ticks_msec()
+	if not save.write(sim, "solo", local, path):
+		return false
+	print("  запись заняла ", Time.get_ticks_msec() - started, " мс")
+	var bytes := FileAccess.get_file_as_bytes(path)
+	# Хост, даже оставшись один, и законченная партия не затирают файл.
+	if save.write(sim, "host", local, path):
+		return false
+	st.over = "victory"
+	if save.write(sim, "solo", local, path):
+		return false
+	st.over = ""
+	if FileAccess.get_file_as_bytes(path) != bytes:
+		return false
+	var data: Dictionary = save.read(path)
+	if data.is_empty() or data.local != local:
+		return false
+	var other: Sim = data.sim
+	var hits: Dictionary = other.st.shots[first].hit
+	if not is_same(hits, other.st.shots[first + 1].hit) or is_same(hits, other.st.shots[second].hit):
+		return false
+	if var_to_bytes(save.Snapshot.new().capture(sim)) != var_to_bytes(save.Snapshot.new().capture(other)):
+		print("  снимки до и после чтения различаются")
+		return false
+	if other.st.sanctuary != other.st.structs[st.sanctuary.id] or other.st.heroes[1].look != h.look:
+		return false
+	if other.st.heroes[1].ability_cd != h.ability_cd or other.rng.state != sim.rng.state:
+		return false
+	if other.st.shots[cloud.id].hang != cloud.hang or other.st.map.dug != st.map.dug:
+		return false
+	for i in 210:
+		if i == 60:
+			st.phase_left = Defs.TICK
+			other.st.phase_left = Defs.TICK
+		sim.tick(Defs.TICK)
+		other.tick(Defs.TICK)
+		if sim.events != other.events or sim.rng.state != other.rng.state:
+			print("  расхождение после загрузки на шаге ", i)
+			return false
+		sim.events.clear()
+		other.events.clear()
+	if not st.is_night() or sim._queue != other._queue or var_to_bytes(st.pack_full()) != var_to_bytes(other.st.pack_full()):
+		return false
+	print("  загрузка дня 2 и следующая ночь совпали, файл ", bytes.size(), " байт")
+	# Следующий рассвет заменяет предыдущий. Повторная загрузка не запускает бой с нуля.
+	st.night_time = Defs.NIGHT_MAX
+	sim.tick(Defs.TICK)
+	if not save.write(sim, "solo", local, path) or save.read(path).sim.st.day != 3:
+		return false
+	st.day = Defs.NIGHTS + 1
+	if not save.write(sim, "solo", local, path) or save.read(path).sim.st.day != st.day:
+		return false
+	var file := FileAccess.open(path, FileAccess.READ_WRITE)
+	file.seek(7)
+	var old := file.get_8()
+	file.seek(7)
+	file.store_8(old ^ 1)
+	file.close()
+	if not save.read(path).is_empty() or save.error != save.BAD:
+		return false
+	if not save._store({"format": save.FORMAT, "version": "0.0.0"}, path):
+		return false
+	print("  повреждённый файл отклонён, проверяю другую версию")
+	return save.read(path).is_empty() and save.error == save.OLD

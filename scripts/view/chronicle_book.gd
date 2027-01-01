@@ -94,6 +94,20 @@ func _draw_landmark() -> void:
 		_landmark.draw_circle(point, 3.0, HONEY, true, -1, true)
 
 
+## Утром набор страниц может меняться. Сохраняем выбор уже для нового дня.
+func bookmark(h: GameState.Hero) -> Array:
+	refresh(h, 0.0)
+	return [_day, _index, _visit_pin, _trip_chapter]
+
+
+func restore_bookmark(mark: Array) -> void:
+	if mark.size() == 4 and mark[0] == st.day:
+		_day = st.day
+		_index = maxi(0, mark[1])
+		_visit_pin = mark[2]
+		_trip_chapter = mark[3]
+
+
 func refresh(h: GameState.Hero, dt: float) -> void:
 	_landmark.queue_redraw()
 	if h == null or st.over != "":

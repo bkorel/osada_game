@@ -35,6 +35,7 @@ const _TitleAudio := preload("res://scripts/view/title_audio.gd")
 const _HeroPick := preload("res://scripts/view/hero_pick.gd")
 const _VictoryScene := preload("res://scripts/view/victory_scene.gd")
 const _ModelAdmin := preload("res://scripts/view/model_admin.gd")
+const _SoloSave := preload("res://scripts/core/solo_save.gd")
 const _GameUpdate := preload("res://scripts/game_update.gd")
 
 var _game: Game
@@ -119,7 +120,19 @@ func _make_net() -> void:
 	add_child(_net)
 
 
-func _start(mode: String) -> void:
+func _continue_solo() -> void:
+	if _net != null or _game != null:
+		return
+	var save := _SoloSave.new()
+	var dawn := save.read()
+	if dawn.is_empty():
+		_status.text = save.error
+		return
+	_chosen_look = dawn.sim.st.heroes[1].look
+	_start("solo", dawn)
+
+
+func _start(mode: String, dawn: Dictionary = {}) -> void:
 	_left_menu = true
 	if _menu != null:
 		_drop_menu()
@@ -143,7 +156,10 @@ func _start(mode: String) -> void:
 	if _net != null:
 		_net.game = _game
 	_game.finished.connect(_restart)
-	_game.start(mode, _seed())
+	if dawn.is_empty():
+		_game.start(mode, _seed())
+	else:
+		_game.resume_solo(dawn.sim, dawn.local)
 	if mode == "solo" and _args.has("pause"):
 		_game.ready_view()
 		_open_pause()
@@ -605,6 +621,8 @@ func _build_menu() -> void:
 	sub.add_theme_color_override("font_color", Color(0.86, 0.82, 0.74))
 	_menu_outline(sub, 5)
 	box.add_child(sub)
+	if FileAccess.file_exists(_SoloSave.PATH):
+		box.add_child(_button("Продолжить с рассвета", _continue_solo))
 	box.add_child(_button("Играть одному", func() -> void: _open_pick("solo")))
 	box.add_child(_button("Создать игру на двоих", func() -> void: _open_pick("host")))
 	_address = LineEdit.new()

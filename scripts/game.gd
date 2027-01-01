@@ -15,6 +15,7 @@ const _DragonView := preload("res://scripts/view/dragon_view.gd")
 const CartView := preload("res://scripts/view/cart_view.gd")
 const EscortView := preload("res://scripts/view/escort_view.gd")
 const DepotPlacement := preload("res://scripts/view/depot_placement.gd")
+const _SoloSave := preload("res://scripts/core/solo_save.gd")
 const _AutoTechniques := preload("res://scripts/core/auto_techniques.gd")
 
 var mode := "solo"
@@ -214,6 +215,53 @@ func start(p_mode: String, seed_value: int, lobby: bool = false) -> void:
 	_build_view()
 
 
+## Движение при рывке и выбор оружия ведёт местный игрок, их нет в Sim.
+const _LOCAL_FIELDS := ["_aim", "_kb_aim", "_swing_dir", "_dodge", "_dodge_dir", "_face_lock",
+	"_auto_wait", "_repair_wait", "_night", "_dusk", "_zoom", "_cam_yaw", "_cam_yaw_goal", "_yaw_back"]
+
+
+func _save_dawn() -> void:
+	var save := _SoloSave.new()
+	if not save.can_write(sim, mode) or net != null:
+		return
+	var local := {
+		"known": fog.explored(), "auto": hud.abilities.auto_mask, "ranged": hud.ranged_primary,
+		"target": hud.plan.target.id if hud.plan.target != null else -1,
+		"journal": hud.journal.bookmark(st.heroes[my_id]),
+	}
+	for key in _LOCAL_FIELDS:
+		local[key] = get(key)
+	hud.toast("Игра сохранена" if save.write(sim, mode, local) else "Не удалось сохранить игру")
+
+
+func resume_solo(saved: Sim, local: Dictionary) -> void:
+	mode = "solo"
+	my_id = 1
+	sim = saved
+	st = sim.st
+	map = st.map
+	for key in _LOCAL_FIELDS:
+		if typeof(local.get(key)) == typeof(get(key)):
+			set(key, local[key])
+	# Как при позднем входе, трава сеется на исходных склонах, затем выгорает в воронках.
+	if not st.craters.is_empty():
+		_prepare_terrain(WorldMap.new(map.seed_value))
+	_build_view(local)
+	hud.ranged_primary = local.ranged
+	hud._refresh_primary()
+	hud.abilities.auto_mask = local.auto
+	hud.journal.restore_bookmark(local.get("journal", []))
+	var target := int(local.target)
+	if target >= 0 and target < st.structs.size():
+		hud.plan.target = st.structs[target]
+		hud.plan._building = not hud.plan.target.built
+		hud.plan._update_hint()
+	for shot: GameState.Shot in st.shots.values():
+		if shot.kind == "boulder" and shot.owner == my_id and not shot.foe:
+			_mark_boulder(shot.id, shot.to)
+	hud.dawn()
+
+
 func start_client(full: Dictionary, id: int, lobby: bool = false) -> void:
 	mode = "client"
 	my_id = id
@@ -272,14 +320,15 @@ func _clear_moat(wall: GameState.Struct) -> void:
 		nature.clear_moat()
 
 
-func _prepare_terrain() -> void:
+func _prepare_terrain(before: WorldMap = null) -> void:
 	terrain = TerrainView.new()
 	terrain.hide()  # Клиент ещё может выбирать героя.
 	add_child(terrain)
-	terrain.prepare_grass(map)
+	terrain.prepare_grass(before if before != null else map)
+	terrain.map = map
 
 
-func _build_view() -> void:
+func _build_view(local: Dictionary = {}) -> void:
 	_ShooterTrim.prepare()
 	env = Environment.new()
 	sky_mat = ProceduralSkyMaterial.new()
@@ -346,7 +395,7 @@ func _build_view() -> void:
 	_magic.ground = st.ground
 	_magic.seen = fog.seen
 	add_child(fog)
-	fog.setup(terrain.noise_tex, cam)
+	fog.setup(terrain.noise_tex, cam, local.get("known", PackedByteArray()))
 	_prepare_arrow()
 	UnitView.bind_fog(fog)
 	fog.reveal_all = args.has("reveal")
@@ -405,10 +454,10 @@ func _build_view() -> void:
 	add_child(_hover_ring)
 	var me: GameState.Hero = st.heroes.get(my_id)
 	_cam_at = me.pos if me != null else Defs.HERO_SPAWN
-	if me != null and me.pos.distance_to(Defs.HERO_SPAWN) < 2.0 and not args.has("cam") and not args.has("yaw"):
+	if local.is_empty() and me != null and me.pos.distance_to(Defs.HERO_SPAWN) < 2.0 and not args.has("cam") and not args.has("yaw"):
 		_spawn_view = 1.0
-	_update_light(100.0)
-	if not st.is_night():
+	_update_light(100.0 if local.is_empty() else 0.0)
+	if local.is_empty() and not st.is_night():
 		var first := "Собери дерево и камень, укрепи замок. Ночью придёт орда."
 		hud.banner("День %d" % st.day, first if st.day == 1 else "Дневник  ·  [J]  " + Chronicle.TITLES[Chronicle.chapter(st.day)], 6.0)
 	if args.has("cam"):
@@ -719,6 +768,7 @@ func _tick_sim(dt: float) -> void:
 	_acc = minf(_acc + dt, Defs.TICK_DEBT)
 	while _acc >= Defs.TICK:
 		_acc -= Defs.TICK
+		var day := st.day
 		sim.tick(Defs.TICK)
 		if not sim.events.is_empty():
 			var evs := sim.events.duplicate()
@@ -727,6 +777,9 @@ func _tick_sim(dt: float) -> void:
 				net.send_events(evs)
 			if mode != "server":
 				_show_events(evs, false)
+		# После всех действий тика. Рог тоже шлёт дневную фазу, но номер дня не меняет.
+		if st.day != day and mode == "solo" and not args.has("shot") and not args.has("auto"):
+			_save_dawn()
 	if net != null:
 		_snap -= dt
 		if _snap <= 0.0:
