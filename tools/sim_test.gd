@@ -302,6 +302,11 @@ func _suite() -> bool:
 	ok = _run("magic_net", _magic_net) and ok
 	ok = _run("hero_gear_buy", _hero_gear_buy) and ok
 	ok = _run("hero_gear_effects", _hero_gear_effects) and ok
+	ok = _run("wild_sites", _wild_sites) and ok
+	ok = _run("wild_hunt", _wild_hunt) and ok
+	ok = _run("wild_grove", _wild_grove) and ok
+	ok = _run("wild_altar", _wild_altar) and ok
+	ok = _run("wild_rejoin", _wild_rejoin) and ok
 	ok = _run("relic_sites", _relic_sites) and ok
 	ok = _run("relic_choices", _relic_choices) and ok
 	ok = _run("relic_preview", _relic_preview) and ok
@@ -29368,3 +29373,295 @@ func _high_ground() -> bool:
 		sim._tick_shots(Defs.TICK)
 	print("  ответ скелета с высоты: урон ", health - h.hp)
 	return h.hp < health
+
+
+func _wild_book(st: GameState, h: GameState.Hero) -> Array:
+	return st.call("wild_entries", h) if st.has_method("wild_entries") else []
+
+
+func _wild_click(sim: Sim, h: GameState.Hero, quest: int) -> bool:
+	var row: Dictionary = _wild_book(sim.st, h)[quest]
+	if row.actions.is_empty() or not row.actions[0].ok:
+		return false
+	sim.command(h.id, row.actions[0].cmd)
+	sim.command(h.id, row.actions[0].cmd)
+	return true
+
+
+func _wild_sites() -> bool:
+	for seed_value: int in [1, 7, 42, 113, 2027]:
+		var map := WorldMap.new(seed_value)
+		# Крутая скала посередине рощи оставляет свободные места по краям.
+		var grove: Vector2 = WorldMap.BELT_FORESTS[2].at
+		for x in range(-4, 5):
+			for z in range(-4, 5):
+				map.cells[WorldMap.cell_of(grove.x + x * Defs.CELL, grove.y + z * Defs.CELL)] = WorldMap.ROCK
+		var st := GameState.new(map)
+		var sim := Sim.new(st, seed_value)
+		var h := sim.add_hero(1)
+		if _wild_book(st, h).size() != 3:
+			return false
+		var sites: Array = st.get("wild_sites")
+		if sites.size() != 3 or sites[0].size() != 3 or sites[1].size() != 1 or sites[2].size() != 2:
+			return false
+		var goals := []
+		for trail in sites:
+			for cell: int in trail:
+				var p := WorldMap.cell_center(cell)
+				if map.cells[cell] != WorldMap.OPEN or st.node_blocks(cell) or not st.hero_fits(p.x, p.z):
+					return false
+				var trees := 0
+				for node: GameState.ResNode in st.nodes:
+					if node.kind == "tree" and _xy(node.pos, p) < 11.0:
+						trees += 1
+				if trees < 2 or goals.has(p):
+					return false
+				goals.append(p)
+		if not _relic_paths(st, goals):
+			return false
+		print("  Лес, зерно ", seed_value, ", доступны шесть точек ", sites)
+	return true
+
+
+func _wild_hunt() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var a := sim.add_hero(1)
+	var b := sim.add_hero(2)
+	if _wild_book(st, a).size() != 3:
+		return false
+	for h: GameState.Hero in [a, b]:
+		var row: Dictionary = _wild_book(st, h)[0]
+		sim.command(h.id, ["wild", 0, 2])
+		if row.actions[0].ok or row.step != 0:
+			return false
+		var prior := Vector3.INF
+		for i in 3:
+			row = _wild_book(st, h)[0]
+			if row.step != i or row.target == prior:
+				return false
+			h.pos = row.target
+			prior = h.pos
+			if not _wild_click(sim, h, 0):
+				return false
+		row = _wild_book(st, h)[0]
+		if row.foes.size() != 1 or row.done:
+			return false
+		var foe: GameState.Enemy = st.enemies[row.foes[0]]
+		if foe.kind != "wolf" or foe.camp < 0:
+			return false
+		if h == a:
+			sim._damage_enemy(foe, 1000.0, "sword", b.id)
+			sim.tick(Defs.TICK)
+			if _wild_book(st, a)[0].done or _wild_book(st, b)[0].step != 0 or not _wild_click(sim, a, 0):
+				return false
+			foe = st.enemies[_wild_book(st, h)[0].foes[0]]
+		sim._damage_enemy(foe, 1000.0, "sword", h.id)
+		sim.tick(Defs.TICK)
+		if not _wild_book(st, h)[0].done or _wild_click(sim, h, 0):
+			return false
+	if a.relics.size() != 1 or b.relics.size() != 1 or a.relics == b.relics:
+		return false
+	a.pos = Vector3(0, 0, 40)
+	var enemy := _plant(sim, "orc", a.pos + Vector3.BACK)
+	a.swing_dir = Vector3.BACK
+	sim._sword_hit(a)
+	sim.command(b.id, ["shoot", Vector3.BACK])
+	print("  Следы, личные награды ", a.relics, " и ", b.relics)
+	return _near(enemy.max_hp - enemy.hp, Defs.SWORD_DMG + 6.0) and _near(st.shots.values().back().dmg, Defs.BOLT_DMG + 6.0)
+
+
+func _wild_grove() -> bool:
+	var st := GameState.new(WorldMap.new(42))
+	var sim := Sim.new(st, 42)
+	var a := sim.add_hero(1)
+	var b := sim.add_hero(2)
+	if _wild_book(st, a).size() != 3:
+		return false
+	a.pos = _wild_book(st, a)[1].target
+	if not _wild_click(sim, a, 1):
+		return false
+	var guard: Dictionary = _wild_book(st, a)[1]
+	if guard.foes.size() != 3:
+		return false
+	var attacked := false
+	for i in 600:
+		sim.tick(Defs.TICK)
+		var current: Dictionary = _wild_book(st, a)[1]
+		if current.foes.is_empty():
+			break
+		attacked = attacked or current.hp < guard.hp
+	if not attacked or not _wild_book(st, a)[1].foes.is_empty() or _wild_book(st, a)[1].done:
+		return false
+	if not _wild_click(sim, a, 1):
+		return false
+	var old: Array = _wild_book(st, a)[1].foes
+	sim.remove_hero(a.id)
+	a = sim.add_hero(5, a.look)
+	for id in old:
+		if st.enemies.has(id) and st.enemies[id].alive:
+			return false
+	for h: GameState.Hero in [a, b]:
+		h.pos = guard.target
+		if not _wild_click(sim, h, 1):
+			return false
+		for id in _wild_book(st, h)[1].foes:
+			sim._damage_enemy(st.enemies[id], 1000.0, "sword", h.id)
+		sim.tick(Defs.TICK)
+		if not _wild_book(st, h)[1].done:
+			return false
+	sim.command(b.id, ["dodge"])
+	print("  Роща выдержала ответный бой, здоровье ", a.max_hp, ", уклонение ", b.dodge_cd)
+	return a.hp == a.max_hp and a.max_hp == Defs.HERO_HP + 24 and _near(b.dodge_cd, Defs.DODGE_CD - 0.25)
+
+
+func _wild_walk(sim: Sim, h: GameState.Hero, end: Vector3) -> bool:
+	var st := sim.st
+	var grid := AStarGrid2D.new()
+	grid.region = Rect2i(0, 0, Defs.GRID, Defs.GRID)
+	grid.diagonal_mode = AStarGrid2D.DIAGONAL_MODE_NEVER
+	grid.update()
+	var from := WorldMap.cell_of(h.pos.x, h.pos.z)
+	var to := WorldMap.cell_of(end.x, end.z)
+	for cell in st.map.cells.size():
+		var p := WorldMap.cell_center(cell)
+		if not st.hero_fits(p.x, p.z):
+			grid.set_point_solid(Vector2i(cell % Defs.GRID, cell / Defs.GRID))
+	var route := grid.get_id_path(Vector2i(from % Defs.GRID, from / Defs.GRID), Vector2i(to % Defs.GRID, to / Defs.GRID))
+	for cell in route:
+		var p := WorldMap.cell_center(cell.y * Defs.GRID + cell.x)
+		for i in 30:
+			p.y = h.pos.y
+			if _xy(h.pos, p) < 0.01:
+				break
+			var step := h.pos.move_toward(p, Defs.HERO_SPEED * Defs.TICK) - h.pos
+			var next := st.hero_try_step(h.pos, step)
+			if next == h.pos:
+				return false
+			sim.command(h.id, ["move", next, 0.0, true, p])
+			sim.tick(Defs.TICK)
+	return _xy(h.pos, end) < 0.05
+
+
+func _wild_altar() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var a := sim.add_hero(1)
+	var b := sim.add_hero(2)
+	if _wild_book(st, a).size() != 3:
+		return false
+	var client := GameState.new(st.map)
+	a.relics.oak = 1
+	for h: GameState.Hero in [a, b]:
+		h.pos = _wild_book(st, h)[2].target
+		if not _wild_click(sim, h, 2):
+			return false
+		var end: Vector3 = _wild_book(st, h)[2].target
+		if h == a:
+			h.pos = end
+			if _wild_click(sim, h, 2):
+				return false
+			sim.tick(Defs.TICK)
+			if _wild_book(st, h)[2].carrying:
+				return false
+			h.pos = _wild_book(st, h)[2].target
+			if not _wild_click(sim, h, 2):
+				return false
+			sim.remove_hero(a.id)
+			a = sim.add_hero(6, a.look)
+			h = a
+			h.pos = _wild_book(st, h)[2].target
+			if not _wild_click(sim, h, 2) or _wild_book(st, b)[2].carrying:
+				return false
+		client.unpack_full(bytes_to_var(var_to_bytes(st.pack_full())))
+		if not _wild_book(client, client.heroes[h.id])[2].carrying:
+			return false
+		sim.events.clear()
+		if not _wild_walk(sim, h, end):
+			return false
+		if not _wild_click(sim, h, 2) or not _wild_book(st, h)[2].done:
+			return false
+		for ev in sim.events:
+			client.apply(bytes_to_var(var_to_bytes(ev)))
+		if not _wild_book(client, client.heroes[h.id])[2].done or client.heroes[h.id].relics != h.relics:
+			return false
+	sim._damage_hero(a, 10.0)
+	b.hp = 60.0
+	b.pos = Defs.HERO_SPAWN
+	sim._tick_heroes(1.0)
+	print("  Алтарь, личные находки после входа ", a.relics, " и ", b.relics)
+	return _near(a.hp, a.max_hp - 9.0) and _near(b.hp, 60.0 + Defs.HERO_REGEN + 2.0) and a.relics.has("oak")
+
+
+func _wild_rejoin() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var a := sim.add_hero(1)
+	var b := sim.add_hero(2)
+	if _wild_book(st, a).size() != 3:
+		return false
+	for row: Dictionary in _wild_book(st, a):
+		print("  ", row.title, " · начало пути ", row.target)
+	a.pos = _wild_book(st, a)[0].target
+	if not _wild_click(sim, a, 0):
+		return false
+	var next: Vector3 = _wild_book(st, a)[0].target
+	for h: GameState.Hero in [a, b]:
+		h.pos = _wild_book(st, h)[1].target
+		if not _wild_click(sim, h, 1):
+			return false
+	var foes: Array = _wild_book(st, a)[1].foes
+	var rest: Array = _wild_book(st, b)[1].foes
+	for id in foes:
+		if rest.has(id):
+			return false
+	var client := GameState.new(WorldMap.new(7))
+	client.unpack_full(bytes_to_var(var_to_bytes(st.pack_full())))
+	var old := st.pack_dynamic()
+	if _wild_book(client, client.heroes[b.id])[1].foes != rest:
+		return false
+	sim.events.clear()
+	sim.remove_hero(a.id)
+	for id in rest:
+		var foe: GameState.Enemy = st.enemies.get(id)
+		if foe == null or not foe.alive:
+			return false
+		sim._damage_enemy(foe, 1000.0, "arrow", b.id)
+	sim.tick(Defs.TICK)
+	var events: Array = bytes_to_var(var_to_bytes(sim.events))
+	events.reverse()
+	for ev in events:
+		client.apply(ev)
+		client.apply(ev)
+	for packet in old:
+		client.unpack_dynamic(packet, b.id)
+	if not _wild_book(client, client.heroes[b.id])[1].done or client.heroes[b.id].relics != b.relics:
+		return false
+	a = sim.add_hero(15, a.look)
+	var after := _wild_book(st, a)
+	if after[0].target != next or after[0].step != 1 or after[1].done or not after[1].foes.is_empty():
+		return false
+	a.pos = after[1].target
+	if not _wild_click(sim, a, 1):
+		return false
+	st.phase_left = 0.0
+	sim.tick(Defs.TICK)
+	if not st.is_night() or not _wild_book(st, a)[1].foes.is_empty() or _wild_click(sim, a, 1):
+		return false
+	st.phase = "day"
+	st.phase_left = 10.0
+	if not _wild_click(sim, a, 1):
+		return false
+	var guard: Dictionary = _wild_book(st, a)[1]
+	for id in guard.foes:
+		# Последний удар наносит напарник. Оба уже внесли свой вклад.
+		sim._damage_enemy(st.enemies[id], 1.0, "sword", a.id)
+		sim._damage_enemy(st.enemies[id], 1000.0, "arrow", b.id)
+	sim.tick(Defs.TICK)
+	sim.remove_hero(a.id)
+	a = sim.add_hero(9, a.look)
+	client.unpack_full(bytes_to_var(var_to_bytes(st.pack_full())))
+	var mine: GameState.Hero = client.heroes[a.id]
+	print("  Вместе в роще, после повторного входа ", mine.relics, " и ", client.heroes[b.id].relics)
+	return mine.hp == mine.max_hp and mine.max_hp == Defs.HERO_HP + 24 and mine.relics.size() == 1 \
+			and mine.relics != b.relics and _wild_book(client, mine)[1].done and _wild_book(client, mine)[0].target == next

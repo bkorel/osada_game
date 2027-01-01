@@ -157,6 +157,30 @@ const CORPSE_TIME := 30.0      # труп лежит и может встать,
 
 # Герой
 const HERO_HP := 120.0
+# Лесные дела. Клетки ищем в существующих дальних рощах, без новых преград.
+const WILD_REACH := 2.5
+const WILD_TREE_RANGE := 10.0
+const WILD_CLEARING := 5.5     # предпочитаем просветы между кронами
+const WILD_CANOPY := 4.5
+const WILD_TRAIL_OFFSETS := [[0.77, 0.0, -0.77], [0.0], [0.85, -0.85]]
+const WILD_MIN_TREES := 3
+const WILD_DEPTH := 0.86
+const WILD_TRAIL_MIN := 9.0
+const WILD_ALTAR_MIN := 18.0
+const WILD_SPAWN := 5.0
+const WILD_ARENA := 18.0
+const WILD_HEART_HP := 108.0
+const WILD_HEART_RADIUS := 0.85
+const WILD_PACK := [["wolf"], ["goblin", "goblin", "goblin"]]
+const WILD_WALK := 10
+const WILD_STEP_LIMIT := 7.0  # с запасом на рывок и несколько сетевых шагов за тик
+const WILD_SWORD := 6.0
+const WILD_BOLT := 6.0
+const WILD_HEALTH := 24.0
+const WILD_DODGE := 0.25
+const WILD_GUARD := 10
+const WILD_REGEN := 2.0
+
 const HERO_SPEED := 8.2
 const HERO_RADIUS := 0.45
 const HERO_GATE_SLIDE := 0.15   # максимальная боковая поправка у косяка, м

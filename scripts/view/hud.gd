@@ -2055,7 +2055,7 @@ func _process(dt: float) -> void:
 		_set_bar(_hp_fill, h.hp / h.max_hp)
 		_set_bar(_cds["attack"], 1.0 - h.attack_cd / Defs.SWORD_CD)
 		_set_bar(_cds["shoot"], 1.0 - h.shoot_cd / h.shoot_interval())
-		_set_bar(_cds["dodge"], 1.0 - h.dodge_cd / Defs.DODGE_CD)
+		_set_bar(_cds["dodge"], 1.0 - h.dodge_cd / h.dodge_interval())
 		_dead.text = ("Герой пал. Возрождение через %d с" % int(ceil(h.respawn))) if not h.alive and st.over == "" else ""
 		_update_prompts(h, gather)
 	elif choice_open():

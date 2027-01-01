@@ -5,6 +5,7 @@ extends Control
 signal requested(cmd: Array)
 signal dismissed
 
+const WildView := preload("res://scripts/view/wild_view.gd")
 const PAPER := Color("#f3e6cc")
 const HONEY := Color("#edbd72")
 const ASH := Color("#b2b9b7")
@@ -13,6 +14,7 @@ const EDGE := Color("#826a46")
 const JADE := Color("#8edec1")
 const PAGE := Vector2(956, 502)
 const LEFT := 282.0
+const ACTION_BASE := 32  # разделов дневника может быть больше десяти
 
 # Главы и оба пути в том же порядке, что в Chronicle.RESULT.
 const HERO_NOTES := {
@@ -49,6 +51,7 @@ var _target := Vector3.INF
 var _alt := Vector3.INF
 var _visit_pin := -1
 var _trip_chapter := -1
+var _near_trail := ""
 
 
 func setup(state: GameState, player: int, line: Label, mini: Minimap) -> void:
@@ -70,10 +73,53 @@ func setup(state: GameState, player: int, line: Label, mini: Minimap) -> void:
 	mouse_filter = Control.MOUSE_FILTER_STOP
 
 
+## В чаще подпись на фиксированном расстоянии от верхушки знака,
+## иначе с близкой камеры она уходит под верхнюю полосу здоровья.
+func _trail_labels(cam: Camera3D) -> void:
+	var h: GameState.Hero = st.heroes.get(owner_id)
+	if h == null or not h.alive:
+		return
+	var book: Dictionary = st.wild.get(h.look, {})
+	var ui := get_viewport().get_visible_rect().size
+	var font := get_theme_default_font()
+	for q in st.wild_sites.size():
+		var data: Dictionary = book.get(q, {})
+		var p := WildQuests.point(st, q, data)
+		if not p.is_finite() or not _fog.seen(p.x, p.z):
+			continue
+		var at := p + Vector3.UP * (2.78 if q == WildQuests.GROVE else 2.0)
+		if not cam.is_position_in_frustum(at):
+			continue
+		var point := cam.unproject_position(at).round()
+		if point.x < 185 or point.x > ui.x - 185 or point.y < 188 or point.y > ui.y - 190:
+			continue
+		var title: String = "Вернуть камень" if data.get("carrying", false) else WildView.LEGEND[q]
+		if data.has("drop"):
+			title = "Обронённый камень"
+		var fight: bool = not data.get("foes", []).is_empty()
+		if fight:
+			title = "Побег · %d ОЗ" % ceili(data.hp) if q == WildQuests.GROVE else "Лютоволк"
+		else:
+			if q == WildQuests.HUNT:
+				title += " · %d/%d" % [data.get("step", 0) + 1, st.wild_sites[q].size()]
+			title = "[J] " + title
+		var r := Rect2(point + Vector2(-104, -41), Vector2(208, 31))
+		var color: Color = WildView.TINT[q]
+		_landmark.draw_rect(r, Color("#101921e3"))
+		_landmark.draw_string(font, r.position + Vector2.DOWN * 21, title, HORIZONTAL_ALIGNMENT_CENTER, r.size.x, 17, color)
+		var edge := r.position + Vector2.DOWN * r.size.y
+		_landmark.draw_line(edge, edge + Vector2.RIGHT * r.size.x, color.darkened(0.65), 3.0)
+		var ratio := float(data.hp) / Defs.WILD_HEART_HP if fight and q == WildQuests.GROVE else 1.0
+		_landmark.draw_line(edge, edge + Vector2.RIGHT * r.size.x * ratio, color, 3.0)
+
+
 ## След виден только в своём обзоре. Неразведанное место намечено на карте.
 func _draw_landmark() -> void:
 	var cam := get_viewport().get_camera_3d()
 	if cam == null or not hint.is_visible_in_tree() or visible or st.is_night() or st.over != "":
+		return
+	_trail_labels(cam)
+	if _index < _sheets.size() and _sheets[_index].has("wild"):
 		return
 	for p: Vector3 in [_target, _alt]:
 		if not p.is_finite() or not _fog.seen(p.x, p.z):
@@ -120,8 +166,11 @@ func refresh(h: GameState.Hero, dt: float) -> void:
 		return
 	_cooldown = 0.12
 	# Когда исчезает дорожная встреча, открытый доклад или летопись остаются на месте.
+	var first := _sheets.is_empty()
 	var tab := ""
-	if _day != st.day and Chronicle.chapter(_day) != Chronicle.chapter(st.day):
+	if _index < _sheets.size() and _sheets[_index].has("wild"):
+		tab = _sheets[_index].tab
+	elif _day != st.day and Chronicle.chapter(_day) != Chronicle.chapter(st.day):
 		_index = 0
 		_visit_pin = -1
 	elif _index < _sheets.size():
@@ -149,6 +198,17 @@ func refresh(h: GameState.Hero, dt: float) -> void:
 	_sheets.append({"title": "Дозор" if notes.is_empty() else "Дозор  ·  %d" % notes.size(), "tab": "scout", "target": Vector3.INF, "actions": []})
 	_sheets.append({"title": "Лагеря", "tab": "camps", "target": Vector3.INF, "actions": []})
 	_sheets.append({"title": "Летопись", "tab": "log", "target": Vector3.INF, "actions": []})
+	var nearby := ""
+	for row: Dictionary in st.wild_entries(h):
+		_sheets.append(row)
+		# После входа в партию не теряем незавершённый путь.
+		if first and not row.done and (row.carrying or row.dropped or not row.foes.is_empty() or row.step > 0):
+			tab = row.tab
+		if not row.actions.is_empty() and row.actions[0].ok:
+			nearby = row.tab
+	if not visible and not nearby.is_empty() and nearby != _near_trail:
+		tab = nearby
+	_near_trail = nearby
 	if not tab.is_empty():
 		_index = 0
 		for i in _sheets.size():
@@ -159,6 +219,11 @@ func refresh(h: GameState.Hero, dt: float) -> void:
 	var page: Dictionary = _sheets[_index]
 	_target = page.target
 	_alt = page.get("other", Vector3.INF)
+	var bearing := ""
+	if page.has("wild") and _target.is_finite() and not _fog.seen(_target.x, _target.z):
+		bearing = _bearing(_target - h.pos)
+		page.hint += "  Иди на " + bearing + "."
+		_target = Vector3.INF
 	# Путник может идти к одному из двух мест. Выбор указателя не расходует общий груз.
 	var follows: bool = tab == "visit" and _visit_pin >= 0 and _visit_pin < page.actions.size()
 	if follows:
@@ -176,6 +241,14 @@ func refresh(h: GameState.Hero, dt: float) -> void:
 	if not st.is_night():
 		if _target.is_finite():
 			text = "%s · %s %d м" % [page.title, _direction(_target - h.pos), ceili(_distance(h.pos, _target))]
+		if page.has("wild"):
+			if page.done:
+				text = "Артефакт · " + page.artifact
+			elif not page.foes.is_empty():
+				text = "Роща · %d ОЗ" % ceili(page.hp) if page.wild == WildQuests.GROVE else "Лютоволк"
+				text += " · врагов %d" % page.foes.size()
+			elif bearing != "":
+				text = "%s · %s" % [page.title, bearing]
 		if active:
 			text = "%s · здесь" % page.title
 		elif not extra.is_empty() and not extra.actions.is_empty() and page != extra:
@@ -193,6 +266,12 @@ func refresh(h: GameState.Hero, dt: float) -> void:
 	hint.add_theme_color_override("font_color", JADE if active else HONEY)
 	if visible:
 		queue_redraw()
+
+
+## В незнакомом лесу даём только направление. Знак появляется в поле зрения.
+func _bearing(delta: Vector3) -> String:
+	var index := posmod(roundi(atan2(delta.z, delta.x) / (PI / 4.0)), 8)
+	return ["восток", "юго-восток", "юг", "юго-запад", "запад", "северо-запад", "север", "северо-восток"][index]
 
 
 func _direction(delta: Vector3) -> String:
@@ -238,7 +317,7 @@ func _item(p: Vector2) -> int:
 			return i
 	for i in _buttons.size():
 		if _buttons[i].has_point(p):
-			return 10 + i
+			return ACTION_BASE + i
 	return -1
 
 
@@ -255,13 +334,16 @@ func _gui_input(event: InputEvent) -> void:
 		return
 	if event.button_index != MOUSE_BUTTON_LEFT or _hot < 0:
 		return
-	if _hot < 10:
+	if _hot < ACTION_BASE:
 		_index = _hot
 	elif _index < _sheets.size():
 		var actions: Array = _sheets[_index].actions
-		var i := _hot - 10
+		var i := _hot - ACTION_BASE
 		if i < actions.size() and actions[i].ok:
+			var wild := _sheets[_index].has("wild")
 			requested.emit(actions[i].cmd)
+			if wild:
+				dismissed.emit()
 		elif i < actions.size() and _sheets[_index].get("tab") == "visit" and not st.is_night():
 			_visit_pin = -1 if _visit_pin == i else i
 	_cooldown = 0.0
@@ -322,7 +404,35 @@ func _relic(p: Vector2, slot: int, scale_by: float, ink: Color) -> void:
 			draw_circle(at, 4.2, JADE if i < rank else EDGE, i < rank, 1.3 if i >= rank else -1.0, true)
 
 
+func _wood_seal(p: Vector2, page: Dictionary, k: float, ink: Color) -> void:
+	draw_set_transform(_origin() + p, 0.0, Vector2.ONE * k)
+	var tint := JADE if page.done else ink
+	match page.wild:
+		WildQuests.HUNT:
+			draw_circle(Vector2(0, 4), 5.5, tint, true, -1, true)
+			for side in [-1, 1]:
+				draw_circle(Vector2(3 * side, -7), 2.4, tint, true, -1, true)
+				draw_circle(Vector2(8 * side, -2), 2.1, tint, true, -1, true)
+		WildQuests.GROVE:
+			draw_line(Vector2(0, -2), Vector2(0, 10), tint, 2.0, true)
+			for side in [-1, 1]:
+				var a := Vector2(side, 0)
+				var b := Vector2(10 * side, -8)
+				var leaf := PackedVector2Array([a, Vector2(2 * side, -7), b, Vector2(8 * side, -1)])
+				draw_colored_polygon(leaf, tint)
+				draw_line(a, a.lerp(b, 0.6), INK, 1.0, true)
+		WildQuests.ALTAR:
+			var gem := PackedVector2Array([Vector2(0, -11), Vector2(7, -4), Vector2(0, 5), Vector2(-7, -4)])
+			draw_colored_polygon(gem, tint)
+			draw_colored_polygon(PackedVector2Array([gem[0], gem[1], gem[2]]), tint.darkened(0.37))
+			draw_line(Vector2(-9, 8), Vector2(9, 8), tint, 2.5, true)
+	draw_set_transform(_origin())
+
+
 func _seal(p: Vector2, ink: Color, i: int) -> void:
+	if _sheets[i].has("wild"):
+		_wood_seal(p, _sheets[i], 1.0, ink)
+		return
 	if i in [1, 2]:
 		_relic(p, i - 1, 1.0, ink)
 		return
@@ -455,11 +565,14 @@ func _draw() -> void:
 				_wrap(Vector2(x, y + 58), "«%s»." % note, 17, JADE, w, 1)
 		return
 	_line(Vector2(x, 43), String(page.stage).to_upper(), 16, HONEY, w - 110)
-	if _index in [1, 2]:
+	if _index in [1, 2] or page.has("wild"):
 		var at := Vector2(x + w - 181, 55)
 		draw_circle(at, 47, Color("#101921"))
 		draw_arc(at, 47, 0.0, TAU, 64, EDGE, 1.5, true)
-		_relic(at - Vector2(0, 5), _index - 1, 2.1, HONEY)
+		if page.has("wild"):
+			_wood_seal(at, page, 2.55, HONEY)
+		else:
+			_relic(at - Vector2(0, 5), _index - 1, 2.1, HONEY)
 	_line(Vector2(x, 92), page.title, 34, PAPER, w)
 	draw_line(Vector2(x, 114), Vector2(PAGE.x - 30, 114), EDGE)
 	if page.has("upgrade"):
@@ -512,7 +625,7 @@ func _draw() -> void:
 func _action_frame(r: Rect2, action: Dictionary, i: int, visit: bool = false) -> void:
 	_buttons.append(r)
 	var marked := visit and _visit_pin == i
-	var hover: bool = _hot == 10 + i and (action.ok or visit)
+	var hover: bool = _hot == ACTION_BASE + i and (action.ok or visit)
 	draw_rect(r, Color("#446258") if hover else Color("#29443f") if action.ok else Color("#1b2b36"))
 	draw_rect(r, HONEY if marked else JADE if action.ok else Color("#58646a"), false, 1.5)
 	var prefix := "◆  " if marked else ""
@@ -596,6 +709,6 @@ func _roads(paths: Array, box: Rect2) -> void:
 			points.append(box.get_center() + (Vector2(point.x, point.z) - bounds.get_center()) * zoom)
 		if points.size() > 1:
 			var color := HONEY if i == 0 else JADE
-			draw_polyline(points, color, 4.0 if _hot == 10 + i else 2.0, true)
+			draw_polyline(points, color, 4.0 if _hot == ACTION_BASE + i else 2.0, true)
 			draw_circle(points[0], 4, PAPER, true, -1, true)
 			draw_rect(Rect2(points[-1] - Vector2.ONE * 4, Vector2.ONE * 8), PAPER)

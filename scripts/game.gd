@@ -15,6 +15,7 @@ const _FlierView := preload("res://scripts/view/flier_view.gd")
 const _DragonView := preload("res://scripts/view/dragon_view.gd")
 const CartView := preload("res://scripts/view/cart_view.gd")
 const EscortView := preload("res://scripts/view/escort_view.gd")
+const WildView := preload("res://scripts/view/wild_view.gd")
 const DepotPlacement := preload("res://scripts/view/depot_placement.gd")
 const _SoloSave := preload("res://scripts/core/solo_save.gd")
 const _AutoTechniques := preload("res://scripts/core/auto_techniques.gd")
@@ -36,6 +37,7 @@ var terrain: TerrainView
 var nature: NatureView
 var _berry_view: BerryView
 var _escort_view: EscortView
+var _wild_view: WildView
 var critters: CrittersView
 var castle_torches: CastleTorchesView
 var fx: Fx
@@ -132,6 +134,7 @@ func start(p_mode: String, seed_value: int, lobby: bool = false) -> void:
 	mode = p_mode
 	map = WorldMap.new(seed_value)
 	st = GameState.new(map)
+	st.wild_layout()
 	sim = Sim.new(st, seed_value)
 	sim.require_horn_day = true
 	if args.has("army2"):
@@ -382,6 +385,8 @@ func _build_view(local: Dictionary = {}) -> void:
 	_berry_view = BerryView.new()
 	add_child(_berry_view)
 	_escort_view = EscortView.new(self)
+	_wild_view = WildView.new()
+	add_child(_wild_view)
 	critters = CrittersView.new()
 	add_child(critters)
 	critters.build(st)
@@ -527,6 +532,7 @@ func ready_view() -> void:
 	_sync_enemies(0.0)
 	_sync_soldiers(0.0)
 	_escort_view.sync(0.0)
+	_wild_view.sync(st, st.heroes.get(my_id), fog, 0.0)
 	_sync_shots(0.0)
 	_sync_hero_effects(0.0)
 	_sync_bags()
@@ -637,6 +643,7 @@ func _process(dt: float) -> void:
 	_update_fog(dt)
 	terrain.tick_water(_clock, cam, fog, _night)
 	_escort_view.sync(dt)
+	_wild_view.sync(st, st.heroes.get(my_id), fog, dt)
 	_berry_view.sync(st.berries, fog)
 	if st.over == "":
 		_sync_hero_effects(dt)
@@ -1086,7 +1093,7 @@ func _input_frame(dt: float) -> void:
 	if _key(KEY_SPACE) and h.mount < 0 and h.dodge_cd <= 0.0 and _dodge <= 0.0:
 		_dodge = Defs.DODGE_TIME
 		_dodge_dir = dir if dir.length() > 0.1 else aim_dir
-		h.dodge_cd = Defs.DODGE_CD
+		h.dodge_cd = h.dodge_interval()
 		_cmd(["dodge", _dodge_dir])
 		fx.puff(h.pos + Vector3(0, 0.3, 0), Color(0.6, 0.55, 0.45), 6, 1.2, 0.5)
 
@@ -1343,6 +1350,13 @@ func _on_event(ev: Array, following: Array) -> void:
 				var u: GameState.Soldier = st.soldiers.get(id)
 				if u != null and u.alive and not u.hidden and u.crew < 0 and fog.seen(u.pos.x, u.pos.z):
 					_magic.play(ev[5], u.pos + Vector3.UP * 0.65, 0.5)
+		"wild":
+			var hero: GameState.Hero = st.heroes.get(my_id)
+			if _shown and hero != null and hero.look == ev[1]:
+				if ev[3].get("done", false):
+					hud.toast("Артефакт · " + WildQuests.ITEMS[ev[1]][ev[2]][1])
+				elif ev[3].has("lost"):
+					hud.toast(ev[3].lost)
 		"say":
 			if ev[1] == my_id:
 				hud.toast(ev[2])

@@ -66,6 +66,7 @@ var st: GameState
 var _camp_guards := CampGuards.new()
 var _camp_training := CampTraining.new()
 var _escort := Escort.new()
+var _wild_steps := {}           # дробные метры носильщика, в дневник идут целые
 var map: WorldMap
 var rng := RandomNumberGenerator.new()
 var events: Array = []
@@ -388,10 +389,10 @@ func add_hero(id: int, look: String = "") -> GameState.Hero:
 		h.ability_points = previous.ability_points
 		h.mastery_points = previous.mastery_points
 		h.mastery.assign(previous.mastery)
-		h.hp = h.max_hp
 		h.ability_levels.assign(previous.ability_levels)
 		h.gear = previous.gear
 		h.relics = previous.relics.duplicate()
+		h.hp = h.max_hp
 		if saved.day == st.day:
 			h.enchant = previous.enchant
 			h.spell = previous.spell
@@ -426,6 +427,7 @@ func remove_hero(id: int) -> void:
 		st.structs[h.mount].user = -1
 		_struct_changed(st.structs[h.mount])
 	# Первый приём доступен ещё до первого очка опыта.
+	WildQuests.leave(self, h)
 	_away_heroes[h.look] = {"hero": h, "left_at": st.time, "day": st.day}
 	HeroMagic.cancel_volley(self, id)
 	st.heroes.erase(id)
@@ -738,6 +740,8 @@ func command(id: int, cmd: Array) -> void:
 	if h == null or st.over != "":
 		return
 	match cmd[0]:
+		"wild":
+			WildQuests.accept(self, h, cmd)
 		"chronicle":
 			Chronicle.accept(self, h, cmd)
 		"escort":
@@ -794,7 +798,7 @@ func command(id: int, cmd: Array) -> void:
 				h.act_seq += 1
 				var s := _shot("arrow", h.pos)
 				st.aim_crossbow(h, s, dir)
-				s.dmg = Defs.BOLT_DMG * _forge()
+				s.dmg = (Defs.BOLT_DMG + (Defs.WILD_BOLT if h.relics.has("wolf_nock") else 0.0)) * _forge()
 				if h.gear == "power":
 					s.dmg *= 1.0 + Defs.SHOT_BONUS
 				s.owner = id
@@ -802,7 +806,7 @@ func command(id: int, cmd: Array) -> void:
 				_fx("shoot", s.pos)
 		"dodge":
 			if h.alive and h.mount < 0 and h.dodge_cd <= 0.0:
-				h.dodge_cd = Defs.DODGE_CD
+				h.dodge_cd = h.dodge_interval()
 				h.dodge_left = Defs.DODGE_TIME
 		"use":
 			_use(h)
@@ -1654,6 +1658,8 @@ func tick(dt: float) -> void:
 	_tick_soldiers(dt)
 	_tick_shots(dt)
 	_tick_burn(dt)
+	if not st.wild.is_empty():
+		WildQuests.tick(self)
 	if not st.escort.is_empty():
 		_escort.tick(self, dt)
 	_sync_castle_torches()
@@ -3143,7 +3149,8 @@ func _tick_heroes(dt: float) -> void:
 			var before := h.hp
 			var infirmary := st.has_building("infirmary")
 			var mul: float = Defs.INFIRMARY_REGEN_MUL if infirmary else 1.0
-			h.hp = minf(h.hp + Defs.HERO_REGEN * mul * dt, h.max_hp)
+			var regen := Defs.HERO_REGEN * mul + (Defs.WILD_REGEN if h.relics.has("altar_dew") else 0.0)
+			h.hp = minf(h.hp + regen * dt, h.max_hp)
 			# Без лазарета жизнь всё так же растёт, но цифры нет.
 			if infirmary:
 				_float_heal(_num_key("h", h.id), h.hp - before, h.pos + Vector3(0, 1.2, 0))
@@ -3183,7 +3190,7 @@ func _tick_heroes(dt: float) -> void:
 
 func _sword_hit(h: GameState.Hero) -> void:
 	var dir := h.swing_dir
-	var dmg := Defs.SWORD_DMG * _forge()
+	var dmg := (Defs.SWORD_DMG + (Defs.WILD_SWORD if h.relics.has("wolf_fang") else 0.0)) * _forge()
 	if h.gear == "blade":
 		dmg *= 1.0 + Defs.BLADE_BONUS
 	var first_hit := true
@@ -3268,6 +3275,8 @@ func _damage_hero(h: GameState.Hero, amount: float, by: String = "", tone: Strin
 	var before := h.hp
 	if h.gear == "shield":
 		amount *= 1.0 - Defs.SHIELD_REDUCTION
+	if h.relics.has("altar_guard"):
+		amount *= 1.0 - Defs.WILD_GUARD / 100.0
 	h.hp -= amount
 	if h.hp < 0.0:
 		h.hp = 0.0
@@ -3401,6 +3410,8 @@ func _damage_enemy(e: GameState.Enemy, amount: float, how: String, hero_id: int 
 		e.hp = 0.0
 	if st.is_night():
 		_tally.hit(e, before - e.hp, how, hero, _striker, _from_watch)
+	if e.wild_owner != "" and e.hp < before and hero != null and hero.look == e.wild_owner:
+		WildQuests.contact(self, e)
 	if hero != null and e.hp < before and e.hp > 0.0:
 		e.hero_helpers[hero.look] = true
 	# Броня стрелы уже в amount. Цифра — сколько жизни реально ушло, не замах.
@@ -3417,10 +3428,10 @@ func _damage_enemy(e: GameState.Enemy, amount: float, how: String, hero_id: int 
 		if e.ambusher:
 			_escort.killed(e)
 		# Некромант не должен поднимать труп внутри непроходимой вышки.
-		if e.watch_id >= 0:
+		if e.watch_id >= 0 or e.wild_owner != "":
 			e.spent = true
 		# Уход пустой осадной машины после высадки не считается добиванием.
-		if how != "siege":
+		if how != "siege" and e.wild_owner == "":
 			if hero != null:
 				_hero_xp(hero, Defs.HERO_XP_KILL)
 			for other: GameState.Hero in st.heroes.values():
@@ -3444,7 +3455,7 @@ func _damage_enemy(e: GameState.Enemy, amount: float, how: String, hero_id: int 
 		_fx("die", e.pos, e.id, e.kind)
 		if hero != null and hero.alive:
 			_fx("hero_kill", hero.pos, hero.look, e.kind)
-		if not e.risen:
+		if not e.risen and e.wild_owner == "":
 			_drop_crystals(e)
 
 
@@ -3625,6 +3636,9 @@ func _move_enemy(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
 			if d["move"] == "fly":
 				_flyer_above_wall(e)
 			return
+	if e.wild_owner != "" and e.kind != "wolf":
+		WildQuests.attack(self, e, d, dt)
+		return
 	if e.ambusher:
 		_escort.attack(self, e, d, dt)
 		return
@@ -4330,6 +4344,9 @@ func _begin(e: GameState.Enemy, hero_id: int, struct_id: int, soldier_id: int = 
 
 
 func _strike(e: GameState.Enemy, d: Dictionary) -> void:
+	if e.wild_owner != "" and e.kind != "wolf":
+		WildQuests.hit(self, e, d)
+		return
 	if e.ambusher:
 		_escort.hit(self, e, d)
 		return

@@ -86,7 +86,8 @@ class Hero:
 	var hp := Defs.HERO_HP
 	var max_hp: float:
 		get:
-			return Defs.HERO_HP * (100 + mastery_bonus("health")) / 100.0
+			var extra := Defs.WILD_HEALTH if relics.has("grove_bark") else 0.0
+			return Defs.HERO_HP * (100 + mastery_bonus("health")) / 100.0 + extra
 	var alive := true
 	var respawn := 0.0
 	var carry := {"wood": 0, "stone": 0, "iron": 0, "crystal": 0, "food": 0}
@@ -140,6 +141,9 @@ class Hero:
 		var branch: Dictionary = Defs.MASTERY[key]
 		var rank: int = mastery[branch.index]
 		return mini(rank, int(branch.get("limit", rank))) * int(branch.step)
+
+	func dodge_interval() -> float:
+		return Defs.DODGE_CD - (Defs.WILD_DODGE if relics.has("grove_clasp") else 0.0)
 
 	func shoot_interval() -> float:
 		var base := Defs.BOLT_CD - (Defs.RELIC_BOLT_TIME if relics.has("shuttle") else 0.0)
@@ -196,6 +200,7 @@ class Enemy:
 	var watch_id := -1             # дозор на вышке базы, отдельно от стоянок и носильщиков
 	var camp := -1                 # стоянка или база фракции, -1 — участник штурма
 	var guard_post := -1           # id казармы охраны, на клиенте только признак (0)
+	var wild_owner := ""           # облик героя, пробудившего зверя или защитившего рощу, только хост
 	var ambusher := false          # нападает на обоз, на клиенте общий признак охраны
 	var guard_route := {}          # путь в обход домов, только хост
 	var lane := -1                 # индекс точки входа волны; на ход врага не влияет, отряд считает вес
@@ -391,6 +396,8 @@ var wave_left := 0
 var wave_total := 0
 var night_report := {}
 var fall_report := {}
+var wild_sites := []           # клетки трёх троп, те же после вырубки леса
+var wild := {}                  # облик → дело → личная запись
 var chronicle := {"routes": [0, 0, 0, 0], "visits": [0, 0, 0, 0], "order": []}
 var escort: Dictionary = {}
 var escort_cargo: Array[float] = [1.0, 1.0, 1.0, 1.0]
@@ -2865,6 +2872,17 @@ func mastery_offer(h: Hero, key: String) -> Dictionary:
 		"rank": rank, "title": branch.title, "bonus": h.mastery_bonus(key), "step": branch.step, "limit": limit}
 
 
+## Поиск один раз до открытия дневника или выдачи полного снимка.
+func wild_layout() -> Array:
+	if wild_sites.is_empty():
+		wild_sites = WildSites.plan(self)
+	return wild_sites
+
+
+func wild_entries(h: Hero) -> Array:
+	return WildQuests.entries(self, h)
+
+
 func relic_entries(h: Hero) -> Array:
 	var reason := _growth_reason(h) if h.pos.is_finite() else "Дождись появления героя"
 	return HeroRelics.entries(self, h, reason)
@@ -3952,6 +3970,12 @@ func apply(ev: Array) -> void:
 			flank_left = 0.0
 			if dusk and meal == "hearty":
 				_refresh_meal_hp()
+		"wild":
+			if not wild.has(ev[1]):
+				wild[ev[1]] = {}
+			var older: Dictionary = wild[ev[1]].get(ev[2], {})
+			if ev[3].rev > older.get("rev", 0):
+				wild[ev[1]][ev[2]] = ev[3].duplicate(true)
 		"chronicle":
 			chronicle = ev[1].duplicate(true)
 		"escort":
@@ -4619,7 +4643,7 @@ func pack_full() -> Dictionary:
 		if String(bags[id].kind) != "":
 			row.append(bags[id].kind)
 		bs.append(row)
-	return {"seed": map.seed_value, "chronicle": chronicle.duplicate(true), "escort": escort.duplicate(true), "rescued": rescued.duplicate(), "escort_cargo": escort_cargo.duplicate(), "structs": ss, "workshop": workshop_upgrades.duplicate(), "berries": berries, "depot_known": depots.known.duplicate(), "nodes": ns, "plants": plants, "craters": craters, "orders": crater_orders.duplicate(), "stock": stock, "bases": base_stock.duplicate(true), "phase": ["phase", phase, day, phase_left], "wave": ["wave", wave_faction, wave_dirs, wave_total], "wave_left": wave_left, "horn_by": horn_by, "bow_side": bow_side, "bow_status": bow_status, "flank": flank_event(flank_dir, flank_left), "over": over, "fall_report": fall_report.duplicate(true), "bags": bs, "heroes": hero_rows, "soldiers": _pack_soldiers(), "trains": _pack_trains(), "army_orders": _army_orders.duplicate(), "specialties": specialties.duplicate(), "meal": meal, "forge_arms": forge_arms_event(), "castle_paths": castle_paths_event(), "torches": ["torches", torch_lit.duplicate()], "night_report": night_report.duplicate(true), "reinforcements": _reinforcements.duplicate(), "camp_intel": camp_intel.duplicate(true)}
+	return {"seed": map.seed_value, "wild_sites": wild_layout().duplicate(true), "wild": wild.duplicate(true), "chronicle": chronicle.duplicate(true), "escort": escort.duplicate(true), "rescued": rescued.duplicate(), "escort_cargo": escort_cargo.duplicate(), "structs": ss, "workshop": workshop_upgrades.duplicate(), "berries": berries, "depot_known": depots.known.duplicate(), "nodes": ns, "plants": plants, "craters": craters, "orders": crater_orders.duplicate(), "stock": stock, "bases": base_stock.duplicate(true), "phase": ["phase", phase, day, phase_left], "wave": ["wave", wave_faction, wave_dirs, wave_total], "wave_left": wave_left, "horn_by": horn_by, "bow_side": bow_side, "bow_status": bow_status, "flank": flank_event(flank_dir, flank_left), "over": over, "fall_report": fall_report.duplicate(true), "bags": bs, "heroes": hero_rows, "soldiers": _pack_soldiers(), "trains": _pack_trains(), "army_orders": _army_orders.duplicate(), "specialties": specialties.duplicate(), "meal": meal, "forge_arms": forge_arms_event(), "castle_paths": castle_paths_event(), "torches": ["torches", torch_lit.duplicate()], "night_report": night_report.duplicate(true), "reinforcements": _reinforcements.duplicate(), "camp_intel": camp_intel.duplicate(true)}
 
 
 func unpack_full(data: Dictionary) -> void:
@@ -4663,6 +4687,8 @@ func unpack_full(data: Dictionary) -> void:
 	bow_status = data.get("bow_status", Vector2i.ZERO)
 	apply(data["wave"])
 	night_report = data.get("night_report", {}).duplicate(true)
+	wild_sites = data.get("wild_sites", []).duplicate(true)
+	wild = data.get("wild", {}).duplicate(true)
 	chronicle = data.get("chronicle", {"routes": [0, 0, 0, 0], "visits": [0, 0, 0, 0], "order": []}).duplicate(true)
 	escort = data.get("escort", {}).duplicate(true)
 	rescued.assign(data.get("rescued", [0, 0, 0, 0]))
