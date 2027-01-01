@@ -1013,6 +1013,10 @@ func ladder_pose(active: bool, rise: float) -> void:
 			_ladder = null
 			return
 		rig.add_child(_ladder)
+	# На крайних перекладинах постепенно передаём руки и оружие между
+	# походкой и хватом. Высота даёт ту же позу при смене направления.
+	var edge := minf(rise, Defs.WALL2_TOP - rise)
+	_ladder.grip_weight = smoothstep(0.06, LadderPose.STEP * 3.0, edge)
 	_ladder.rise = rise
 	_ladder.active = true
 
@@ -1021,6 +1025,10 @@ class LadderPose extends SkeletonModifier3D:
 	const STEP := Defs.WALL2_TOP / Defs.LADDER_RUNGS
 	const SLOPE := (Defs.LADDER_BASE - Defs.LADDER_LIP) / Defs.WALL2_TOP
 	var rise: float
+	var grip_weight := 1.0
+	var walk_pos := PackedVector3Array()
+	var walk_scale := PackedVector3Array()
+	var walk_rot: Array[Quaternion] = []
 	var hips: int
 	var spine: int
 	var head: int
@@ -1032,6 +1040,9 @@ class LadderPose extends SkeletonModifier3D:
 	var arms: Array[int]
 
 	func bind_rig(rig: Skeleton3D, longbow: bool) -> bool:
+		walk_pos.resize(rig.get_bone_count())
+		walk_scale.resize(rig.get_bone_count())
+		walk_rot.resize(rig.get_bone_count())
 		hips = rig.find_bone("Hips")
 		head = rig.find_bone("head")
 		bow = rig.find_bone("Bow")
@@ -1053,6 +1064,15 @@ class LadderPose extends SkeletonModifier3D:
 
 	func _process_modification_with_delta(_delta: float) -> void:
 		var rig := get_skeleton()
+		# В походке невидимая стрела сжата в ноль. Из такой матрицы Godot
+		# не может получить поворот, поэтому смешиваем каналы по отдельности.
+		if grip_weight <= 0.0:
+			return
+		if grip_weight < 1.0:
+			for i in walk_pos.size():
+				walk_pos[i] = rig.get_bone_pose_position(i)
+				walk_scale[i] = rig.get_bone_pose_scale(i)
+				walk_rot[i] = rig.get_bone_pose_rotation(i)
 		var step := rise / STEP
 		# У мага скелет развёрнут вокруг вертикали, руки в исходной Т-позе.
 		var back := -0.28 if mage else 0.33
@@ -1068,12 +1088,24 @@ class LadderPose extends SkeletonModifier3D:
 			_bend(rig, legs[side], y + 0.12, z, false, side)
 			y = ((4.0 if mage else 3.74) - hand + 2.0 * smoothstep(1.0, 2.0, hand)) * STEP
 			z = (0.085 if mage else 0.045) - y * SLOPE + _swing(hand)
-			_bend(rig, arms[side], y - 0.055, z, true, side)
+			# Выше настила держимся за концы поручней.
+			var grip := minf(y - 0.055, Defs.WALL2_TOP + 0.48 - rise)
+			_bend(rig, arms[side], grip, z, true, side)
 		# Тетива и древко едут вместе с луком, пока обе руки заняты.
 		if bow >= 0:
 			if arrow >= 0:
 				rig.set_bone_pose_scale(arrow, Vector3.ONE * 0.001)
 			rig.set_bone_global_pose(bow, sling)
+		if grip_weight < 1.0:
+			for i in walk_pos.size():
+				rig.set_bone_pose_position(i, walk_pos[i].lerp(rig.get_bone_pose_position(i), grip_weight))
+				rig.set_bone_pose_scale(i, walk_scale[i].lerp(rig.get_bone_pose_scale(i), grip_weight))
+				rig.set_bone_pose_rotation(i, walk_rot[i].slerp(rig.get_bone_pose_rotation(i), grip_weight))
+			# Между спиной и ладонью плечо лука обходит капюшон сбоку.
+			if bow >= 0:
+				var carried := rig.get_bone_global_pose(bow)
+				carried.origin.x -= 0.38 * sin(PI * grip_weight)
+				rig.set_bone_global_pose(bow, carried)
 
 	# Первую половину цикла держимся за перекладину, вторую проносим руку
 	# или ногу мимо соседней, чтобы не задевать её при перехвате.
