@@ -53,22 +53,28 @@ func sync(wood: int, stone: int, iron: int, dt: float) -> void:
 		var trail := _axle - hitch
 		trail.y = 0.0
 		back = facing.rotated(Vector3.UP, clampf(facing.signed_angle_to(trail, Vector3.UP), -0.95, 0.95))
+	var axle := hitch + back * (DRAWBAR * size)
+	var game := worker.get_parent() as Game
+	_place_cart(game.st if game != null else null, axle, back, hitch.y, size, follow, worker.transform.affine_inverse())
+
+
+## У грузчика ось тянется за поясом, у трофейной тележки её ведёт симуляция.
+func _place_cart(st: GameState, axle: Vector3, back: Vector3, hitch_y: float, size: float,
+		follow: bool, local: Transform3D = Transform3D.IDENTITY) -> void:
 	var right := Vector3.UP.cross(back)
 	var half_width := TRACK_HALF * size
-	var axle := hitch + back * (DRAWBAR * size)
 	var bank := 0.0
-	var game := worker.get_parent() as Game
-	if game != null and game.st != null:
+	if st != null:
 		var left_pos := axle - right * half_width
 		var right_pos := axle + right * half_width
-		var left_y := game.st.ground(left_pos.x, left_pos.z)
-		var right_y := game.st.ground(right_pos.x, right_pos.z)
+		var left_y := st.ground(left_pos.x, left_pos.z)
+		var right_y := st.ground(right_pos.x, right_pos.z)
 		axle.y = (left_y + right_y) * 0.5
 		bank = atan2(right_y - left_y, half_width * 2.0)
-	var slope := atan2(hitch.y - axle.y, DRAWBAR * size)
+	var slope := atan2(hitch_y - axle.y, DRAWBAR * size)
 	axle.y += RADIUS * size
 	var frame := Basis(right, Vector3.UP, back) * Basis(Vector3.RIGHT, slope) * Basis(Vector3.BACK, bank)
-	transform = worker.transform.affine_inverse() * Transform3D(frame.scaled(Vector3.ONE * size), axle)
+	transform = local * Transform3D(frame.scaled(Vector3.ONE * size), axle)
 	if follow:
 		# Путь вдоль колеи со знаком. На дуге внешнее колесо проходит больше.
 		var travel := (axle - _axle).dot((_back + back).normalized()) / cos(slope)

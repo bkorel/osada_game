@@ -119,7 +119,7 @@ func _draw_landmark() -> void:
 	if cam == null or not hint.is_visible_in_tree() or visible or st.is_night() or st.over != "":
 		return
 	_trail_labels(cam)
-	if _index < _sheets.size() and _sheets[_index].has("wild"):
+	if _index < _sheets.size() and (_sheets[_index].has("wild") or _sheets[_index].get("tab") == "trophy"):
 		return
 	for p: Vector3 in [_target, _alt]:
 		if not p.is_finite() or not _fog.seen(p.x, p.z):
@@ -206,6 +206,13 @@ func refresh(h: GameState.Hero, dt: float) -> void:
 			tab = row.tab
 		if not row.actions.is_empty() and row.actions[0].ok:
 			nearby = row.tab
+	var trophy := st.trophy_entry(h)
+	if not trophy.is_empty():
+		_sheets.append(trophy)
+		if first and st.trophy.get("carrier") == h.id:
+			tab = trophy.tab
+		if not trophy.actions.is_empty() and trophy.actions[0].ok and st.trophy.carrier == 0:
+			nearby = trophy.tab
 	if not visible and not nearby.is_empty() and nearby != _near_trail:
 		tab = nearby
 	_near_trail = nearby
@@ -230,7 +237,8 @@ func refresh(h: GameState.Hero, dt: float) -> void:
 		_target = page.actions[_visit_pin].target
 		_alt = Vector3.INF
 	var en_route: bool = st.escort.get("status", "") in ["moving", "waiting", "ambush"]
-	_mark.visible = not st.is_night() and (_target.is_finite() or en_route)
+	var has_cart := not st.trophy.is_empty() and not st.cannon_unlocked
+	_mark.visible = not st.is_night() and (_target.is_finite() or en_route or has_cart)
 	_mark.queue_redraw()
 	var active := false
 	for action: Dictionary in page.actions:
@@ -249,7 +257,9 @@ func refresh(h: GameState.Hero, dt: float) -> void:
 				text += " · врагов %d" % page.foes.size()
 			elif bearing != "":
 				text = "%s · %s" % [page.title, bearing]
-		if active:
+		if page == trophy and st.trophy.get("carrier") == h.id:
+			text = "Станок · ведите тележку во двор"
+		elif active:
 			text = "%s · здесь" % page.title
 		elif not extra.is_empty() and not extra.actions.is_empty() and page != extra:
 			text += "  ◆"
@@ -294,8 +304,16 @@ func _pin() -> void:
 		var dot := _map._to_map(trip.pos)
 		_mark.draw_circle(dot, 5, INK)
 		_mark.draw_circle(dot, 3.5, Color("#ff7750") if trip.status == "ambush" else JADE)
+	# Общий трофей виден и при выборе главы. Знак не раскрывает охрану в тумане.
+	var cart: Vector3 = st.trophy.get("pos", Vector3.INF) if not st.cannon_unlocked else Vector3.INF
+	if cart.is_finite():
+		var at := _map._to_map(cart)
+		_mark.draw_circle(at, 7.0, INK)
+		_wheel(_mark, at, 5.3, HONEY)
 	for p: Vector3 in [_target, _alt]:
 		if not p.is_finite():
+			continue
+		if p == cart:
 			continue
 		var at := _map._to_map(p)
 		if trip.get("status", "") in ["moving", "waiting", "ambush"] and p == trip.pos:
@@ -340,9 +358,9 @@ func _gui_input(event: InputEvent) -> void:
 		var actions: Array = _sheets[_index].actions
 		var i := _hot - ACTION_BASE
 		if i < actions.size() and actions[i].ok:
-			var wild := _sheets[_index].has("wild")
+			var close: bool = _sheets[_index].has("wild") or _sheets[_index].get("tab") == "trophy"
 			requested.emit(actions[i].cmd)
-			if wild:
+			if close:
 				dismissed.emit()
 		elif i < actions.size() and _sheets[_index].get("tab") == "visit" and not st.is_night():
 			_visit_pin = -1 if _visit_pin == i else i
@@ -429,7 +447,19 @@ func _wood_seal(p: Vector2, page: Dictionary, k: float, ink: Color) -> void:
 	draw_set_transform(_origin())
 
 
+func _wheel(canvas: Control, center: Vector2, radius: float, ink: Color) -> void:
+	var width := maxf(1.35, radius * 0.17)
+	canvas.draw_arc(center, radius, 0, TAU, 28, ink, width, true)
+	for i in 3:
+		var spoke := Vector2.UP.rotated(i * PI / 3) * radius
+		canvas.draw_line(center - spoke, center + spoke, ink, width * 0.82, true)
+	canvas.draw_circle(center, radius * 0.31, ink, true, -1, true)
+
+
 func _seal(p: Vector2, ink: Color, i: int) -> void:
+	if _sheets[i].get("tab") == "trophy":
+		_wheel(self, p, 9, ink)
+		return
 	if _sheets[i].has("wild"):
 		_wood_seal(p, _sheets[i], 1.0, ink)
 		return
@@ -565,11 +595,13 @@ func _draw() -> void:
 				_wrap(Vector2(x, y + 58), "«%s»." % note, 17, JADE, w, 1)
 		return
 	_line(Vector2(x, 43), String(page.stage).to_upper(), 16, HONEY, w - 110)
-	if _index in [1, 2] or page.has("wild"):
+	if _index in [1, 2] or page.has("wild") or page.get("tab") == "trophy":
 		var at := Vector2(x + w - 181, 55)
 		draw_circle(at, 47, Color("#101921"))
 		draw_arc(at, 47, 0.0, TAU, 64, EDGE, 1.5, true)
-		if page.has("wild"):
+		if page.get("tab") == "trophy":
+			_wheel(self, at, 27, HONEY)
+		elif page.has("wild"):
 			_wood_seal(at, page, 2.55, HONEY)
 		else:
 			_relic(at - Vector2(0, 5), _index - 1, 2.1, HONEY)

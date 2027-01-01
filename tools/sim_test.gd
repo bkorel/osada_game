@@ -426,6 +426,8 @@ func _suite() -> bool:
 	ok = _run("escort_ambush", _escort_ambush) and ok
 	ok = _run("escort_cargo", _escort_cargo) and ok
 	ok = _run("escort_shards", _escort_shards) and ok
+	ok = _run("cannon_trophy", _cannon_trophy) and ok
+	ok = _run("trophy_dawn", _trophy_dawn) and ok
 	ok = _run("escort_dusk", _escort_dusk) and ok
 	ok = _run("shot_wall", _shot_wall) and ok
 	ok = _run("crossbow_block", _crossbow_block) and ok
@@ -28752,6 +28754,154 @@ func _escort_shards() -> bool:
 		for state: GameState in [st, peer, loaded.st]:
 			if state.epilogue()[1] != line or state.escort_entry(state.heroes[1]) != row:
 				return false
+	return true
+
+
+## Батарею разбили до выбора пути мастерской. Наутро станок ждёт у обломков.
+func _cannon_trophy() -> bool:
+	for path in ["fortifications", "artillery"]:
+		var st := GameState.new(WorldMap.new(7))
+		var sim := Sim.new(st, 7)
+		var h := sim.add_hero(1)
+		var friend := sim.add_hero(2, "hero_red")
+		var peer := GameState.new(WorldMap.new(7))
+		if not st.trophy_entry(h).is_empty() or st.cannon_unlocked:
+			return false
+		st.apply(["phase", "night", 1, 0.0])
+		var site := Vector3(0, 0, 44)
+		CannonTrophy.drop(sim, site)
+		var p: Vector3 = st.trophy.pos
+		CannonTrophy.drop(sim, Vector3(67, 0, 17))
+		if st.trophy.pos != p or not st.trophy_entry(h).actions.is_empty():
+			return false
+		h.pos = p
+		friend.pos = p
+		st.apply(["castle_paths", path, ""])
+		var cmd: Array = st.trophy_entry(h).actions[0].cmd
+		sim.command(h.id, cmd)
+		st.apply(["phase", "day", 2, Defs.DAY_LEN])
+		sim.command(h.id, cmd)
+		if not st.trophy.foes.is_empty():
+			return false
+		cmd = st.trophy_entry(h).actions[0].cmd
+		var roll := sim.rng.state
+		sim.command(h.id, cmd)
+		sim.command(friend.id, cmd)
+		if st.trophy.foes.size() != Defs.TROPHY_GUARDS.size() or sim.rng.state != roll:
+			return false
+		print("  ", path, " · отряд у станка ", st.trophy.guards, ", место ", p)
+		var knight: GameState.Enemy = st.enemies[st.trophy.foes[0]]
+		var before := knight.pos
+		for n in 8:
+			sim.tick(Defs.TICK)
+		if not knight.trophy_guard or knight.pos == before or knight.camp < 0:
+			return false
+		sim._damage_enemy(knight, knight.hp * 2.0, "sword", h.id)
+		var remaining: Array = st.trophy.foes
+		CannonTrophy.dusk(sim)
+		for id: int in remaining:
+			if st.enemies.has(id):
+				return false
+		sim.command(h.id, st.trophy_entry(h).actions[0].cmd)
+		if st.trophy.foes.size() != Defs.TROPHY_GUARDS.size() - 1:
+			return false
+		for id: int in st.trophy.foes:
+			var e: GameState.Enemy = st.enemies[id]
+			sim._damage_enemy(e, e.hp * 2.0, "sword", friend.id)
+		var take: Array = st.trophy_entry(h).actions[0].cmd
+		sim.command(h.id, take)
+		sim.command(friend.id, take)
+		if st.trophy.carrier != h.id or not st.trophy_entry(friend).actions.is_empty():
+			return false
+		peer.unpack_full(bytes_to_var(var_to_bytes(st.pack_full())))
+		sim.events.clear()
+		for i in 16:
+			h.pos.z -= 0.25
+			sim.tick(Defs.TICK)
+		var late := st.pack_dynamic()
+		for packet in late:
+			peer.unpack_dynamic(bytes_to_var(var_to_bytes(packet)), friend.id)
+		if peer.trophy != st.trophy or st.trophy.pos == p or st.trophy.pos.z <= h.pos.z:
+			return false
+		var axle: Vector3 = st.trophy.pos
+		sim._damage_hero(h, h.hp * 2.0)
+		if st.trophy.carrier != 0 or st.trophy.pos != axle or st.trophy_entry(h).actions[0].ok:
+			return false
+		friend.pos = axle
+		sim.command(friend.id, st.trophy_entry(friend).actions[0].cmd)
+		print("  Напарник подхватил тележку ", axle)
+		for i in 110:
+			friend.pos.z -= 0.25
+			sim.tick(Defs.TICK)
+			if st.cannon_unlocked:
+				break
+			if st.trophy.carrier != friend.id:
+				print("  Тележка осталась ", st.trophy.pos, ", герой ", friend.pos)
+				return false
+		for ev: Array in sim.events:
+			if ev[0] == "trophy":
+				peer.apply(bytes_to_var(var_to_bytes(ev)))
+		for packet in late:
+			peer.unpack_dynamic(packet, friend.id)
+		if not st.cannon_unlocked or not st.inside_walls(st.trophy.pos) or not peer.cannon_unlocked or peer.trophy != st.trophy:
+			return false
+		CannonTrophy.drop(sim, site)
+		if not st.trophy_entry(friend).actions.is_empty() or peer.trophy != st.trophy:
+			return false
+	return true
+
+
+## На рассвете сохраняются и брошенная тележка, и освоенные после доставки пушки.
+func _trophy_dawn() -> bool:
+	const SAVE := preload("res://scripts/core/solo_save.gd")
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	st.apply(["castle_paths", "artillery", ""])
+	if st.trophy_entry(h).is_empty() or not st.trophy_entry(h).actions.is_empty():
+		return false
+	CannonTrophy.drop(sim, Vector3(0, 0, 44))
+	sim.command(h.id, st.trophy_entry(h).actions[0].cmd)
+	if not st.trophy.foes.is_empty():
+		return false
+	h.pos = st.trophy.pos
+	sim.command(h.id, st.trophy_entry(h).actions[0].cmd)
+	for id: int in st.trophy.foes:
+		var e: GameState.Enemy = st.enemies[id]
+		sim._damage_enemy(e, e.hp * 2.0, "sword", 1)
+	sim.command(h.id, st.trophy_entry(h).actions[0].cmd)
+	if st.trophy.carrier != h.id:
+		return false
+	sim._start_night()
+	if st.trophy.carrier != 0 or not st.trophy.guards.is_empty():
+		return false
+	st.night_time = Defs.NIGHT_MAX
+	sim.tick(Defs.TICK)
+	for done in [false, true]:
+		sim.events.clear()
+		var data: Dictionary = SAVE.Snapshot.new().capture(sim)
+		var restored: Sim = SAVE.Snapshot.new().restore(bytes_to_var(var_to_bytes(data)))
+		if restored == null or restored.st.is_night() or restored.st.trophy != st.trophy or restored.st.cannon_unlocked != done:
+			return false
+		var peer := GameState.new(WorldMap.new(7))
+		peer.unpack_full(bytes_to_var(var_to_bytes(restored.st.pack_full())))
+		if peer.trophy != st.trophy or peer.cannon_unlocked != done:
+			return false
+		print("  Рассвет · станок ", peer.trophy.pos, ", пушки доступны ", peer.cannon_unlocked)
+		if not done:
+			sim = restored
+			st = sim.st
+			h = st.heroes[1]
+			h.pos = st.trophy.pos
+			sim.command(h.id, st.trophy_entry(h).actions[0].cmd)
+			for i in 100:
+				h.pos.z -= 0.25
+				sim.tick(Defs.TICK)
+				if st.cannon_unlocked:
+					break
+			sim._start_night()
+			st.night_time = Defs.NIGHT_MAX
+			sim.tick(Defs.TICK)
 	return true
 
 

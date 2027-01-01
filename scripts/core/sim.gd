@@ -70,6 +70,8 @@ var _camp_training := CampTraining.new()
 var _escort := Escort.new()
 var _wild_search := {}          # продолжение обхода отрезанной поляны
 var _wild_steps := {}           # дробные метры носильщика, в дневник идут целые
+var _trophy_trail := PackedVector3Array()  # последние полтора метра хода героя с тележкой
+var _trophy_check := 0.0
 var map: WorldMap
 var rng := RandomNumberGenerator.new()
 var events: Array = []
@@ -435,6 +437,7 @@ func remove_hero(id: int) -> void:
 		_struct_changed(st.structs[h.mount])
 	# Первый приём доступен ещё до первого очка опыта.
 	WildQuests.leave(self, h)
+	CannonTrophy.leave(self, h.id)
 	_away_heroes[h.look] = {"hero": h, "left_at": st.time, "day": st.day}
 	HeroMagic.cancel_volley(self, id)
 	st.heroes.erase(id)
@@ -749,6 +752,8 @@ func command(id: int, cmd: Array) -> void:
 	match cmd[0]:
 		"wild":
 			WildQuests.accept(self, h, cmd)
+		"trophy":
+			CannonTrophy.accept(self, h, cmd)
 		"chronicle":
 			Chronicle.accept(self, h, cmd)
 		"escort":
@@ -1664,6 +1669,8 @@ func tick(dt: float) -> void:
 	_tick_burn(dt)
 	if not st.wild.is_empty():
 		WildQuests.tick(self)
+	if not st.trophy.is_empty() and not st.cannon_unlocked:
+		CannonTrophy.tick(self)
 	_tick_bridges(dt)
 	if not st.wild_sites.is_empty() and (st._wild_checked != map.deep_revision or not _wild_search.is_empty()):
 		WildSites.refresh(self)
@@ -2274,6 +2281,7 @@ func _form_battery(dirs: Array) -> void:
 
 
 func _start_night() -> void:
+	CannonTrophy.dusk(self)
 	_escort.dusk(self)
 	_tally = NightTally.new()
 	_tally.carry_volleys(st)
@@ -3558,6 +3566,7 @@ func _damage_hero(h: GameState.Hero, amount: float, by: String = "", tone: Strin
 	if h.hp > 0.0:
 		return
 	h.alive = false
+	CannonTrophy.leave(self, h.id)
 	HeroMagic.cancel_volley(self, h.id)
 	HeroTechniques.cancel(h)
 	h.hp = 0.0
@@ -3697,10 +3706,14 @@ func _damage_enemy(e: GameState.Enemy, amount: float, how: String, hero_id: int 
 		e.form = false
 		e.lift = 0.0
 		e.died = st.time
+		if e.kind == "cannon" and how != "siege":
+			CannonTrophy.drop(self, e.pos)
+		if e.trophy_guard:
+			CannonTrophy.killed(self, e)
 		if e.ambusher:
 			_escort.killed(e)
 		# Некромант не должен поднимать труп внутри непроходимой вышки.
-		if e.watch_id >= 0 or e.wild_owner != "":
+		if e.watch_id >= 0 or e.wild_owner != "" or e.trophy_guard:
 			e.spent = true
 		# Уход пустой осадной машины после высадки не считается добиванием.
 		if how != "siege" and e.wild_owner == "":
@@ -3961,6 +3974,14 @@ func _move_enemy(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
 		return
 	if e.ambusher:
 		_escort.attack(self, e, d, dt)
+		return
+	if e.trophy_guard:
+		_pick_aim(e, d)
+		if d.role == "shooter" and _aim_ok:
+			_face(e, _aim.pos, dt)
+			_begin(e, _hid, -1, _sid)
+		else:
+			_guard(e, d, dt)
 		return
 	if e.guard_post >= 0:
 		_camp_guards.step(self, e, d, dt)

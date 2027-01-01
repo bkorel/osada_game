@@ -182,6 +182,13 @@ const WILD_DODGE := 0.25
 const WILD_GUARD := 10
 const WILD_REGEN := 2.0
 
+# Один трофей на двоих. Между героем и осью остаётся длина оглобель.
+const TROPHY_GUARDS := ["knight", "crossbowman", "knight"]
+const TROPHY_REACH := 2.5
+const TROPHY_SHAFT := 1.6
+const TROPHY_RADIUS := 4.5
+const TROPHY_CLEARANCE := 7.0   # при гибели орудия на стене ищем обломки за рвом
+
 const HERO_SPEED := 8.2
 const HERO_RADIUS := 0.45
 const HERO_GATE_SLIDE := 0.15   # максимальная боковая поправка у косяка, м

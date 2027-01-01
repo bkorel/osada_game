@@ -203,6 +203,7 @@ class Enemy:
 	var camp := -1                 # стоянка или база фракции, -1 — участник штурма
 	var guard_post := -1           # id казармы охраны, на клиенте только признак (0)
 	var wild_owner := ""           # облик героя, пробудившего зверя или защитившего рощу, только хост
+	var trophy_guard := false      # охрана станка Осаждающих, на клиенте общий признак охраны
 	var ambusher := false          # нападает на обоз, на клиенте общий признак охраны
 	var bridge_builder := false    # чинит мосты, к штурмовикам не относится
 	var guard_route := {}          # путь в обход домов, только хост
@@ -413,6 +414,8 @@ var wild_groves := []           # исходные центры и радиус�
 var _wild_path := {}           # клетка → сосед к замку на проверенной тропе
 var _wild_checked := 0          # последняя проверенная смена проходимости воронок
 var wild := {}                  # облик → дело → личная запись
+var trophy := {}                # станок, оставшийся после гибели вражеской пушки
+var cannon_unlocked := false
 var chronicle := {"routes": [0, 0, 0, 0], "visits": [0, 0, 0, 0], "order": []}
 var escort: Dictionary = {}
 var escort_cargo: Array[float] = [1.0, 1.0, 1.0, 1.0]
@@ -429,6 +432,10 @@ func encounter_entry(h: Hero) -> Dictionary:
 
 func escort_entry(h: Hero) -> Dictionary:
 	return Escort.entry(self, h)
+
+
+func trophy_entry(h: Hero) -> Dictionary:
+	return CannonTrophy.entry(self, h)
 
 
 ## Один и тот же поворот может встретиться на дороге дважды.
@@ -2093,7 +2100,7 @@ func camp_near(at: Vector3, dist: float) -> bool:
 	var lim2 := dist * dist
 	for o in enemies.values():
 		var e: Enemy = o
-		if not e.alive or e.camp < 0 or e.kind == "hauler" or e.watch_id >= 0 or e.guard_post >= 0 or e.ambusher or e.bridge_builder:
+		if not e.alive or e.camp < 0 or e.kind == "hauler" or e.watch_id >= 0 or e.guard_post >= 0 or e.ambusher or e.bridge_builder or e.trophy_guard:
 			continue
 		var dx := e.pos.x - at.x
 		var dz := e.pos.z - at.z
@@ -4012,6 +4019,10 @@ func apply(ev: Array) -> void:
 			if ev[1] > wild_revision:
 				wild_revision = ev[1]
 				wild_sites = ev[2].duplicate(true)
+		"trophy":
+			if int(ev[1].rev) > int(trophy.get("rev", 0)):
+				trophy = ev[1].duplicate(true)
+				cannon_unlocked = ev[2]
 		"wild":
 			if not wild.has(ev[1]):
 				wild[ev[1]] = {}
@@ -4254,6 +4265,8 @@ func pack_dynamic() -> Array:
 		var h: Hero = heroes[id]
 		# Дополнения к записи героя идут в хвост, чтобы не сдвигать прежние поля.
 		hs.append([h.id, h.slot, h.pos, h.yaw, h.moving, h.hp, h.alive, h.respawn, h.carry, h.mount, h.aim, h.act, h.act_seq, h.attack_cd, h.shoot_cd, h.dodge_cd, h.dodge_left, h.working, h.slow, h.slow_mul, h.look, HeroTechniques.pack(h), magic_event(h)])
+		if id != 0 and trophy.get("carrier", 0) == id:
+			hs[-1].append_array([trophy.rev, trophy.pos])
 	var ss := []
 	for id in shots:
 		var s: Shot = shots[id]
@@ -4282,7 +4295,7 @@ func pack_dynamic() -> Array:
 			buf.put_u8(int(clampf(e.hp / e.max_hp, 0.0, 1.0) * 255.0))
 			# биты флагов: 1 — жив, 2 — идёт, 4 — держит позу удара, 8 — летит мышью, 16 — волчья форма, 32 — щит опущен, 64 — охрана базы или засада, 128 — дозор на вышке
 			# У скелета нет опускаемого щита, бит 32 отличает строителя без роста пакета.
-			buf.put_u8((1 if e.alive else 0) | (2 if e.moving else 0) | (4 if e.pose else 0) | (8 if e.air else 0) | (16 if e.form else 0) | (32 if e.shield_down or e.bridge_builder else 0) | (64 if e.guard_post >= 0 or e.ambusher else 0) | (128 if e.watch_id >= 0 else 0))
+			buf.put_u8((1 if e.alive else 0) | (2 if e.moving else 0) | (4 if e.pose else 0) | (8 if e.air else 0) | (16 if e.form else 0) | (32 if e.shield_down or e.bridge_builder else 0) | (64 if e.guard_post >= 0 or e.ambusher or e.trophy_guard else 0) | (128 if e.watch_id >= 0 else 0))
 			buf.put_u8(e.act_seq & 0xff)
 			buf.put_u8(int(clampf(e.lift, 0.0, 25.0) * 10.0))
 			if e.wave_rank > 0:
@@ -4599,6 +4612,9 @@ func _unpack_heroes(list: Array, own_id: int) -> void:
 			h.pos = a[2]
 			heroes[h.id] = h
 		seen[h.id] = true
+		# Опоздавший пакет не сдвинет станок после передачи другому герою или сдачи.
+		if a.size() > 24 and trophy.get("carrier", 0) == h.id and trophy.rev == a[23]:
+			trophy.pos = a[24]
 		h.slot = a[1]
 		if h.id != own_id or not a[6] or a[9] >= 0 or not h.alive:
 			h.pos = a[2]
@@ -4690,7 +4706,7 @@ func pack_full() -> Dictionary:
 		if String(bags[id].kind) != "":
 			row.append(bags[id].kind)
 		bs.append(row)
-	return {"seed": map.seed_value, "wild_sites": wild_layout().duplicate(true), "wild_revision": wild_revision, "wild": wild.duplicate(true), "chronicle": chronicle.duplicate(true), "escort": escort.duplicate(true), "rescued": rescued.duplicate(), "escort_cargo": escort_cargo.duplicate(), "structs": ss, "workshop": workshop_upgrades.duplicate(), "berries": berries, "depot_known": depots.known.duplicate(), "nodes": ns, "plants": plants, "craters": craters, "orders": crater_orders.duplicate(), "stock": stock, "bases": base_stock.duplicate(true), "phase": ["phase", phase, day, phase_left], "wave": ["wave", wave_faction, wave_dirs, wave_total], "wave_left": wave_left, "horn_by": horn_by, "bow_side": bow_side, "bow_status": bow_status, "flank": flank_event(flank_dir, flank_left), "over": over, "fall_report": fall_report.duplicate(true), "bags": bs, "heroes": hero_rows, "soldiers": _pack_soldiers(), "trains": _pack_trains(), "army_orders": _army_orders.duplicate(), "specialties": specialties.duplicate(), "meal": meal, "forge_arms": forge_arms_event(), "castle_paths": castle_paths_event(), "torches": ["torches", torch_lit.duplicate()], "night_report": night_report.duplicate(true), "reinforcements": _reinforcements.duplicate(), "camp_intel": camp_intel.duplicate(true)}
+	return {"seed": map.seed_value, "wild_sites": wild_layout().duplicate(true), "wild_revision": wild_revision, "wild": wild.duplicate(true), "trophy": trophy.duplicate(true), "cannon_unlocked": cannon_unlocked, "chronicle": chronicle.duplicate(true), "escort": escort.duplicate(true), "rescued": rescued.duplicate(), "escort_cargo": escort_cargo.duplicate(), "structs": ss, "workshop": workshop_upgrades.duplicate(), "berries": berries, "depot_known": depots.known.duplicate(), "nodes": ns, "plants": plants, "craters": craters, "orders": crater_orders.duplicate(), "stock": stock, "bases": base_stock.duplicate(true), "phase": ["phase", phase, day, phase_left], "wave": ["wave", wave_faction, wave_dirs, wave_total], "wave_left": wave_left, "horn_by": horn_by, "bow_side": bow_side, "bow_status": bow_status, "flank": flank_event(flank_dir, flank_left), "over": over, "fall_report": fall_report.duplicate(true), "bags": bs, "heroes": hero_rows, "soldiers": _pack_soldiers(), "trains": _pack_trains(), "army_orders": _army_orders.duplicate(), "specialties": specialties.duplicate(), "meal": meal, "forge_arms": forge_arms_event(), "castle_paths": castle_paths_event(), "torches": ["torches", torch_lit.duplicate()], "night_report": night_report.duplicate(true), "reinforcements": _reinforcements.duplicate(), "camp_intel": camp_intel.duplicate(true)}
 
 
 func unpack_full(data: Dictionary) -> void:
@@ -4737,6 +4753,8 @@ func unpack_full(data: Dictionary) -> void:
 	wild_sites = data.get("wild_sites", []).duplicate(true)
 	wild_revision = data.get("wild_revision", 0)
 	wild = data.get("wild", {}).duplicate(true)
+	trophy = data.get("trophy", {}).duplicate(true)
+	cannon_unlocked = data.get("cannon_unlocked", false)
 	chronicle = data.get("chronicle", {"routes": [0, 0, 0, 0], "visits": [0, 0, 0, 0], "order": []}).duplicate(true)
 	escort = data.get("escort", {}).duplicate(true)
 	rescued.assign(data.get("rescued", [0, 0, 0, 0]))

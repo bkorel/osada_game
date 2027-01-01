@@ -16,6 +16,7 @@ const _DragonView := preload("res://scripts/view/dragon_view.gd")
 const CartView := preload("res://scripts/view/cart_view.gd")
 const EscortView := preload("res://scripts/view/escort_view.gd")
 const WildView := preload("res://scripts/view/wild_view.gd")
+const TrophyView := preload("res://scripts/view/trophy_view.gd")
 const DepotPlacement := preload("res://scripts/view/depot_placement.gd")
 const _SoloSave := preload("res://scripts/core/solo_save.gd")
 const _AutoTechniques := preload("res://scripts/core/auto_techniques.gd")
@@ -38,6 +39,7 @@ var nature: NatureView
 var _berry_view: BerryView
 var _escort_view: EscortView
 var _wild_view: WildView
+var _trophy_view: TrophyView
 var critters: CrittersView
 var castle_torches: CastleTorchesView
 var fx: Fx
@@ -534,6 +536,7 @@ func ready_view() -> void:
 	_sync_soldiers(0.0)
 	_escort_view.sync(0.0)
 	_wild_view.sync(st, st.heroes.get(my_id), fog, 0.0)
+	_sync_trophy(0.0)
 	_sync_shots(0.0)
 	_sync_hero_effects(0.0)
 	_sync_bags()
@@ -645,6 +648,7 @@ func _process(dt: float) -> void:
 	terrain.tick_water(_clock, cam, fog, _night)
 	_escort_view.sync(dt)
 	_wild_view.sync(st, st.heroes.get(my_id), fog, dt)
+	_sync_trophy(dt)
 	_berry_view.sync(st.berries, fog)
 	if st.over == "":
 		_sync_hero_effects(dt)
@@ -1313,6 +1317,15 @@ func _slide(pos: Vector3, step: Vector3, dodging := false) -> Vector3:
 	return st.crater_step(pos, to)
 
 
+func _sync_trophy(dt: float) -> void:
+	if _trophy_view == null:
+		if st.trophy.is_empty() or st.cannon_unlocked:
+			return
+		_trophy_view = TrophyView.new()
+		add_child(_trophy_view)
+	_trophy_view.sync_trophy(st, fog, dt)
+
+
 # ---------- события ----------
 
 func _on_event(ev: Array, following: Array) -> void:
@@ -1351,6 +1364,18 @@ func _on_event(ev: Array, following: Array) -> void:
 				var u: GameState.Soldier = st.soldiers.get(id)
 				if u != null and u.alive and not u.hidden and u.crew < 0 and fog.seen(u.pos.x, u.pos.z):
 					_magic.play(ev[5], u.pos + Vector3.UP * 0.65, 0.5)
+		"trophy":
+			if not _shown:
+				return
+			var task: Dictionary = ev[1]
+			if ev[2]:
+				hud.toast("Станок во дворе · пушки доступны обоим героям")
+			elif task.rev == 1:
+				hud.toast("У разбитой пушки уцелел станок · [J] Дневник")
+			elif task.carrier == my_id:
+				hud.toast("Тележка за вами · ведите её через ворота во двор")
+			elif task.carrier == 0 and task.guards.is_empty() and not st.is_night():
+				hud.toast("Тележка ждёт у отметки колеса · [J] Повести")
 		"wild":
 			var hero: GameState.Hero = st.heroes.get(my_id)
 			if _shown and hero != null and hero.look == ev[1]:
@@ -3346,8 +3371,12 @@ func _draw_hover_ring(at: Vector3, radius: float) -> void:
 ## приметы, в бою на поляне и при переноске камня между алтарями.
 func _quest_clearing() -> Vector3:
 	var h: GameState.Hero = st.heroes.get(my_id)
-	if h == null or not h.alive or h.mount >= 0 or st.over != "" or st.wild_sites.is_empty():
+	if h == null or not h.alive or h.mount >= 0 or st.over != "":
 		return Vector3.INF
+	if not st.trophy.is_empty() and not st.cannon_unlocked and not st.is_night():
+		var cart: Vector3 = st.trophy.pos
+		if Vector2(h.pos.x - cart.x, h.pos.z - cart.z).length() <= Defs.TROPHY_REACH:
+			return h.pos
 	var book: Dictionary = st.wild.get(h.look, {})
 	for q in st.wild_sites.size():
 		var task: Dictionary = book.get(q, {})
@@ -3521,6 +3550,8 @@ func _hide_world_hints() -> void:
 		if node is Label3D:
 			node.hide()
 	# Камень может пасть и днём, пока обоз ещё в пути.
+	if is_instance_valid(_trophy_view):
+		_trophy_view.hide()
 	if is_instance_valid(_escort_view._mark):
 		_escort_view._mark.hide()
 		for person in _escort_view._people:
