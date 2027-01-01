@@ -475,6 +475,8 @@ func _suite() -> bool:
 	ok = _run("worker_rock", _worker_rock) and ok
 	ok = _run("worker_dawn", _worker_dawn) and ok
 	ok = _run("worker_near", _worker_near) and ok
+	ok = _run("worker_claim_cost", _worker_claim_cost) and ok
+	ok = _run("worker_claim_far", _worker_claim_far) and ok
 	ok = _run("worker_haul_cell", _worker_haul_cell) and ok
 	ok = _run("worker_claim_fit", _worker_claim_fit) and ok
 	ok = _run("worker_cut_fresh", _worker_cut_fresh) and ok
@@ -11439,6 +11441,111 @@ func _worker_near() -> bool:
 	var same := int(near[best_cell]) == best and far == 0 and filled_near < filled_full and int(u.node_id) == expect
 	print("  работяги, ближняя: шаг %d, клеток %d из %d, дальше %d, выбрал %d (ждали %d)" % [int(near[best_cell]), filled_near, filled_full, far, int(u.node_id), expect])
 	return same
+
+
+## Стоимость выбора считаем по проверкам столкновений, время — только для отчёта.
+class _ClaimProbe extends GameState:
+	var fits := 0
+
+	func hero_fits(x: float, z: float) -> bool:
+		fits += 1
+		return super.hero_fits(x, z)
+
+
+## Эталон для троих из обычной хижины. При равенстве берём первую точку в порядке обхода.
+func _full_tree_stand(st: GameState, n: GameState.ResNode, from: Vector3) -> Vector3:
+	var radius := minf(st.node_radius(n) + Defs.HERO_RADIUS + 0.35, Defs.GATHER_REACH - 0.25)
+	var best := Vector3(0, -999, 0)
+	var cost := INF
+	for k in 12:
+		var angle := TAU * float(k) / 12.0
+		var x := n.pos.x + cos(angle) * radius
+		var z := n.pos.z + sin(angle) * radius
+		if not st.hero_fits(x, z):
+			continue
+		var d := Vector2(x - from.x, z - from.z).length()
+		if d < cost:
+			cost = d
+			best = Vector3(x, 0, z)
+	if best.y >= -100.0:
+		best.y = st.ground(best.x, best.z)
+	return best
+
+
+func _worker_claim_cost() -> bool:
+	var st := _ClaimProbe.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	sim.add_hero(1)
+	sim.fill_army2()
+	sim.fill_hut()
+	var crew := _worker_list(st)
+	if crew.size() != 3:
+		return false
+	var first: GameState.Soldier = crew[0]
+	var trees := 0
+	for n in st.nodes:
+		if n.left <= 0 or not sim._worker_wants(n, "wood") or sim._worker_camp(n):
+			continue
+		trees += 1
+		if sim._node_stand(n, first.pos, first) != _full_tree_stand(st, n, first.pos):
+			return _worker_fail("  Другая точка у дерева %d" % n.id)
+	var ok := trees > 0
+	sim._open_grid()
+	for u: GameState.Soldier in crew:
+		st.time += Defs.TICK
+		st.fits = 0
+		var start := Time.get_ticks_usec()
+		sim._worker_claim(u)
+		var elapsed := Time.get_ticks_usec() - start
+		print("  Работяга %d, дерево %d, проверок %d на %d деревьев, %d мкс" % [u.id, u.node_id, st.fits, trees, elapsed])
+		ok = ok and u.job == "go" and u.node_id >= 0 and st.fits * 2 < trees
+	return ok
+
+
+## До единственной дальней цели идём сразу. Потом ближнее дерево за сплошной
+## скалой, а вдали взрослое дерево на последнем шаге поиска у пролеска или за ним.
+func _worker_claim_far() -> bool:
+	var pack := _worker_world()
+	var st: GameState = pack.st
+	var sim: Sim = pack.sim
+	sim.fill_hut()
+	var u: GameState.Soldier = _worker_list(st)[0]
+	u.pos = Vector3(-1, 0, 1)
+	st.enemies.clear()
+	st.block.fill(0)
+	st.map.cells.fill(WorldMap.OPEN)
+	for z in Defs.GRID:
+		st.map.cells[z * Defs.GRID + WorldMap.cell_of(-3, 1) % Defs.GRID] = WorldMap.ROCK
+	for n in st.nodes:
+		n.left = 0
+	# Взрослое дерево идёт первым в списке. Если считать лишний слой,
+	# оно обойдёт пролесок по порядку при равном числе шагов со штрафом.
+	var adult := st.nodes[0]
+	adult.kind = "tree"
+	adult.scale = 1.0
+	adult.left = 5
+	var thin := st.nodes[1]
+	thin.kind = "tree_thin"
+	thin.pos = Vector3(101, 0, 1)
+	var behind := st.nodes[2]
+	behind.kind = "tree"
+	behind.pos = Vector3(-21, 0, 1)
+	for i in 3:
+		if i > 0:
+			thin.left = 3
+			behind.left = 5
+		# У взрослого дерева рабочий встаёт на клетку ближе, у тонкого в ту же.
+		var steps := Defs.WORKER_TREE_STEPS + (1 if i == 1 else 0)
+		adult.pos = thin.pos + Vector3.RIGHT * ((steps + 1) * Defs.CELL)
+		st._index_nodes()
+		sim._open_gen = -1
+		st.time += Defs.TICK
+		sim._worker_claim(u)
+		var want := thin if i == 1 else adult
+		if u.job != "go" or u.node_id != want.id or u.aim_pos != _full_tree_stand(st, want, u.pos):
+			return _worker_fail("  Дальний лес, случай %d, выбрал %d, ждали %d" % [i, u.node_id, want.id])
+	print("  Дальний лес, одна цель и выбор на границе пролеска совпали")
+	return true
 
 
 func _path_finite(field: PackedInt32Array) -> int:

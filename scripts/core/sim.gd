@@ -8301,23 +8301,38 @@ func _mark_gather_spot(marks: PackedByteArray, cell: int, node: GameState.ResNod
 		marks[cell] = 1 + Defs.WORKER_TREE_STEPS
 
 
+# Это только размер первого поиска. Дальние деревья вернём, если путь длиннее.
+const _TREE_SEARCH_STEPS := 40
+
+
 ## Клетки для сравнения за один проход по залежам, включая жилы у мини-складов.
 ## Для железа и камня учитываем также шахту и каменоломню. Метка ложится на клетку, которую потом
 ## читает выбор: сама точка стояния, если проходима, иначе ближайшая проходимая.
 ## Метку на закрытой клетке обход никогда не достигнет и зальёт всю карту.
 ## В offers, если это массив, складываем залежь, точку и клетку: выбор без второго прохода.
 ## null — метки нужны сами по себе. В аргумент по умолчанию не пишем: в GDScript это один массив на все вызовы.
-func _claim_marks(u: GameState.Soldier, res: String, offers: Variant = null) -> PackedByteArray:
-	var found: Array = []
-	var n := Defs.GRID * Defs.GRID
+func _claim_marks(u: GameState.Soldier, res: String, offers: Variant = null, origin: int = -1) -> PackedByteArray:
 	var marks := PackedByteArray()
-	marks.resize(n)
+	marks.resize(Defs.GRID * Defs.GRID)
 	var depots := st.structs.size() > map.structs.size()
 	if res != "iron" or depots:
+		# Состав хижины и занятые места не меняются за время выбора.
+		var occupied := {}
+		if _workers_at(u.home) > 3:
+			for other: GameState.Soldier in st.soldiers.values():
+				if other != u and other.alive and other.kind == "worker" and (other.job == "go" or other.job == "chop"):
+					occupied[other.node_id] = true
+		# За шаг обе координаты меняются не больше чем на клетку. От ствола
+		# до точки удара — GATHER_REACH, до центра клетки ещё полклетки,
+		# оттуда _friend_goal_cell ищет проход максимум на 7 клеток в сторону.
+		var center := WorldMap.cell_center(origin) if origin >= 0 else Vector3.ZERO
+		var radius := (_TREE_SEARCH_STEPS + 7.5) * Defs.CELL + Defs.GATHER_REACH
 		for node in st.nodes:
+			if origin >= 0 and (absf(node.pos.x - center.x) > radius or absf(node.pos.z - center.z) > radius):
+				continue
 			if node.left <= 0 or node.kind == "sapling" or not _worker_wants(node, res) or _worker_camp(node):
 				continue
-			var stand := _node_stand(node, u.pos, u)
+			var stand := _node_stand(node, u.pos, u if occupied.has(node.id) else null)
 			if stand.y < -100.0:
 				continue
 			var cell := WorldMap.cell_of(stand.x, stand.z)
@@ -8327,10 +8342,8 @@ func _claim_marks(u: GameState.Soldier, res: String, offers: Variant = null) -> 
 				# Проходимой клетки рядом нет: метить нечего, залежь останется недосягаемой.
 				continue
 			_mark_gather_spot(marks, cell, node)
-			found.append([node, stand, cell])
-	var sink: Array = offers if offers is Array else []
-	for item: Array in found:
-		sink.append(item)
+			if offers is Array:
+				offers.append([node, stand, cell])
 	var pit_kind := ""
 	if res == "iron":
 		pit_kind = "mine"
@@ -8377,6 +8390,15 @@ func _worker_reach(origin: int, marks: PackedByteArray) -> PackedInt32Array:
 	return reach
 
 
+## Слой, на котором _dial_friend остановился бы с этими метками.
+func _tree_search_limit(offers: Array, marks: PackedByteArray, reach: PackedInt32Array) -> int:
+	var limit := INF
+	for item: Array in offers:
+		var cell: int = item[2]
+		limit = mini(limit, reach[cell] + marks[cell] - 1)
+	return limit
+
+
 func _worker_claim(u: GameState.Soldier) -> void:
 	# Обход один на тик: кому не досталось — переспросит завтрашним тиком. _heavy не смотрим.
 	if _friend_dial_at == st.time:
@@ -8393,7 +8415,11 @@ func _worker_claim(u: GameState.Soldier) -> void:
 	if not _friend_open_cell(origin):
 		origin = _friend_goal_cell(u.pos)
 	var offers: Array = []
-	var marks := _claim_marks(u, res, offers)
+	var close_trees := res == "wood" and st.structs.size() == map.structs.size()
+	var marks := _claim_marks(u, res, offers, origin if close_trees else -1)
+	if close_trees and offers.is_empty():
+		close_trees = false
+		marks = _claim_marks(u, res, offers)
 	# Сначала свободные залежи у мини-складов. Если туда нет пути, полный
 	# обход уже знает расстояния до обычных целей у замка.
 	var nearby: Array = []
@@ -8412,6 +8438,13 @@ func _worker_claim(u: GameState.Soldier) -> void:
 		u.task_at = st.time
 		return
 	var reach := _worker_reach(origin, marks)
+	var limit := INF
+	if close_trees and _tree_search_limit(offers, marks, reach) > _TREE_SEARCH_STEPS:
+		# Новые метки могут только сократить обход. Пройденных клеток уже
+		# хватает, но за границу пролеска нельзя пустить взрослое дерево.
+		offers.clear()
+		marks = _claim_marks(u, res, offers)
+		limit = _tree_search_limit(offers, marks, reach)
 	var local := false
 	for offer: Array in nearby:
 		if reach[offer[2]] < INF:
@@ -8424,12 +8457,11 @@ func _worker_claim(u: GameState.Soldier) -> void:
 	var best_taken := -1
 	var best_taken_d := INF
 	var best_taken_at := Vector3.ZERO
-	# Залежи посчитаны в том же проходе, что метки: второй обход st.nodes не нужен.
 	# Клетка метки — та, что читал бы _reach_cell: при равном шаге выбор прежний.
 	for offer in offers:
 		var n: GameState.ResNode = offer[0]
 		var d := int(reach[int(offer[2])])
-		if d >= INF:
+		if d >= INF or d > limit:
 			continue
 		# Весь слой до границы поиска включительно выигрывает у пролеска.
 		if n.kind == "tree_thin":
@@ -8518,24 +8550,37 @@ func _node_stand(n: GameState.ResNode, from: Vector3, who: GameState.Soldier = n
 
 
 func _node_ring(n: GameState.ResNode, from: Vector3, rad: float, taken: Array, gap: float) -> Vector3:
-	var best := Vector3(0, -999, 0)
-	var best_d := 1.0e9
-	for k in 12:
-		var a := TAU * float(k) / 12.0
-		var x := n.pos.x + cos(a) * rad
-		var z := n.pos.z + sin(a) * rad
+	# Дорогую проверку столкновений делаем только для ближайшей точки.
+	# При равенстве расстояний первой остаётся точка с меньшим k.
+	var rejected := 0
+	for _attempt in 12:
+		var best_d := 1.0e9
+		var pick := -1
+		var x := 0.0
+		var z := 0.0
+		for k in 12:
+			if rejected & (1 << k):
+				continue
+			var a := TAU * float(k) / 12.0
+			var px := n.pos.x + cos(a) * rad
+			var pz := n.pos.z + sin(a) * rad
+			var d := Vector2(px - from.x, pz - from.z).length()
+			if d < best_d:
+				best_d = d
+				pick = k
+				x = px
+				z = pz
+		if pick < 0:
+			break
+		rejected |= 1 << pick
 		if not st.hero_fits(x, z):
 			continue
-		if gap > 0.0 and not _stand_clear(Vector3(x, 0, z), taken, gap):
+		var best := Vector3(x, 0, z)
+		if gap > 0.0 and not _stand_clear(best, taken, gap):
 			continue
-		var d := Vector2(x - from.x, z - from.z).length()
-		if d < best_d:
-			best_d = d
-			best = Vector3(x, 0, z)
-	if best.y < -100.0:
+		best.y = st.ground(best.x, best.z)
 		return best
-	best.y = st.ground(best.x, best.z)
-	return best
+	return Vector3(0, -999, 0)
 
 
 func _stand_clear(at: Vector3, taken: Array, gap: float) -> bool:
