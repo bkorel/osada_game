@@ -5,8 +5,8 @@ extends RefCounted
 
 const TITLES := ["Лес · Волчий след", "Лес · Сердце рощи", "Лес · Два алтаря"]
 const LORES := [
-	"На влажной земле следы лютоволка. Изучи три отпечатка по порядку, найди зверя и участвуй в охоте.",
-	"Пока жив молодой побег, роща отрастёт. Встань рядом и отбей нападение гоблинов. Если росток погибнет, можно попробовать снова.",
+	"Изучи три следа по порядку. До заката одолей лютоволка. Ударь его сам и не отходи от логова дальше %d м.",
+	"До заката защити росток от гоблинов. Хотя бы одного рани сам. Держись в пределах %d м от ростка.",
 	"Камень выпал из гнезда в старом алтаре. Подними его у разбитого жертвенника и донеси до второго. После гибели ищи камень там, где он упал.",
 ]
 const ITEMS := {
@@ -60,7 +60,7 @@ static func _entry(st: GameState, h: GameState.Hero, q: int, data: Dictionary) -
 	var foes: Array = data.get("foes", [])
 	var step: int = data.get("step", 0)
 	var carrying: bool = data.get("carrying", false)
-	var row := {"title": TITLES[q], "tab": "wild%d" % q, "wild": q, "stage": "Личная тропа", "lore": LORES[q],
+	var row := {"title": TITLES[q], "tab": "wild%d" % q, "wild": q, "stage": "Личная тропа", "lore": LORES[q] if q == ALTAR else LORES[q] % Defs.WILD_ARENA,
 			"effect": "%s  ·  %s" % [item[1], _effect(item[0])], "hint": "", "target": Vector3.INF,
 			"actions": [], "done": done, "step": step, "foes": foes, "hp": data.get("hp", Defs.WILD_HEART_HP),
 			"carrying": carrying, "dropped": data.has("drop"), "artifact": item[1]}

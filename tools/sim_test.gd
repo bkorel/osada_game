@@ -303,6 +303,7 @@ func _suite() -> bool:
 	ok = _run("hero_gear_buy", _hero_gear_buy) and ok
 	ok = _run("hero_gear_effects", _hero_gear_effects) and ok
 	ok = _run("wild_sites", _wild_sites) and ok
+	ok = _run("wild_notice", _wild_notice) and ok
 	ok = _run("wild_hunt", _wild_hunt) and ok
 	ok = _run("wild_grove", _wild_grove) and ok
 	ok = _run("wild_altar", _wild_altar) and ok
@@ -29576,6 +29577,18 @@ func _wild_sites() -> bool:
 			return false
 		print("  Лес, зерно ", seed_value, ", доступны шесть точек ", sites)
 	return true
+
+
+func _wild_notice() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	var rows := _wild_book(st, h)
+	for q in [WildQuests.HUNT, WildQuests.GROVE]:
+		var lore: String = rows[q].lore
+		if not ("сам" in lore and "закат" in lore and "%d м" % Defs.WILD_ARENA in lore):
+			return false
+	return not ("закат" in rows[WildQuests.ALTAR].lore)
 
 
 func _wild_hunt() -> bool:
