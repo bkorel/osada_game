@@ -512,6 +512,7 @@ func _build_view(local: Dictionary = {}) -> void:
 	# Маска и камера до первого синхрона: иначе все фигуры один кадр считаются за кадром.
 	_update_camera(0.0)
 	_update_fog(0.0)
+	terrain.tick_water(_clock, cam, fog, _night)
 	_shown = true
 	# При позднем входе исход уже в полном снимке, повторного события over не будет.
 	if st.over != "":
@@ -638,6 +639,7 @@ func _process(dt: float) -> void:
 	_sync_bags()
 	_update_camera(dt)
 	_update_fog(dt)
+	terrain.tick_water(_clock, cam, fog, _night)
 	_escort_view.sync(dt)
 	_berry_view.sync(st.berries, fog)
 	if st.over == "":

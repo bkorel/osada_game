@@ -6,6 +6,8 @@ const CHUNK := 24
 const GRASS_CHUNK := 48.0
 const OUTER := 120.0            # на сколько метров земля продолжается за игровым полем
 const OUTER_STEP := 4.0
+const WATER_HALF := Vector2i(int(Defs.HALF + OUTER), 24)
+const WATER_Z := -62
 
 var map: WorldMap
 var noise_tex: NoiseTexture2D
@@ -18,7 +20,12 @@ var _mat: ShaderMaterial
 var _tone := FastNoiseLite.new()
 const _CliffView := preload("res://scripts/view/cliff_view.gd")
 var _cliffs: Array[_CliffView] = []
+# Материал рва отдаём стенам отдельно. Руслу нужны глубина и расстояние до стрежня.
 var water_material: ShaderMaterial
+var _river: ShaderMaterial
+var _depth: Image
+var _bed: ImageTexture
+var _fish: RiverFish
 var _grass: Array = []          # по кускам: {"mm": MultiMesh, "pos": PackedVector3Array}
 var _rng := RandomNumberGenerator.new()
 
@@ -261,17 +268,47 @@ func _color(x: float, z: float, h: float, slope: float, scorch: float, road_dist
 
 func _build_water() -> void:
 	var plane := PlaneMesh.new()
-	plane.size = Vector2((Defs.HALF + OUTER) * 2.0, 48.0)     # русло гуляет на ±9 м, берега подняты до 34 м от него
+	plane.size = Vector2(WATER_HALF * 2)
 	var mi := MeshInstance3D.new()
 	mi.mesh = plane
-	mi.position = Vector3(0, WorldMap.WATER_Y, -62.0)
-	var mat := ShaderMaterial.new()
-	mat.shader = load("res://shaders/water.gdshader")
-	water_material = mat
-	mat.set_shader_parameter("noise_tex", noise_tex)
-	mi.material_override = mat
+	mi.position = Vector3(0, WorldMap.WATER_Y, WATER_Z)
+	water_material = ShaderMaterial.new()
+	water_material.shader = load("res://shaders/water.gdshader")
+	water_material.set_shader_parameter("noise_tex", noise_tex)
+	_depth = Image.create(WATER_HALF.x * 2 + 1, WATER_HALF.y * 2 + 1, false, Image.FORMAT_RGH)
+	_update_depth(-WATER_HALF.x, WATER_HALF.x)
+	_bed = ImageTexture.create_from_image(_depth)
+	_river = water_material.duplicate()
+	_river.set_shader_parameter("river", true)
+	_river.set_shader_parameter("bed", _bed)
+	_river.set_shader_parameter("river_z", float(WATER_Z))
+	mi.material_override = _river
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(mi)
+	_fish = RiverFish.new()
+	_fish.setup(map, _river)
+	add_child(_fish)
+
+
+## Вдоль русла — с шагом сетки карты. R хранит поперечную координату,
+## G — расстояние до дна. За игровой границей годится приближённый профиль.
+func _update_depth(left: int, right: int) -> void:
+	for x in range(maxi(left, -WATER_HALF.x), mini(right, WATER_HALF.x) + 1):
+		var center := WorldMap.river_z(x)
+		for iz in _depth.get_height():
+			var z := iz + WATER_Z - WATER_HALF.y
+			var offset := z - center
+			var depth := 1.0 - smoothstep(3.5, 7.5, absf(offset))
+			if absi(x) <= Defs.HALF:
+				depth = WorldMap.WATER_Y - map.heights[int(z + Defs.HALF) * WorldMap.N + int(x + Defs.HALF)]
+			_depth.set_pixel(x + WATER_HALF.x, iz, Color(offset, depth, 0))
+
+
+## Часы партии останавливаются при паузе. Встроенный TIME в шейдерах продолжал бы идти.
+func tick_water(clock: float, camera: Camera3D, fog: FogView, night: float) -> void:
+	water_material.set_shader_parameter("clock", clock)
+	_river.set_shader_parameter("clock", clock)
+	_fish.swim(clock, camera, fog, night)
 
 
 # ---------- трава и мелочь ----------
@@ -430,6 +467,9 @@ func _scatter(model: String, fallback: Mesh, total: int, mat: Material, s0: floa
 ## Доля видимых пучков от настроек графики. Точки в куске разбросаны случайно,
 ## поэтому первые N дают ровное прореживание без перестройки.
 func set_grass_density(f: float) -> void:
+	if _river != null:
+		_river.set_shader_parameter("detail", f)
+		_fish.set_density(f)
 	for item in _grass:
 		var mm: MultiMesh = item["mm"]
 		mm.visible_instance_count = int(mm.instance_count * f)
@@ -475,6 +515,9 @@ func _blade_mesh(nearby: bool) -> Mesh:
 
 func crater(x: float, z: float, radius: float, depth: float = 1.0) -> void:
 	var r := radius * 1.5
+	if _bed != null and absf(z - WATER_Z) <= WATER_HALF.y + r:
+		_update_depth(floori(x - r), ceili(x + r))
+		_bed.update(_depth)
 	var x0 := maxi(int(floor(x + Defs.HALF - r)), 0)
 	var x1 := mini(int(ceil(x + Defs.HALF + r)), WorldMap.N - 1)
 	var z0 := maxi(int(floor(z + Defs.HALF - r)), 0)
