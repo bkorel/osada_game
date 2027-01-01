@@ -713,9 +713,21 @@ func setup(p_state: GameState, p_fog: FogView, p_id: int) -> void:
 	_soul_text.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_shadow(_soul_text)
 	top.add_child(_soul_text)
-	_soul_alert = _label(18, Color("ffb15a"))
+	_soul_alert = _label(20, Color("ffeac8"))
 	_soul_alert.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_shadow(_soul_alert)
+	_soul_alert.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	# Над воротами буквы попадали прямо на факелы. Подложка исчезает вместе с тревогой.
+	var alarm := StyleBoxFlat.new()
+	alarm.bg_color = Color("35130fee")
+	alarm.border_color = Color("ff9650")
+	alarm.border_width_left = 3
+	alarm.border_width_right = 3
+	alarm.set_corner_radius_all(6)
+	alarm.content_margin_left = 14
+	alarm.content_margin_right = 14
+	alarm.content_margin_top = 4
+	alarm.content_margin_bottom = 4
+	_soul_alert.add_theme_stylebox_override("normal", alarm)
 	_soul_alert.hide()
 	top.add_child(_soul_alert)
 	_scout_alert = _panel()
@@ -723,7 +735,7 @@ func setup(p_state: GameState, p_fog: FogView, p_id: int) -> void:
 	_scout_alert.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	_scout_alert.hide()
 	top.add_child(_scout_alert)
-	_scout_line = _label(20, Color("ffdb88"))
+	_scout_line = _label(18, Color("ffdb88"))
 	_scout_line.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_scout_alert.add_child(_scout_line)
 
