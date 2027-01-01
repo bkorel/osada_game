@@ -32607,6 +32607,9 @@ func _oath_volley() -> bool:
 	for i in 3:
 		a.web_left = Defs.WEB_TIME
 		Sim.BroodWeb.swing(sim, h)
+	var page := FireOath.entry(st, h)
+	if not "без пленников" in page.effect:
+		return false
 	h.pos = first.pos
 	second.pos = h.pos + Vector3.BACK
 	for ally: GameState.Soldier in [a, b]:

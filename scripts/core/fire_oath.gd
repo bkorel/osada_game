@@ -38,7 +38,7 @@ static func entry(st: GameState, h: GameState.Hero) -> Dictionary:
 		return {}
 	var row := {"title": "Клятва огня", "tab": "oath", "stage": "Перо Феникса",
 		"lore": "Сожги паутину огнём клинка, болта или заклинания. Если бойца опутают снова, его можно спасти ещё раз.",
-		"effect": "Перо Феникса · каждую ночь первый огненный залп приёма 3 сжигает паутину на разных союзниках.",
+		"effect": "Первый огненный залп за ночь (приём 3) сжигает сети на союзниках. Даже без пленников заряд тратится.",
 		"hint": "Освобождено %d из %d · до конца ночи %d" % [task.count, Defs.OATH_RESCUES, task.deadline],
 		"target": Vector3.INF, "actions": []}
 	match task.stage:

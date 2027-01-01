@@ -708,7 +708,7 @@ func _draw_info(s: GameState.Struct) -> void:
 		var prompt := "ПКМ по стене, чтобы отдать приказ" if _st.bow_side < 0 else "Ещё раз по той же стене — автооборона"
 		_text(Vector2(751, 756), 380, prompt, 16, MUTED)
 	else:
-		_text(Vector2(751, 731), 380, "Для приказов нужна казарма лучников", 16, MUTED)
+		_text(Vector2(751, 731), 380, "Нужна казарма или свободный лучник", 16, MUTED)
 
 
 func _draw_store(s: GameState.Struct) -> void:
