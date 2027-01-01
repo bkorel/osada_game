@@ -2087,7 +2087,12 @@ func _make_enemy(e: GameState.Enemy, model_name: String) -> UnitView:
 	if not d.has("light"):
 		view.moon_rim = 1.0 if d["faction"] == "beasts" or e.kind in ["knight", "shieldbearer"] else 0.78
 	var big: bool = float(d.get("h", 1.8)) > 2.4 or float(d["r"]) > 0.7
-	view.setup(model_name, Color(0.7, 0.2, 0.2), Color(0.86, 0.2, 0.15), float(d.get("h", 1.8)), Color(1.0, 0.25, 0.2, 0.0 if big else 0.26), true)
+	# Ствол батареи терялся за ветками. Силуэт работает только в текущем
+	# обзоре, как у пехоты. Кроны не раздвигаем за пределами лесного задания.
+	var tint := Color(1.0, 0.25, 0.2, 0.0 if big else 0.26)
+	if e.kind == "cannon":
+		tint = Color(1.0, 0.42, 0.13, 0.14)
+	view.setup(model_name, Color(0.7, 0.2, 0.2), Color(0.86, 0.2, 0.15), float(d.get("h", 1.8)), tint, true)
 	if e.kind in ["archlich", "cursed_swordsman", "cursed_archer"]:
 		_ArchlichView.dress(view, e.kind, fog)
 	view.walk_speed = clampf(float(d["speed"]) / float(d.get("pace", 1.3 * pow(view.height, 0.7))), 0.45, 2.3)
