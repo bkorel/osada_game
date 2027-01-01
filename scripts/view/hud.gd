@@ -33,6 +33,7 @@ var abilities: AbilityBar
 var primary_button: PrimaryWeaponButton
 var ranged_primary := false
 var gather_dir := Vector3.ZERO
+var shoot_only := false
 var _gather_mark: Control
 var crossbow_cursor := Vector2.INF
 var _crossbow_mark: Control
@@ -1041,7 +1042,7 @@ func _draw_gather_mark() -> void:
 ## сравнил его с шахтой и кустом, а прицел арбалета учёл видимых врагов.
 func _primary_hint(h: GameState.Hero) -> Dictionary:
 	var active := _can_switch_primary(h) and not plan.visible and abilities.selected == 0 and gather_dir != Vector3.ZERO
-	var got := primary_gather_target(h, gather_dir) if active else {}
+	var got := primary_gather_target(h, gather_dir) if active and not shoot_only else {}
 	# Во время замаха gather_dir хранит старое направление инструмента.
 	_crossbow_mark.visible = active and ranged_primary and h.swing < 0.0 and got.is_empty() and _place_crossbow_hint(h)
 	_crossbow_label.visible = _crossbow_mark.visible

@@ -995,7 +995,9 @@ func _input_frame(dt: float) -> void:
 			_face_lock = 0.34
 	# До попадания инструмент идёт по замаху, даже если игрок уже перевёл мышь.
 	hud.gather_dir = _swing_dir if h.swing >= 0.0 else aim_dir
-	if _look or (shoot and not primary) or (_wait_mouse_release and not primary):
+	# ПКМ и O исключают добычу, но направление нужно для метки преграды.
+	hud.shoot_only = shoot and not primary
+	if _look or (_wait_mouse_release and not primary):
 		hud.gather_dir = Vector3.ZERO
 	if shoot and h.mount < 0 and h.shoot_cd <= 0.0:
 		_cmd(["shoot", aim_dir])
