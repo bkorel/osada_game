@@ -131,6 +131,7 @@ var _wood_last_cells := 0              # клеток прошёл послед�
 var _wood_last_seeds := 0              # строений посеял последний ломтик (замер)
 var _drop := {}        # осадная башня и цеппелин: стыковка и очередь высадки
 var _drake := {}       # дракон: заход и посадка. Высота и так уходит снимком
+var _buried := {}      # идущие под стеной живы, но пока не цели на земле
 var _griffin := {}     # пролёт грифона: точка за целью. Высота уходит снимком
 var _lich_at := {}     # лич: куда летит облако
 var _hold := {}        # лич и некромант: точка, вокруг которой ходят сзади строя
@@ -1059,6 +1060,9 @@ func _use(h: GameState.Hero, opt: Dictionary = {}) -> void:
 	# У воронки строения нет: там вместо него позиция.
 	var s: GameState.Struct = opt.get("s")
 	match opt["what"]:
+		"burrow":
+			if st.burrow_near(h) == int(opt.owner):
+				Burrows.close(self, opt.owner)
 		"mount":
 			s.user = h.id
 			h.mount = s.id
@@ -1591,6 +1595,8 @@ func tick(dt: float) -> void:
 	_tick_food(dt)
 	_tick_heroes(dt)
 	_tick_spawns(dt)
+	if not st.burrows.is_empty():
+		Burrows.tick(self)
 	_field_wait -= dt
 	_wood_wait -= dt
 	# Поле врагов и путь отряда — оба тяжёлые. За тик гоняем не больше одного,
@@ -1747,7 +1753,7 @@ func _tick_phase(dt: float) -> void:
 	for e: GameState.Enemy in st.enemies.values():
 		if e.alive and e.camp < 0:
 			alive += 1
-	st.wave_left = alive + _queue.size()
+	st.wave_left = alive + _buried.size() + _queue.size()
 	# Предел ночи: волна не добита за NIGHT_MAX — остаток уходит на базу и вернётся
 	# в следующую ночь. Иначе застрявший одиночка (стрелок у стены, некромант без
 	# строя) держит рассвет бесконечно.
@@ -1762,6 +1768,7 @@ func _tick_phase(dt: float) -> void:
 			u.at_dusk = false
 		if st.meal != "":
 			_emit(["meal", ""])
+		Burrows.clear(self)
 		if st.day == Defs.NIGHTS:
 			_emit(["over", "victory"])
 			return
@@ -1834,7 +1841,7 @@ func _tick_reinforcements() -> void:
 	_intel_day = st.day
 	_camp_intel = seen
 	_prepare_wave(plan, dirs)
-	_emit(["reinforcements", st.day, "day", st.camp_report(dirs, _draft.size(), seen, false)])
+	_emit(["reinforcements", st.day, "day", st.camp_report(dirs, _draft.size() + _draft.count("centipede") * Defs.BURROW_PACK, seen, false)])
 
 
 ## Живой дозорный на дозорной вышке (не расчёт на башне с орудием).
@@ -1907,6 +1914,7 @@ func _check_bell() -> void:
 ## Предел ночи: живые штурмовики разворачиваются к своим базам, не вышедшие из
 ## очереди возвращаются сразу. Кто добежал до ворот — запоминается в _retreated.
 func _wave_retreat() -> void:
+	Burrows.clear(self)
 	_field_out_build()
 	for e: GameState.Enemy in st.enemies.values():
 		if not e.alive or e.camp >= 0:
@@ -2219,8 +2227,10 @@ func _prepare_wave(plan: Dictionary, dirs: Array) -> void:
 		var need := float(Defs.ENEMIES[kind]["cost"])
 		key = String(kind)
 		for _n in int(sure[kind]):
-			if units.size() >= cap or need > budget:
+			var escorts := Defs.BURROW_PACK if key == "centipede" else 0
+			if units.size() + escorts >= cap or need > budget:
 				break
+			cap -= escorts
 			budget -= need
 			units.append(key)
 	# per_dir — по одному на направление, из бюджета раньше случайного набора.
@@ -2251,8 +2261,10 @@ func _prepare_wave(plan: Dictionary, dirs: Array) -> void:
 		if pick == "":
 			continue
 		var cost := float(Defs.ENEMIES[pick]["cost"])
-		if cost > budget:
+		var escorts := Defs.BURROW_PACK if pick == "centipede" else 0
+		if cost > budget or units.size() + escorts >= cap:
 			continue
+		cap -= escorts
 		budget -= cost
 		units.append(pick)
 	_draft_rest = budget
@@ -2314,7 +2326,8 @@ func _start_night() -> void:
 	if rng.state == _draft_start:
 		rng.state = _draft_end
 	var units := _draft
-	var main_count := units.size()
+	var reserved := units.count("centipede") * Defs.BURROW_PACK
+	var main_count := units.size() + reserved
 	wave_rest = _draft_rest
 	_draft = []
 	_draft_day = -1
@@ -2358,7 +2371,7 @@ func _start_night() -> void:
 	# Щиты и знамёна набираются только по плану, иначе обе роли встретятся на шестую ночь.
 	var fresh := _queue.size()
 	for kind in _retreated:
-		if _queue.size() >= Defs.wave_cap(st.day):
+		if _queue.size() + reserved >= Defs.wave_cap(st.day):
 			break
 		if kind in ["shieldbearer", "banner_orc", "cannon", "elephant"]:
 			continue
@@ -2369,6 +2382,7 @@ func _start_night() -> void:
 	_reserve_flank(dirs, _queue.size() - fresh)
 	if plan.get("sure", {}).has("cannon"):
 		_form_battery(dirs)
+	Burrows.reserve(_queue)
 	for u: GameState.Soldier in st.soldiers.values():
 		u.at_dusk = u.alive and u.kind != "worker"
 	_emit(["phase", "night", st.day, 0.0])
@@ -2385,7 +2399,7 @@ func _tick_spawns(_dt: float) -> void:
 	# Оставшиеся места делят между собой десант и поднятые некромантом.
 	var late := st.day > Defs.NIGHTS
 	if late:
-		_wave_room = Defs.WAVE_CAP
+		_wave_room = Defs.WAVE_CAP - _buried.size()
 		for e: GameState.Enemy in st.enemies.values():
 			if e.camp < 0 and e.alive:
 				_wave_room -= 1
@@ -2416,7 +2430,11 @@ func _tick_spawns(_dt: float) -> void:
 		born.lane = lane
 		if born.kind == "cannon":
 			born.battery_axis = _battery_axis(_base_gate(lane))
-		_tail_take(born)
+		if item.has("burrow_owner"):
+			born.burrow_owner = item.burrow_owner
+			born.burrow_flank = item.burrow_flank
+		else:
+			_tail_take(born)
 
 
 func spawn_enemy(kind: String, pos: Vector3, camp: int = -1) -> GameState.Enemy:
@@ -2440,6 +2458,8 @@ func spawn_enemy(kind: String, pos: Vector3, camp: int = -1) -> GameState.Enemy:
 		e.battery_axis = _battery_axis(pos)
 	e.cd = rng.randf_range(0.0, 0.6)
 	st.add_enemy(e)
+	if kind == "centipede" and camp < 0:
+		Burrows.start(self, e)
 	return e
 
 
@@ -3992,6 +4012,8 @@ func _move_enemy(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
 		return
 	if e.wild_owner != "" and e.kind != "wolf":
 		WildQuests.attack(self, e, d, dt)
+		return
+	if e.burrow_owner >= 0 and Burrows.move(self, e, d, dt):
 		return
 	if e.ambusher:
 		_escort.attack(self, e, d, dt)
@@ -12191,7 +12213,7 @@ func _is_leader(u: GameState.Soldier) -> bool:
 
 
 func _wave_pending() -> bool:
-	if not _queue.is_empty():
+	if not _queue.is_empty() or not _buried.is_empty():
 		return true
 	for e in st.enemies.values():
 		var foe: GameState.Enemy = e

@@ -206,6 +206,10 @@ class Enemy:
 	var wild_owner := ""           # облик героя, пробудившего зверя или защитившего рощу, только хост
 	var trophy_guard := false      # охрана станка Осаждающих, на клиенте общий признак охраны
 	var ambusher := false          # нападает на обоз, на клиенте общий признак охраны
+	var burrow_owner := -1         # номер ведущей сколопендры, только хост
+	var burrow_site := {}          # намеченное место рытья, только хост
+	var burrow_wait := 0.0
+	var burrow_flank := 0.0        # смещение сопровождающего на подходе
 	var bridge_builder := false    # чинит мосты, к штурмовикам не относится
 	var guard_route := {}          # путь в обход домов, только хост
 	var lane := -1                 # индекс точки входа волны; на ход врага не влияет, отряд считает вес
@@ -398,6 +402,7 @@ var nodes: Array[ResNode] = []
 var berries := PackedVector3Array()
 var heroes := {}
 var enemies := {}
+var burrows := {}                  # действующие подкопы по номеру сколопендры
 var _banners: Array[Enemy] = []
 var soldiers := {}                 # свои бойцы, отдельно от enemies
 var shots := {}
@@ -3845,6 +3850,11 @@ func options_for(h: Hero) -> Dictionary:
 	# Выбор на E не перехватывает прежние действия у соседнего строения.
 	if out.has("revive") or best_use < best_army:
 		out.erase("army")
+	if not out.has("revive") and is_night() and not burrows.is_empty():
+		var hole := burrow_near(h)
+		if hole >= 0:
+			out.erase("army")
+			out["use"] = {"what": "burrow", "owner": hole, "text": "Обрушить подкоп"}
 	if out.has("revive") or out.has("use") or out.has("army"):
 		out.erase("weapons")
 	return out
@@ -3861,6 +3871,22 @@ func revive_offer(h: Hero) -> Dictionary:
 		if Vector2(other.pos.x - h.pos.x, other.pos.z - h.pos.z).length() <= Defs.REVIVE_REACH:
 			return {"target": other, "text": "Держи, чтобы поднять напарника (%d с)" % int(ceil(other.respawn))}
 	return {}
+
+
+## До любой из двух горловин нужно дойти по земле. С парапета это не действие в упор.
+func burrow_near(h: Hero) -> int:
+	if not h.alive or h.mount >= 0 or not is_night():
+		return -1
+	var best := Defs.BURROW_REACH
+	var id := -1
+	for owner: int in burrows:
+		var hole: Dictionary = burrows[owner]
+		for p: Vector3 in [hole.entry, hole.exit]:
+			var gap := h.pos.distance_to(p)
+			if gap <= best:
+				id = owner
+				best = gap
+	return id
 
 
 ## Воронка, которую можно велеть засыпать: глубокая, рядом и ещё без приказа. Исполняет Sim._use.
@@ -3943,6 +3969,11 @@ func apply(ev: Array) -> void:
 	match ev[0]:
 		"cannon_unlocked":
 			cannon_unlocked = bool(ev[1])
+		"burrow":
+			if ev[2].is_empty():
+				burrows.erase(ev[1])
+			else:
+				burrows[ev[1]] = ev[2].duplicate()
 		"depot_known":
 			depots.reveal(ev[1])
 		"struct":
@@ -4832,10 +4863,11 @@ func pack_full() -> Dictionary:
 		if String(bags[id].kind) != "":
 			row.append(bags[id].kind)
 		bs.append(row)
-	return {"seed": map.seed_value, "wild_sites": wild_layout().duplicate(true), "wild_revision": wild_revision, "wild": wild.duplicate(true), "trophy": trophy.duplicate(true), "cannon_unlocked": cannon_unlocked, "chronicle": chronicle.duplicate(true), "escort": escort.duplicate(true), "rescued": rescued.duplicate(), "escort_cargo": escort_cargo.duplicate(), "structs": ss, "workshop": workshop_upgrades.duplicate(), "berries": berries, "depot_known": depots.known.duplicate(), "nodes": ns, "plants": plants, "craters": craters, "orders": crater_orders.duplicate(), "stock": stock, "bases": base_stock.duplicate(true), "phase": ["phase", phase, day, phase_left], "wave": ["wave", wave_faction, wave_dirs, wave_total], "wave_left": wave_left, "horn_by": horn_by, "bow_side": bow_side, "bow_status": bow_status, "flank": flank_event(flank_dir, flank_left), "over": over, "fall_report": fall_report.duplicate(true), "bags": bs, "heroes": hero_rows, "soldiers": _pack_soldiers(), "trains": _pack_trains(), "army_orders": _army_orders.duplicate(), "specialties": specialties.duplicate(), "meal": meal, "forge_arms": forge_arms_event(), "castle_paths": castle_paths_event(), "torches": ["torches", torch_lit.duplicate()], "night_report": night_report.duplicate(true), "reinforcements": _reinforcements.duplicate(), "camp_intel": camp_intel.duplicate(true)}
+	return {"seed": map.seed_value, "wild_sites": wild_layout().duplicate(true), "wild_revision": wild_revision, "wild": wild.duplicate(true), "trophy": trophy.duplicate(true), "cannon_unlocked": cannon_unlocked, "chronicle": chronicle.duplicate(true), "escort": escort.duplicate(true), "rescued": rescued.duplicate(), "escort_cargo": escort_cargo.duplicate(), "structs": ss, "workshop": workshop_upgrades.duplicate(), "berries": berries, "depot_known": depots.known.duplicate(), "nodes": ns, "plants": plants, "craters": craters, "orders": crater_orders.duplicate(), "stock": stock, "bases": base_stock.duplicate(true), "phase": ["phase", phase, day, phase_left], "wave": ["wave", wave_faction, wave_dirs, wave_total], "wave_left": wave_left, "horn_by": horn_by, "bow_side": bow_side, "bow_status": bow_status, "flank": flank_event(flank_dir, flank_left), "over": over, "fall_report": fall_report.duplicate(true), "bags": bs, "heroes": hero_rows, "soldiers": _pack_soldiers(), "trains": _pack_trains(), "army_orders": _army_orders.duplicate(), "specialties": specialties.duplicate(), "meal": meal, "forge_arms": forge_arms_event(), "castle_paths": castle_paths_event(), "torches": ["torches", torch_lit.duplicate()], "night_report": night_report.duplicate(true), "reinforcements": _reinforcements.duplicate(), "camp_intel": camp_intel.duplicate(true), "burrows": burrows.duplicate(true)}
 
 
 func unpack_full(data: Dictionary) -> void:
+	burrows = data.get("burrows", {}).duplicate(true)
 	# Снимок заменяет и хвост построек, и разведку предыдущей партии.
 	yards.platforms.clear()
 	yards.invalidate()

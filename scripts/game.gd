@@ -14,6 +14,8 @@ const _WaveAura := preload("res://scripts/view/wave_aura.gd")
 const BerryView := preload("res://scripts/view/berry_view.gd")
 const _FlierView := preload("res://scripts/view/flier_view.gd")
 const _DragonView := preload("res://scripts/view/dragon_view.gd")
+const _CentipedeView := preload("res://scripts/view/centipede_view.gd")
+const _BurrowView := preload("res://scripts/view/burrow_view.gd")
 const CartView := preload("res://scripts/view/cart_view.gd")
 const EscortView := preload("res://scripts/view/escort_view.gd")
 const WildView := preload("res://scripts/view/wild_view.gd")
@@ -67,6 +69,7 @@ var _wall_combat_until := 0.0
 var _heroes := {}
 var _enemies := {}
 var _wave_aura: _WaveAura
+var _burrow_view: _BurrowView
 var _ladders := {}               # участки с действующими приставными лестницами
 var _soldiers := {}
 var _rising := {}             # id врага, для которого rise пришёл раньше фигуры
@@ -1623,6 +1626,13 @@ func _on_fx(kind: String, pos: Vector3, a: Variant, b: Variant, following: Array
 		"curse":
 			if seen:
 				fx.burst(pos + Vector3.UP * 0.25, _ArchlichView.MINT, 24, 6.0, 0.16, 0.55, -8.0, 80.0, false, 2.0)
+		"dig_start":
+			if seen and hud != null:
+				hud.toast("Сколопендра роет ход! Обруши его у входа или выхода клавишей E.")
+		"dig_in", "dig_out", "dig_close":
+			if seen:
+				fx.puff(pos + Vector3.UP * 0.3, Color("a57655"), 12, 2.1, 1.15)
+				fx.burst(pos, Color("764733"), 16, 5.8, 0.27, 0.85, -14.0, 68.0, true)
 		"combat_sound":
 			if seen and a == "watch_bow":
 				# У эффекта есть точка выстрела, но нет номера расчёта.
@@ -1823,7 +1833,9 @@ func _enemy_model(e: GameState.Enemy) -> String:
 func _make_enemy(e: GameState.Enemy, model_name: String) -> UnitView:
 	var d: Dictionary = Defs.ENEMIES[e.kind]
 	var view: UnitView
-	if d["role"] == "drake":
+	if e.kind == "centipede":
+		view = _CentipedeView.new(st, e.id)
+	elif d["role"] == "drake":
 		view = _DragonView.new(st, e, _structs)
 	elif e.kind == "vampire" and e.air:
 		view = _FlierView.new(st, e.id, true)
@@ -2065,6 +2077,11 @@ func _under_roster(view: UnitView, radius: float, rect: Rect2) -> bool:
 
 
 func _sync_enemies(dt: float) -> void:
+	if _burrow_view == null and not st.burrows.is_empty():
+		_burrow_view = _BurrowView.new()
+		add_child(_burrow_view)
+	if _burrow_view != null:
+		_burrow_view.sync(st, fog, fx)
 	var wielder: GameState.Hero = st.heroes.get(my_id)
 	var blade := wielder != null and wielder.alive and wielder.mount < 0 and st.over == "" \
 		and hud != null and not hud.ranged_primary and not hud.plan.visible and hud.abilities.selected == 0 \
@@ -2189,6 +2206,13 @@ func _sync_enemies(dt: float) -> void:
 		if st.enemies.has(id):
 			continue
 		var gone: Variant = _enemies[id]
+		if is_instance_valid(gone) and gone is _CentipedeView and st.burrows.has(id):
+			var hole: Dictionary = st.burrows[id]
+			if hole.sent > 0:
+				var at: Vector3 = hole.entry
+				gone.visible = fog.known(at.x, at.z)
+				gone.dive(hole, dt)
+				continue
 		if is_instance_valid(gone):
 			var node := gone as Node3D
 			node.visible = false

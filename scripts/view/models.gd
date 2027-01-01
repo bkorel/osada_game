@@ -44,6 +44,8 @@ static func scene(model: String) -> PackedScene:
 
 
 static func make(model: String) -> Node3D:
+	if model == "centipede":
+		return CentipedeMesh.build()
 	var packed := scene(model)
 	if packed == null:
 		return _placeholder()
@@ -55,7 +57,7 @@ static func make(model: String) -> Node3D:
 
 
 static func has(model: String) -> bool:
-	return scene(model) != null
+	return model == "centipede" or scene(model) != null
 
 
 ## Заменить материалы всех мешей узла на общие.

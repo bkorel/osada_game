@@ -404,6 +404,11 @@ func _suite() -> bool:
 	ok = _run("battery_siege", _battery_siege) and ok
 	ok = _run("battery_sortie", _battery_sortie) and ok
 	ok = _run("elephant_march", _elephant_march) and ok
+	ok = _run("centipede_pass", _centipede_pass) and ok
+	ok = _run("centipede_stop", _centipede_stop) and ok
+	ok = _run("centipede_block", _centipede_block) and ok
+	ok = _run("centipede_rank", _centipede_rank) and ok
+	ok = _run("centipede_road", _centipede_road) and ok
 	ok = _run("siege_reach", _siege_reach) and ok
 	ok = _run("own_boulder_wall", _own_boulder_wall) and ok
 	ok = _run("own_boulder_yard", _own_boulder_yard) and ok
@@ -31160,3 +31165,198 @@ func _brood_model() -> bool:
 	spider.free()
 	print("  Паучиха с украшениями: ", count, " треугольников, креплений ", mounts)
 	return ok and mounts == 10 and count > 6546 and count <= 15000
+
+
+## Сколопендра открывает ход в целой стене. Вошедший зверь на время
+## пропадает из числа целей, но остаётся в числе штурмующих до самого выхода.
+func _centipede_start(sim: Sim) -> GameState.Enemy:
+	if not Defs.ENEMIES.has("centipede"):
+		return null
+	var st := sim.st
+	st.day = 12
+	st.phase = "night"
+	st.night_time = Defs.NIGHT_MIN + 1.0
+	var boss := sim.spawn_enemy("centipede", Vector3(-33, 0, 9))
+	for tick in int(7.0 / Defs.TICK):
+		_step_sim(sim)
+		if not st.get("burrows").is_empty():
+			return boss
+	return null
+
+
+func _centipede_pass() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var boss := _centipede_start(sim)
+	if boss == null:
+		return false
+	var hole: Dictionary = st.get("burrows")[boss.id]
+	var wall: GameState.Struct = st.structs[hole.wall]
+	var hp := wall.hp
+	var peer := GameState.new(WorldMap.new(7))
+	peer.unpack_full(bytes_to_var(var_to_bytes(st.pack_full())))
+	var late: bool = peer.get("burrows").has(boss.id)
+	var through := false
+	var emerged := false
+	var following := false
+	for tick in int(20.0 / Defs.TICK):
+		_step_sim(sim)
+		if not st.is_night():
+			return false
+		if not st.enemies.has(boss.id):
+			through = true
+		if st.enemies.has(boss.id) and st.inside_walls(boss.pos):
+			emerged = true
+		var pack := 0
+		for e: GameState.Enemy in st.enemies.values():
+			if e.kind == "wolf" and e.camp < 0 and st.inside_walls(e.pos):
+				pack += 1
+		following = pack == 2
+		if following:
+			break
+	print("  Ход при входе в игру %s, под стеной %s, вышли %s, сопровождение %s, стена %.0f/%.0f" % [late, through, emerged, following, wall.hp, hp])
+	return late and through and emerged and following and wall.hp == hp
+
+
+func _centipede_stop() -> bool:
+	for during in [false, true]:
+		var st := GameState.new(WorldMap.new(7))
+		var sim := Sim.new(st, 7)
+		var boss := _centipede_start(sim)
+		if boss == null:
+			return false
+		var hole: Dictionary = st.get("burrows")[boss.id]
+		var peer := GameState.new(WorldMap.new(7))
+		peer.unpack_full(st.pack_full())
+		if during:
+			for tick in int(12.0 / Defs.TICK):
+				_step_sim(sim)
+				if not st.enemies.has(boss.id):
+					break
+			if st.enemies.has(boss.id):
+				return false
+		var hero := sim.add_hero(2)
+		hero.pos = Vector3.ZERO
+		sim.command(hero.id, ["use"])
+		if not st.get("burrows").has(boss.id):
+			return false
+		hero.pos = hole.exit if during else hole.entry
+		if st.options_for(hero).get("use", {}).get("what", "") != "burrow":
+			return false
+		sim.events.clear()
+		sim.command(hero.id, ["use"])
+		for ev: Array in sim.events:
+			if ev[0] == "burrow":
+				peer.apply(bytes_to_var(var_to_bytes(ev)))
+		var cleared: bool = st.get("burrows").is_empty() and peer.get("burrows").is_empty()
+		if not cleared or not st.enemies.has(boss.id) or not boss.alive or st.inside_walls(boss.pos):
+			return false
+		var before := boss.pos
+		for tick in int(2.0 / Defs.TICK):
+			_step_sim(sim)
+		var fights := before.distance_to(boss.pos) > 0.1 or boss.act_seq > 0
+		print("  Обвал во время прохода %s, синхронно %s, продолжил бой %s" % [during, cleared, fights])
+		if not fights or not st.get("burrows").is_empty():
+			return false
+	return true
+
+
+func _centipede_block() -> bool:
+	for obstacle in ["wall", "rock", "dead", "dawn"]:
+		var st := GameState.new(WorldMap.new(7))
+		var sim := Sim.new(st, 7)
+		var boss := _centipede_start(sim)
+		if boss == null:
+			return false
+		var hole: Dictionary = st.get("burrows")[boss.id]
+		var wall: GameState.Struct = st.structs[hole.wall]
+		match obstacle:
+			"wall":
+				sim._damage_struct(wall, wall.hp, wall.pos)
+			"rock":
+				st.map.cells[WorldMap.cell_of(hole.exit.x, hole.exit.z)] = WorldMap.ROCK
+			"dead":
+				sim._damage_enemy(boss, boss.hp, "bolt")
+			"dawn":
+				for tick in int(12.0 / Defs.TICK):
+					_step_sim(sim)
+					if st.time > float(hole.opens) + Defs.TICK:
+						break
+				if st.enemies.has(boss.id):
+					return false
+				st.night_time = Defs.NIGHT_MAX
+		_step_sim(sim)
+		if not st.get("burrows").is_empty() or not sim.get("_buried").is_empty():
+			return false
+		if obstacle == "dawn" and (st.is_night() or not boss.retreat):
+			return false
+	print("  Обрыв проходки при проломе, скале, гибели и рассвете без пропавших бойцов")
+	return true
+
+
+## В вечной осаде отряд шире лимита выхода за тик. Ушедшая под стену
+## сколопендра не освобождает лишнее место следующему бойцу.
+func _centipede_rank() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	if not Defs.ENEMIES.has("centipede"):
+		return false
+	st.day = 32
+	sim._flank_days.clear()
+	sim._prepare_wave({"budget": 5000.0, "mix": {"orc": 1}, "sure": {"centipede": 1}}, [1])
+	sim._start_night()
+	if st.wave_total != Defs.wave_cap(st.day) or st.wave_total != sim._queue.size():
+		return false
+	for item: Dictionary in sim._queue.duplicate():
+		if item.kind != "centipede" and not item.has("burrow_slot"):
+			sim._queue.erase(item)
+			continue
+		item.pos = Vector3(-33, 0, 9)
+		item.t = 0.0
+	if sim._queue.size() != 3:
+		return false
+	var start := st.enemies.size()
+	sim._tick_spawns(Defs.TICK)
+	var first := st.enemies.size() - start
+	if first > Defs.RANK_DEPLOY:
+		print("  Первый тик выпустил %d вместо лимита %d" % [first, Defs.RANK_DEPLOY])
+		return false
+	sim._tick_spawns(Defs.TICK)
+	if st.enemies.size() - start != 3 or not sim._queue.is_empty():
+		return false
+	for i in int(14.0 / Defs.TICK):
+		_step_sim(sim)
+		if not sim.get("_buried").is_empty():
+			break
+	if sim.get("_buried").is_empty():
+		return false
+	var script := preload("res://scripts/core/solo_save.gd")
+	var copy: Sim = script.Snapshot.new().restore(bytes_to_var(var_to_bytes(script.Snapshot.new().capture(sim))))
+	if copy == null or copy.get("_buried").size() != 1 or copy.st.get("burrows").size() != 1:
+		return false
+	for i in Defs.WAVE_CAP - 3:
+		sim.spawn_enemy("orc", Vector3(-50, 0, 9))
+	sim._queue.append({"kind": "orc", "t": 0.0, "pos": Vector3(-60, 0, 9), "lane": 1})
+	sim._tick_spawns(Defs.TICK)
+	print("  Вечная ночь, вышло за тик %d, место под землёй учтено %s, копия прохода сохранена" % [first, sim._queue.size() == 1])
+	return sim._queue.size() == 1
+
+
+## Настоящий подход от ворот Чудовищ без указанного вручную участка стены.
+func _centipede_road() -> bool:
+	if not Defs.ENEMIES.has("centipede"):
+		return false
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	st.day = 12
+	st.phase = "night"
+	var boss := sim.spawn_enemy("centipede", sim._base_gate(1))
+	boss.lane = 1
+	for i in int(75.0 / Defs.TICK):
+		_step_sim(sim)
+		if st.get("burrows").has(boss.id):
+			var site: Dictionary = st.get("burrows")[boss.id]
+			print("  От ворот за %.1f с, вход %s, выход %s" % [st.time, site.entry, site.exit])
+			return not st.inside_walls(site.entry) and st.inside_walls(site.exit)
+	print("  Проходка не началась, голова %s, ударов %d" % [boss.pos, boss.act_seq])
+	return false

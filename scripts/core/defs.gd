@@ -661,6 +661,22 @@ const BATTERY_MIN := 2
 const BATTERY_MAX := 3
 const BATTERY_GAP := 4.2
 const BATTERY_SEARCH := 6        # радиус поиска свободного выхода, в клетках
+const BURROW_DIG := 6.0          # окно перехвата, пока сколопендра ещё на поверхности
+const BURROW_TRAVEL := 3.0
+const BURROW_DEPTH := 3.5
+const BURROW_WINDOW := 8.0
+const BURROW_INTERVAL := 1.65
+const BURROW_PACK := 2
+const BURROW_SPREAD := 6.6
+const BURROW_TRAIL := 3.0
+const BURROW_WAIT := 0.6
+const BURROW_SEEK := 10.0
+const BURROW_RETRY := 0.7
+const BURROW_TIMEOUT := 8.0
+const BURROW_TOUCH := 1.25
+const BURROW_OUT := 4.0
+const BURROW_IN := 4.0
+const BURROW_REACH := 3.0
 # Подход волны. Пешие melee/shooter/incendiary (не machine) держат зазор больше тела,
 # чтобы взмах меча и валун не накрывали всю пачку. Машины, летуны и тыл (rear) — как раньше.
 const WAVE_SEP := 2.2          # желаемый зазор между центрами пеших соседей сбоку, м
@@ -733,6 +749,7 @@ const ENEMIES := {
 	"cursed_swordsman": {"h": 1.95, "name": "Проклятый мечник", "hint": "Павший защитник. Теперь сражается за Некрополис.", "faction": "necropolis", "hp": 95.0, "speed": 3.6, "r": 0.46, "dmg": 14.0, "struct": 16.0, "cd": 1.15, "reach": 1.9, "hit": 0.45, "alen": 0.75, "pace": 1.7, "move": "ground", "role": "melee", "cost": 3.0, "raise": "never"},
 	"cursed_archer": {"h": 1.85, "name": "Проклятый лучник", "hint": "Павший защитник. Стреляет в бывших товарищей.", "faction": "necropolis", "hp": 55.0, "speed": 3.5, "r": 0.42, "dmg": 10.0, "struct": 4.0, "cd": 1.7, "reach": 1.4, "range": 19.0, "hit": 0.58, "alen": 0.8, "pace": 1.3, "move": "ground", "role": "shooter", "shot": "arrow", "cost": 2.5, "back": true, "raise": "never"},
 	"broodmother": {"h": 3.8, "name": "Паучиха", "faction": "beasts", "hp": 740.0, "speed": 3.7, "r": 1.45, "dmg": 26.0, "struct": 42.0, "cd": 1.1, "reach": 2.0, "hit": 0.58, "alen": 0.7, "pace": 5.0, "move": "climb", "role": "melee", "cost": 32.0, "big": true, "crystals": 2},
+	"centipede": {"h": 2.9, "name": "Мохнатая сколопендра", "hint": "Роет ход под стеной. У входа или выхода обрушь его клавишей E.", "faction": "beasts", "hp": 1450.0, "speed": 3.25, "r": 1.25, "dmg": 32.0, "struct": 62.0, "cd": 1.3, "reach": 2.6, "hit": 0.48, "alen": 0.88, "move": "ground", "role": "melee", "cost": 38.0, "big": true, "bar": true, "crystals": 3},
 }
 
 const FACTION_NAME := {"horde": "Орда", "beasts": "Чудовища", "humans": "Осаждающие", "necropolis": "Некрополис", "all": "Все силы врага"}
