@@ -638,6 +638,7 @@ func _suite() -> bool:
 	ok = _run("corpse_lie", _corpse_lie) and ok
 	ok = _run("necro_raise", _necro_raise) and ok
 	ok = _run("necro_hp", _necro_hp) and ok
+	ok = _run("vampire_altitude", _vampire_altitude) and ok
 	ok = _run("vampire_bite", _vampire_bite) and ok
 	ok = _run("lich_cloud", _lich_cloud) and ok
 	ok = _run("cloud_view", _cloud_view) and ok
@@ -19590,6 +19591,41 @@ func _vampire_bite() -> bool:
 	var shell := absf(_break_hp(st) - shell0) < 0.05
 	print("  вампир: мышь %s, выпил %s, залечил %s, стены %s, высота %.1f" % [flew, drank, healed, shell, vamp.lift])
 	return flew and drank and healed and shell
+
+
+## Хост и клиент прибавляют подъём к высоте земли ровно один раз, в том числе над стеной.
+func _vampire_altitude() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	sim.add_hero(1)
+	var bat := sim.spawn_enemy("vampire", Vector3(9.0, 0.0, Defs.WALL + 12.0))
+	var peer := GameState.new(WorldMap.new(7))
+	peer.unpack_full(st.pack_full())
+	var flown := false
+	var crossed := false
+	var landed := false
+	var err := 0.0
+	var offset := 0.0
+	for _step in 240:
+		sim.tick(Defs.TICK)
+		sim.events.clear()
+		for packet: Array in st.pack_dynamic():
+			peer.unpack_dynamic(packet, -1)
+		var other: GameState.Enemy = peer.enemies.get(bat.id)
+		if other == null or other.air != bat.air:
+			return false
+		var ground := st.ground(bat.pos.x, bat.pos.z)
+		offset = maxf(offset, absf(bat.pos.y - ground))
+		err = maxf(err, absf(bat.pos.y + bat.lift - other.pos.y - other.lift))
+		if bat.air and bat.lift > Defs.SWORD_LIFT:
+			flown = true
+			crossed = crossed or st.inside_walls(bat.pos)
+		if flown and not bat.air and bat.lift == 0.0:
+			landed = true
+			break
+	print("  вампир над стеной %s, посадка %s, смещение от земли %.4f м, разница высот %.4f м" % [crossed, landed, offset, err])
+	# В снимке высота усечена до дециметра, координаты на рельефе также округлены.
+	return crossed and landed and offset < 0.001 and err <= 0.101
 
 
 ## Облако бьёт солдата во дворе и не трогает стены.

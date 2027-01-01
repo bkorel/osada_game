@@ -6563,13 +6563,14 @@ func _vamp_seek(e: GameState.Enemy, d: Dictionary) -> void:
 		_set_soldier_aim(u)
 
 
+## В позиции хранится уровень земли. При отрисовке и попадании отдельно прибавляется lift.
 func _glide(e: GameState.Enemy, dest: Vector3, pace: float, dt: float) -> void:
 	var to := Vector3(dest.x - e.pos.x, 0.0, dest.z - e.pos.z)
 	var dist := to.length()
 	if dist < 0.08:
 		e.moving = false
 		_flyer_above_wall(e)
-		e.pos.y = st.ground(e.pos.x, e.pos.z) + e.lift
+		e.pos.y = st.ground(e.pos.x, e.pos.z)
 		return
 	var dir := to / dist
 	var step := minf(pace * dt, dist)
@@ -6577,7 +6578,6 @@ func _glide(e: GameState.Enemy, dest: Vector3, pace: float, dt: float) -> void:
 	var z := e.pos.z + dir.z * step
 	e.pos = Vector3(x, st.ground(x, z), z)
 	_flyer_above_wall(e)
-	e.pos.y = st.ground(e.pos.x, e.pos.z) + e.lift
 	e.yaw = lerp_angle(e.yaw, atan2(-dir.x, -dir.z), minf(10.0 * dt, 1.0))
 	e.moving = true
 
@@ -6612,7 +6612,7 @@ func _vamp_step(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
 		if e.lift <= 0.05:
 			e.air = false
 			e.lift = 0.0
-		e.pos.y = st.ground(e.pos.x, e.pos.z) + e.lift
+		e.pos.y = st.ground(e.pos.x, e.pos.z)
 		e.moving = false
 		return
 	e.air = false
