@@ -185,6 +185,18 @@ const WILD_DODGE := 0.25
 const WILD_GUARD := 10
 const WILD_REGEN := 2.0
 
+const FLAG_BASE := 2
+const FLAG_POST := Vector3(157, 0, -15)
+const FLAG_SITE := Vector3(135, 0, -3)
+const FLAG_REACH := 2.5
+const FLAG_SIGHT := 8.0
+const FLAG_FOOT := ["knight", "crossbowman"]
+const FLAG_LIMIT := 3
+const FLAG_SHARE := 0.5
+const FLAG_DEPLOY := 3.5
+const FLAG_WAIT := 9.0
+const FLAG_TIMEOUT := 25.0
+
 # Один трофей на двоих. Между героем и осью остаётся длина оглобель.
 const TROPHY_GUARDS := ["knight", "crossbowman", "knight"]
 const BELL_CAP := 2

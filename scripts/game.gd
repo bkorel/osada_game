@@ -23,6 +23,7 @@ const MasonView := preload("res://scripts/view/mason_view.gd")
 const WildView := preload("res://scripts/view/wild_view.gd")
 const PowderView := preload("res://scripts/view/powder_view.gd")
 const BellView := preload("res://scripts/view/lost_bell_view.gd")
+const FalseFlagView := preload("res://scripts/view/false_flag_view.gd")
 const TrophyView := preload("res://scripts/view/trophy_view.gd")
 const DecoyView := preload("res://scripts/view/decoy_view.gd")
 const DepotPlacement := preload("res://scripts/view/depot_placement.gd")
@@ -50,6 +51,7 @@ var _mason_view: MasonView
 var _wild_view: WildView
 var _powder_view: PowderView
 var _bell_view: BellView
+var _flag_view: FalseFlagView
 var _trophy_view: TrophyView
 var _decoy_view: DecoyView
 var critters: CrittersView
@@ -414,6 +416,8 @@ func _build_view(local: Dictionary = {}) -> void:
 	st.mason_layout()
 	_mason_view = MasonView.new()
 	add_child(_mason_view)
+	_flag_view = FalseFlagView.new()
+	add_child(_flag_view)
 	_wild_view = WildView.new()
 	add_child(_wild_view)
 	critters = CrittersView.new()
@@ -565,6 +569,7 @@ func ready_view() -> void:
 	_sync_soldiers(0.0)
 	_escort_view.sync(0.0)
 	_wild_view.sync(st, st.heroes.get(my_id), fog, 0.0)
+	_flag_view.sync(st, fog)
 	_sync_trophy(0.0)
 	_sync_decoy()
 	_sync_shots(0.0)
@@ -679,6 +684,7 @@ func _process(dt: float) -> void:
 	_escort_view.sync(dt)
 	_mason_view.sync(st, fog)
 	_wild_view.sync(st, st.heroes.get(my_id), fog, dt)
+	_flag_view.sync(st, fog)
 	_sync_trophy(dt)
 	if _bell_view == null and (not st.bell_tags.is_empty() or not st.bell_names.is_empty()):
 		_bell_view = BellView.new()

@@ -445,6 +445,7 @@ func _suite() -> bool:
 	ok = _run("escort_ambush", _escort_ambush) and ok
 	ok = _run("escort_cargo", _escort_cargo) and ok
 	ok = _run("escort_shards", _escort_shards) and ok
+	ok = _run("false_flag", _false_flag) and ok
 	ok = _run("cannon_trophy", _cannon_trophy) and ok
 	ok = _run("mason_rescue", _mason_rescue) and ok
 	ok = _run("mason_clay", _mason_clay) and ok
@@ -32369,3 +32370,76 @@ func _bell_pair() -> bool:
 	sim._raise_near(n, Defs.ENEMIES.necromancer.raise)
 	sim._raise_near(n, Defs.ENEMIES.necromancer.raise)
 	return sim._born.size() == 1 and st.bell_tags.size() == 2 and st.bell_tags[ids[2]].rest
+
+
+func _false_flag() -> bool:
+	const SAVE := preload("res://scripts/core/solo_save.gd")
+	var baseline := []
+	for mode in ["control", "plant", "caught", "exposed"]:
+		var st := GameState.new(WorldMap.new(7))
+		var sim := Sim.new(st, 7)
+		var h := sim.add_hero(1)
+		st.apply(["phase", "day", 3, Defs.DAY_LEN])
+		sim.tick(Defs.TICK)
+		var start := Vector3(157, 0, -15)
+		var site := Vector3(135, 0, -3)
+		h.pos = start
+		if st.options_for(h).get("use", {}).get("what") != "false_flag":
+			return false
+		var scout: GameState.Enemy = st.enemies[st.get("false_flag").scout]
+		scout.pos = start if mode == "caught" else Vector3(173, 0, -15)
+		if mode != "control":
+			sim.command(1, ["use"])
+			var peer := GameState.new(WorldMap.new(7))
+			for ev: Array in sim.events:
+				if ev[0] == "false_flag":
+					peer.apply(ev)
+			if peer.get("false_flag") != st.get("false_flag"):
+				return false
+			if mode == "caught":
+				sim.command(1, ["use"])
+				if st.get("false_flag").stage != "caught":
+					return false
+			else:
+				if st.get("false_flag").carrier != 1:
+					return false
+				h.pos = site
+				sim.command(1, ["use"])
+				peer.unpack_full(st.pack_full())
+				if peer.get("false_flag") != st.get("false_flag") or st.get("false_flag").stage != "planted":
+					return false
+				if mode == "exposed":
+					scout.pos = site
+					sim.tick(Defs.TICK)
+					if st.get("false_flag").stage != "caught":
+						return false
+		h.pos = Vector3.ZERO
+		sim._start_night()
+		if mode == "control":
+			baseline = sim._queue.duplicate(true)
+			continue
+		if sim._queue != baseline or st.wave_total != baseline.size():
+			return false
+		st.night_time = 60.0
+		sim._tick_spawns(Defs.TICK)
+		var diverted := 0
+		for e: GameState.Enemy in st.enemies.values():
+			if e.get("flag_left") > 0:
+				if e.kind not in ["knight", "crossbowman"] or e.camp >= 0:
+					return false
+				diverted += 1
+				for i in int(30.0 / Defs.TICK):
+					sim._tick_enemy(e, Defs.TICK)
+					if e.get("flag_left") <= 0:
+						break
+				if e.get("flag_left") > 0 or sim._xz(e.pos, site) > 4.0:
+					return false
+		if (diverted > 0) != (mode == "plant"):
+			return false
+		sim._dawn()
+		sim.events.clear()
+		var restored: Sim = SAVE.Snapshot.new().restore(SAVE.Snapshot.new().capture(sim))
+		if restored == null or restored.st.get("false_flag") != st.get("false_flag"):
+			return false
+		print("  Чужое знамя · ", mode, " · отвлечено ", diverted, " из ", baseline.size())
+	return true

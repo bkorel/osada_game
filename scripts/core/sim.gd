@@ -99,6 +99,7 @@ var _field_wait := 0.0
 var _nodes_dirty := false
 var _nodes_ready := 0.0          # раньше этого времени поле из-за залежей не пересобираем
 var _sprout_dirty := false       # саженец стал деревом: клетка закрылась, пути своих устарели
+var _flag_quota := 0
 var _queue: Array = []
 var _wave_room := Defs.WAVE_CAP
 var _draft: Array = []
@@ -1087,6 +1088,8 @@ func _use(h: GameState.Hero, opt: Dictionary = {}) -> void:
 	# У воронки строения нет: там вместо него позиция.
 	var s: GameState.Struct = opt.get("s")
 	match opt["what"]:
+		"false_flag":
+			FalseFlag.use(self, h)
 		"burrow":
 			if st.burrow_near(h) == int(opt.owner):
 				Burrows.close(self, opt.owner)
@@ -1722,6 +1725,7 @@ func tick(dt: float) -> void:
 		PowderWagon.tick(self)
 	if not _bell_steps.is_empty():
 		LostBell.tick(self)
+	FalseFlag.tick(self)
 	_tick_bridges(dt)
 	if not st.wild_sites.is_empty() and (st._wild_checked != map.deep_revision or not _wild_search.is_empty()):
 		WildSites.refresh(self)
@@ -1819,6 +1823,9 @@ func _dawn() -> void:
 	PowderWagon.reset(self, true)
 	if not st.decoy.is_empty() and st.decoy.mode != "ready":
 		_emit(["decoy", {}, false])
+	_flag_quota = 0
+	if st.false_flag.stage == "planted":
+		FalseFlag.change(self, "done")
 	_douse_castle_torches()
 	_emit(["night_report", _tally.finish(st)])
 	_emit(["phase", "day", st.day + 1, Defs.DAY_LEN])
@@ -2455,6 +2462,7 @@ func _start_night() -> void:
 	if plan.get("sure", {}).has("cannon"):
 		_form_battery(dirs)
 	Burrows.reserve(_queue)
+	FalseFlag.dusk(self)
 	for u: GameState.Soldier in st.soldiers.values():
 		u.at_dusk = u.alive and u.kind != "worker"
 	_emit(["phase", "night", st.day, 0.0])
@@ -2500,6 +2508,10 @@ func _tick_spawns(_dt: float) -> void:
 			var at: Vector3 = item["pos"]
 			lane = _lane_of(at)
 		born.lane = lane
+		if _flag_quota > 0 and lane == Defs.FLAG_BASE and born.kind in Defs.FLAG_FOOT:
+			_flag_quota -= 1
+			born.flag_left = Defs.FLAG_WAIT
+			born.flag_timeout = Defs.FLAG_TIMEOUT
 		if born.kind == "cannon":
 			born.battery_axis = _battery_axis(_base_gate(lane))
 			if item.has("powder_count"):
@@ -4065,6 +4077,9 @@ func _move_enemy(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
 	# Отступающий по пределу ночи не дерётся и не слушает роль: бежит к воротам.
 	if e.retreat:
 		_retreat_step(e, d, dt)
+		return
+	if e.flag_left > 0.0:
+		FalseFlag.step(self, e, d, dt)
 		return
 	# Носильщик не бьёт и не идёт по полю к замку: свой ход, склад и укрытие.
 	if String(d["role"]) == "hauler":

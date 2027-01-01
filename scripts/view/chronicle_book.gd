@@ -39,6 +39,7 @@ var _map: Minimap
 var _mark: Control
 var _landmark := Control.new()
 var _fog: FogView
+var _last_carrier := 0
 var _sheets: Array[Dictionary] = []
 var _index := 0
 var _hot := -1
@@ -220,6 +221,10 @@ func refresh(h: GameState.Hero, dt: float) -> void:
 			tab = row.tab
 		if not row.actions.is_empty() and row.actions[0].ok:
 			nearby = row.tab
+	_sheets.append({"title": "Чужое знамя", "tab": "false_flag", "target": FalseFlag.target(st), "actions": []})
+	if st.false_flag.carrier == h.id and (first or not visible and _last_carrier != h.id):
+		tab = "false_flag"
+	_last_carrier = st.false_flag.carrier
 	var trophy := st.trophy_entry(h)
 	if not trophy.is_empty():
 		_sheets.append(trophy)
@@ -575,6 +580,18 @@ func _draw() -> void:
 	var page: Dictionary = _sheets[_index]
 	var x := LEFT + 32
 	var w := PAGE.x - x - 30
+	if page.get("tab") == "false_flag":
+		_line(Vector2(x, 52), "Чужое знамя", 27, PAPER)
+		var status: String = {
+			"ready": "Сегодня можно украсть знамя у восточных ворот." if FalseFlag.available(st) else "Дождись дня перед штурмом Осаждающих или всех фракций.",
+			"carry": "До заката отнесите знамя на юго-запад к метке и нажмите E.",
+			"planted": "Знамя у дороги. До заката разведчик ещё может заметить подмену." if not st.is_night() else "Знамя у дороги. Следи за восточным отрядом.",
+			"done": "Вылазка завершена.", "lost": "Знамя потеряно.", "caught": "Разведчик раскрыл подмену."
+		}[st.false_flag.stage]
+		_wrap(Vector2(x, 101), status, 21, HONEY, w, 3)
+		_wrap(Vector2(x, 195), "Днём дождись, когда разведчик отойдёт. Нажми E у красного знамени и ещё раз у ложной стоянки. Избегай красного круга (%d м) с момента кражи до заката." % int(Defs.FLAG_SIGHT), 19, PAPER, w, 5)
+		_wrap(Vector2(x, 335), "Попытка одна на двоих. Если носитель падёт или опоздает, знамя потеряно. Ночью до %d рыцарей и арбалетчиков потратят %d с на развёртывание у дороги. Состав и время штурма прежние." % [Defs.FLAG_LIMIT, Defs.FLAG_WAIT], 18, ASH, w, 6)
+		return
 	if page.get("tab") == "camps":
 		_line(Vector2(x, 52), "Подготовка лагерей", 27, PAPER)
 		var reports := st.camp_notes()
