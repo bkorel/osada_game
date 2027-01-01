@@ -2239,6 +2239,15 @@ func _warn_flank(lane: int) -> void:
 		band.review = 0.0
 
 
+## Подземный отряд занимает три места. Каждую фигуру оплачиваем один раз,
+## в том числе когда разведка готовит состав до наступления ночи.
+func _march_price(kind: String) -> float:
+	var cost := float(Defs.ENEMIES[kind].cost)
+	if kind == "centipede":
+		cost += Defs.BURROW_PACK * float(Defs.ENEMIES.wolf.cost)
+	return cost
+
+
 ## Набор из основного бюджета делаем один раз. Дозор и закат получают одно число
 ## свободных мест, даже если в промежутке герои сражались и генератор продвинулся.
 func _prepare_wave(plan: Dictionary, dirs: Array) -> void:
@@ -2260,7 +2269,7 @@ func _prepare_wave(plan: Dictionary, dirs: Array) -> void:
 	# Веса этого не обещают: некромант в ночь некрополиса иначе может не попасть вовсе.
 	var sure: Dictionary = plan.get("sure", {})
 	for kind in sure:
-		var need := float(Defs.ENEMIES[kind]["cost"])
+		var need := _march_price(kind)
 		key = String(kind)
 		for _n in int(sure[kind]):
 			var escorts := Defs.BURROW_PACK if key == "centipede" else 0
@@ -2296,7 +2305,7 @@ func _prepare_wave(plan: Dictionary, dirs: Array) -> void:
 				break
 		if pick == "":
 			continue
-		var cost := float(Defs.ENEMIES[pick]["cost"])
+		var cost := _march_price(pick)
 		var escorts := Defs.BURROW_PACK if pick == "centipede" else 0
 		if cost > budget or units.size() + escorts >= cap:
 			continue

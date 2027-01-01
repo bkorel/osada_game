@@ -3162,6 +3162,39 @@ func _wave_groups() -> bool:
 				last = t
 				var batch: Array = by_time.get_or_add(t, [])
 				batch.append(item)
+			# Обычные отряды ночей 5–7 считаем как прежде. У осадной техники
+			# одновременный выход оплачен, состав строго задан планом волны.
+			var paid := {}
+			for stamp: float in by_time.keys():
+				var column: Array = by_time[stamp]
+				var head: String = column[0].kind
+				if head not in ["cannon", "centipede"]:
+					continue
+				if paid.has(head):
+					return false
+				paid[head] = true
+				var sure: Dictionary = Defs.NIGHT_PLAN[day - 1].get("sure", {})
+				var lead: int = sure.get(head, 0)
+				var guards := Defs.BURROW_PACK if head == "centipede" else Defs.POWDER_GUARDS
+				if lead <= 0 or column.size() != lead + guards:
+					return false
+				for i in column.size():
+					var member: Dictionary = column[i]
+					if member.lane != column[0].lane or member.lane not in st.wave_dirs:
+						return false
+					if i < lead:
+						if member.kind != head:
+							return false
+					elif head == "cannon":
+						if member.kind != "knight" or not member.get("powder_guard", false):
+							return false
+					elif member.kind != "wolf" or member.get("burrow_slot", -1) != i - lead:
+						return false
+				by_time.erase(stamp)
+			var plan: Dictionary = Defs.NIGHT_PLAN[day - 1]
+			for leader in ["centipede", "cannon"]:
+				if paid.has(leader) != plan.get("sure", {}).has(leader):
+					return false
 			var groups := 0
 			var extra := 0
 			var spent := sim.wave_rest
