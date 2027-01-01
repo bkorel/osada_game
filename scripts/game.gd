@@ -394,6 +394,7 @@ func _build_view(local: Dictionary = {}) -> void:
 	_magic.seen = fog.seen
 	add_child(fog)
 	fog.setup(terrain.noise_tex, cam, local.get("known", PackedByteArray()))
+	nature.fog = fog
 	_prepare_arrow()
 	UnitView.bind_fog(fog)
 	fog.reveal_all = args.has("reveal")

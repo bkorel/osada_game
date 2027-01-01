@@ -4,6 +4,8 @@ extends Node3D
 
 var st: GameState
 var fx: Fx
+var fog: FogView
+var _brush := ForestBrush.new()
 
 var _bank: Array[Array] = []
 var _roadside := {}     # кусок земли -> индексы статичного декора в MultiMesh
@@ -107,6 +109,7 @@ func build(p_state: GameState, p_fx: Fx) -> void:
 		for key: Vector2i in _roadside:
 			_ground_decor(key)
 	_sync_planted()
+	_brush.build(self, st)
 
 
 func _tile(x: float, z: float) -> Vector2i:
@@ -114,6 +117,7 @@ func _tile(x: float, z: float) -> Vector2i:
 
 
 func crater(x: float, z: float, radius: float) -> void:
+	_brush.crater(st, x, z, radius)
 	# Включаем валик и вершины, от которых зависит высота на границе.
 	var r := radius + 2.5
 	var lo := _tile(x - r, z - r)
@@ -154,6 +158,7 @@ func clear_moat() -> void:
 
 ## Доля видимой мелочи жизни мира — тот же множитель, что у травы в настройках графики.
 func set_life_density(f: float) -> void:
+	_brush.set_density(f)
 	for mm in _life_mm:
 		var m: MultiMesh = mm
 		m.visible_instance_count = int(m.instance_count * f)
@@ -365,6 +370,8 @@ func _process(dt: float) -> void:
 				(swarm.get_child(i) as Node3D).position = Vector3(cos(a) * (0.3 + 0.1 * i), 0.12 * sin(t * 2.3 + i * 1.7) + 0.08 * i, sin(a) * (0.3 + 0.1 * i))
 	if st == null:
 		return
+	if fog != null:
+		_brush.step(st, fog, dt)
 	if st.nodes.size() == st.map.nodes.size() and _shoots.is_empty():
 		return
 	_sync_planted()
