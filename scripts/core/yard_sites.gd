@@ -1,7 +1,7 @@
 class_name YardSites
 extends RefCounted
 ## Дом до покупки — лишь подсказка. Даже чужие колья не занимают землю.
-const KINDS := ["gun_platform", "workshop", "forge", "infirmary", "storehouse", "barracks_sword",
+const KINDS := ["field_gun", "gun_platform", "workshop", "forge", "infirmary", "storehouse", "barracks_sword",
 	"barracks_bow", "hut", "mage_tower", "barracks_musket"]
 const STEP := [1, -1, Defs.GRID, -Defs.GRID]
 
@@ -11,19 +11,22 @@ var _reasons := {}
 
 
 ## У пушки нет исходного участка на карте. Номер появится только после оплаты.
-static func platform(id: int, point: Vector3) -> GameState.Struct:
+static func platform(id: int, point: Vector3, field := false) -> GameState.Struct:
 	var s := GameState.Struct.new()
 	s.id = id
-	s.kind = "gun_platform"
+	s.kind = "field_gun" if field else "gun_platform"
 	s.built = id >= 0
 	s.slot = s.built
-	s.weapon = "yard_cannon" if s.built else ""
-	s.max_hp = Defs.STRUCT.gun_platform.hp
+	s.weapon = "field_cannon" if field else "yard_cannon"
+	s.max_hp = Defs.STRUCT[s.kind].hp
 	s.hp = s.max_hp if s.built else 0.0
-	s.top = Defs.STRUCT.gun_platform.top
+	s.top = Defs.STRUCT[s.kind].top
 	var center := WorldMap.cell_of(point.x, point.z)
 	s.pos = WorldMap.cell_center(center)
 	s.model_at = s.pos
+	if field:
+		s.cells.append(center)
+		return s
 	for z in range(-1, 2):
 		for x in range(-1, 2):
 			s.cells.append(center + z * Defs.GRID + x)
@@ -40,6 +43,8 @@ static func snap(s: GameState.Struct, point: Vector3) -> Vector3:
 static func bounds(s: GameState.Struct, pos: Vector3) -> Rect2:
 	var a := WorldMap.cell_center(s.cells[0]) + (pos - s.pos).snapped(Vector3.ONE * Defs.CELL)
 	var size := Vector2(3 if s.cells.size() == 9 else 2, 3) * Defs.CELL
+	if s.kind == "field_gun":
+		size = Vector2.ONE * Defs.CELL
 	var rect := Rect2(Vector2(a.x, a.z) - Vector2.ONE * Defs.CELL * 0.5, size)
 	if s.kind == "hut":
 		# У выросшей хижины западу соответствует последний добавленный столбец.
@@ -82,6 +87,12 @@ func _check(st: GameState, s: GameState.Struct, rect: Rect2) -> String:
 		return "Нужен участок между стенами"
 	if rect.position.x < Defs.CELL and rect.end.x > -Defs.CELL:
 		return "Оставь дорогу к воротам"
+	if s.kind == "field_gun":
+		var center := rect.get_center()
+		if center.y > Defs.WALL - 2 * Defs.CELL:
+			return "Оставь проход у стены"
+		if center.y < Defs.WALL - Defs.FIELD_GATE_DEPTH or absf(center.x) > Defs.FIELD_GATE_SIDE:
+			return "Выбери обочину у южных ворот"
 	for p: Vector3 in Defs.CASTLE_TORCHES:
 		if rect.has_point(Vector2(p.x, p.z)):
 			return "Здесь стоит жаровня"

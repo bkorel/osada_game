@@ -19,7 +19,8 @@ const SHORT := {
 const SIDES := ["Юг", "Север", "Восток", "Запад"]
 const WALLS := ["wall", "gate", "cwall", "cdoor", "rwall", "rgate"]
 const TOWERS := ["tower", "gatetower", "turret"]
-const CANNON := Rect2(911, 598, 216, 31)
+const CANNON := Rect2(751, 598, 181, 31)
+const FIELD := Rect2(938, 598, 189, 31)
 const SUPPLY := Rect2(247, 17, 136, 44)
 const PREV_ROUTES := Rect2(986, 105, 40, 38)
 const NEXT_ROUTES := Rect2(1088, 105, 40, 38)
@@ -100,7 +101,7 @@ func pin(point: Vector2) -> void:
 			queue_redraw()
 		return
 	var s := _pick(point)
-	if s == null or _price(s).is_empty() or (s == _st.cannon_site and not _st.cannon_unlocked):
+	if s == null or _price(s).is_empty() or (s in [_st.cannon_site, _st.field_site] and not _st.cannon_unlocked):
 		return
 	_supply = false
 	_show_report = false
@@ -119,7 +120,7 @@ func goal_position() -> Vector3:
 	if target == null:
 		return Vector3.INF
 	if _choosing():
-		if target == _st.cannon_site and not _site.is_finite():
+		if target in [_st.cannon_site, _st.field_site] and not _site.is_finite():
 			return Vector3.INF
 		var pos := _site if _site.is_finite() else target.pos
 		return pos if _st.yards.reason(_st, target, pos, false) == "" else Vector3.INF
@@ -198,6 +199,8 @@ func _button(i: int) -> Rect2:
 
 func _pick(point: Vector2) -> GameState.Struct:
 	if not _supply and not _show_report:
+		if FIELD.has_point(point):
+			return _st.field_site
 		if CANNON.has_point(point):
 			return _st.cannon_site
 		for i in _st.yards.houses.size():
@@ -460,7 +463,7 @@ func _remaining(cost: Dictionary, repair: bool, show_total := false) -> PackedSt
 
 
 func goal_finished() -> bool:
-	if target == _st.cannon_site and _site.is_finite():
+	if target in [_st.cannon_site, _st.field_site] and _site.is_finite():
 		for gun in _st.yards.platforms:
 			if gun.pos == _site:
 				return true
@@ -554,7 +557,18 @@ func _draw() -> void:
 			draw_line(ORIGIN + Vector2(at, -edge), ORIGIN + Vector2(at, edge), LINE)
 	for s in _tiles + _st.yards.platforms:
 		_draw_tile(s)
-	if target == _st.cannon_site and goal_position().is_finite():
+	if target == _st.field_site and not _show_report and not _supply:
+		var z := Defs.WALL - Defs.CELL
+		while z >= Defs.WALL - Defs.FIELD_GATE_DEPTH:
+			var x := Defs.CELL * 1.5
+			while x <= Defs.FIELD_GATE_SIDE:
+				for side: int in [-1, 1]:
+					var point := Vector3(x * side, 0, z)
+					if _st.yards.reason(_st, target, point, false) == "":
+						draw_rect(_plot_rect(target, point), Color(MINT, 0.4))
+				x += Defs.CELL
+			z -= Defs.CELL
+	if target in [_st.cannon_site, _st.field_site] and goal_position().is_finite():
 		_draw_tile(target)
 	if _st.bow_side >= 0:
 		const DIRS := [Vector2.DOWN, Vector2.UP, Vector2.RIGHT, Vector2.LEFT]
@@ -631,6 +645,11 @@ func _draw_plot(s: GameState.Struct, rect: Rect2, tint: Color) -> void:
 		"mage_tower": "Маги", "hut": "Хижина", "workshop": "Цех", "forge": "Кузня"}
 	draw_rect(rect, Color("1a2229") if s.built else Color("302d28"))
 	draw_rect(rect, tint.darkened(0.38), false, 1)
+	if s.built and s.id == _st.breech:
+		draw_rect(rect, Color("ff963b"), false, 2)
+	if s.kind == "field_gun":
+		_text(rect.position + Vector2(0, 13), rect.size.x, "П", 12, tint, HORIZONTAL_ALIGNMENT_CENTER)
+		return
 	var from := rect.position
 	_text(from + Vector2(0, 16), rect.size.x, NAMES.get(s.kind, _title(s)), 12, PAPER, HORIZONTAL_ALIGNMENT_CENTER)
 	if s.built:
@@ -711,16 +730,20 @@ func _draw_store(s: GameState.Struct) -> void:
 		draw_rect(button, Color("514434") if house == target else Color("25323b"))
 		draw_rect(button, color if house == _hover or house == target else LINE, false, 1.5)
 		_text(button.position + Vector2(0, 23), button.size.x, SHORT.get(house.kind, _title(house)), 16, color, HORIZONTAL_ALIGNMENT_CENTER)
-	var selected := target == _st.cannon_site
-	var border := GOLD if selected or _hover == _st.cannon_site else LINE
-	draw_rect(CANNON, Color("514434") if selected else Color("25323b"))
-	draw_rect(CANNON, border, false, 1.5)
-	var label := "Пушка на помосте" if _st.cannon_unlocked else "Пушка · нужен трофей"
-	_text(CANNON.position + Vector2(0, 21), CANNON.size.x, label, 16, GOLD if _st.cannon_unlocked else MUTED, HORIZONTAL_ALIGNMENT_CENTER)
-	_text(Vector2(751, 621), 370, "Склад замка", 17, PAPER)
+	for gun: GameState.Struct in [_st.cannon_site, _st.field_site]:
+		var button := FIELD if gun == _st.field_site else CANNON
+		var selected := target == gun
+		var border := GOLD if selected or _hover == gun else LINE
+		draw_rect(button, Color("514434") if selected else Color("25323b"))
+		draw_rect(button, border, false, 1.5)
+		var label := "Полевая у ворот" if gun == _st.field_site else "Пушка на помосте"
+		if not _st.cannon_unlocked:
+			label = "Полевая · станок" if gun == _st.field_site else "Помост · станок"
+		_text(button.position + Vector2(0, 21), button.size.x, label, 16, GOLD if _st.cannon_unlocked else MUTED, HORIZONTAL_ALIGNMENT_CENTER)
+	_text(Vector2(751, 647), 68, "Склад", 16, PAPER)
 	for i in Defs.RES.size():
 		var res: String = Defs.RES[i]
-		var x := 752 + i * 76
+		var x := 821 + i * 62
 		draw_rect(Rect2(x, 635, 12, 12), Defs.RES_COLOR[res])
 		_text(Vector2(x + 18, 647), 56, str(_st.stock.get(res, 0)), 17, PAPER)
 
@@ -732,12 +755,12 @@ func _draw_details(s: GameState.Struct) -> void:
 	_text(Vector2(751, 127), 385, _title(s), 26, PAPER)
 	if s.kind in WALLS:
 		detail = "Сторона · " + _side(s)
-	elif s.kind == "gun_platform":
-		detail = "Урон %d · %d–%d м · %.1f с\nE — за пушку, C — назначить лучника" % [
-			_st.weapon_damage("yard_cannon"), Defs.WEAPONS.yard_cannon.min,
-			_st.weapon_range("yard_cannon"), _st.weapon_reload("yard_cannon")]
+	elif s.kind in Defs.GUN_SITES:
+		var mode := _st.gun_label(s) if s.built else ("У южных ворот · с затвором картечь" if s == _st.field_site else "Затвор пробивает первую броню")
+		detail = "%s\nУрон %d · %.1f–%.1f м · %.1f с" % [mode, _st.gun_damage(s), Defs.WEAPONS[s.weapon].min,
+			_st.gun_range(s), _st.weapon_reload(s.weapon)]
 		if _st.powder_level > 0:
-			detail = detail.get_slice("\n", 0) + "\nПорох %d/%d · E — за пушку · C — лучник" % [_st.powder_level, Defs.POWDER_MAX]
+			detail += " · порох %d/%d" % [_st.powder_level, Defs.POWDER_MAX]
 	elif s.slot:
 		detail = Defs.WEAPONS[s.weapon].name if s.weapon != "" else "Место под орудие"
 	draw_multiline_string(ThemeDB.fallback_font, Vector2(751, 163), detail.left(1).to_upper() + detail.substr(1), HORIZONTAL_ALIGNMENT_LEFT, 375, 18, 2, MUTED)
@@ -759,7 +782,7 @@ func _draw_details(s: GameState.Struct) -> void:
 	var action := "Закрепить ремонт" if s.built else "Закрепить стройку"
 	if s == target:
 		action = "Снять цель"
-	if s == _st.cannon_site and not _st.cannon_unlocked:
+	if s in [_st.cannon_site, _st.field_site] and not _st.cannon_unlocked:
 		_text(Vector2(751, 442), 380, "Сначала доставь трофей в замок", 17, GOLD)
 	elif s.kind in YardSites.KINDS and not s.built:
 		action = "ЛКМ снять цель  ·  ПКМ выбрать место" if s == target else "ЛКМ выбрать  ·  ПКМ указать место"

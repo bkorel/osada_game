@@ -991,7 +991,7 @@ func _setup_choice(root: Control) -> void:
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(title)
 	for kind: String in Defs.WEAPONS:
-		if kind == "yard_cannon":
+		if kind in Defs.CANNONS:
 			continue
 		var button := Button.new()
 		button.custom_minimum_size = Vector2(410, 84)
@@ -1075,7 +1075,7 @@ func _primary_hint(h: GameState.Hero) -> Dictionary:
 	var active := _can_switch_primary(h) and not plan.visible and abilities.selected == 0 and gather_dir != Vector3.ZERO
 	var got := primary_gather_target(h, gather_dir) if active and not shoot_only else {}
 	# Во время замаха gather_dir хранит старое направление инструмента.
-	var cannon := h != null and h.alive and h.mount >= 0 and st.structs[h.mount].weapon == "yard_cannon" and not plan.visible and st.over == ""
+	var cannon := h != null and h.alive and h.mount >= 0 and st.structs[h.mount].weapon in Defs.CANNONS and not plan.visible and st.over == ""
 	_crossbow_mark.visible = (cannon or (active and ranged_primary and h.swing < 0.0 and got.is_empty())) and _place_crossbow_hint(h)
 	_crossbow_label.visible = _crossbow_mark.visible
 	if not got.is_empty():
@@ -2042,10 +2042,10 @@ func _process(dt: float) -> void:
 	journal.refresh(h, dt)
 	_show_danger(h, dt)
 	minimap.road_post = null
-	if minimap.weapon_kind == "yard_cannon":
+	if minimap.weapon_kind in Defs.CANNONS:
 		minimap.weapon_kind = ""
-	if not choosing_weapon() and plan.target == st.cannon_site and plan.goal_position().is_finite():
-		minimap.weapon_kind = "yard_cannon"
+	if not choosing_weapon() and plan.target in [st.cannon_site, st.field_site] and plan.goal_position().is_finite():
+		minimap.weapon_kind = plan.target.weapon
 		minimap.weapon_pos = plan.goal_position()
 	minimap.preview_road = false
 	if not minimap.watch_points.is_empty():
@@ -2254,6 +2254,12 @@ func _update_prompts(h: GameState.Hero, got: Dictionary) -> void:
 				lines.append(["", up.reason, false])
 	elif offers_gear(opts):
 		lines.append(["E", "Кузница   ·   Снаряжение, зачарования и оружие войска", true])
+	var gun := st.breech_target(h)
+	if gun != null and gun.id == st.breech and h.mount < 0:
+		lines.append(["", st.gun_label(gun) + " · B у другой пушки для переноса", true])
+	elif gun != null and gun.id != st.breech:
+		var effect := "картечь веером" if gun.kind == "field_gun" else "пробитие брони"
+		lines.append(["B", "Переставить медный затвор · " + effect, true])
 	if opts.has("crew"):
 		var crew: Dictionary = opts["crew"]
 		lines.append([String(crew["key"]), _crew_hint(crew), crew["key"] != ""])
@@ -2266,8 +2272,9 @@ func _update_prompts(h: GameState.Hero, got: Dictionary) -> void:
 		lines.append(["", line, ready])
 	if h.mount >= 0:
 		var weapon := st.structs[h.mount].weapon
-		if weapon == "yard_cannon":
-			lines.append(["", "Пушка  ·  Урон %d  ·  Дальность %d–%d м" % [st.weapon_damage(weapon), Defs.WEAPONS.yard_cannon.min, st.weapon_range(weapon)], true])
+		if weapon in Defs.CANNONS:
+			var mounted := st.structs[h.mount]
+			lines.append(["", "%s  ·  Урон %d  ·  %.1f–%.1f м" % [st.gun_label(mounted), st.gun_damage(mounted), Defs.WEAPONS[weapon].min, st.gun_range(mounted)], true])
 			if st.powder_level > 0:
 				lines.append(["", "Порох %d/%d · перезарядка %.1f с (−%d%%)" % [
 					st.powder_level, Defs.POWDER_MAX, st.weapon_reload(weapon), roundi(st.powder_level * Defs.POWDER_RELOAD * 100.0)], true])

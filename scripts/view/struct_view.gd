@@ -108,6 +108,7 @@ var _mark_craters := -1
 static var _stair_meshes := {}
 var _stair: MeshInstance3D
 var _stair_key := -2
+var _breech: MeshInstance3D
 
 
 func setup(p_struct: GameState.Struct, p_state: GameState, p_fx: Fx) -> void:
@@ -163,12 +164,14 @@ func refresh() -> void:
 			add_child(_depot)
 		position.y = st.ground(position.x, position.z)
 		_depot.sync(s)
-	elif s.kind == "gun_platform":
+	elif s.kind in Defs.GUN_SITES:
 		if _static == null or _alive != s.alive():
 			if _static != null:
 				_static.queue_free()
 			_alive = s.alive()
 			_static = _gun_platform() if _alive else _add_model(_ruins_model())
+			if not _alive and s.kind == "field_gun":
+				_static.scale = Vector3.ONE * 0.32
 	elif _is_yard():
 		_refresh_yard()
 		if _form == "house" and st.clay_protects(s):
@@ -206,7 +209,7 @@ func refresh() -> void:
 			_update_soul()
 	if s.slot and s.weapon != _weapon_kind:
 		_make_weapon()
-	if s.kind == "gun_platform" and _weapon != null:
+	if s.kind in Defs.GUN_SITES and _weapon != null:
 		_weapon.visible = s.alive()
 	_sync_stair()
 	_sync_burn()
@@ -767,6 +770,14 @@ static func _gun_part(tool: SurfaceTool, size: Vector3, at: Vector3, yaw: float,
 func _gun_platform() -> MeshInstance3D:
 	var node := MeshInstance3D.new()
 	add_child(node)
+	if s.kind == "field_gun":
+		var deck := SurfaceTool.new()
+		deck.begin(Mesh.PRIMITIVE_TRIANGLES)
+		for i in 5:
+			_gun_part(deck, Vector3(0.36, s.top, 1.9), Vector3((i - 2) * 0.38, s.top / 2, 0), 0, Color("975a38").darkened(0.06 * (i % 3)))
+		node.mesh = deck.commit()
+		node.material_override = _masonry
+		return node
 	if _gun_mesh == null:
 		var tool := SurfaceTool.new()
 		tool.begin(Mesh.PRIMITIVE_TRIANGLES)
@@ -852,7 +863,12 @@ func _make_weapon() -> void:
 	_stone = null
 	if s.weapon == "":
 		return
-	_weapon = _simple_cannon() if s.weapon == "yard_cannon" and not Models.has(s.weapon) else Models.make(s.weapon)
+	if s.weapon in Defs.CANNONS:
+		_weapon = Models.make("yard_cannon") if Models.has("yard_cannon") else _simple_cannon()
+		if s.kind == "field_gun":
+			_weapon.scale = Vector3.ONE * Defs.FIELD_SCALE
+	else:
+		_weapon = Models.make(s.weapon)
 	_weapon.position = Vector3(0, s.top, 0)
 	_weapon.rotation.y = -s.yaw + (PI if s.pos.z > 0.0 else 0.0)
 	add_child(_weapon)
@@ -860,8 +876,33 @@ func _make_weapon() -> void:
 	_arm = _weapon.find_child("arm", true, false) as Node3D
 	if _arm != null:
 		_arm_rest = _arm.position
+		if s.weapon in Defs.CANNONS:
+			_breech = _copper_lock()
+			_arm.add_child(_breech)
 	_bolt = _weapon.find_child("bolt", true, false) as Node3D
 	_stone = _weapon.find_child("stone", true, false) as Node3D
+
+
+## Казённая муфта, поперечный клин и рукоять следуют за откатом ствола.
+func _copper_lock() -> MeshInstance3D:
+	var tool := SurfaceTool.new()
+	tool.begin(Mesh.PRIMITIVE_TRIANGLES)
+	_gun_part(tool, Vector3(1.1, 0.5, 1.02), Vector3.UP * 0.98, 0, Color("e3632c"), 8)
+	_gun_part(tool, Vector3(0.85, 0.09, 0.92), Vector3.UP * 1.27, 0, Color("753623"), 8)
+	_gun_part(tool, Vector3(1.42, 0.27, 0.31), Vector3.UP * 1.08, 0, Color("ffb044"))
+	_gun_part(tool, Vector3(0.17, 0.21, 0.95), Vector3(0.66, 1.08, -0.33), 0, Color("ffcb68"))
+	_gun_part(tool, Vector3(0.36, 0.34, 0.32), Vector3(0.66, 1.08, -0.82), 0, Color("bd522a"), 8)
+	var node := MeshInstance3D.new()
+	node.mesh = tool.commit()
+	node.rotation.x = PI / 2
+	node.position = Vector3(0, -0.12, 0.25)
+	var mat := StandardMaterial3D.new()
+	mat.vertex_color_use_as_albedo = true
+	mat.metallic = 0.35
+	mat.roughness = 0.34
+	node.material_override = mat
+	node.visible = st.breech == s.id
+	return node
 
 
 func aim_at(world_dir: Vector3) -> void:
@@ -889,7 +930,7 @@ func fire() -> void:
 
 
 func weapon_muzzle() -> Vector3:
-	return global_position + Vector3(0, s.top + 1.5, 0)
+	return st.cannon_origin(s) if s.weapon in Defs.CANNONS else global_position + Vector3(0, s.top + 1.5, 0)
 
 
 # ---------- камень души ----------
@@ -1755,22 +1796,24 @@ func _process(dt: float) -> void:
 			var dir := 1.0 if String(hinge.name).ends_with("_l") else -1.0
 			hinge.rotation.y = dir * _open * 1.45
 	if _weapon != null:
+		if _breech != null:
+			_breech.visible = st.breech == s.id
 		if s.user >= 0:
 			var hero: GameState.Hero = st.heroes.get(s.user)
 			if hero != null:
-				if s.weapon == "yard_cannon":
+				if s.weapon in Defs.CANNONS:
 					aim_at(st.cannon_aim(s, hero.aim) - st.cannon_origin(s))
 				else:
 					aim_at(Vector3(hero.aim.x - s.pos.x, 0, hero.aim.z - s.pos.z))
 		elif _have_aim:
 			# Выстрел расчёта задаёт направление один раз: доворот идёт теми же шагами, что у героя.
 			_turn_weapon(_aim_dir)
-		if s.weapon == "yard_cannon" and _arm != null and _have_aim:
+		if s.weapon in Defs.CANNONS and _arm != null and _have_aim:
 			_arm.rotation.x = lerp_angle(_arm.rotation.x, asin(_aim_dir.normalized().y), 0.35)
 		if _recoil > 0.0:
 			var total := st.weapon_reload(_weapon_kind)
 			_recoil = maxf(_recoil - dt / total, 0.0)
-			if _arm != null and s.weapon == "yard_cannon":
+			if _arm != null and s.weapon in Defs.CANNONS:
 				_arm.position = _arm_rest + _arm.basis.z * (0.38 * smoothstep(0.78, 1.0, _recoil))
 			elif _arm != null:
 				var swing := smoothstep(1.0, 0.93, _recoil) * (1.0 - smoothstep(0.75, 0.15, _recoil))

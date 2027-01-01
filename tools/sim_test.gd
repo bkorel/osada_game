@@ -667,6 +667,8 @@ func _suite() -> bool:
 	ok = _run("yard_pass", _yard_pass) and ok
 	ok = _run("yard_fire", _yard_fire) and ok
 	ok = _run("yard_gunner", _yard_gunner) and ok
+	ok = _run("tusk_field", _tusk_field) and ok
+	ok = _run("tusk_breech", _tusk_breech) and ok
 	ok = _run("yard_cannon", _yard_cannon) and ok
 	ok = _run("yard_site", _yard_site) and ok
 	ok = _run("yard_plan", _yard_plan) and ok
@@ -31912,3 +31914,163 @@ func _mason_clay() -> bool:
 			if wall.moat_fill != 1:
 				return false
 	return true
+
+
+func _tusk_breech() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	var heavy := Vector3(-9, 0, 15)
+	var field := Vector3(5, 0, 17)
+	st.stock = {"wood": 200, "stone": 200, "iron": 100, "crystal": 0}
+	h.pos = field
+	sim.command(1, ["yard", -2, field])
+	if not st.yards.platforms.is_empty():
+		return false
+	sim._emit(["cannon_unlocked", true])
+	for p: Vector3 in [Vector3(1, 0, 17), Vector3(15, 0, -17), field]:
+		h.pos = p
+		sim.command(1, ["yard", -2, p])
+	if st.yards.platforms.size() != 1 or st.yards.platforms[0].pos != field:
+		return _worker_fail("  Нет полевого орудия у ворот или занят проезд")
+	var low := st.yards.platforms[0]
+	h.pos = heavy
+	sim.command(1, ["yard", -1, heavy])
+	var high := st.yards.platforms.back() as GameState.Struct
+	if high == low or low.top >= high.top or st.get("breech") != -2:
+		return false
+	st.phase = "night"
+	var beast := _plant(sim, "elephant", Vector3(1, 0, 47))
+	sim._damage_enemy(beast, beast.hp, "sword", 1)
+	if st.get("breech") != -2:
+		return false
+	sim._dawn()
+	if st.get("breech") != high.id:
+		return _worker_fail("  На рассвете затвор не достался тяжёлой пушке")
+	st.enemies.clear()
+	var first := _plant(sim, "knight", heavy + Vector3.BACK * 24)
+	var second := _plant(sim, "orc", first.pos + Vector3.BACK * 2)
+	sim._loose_weapon(high, first.pos, 1, 1.0)
+	_fly_shots(sim, 2.0)
+	if first.alive or second.hp == second.max_hp:
+		return _worker_fail("  Ядро не прошло сквозь броню")
+	h.pos = field + Vector3.LEFT * 2
+	sim.command(1, ["breech", low.id])
+	var peer := GameState.new(WorldMap.new(7))
+	for ev: Array in sim.events:
+		peer.apply(ev)
+	if st.get("breech") != low.id or peer.get("breech") != low.id or peer.block != st.block:
+		return _worker_fail("  Перестановка не дошла до клиента")
+	peer.unpack_full(st.pack_full())
+	const Save := preload("res://scripts/core/solo_save.gd")
+	var restored := Save.Snapshot.new().restore(Save.Snapshot.new().capture(sim))
+	if restored == null or restored.st.get("breech") != low.id or peer.get("breech") != low.id or peer.structs[low.id].top != low.top:
+		return false
+	sim.command(1, ["breech", high.id])
+	if st.get("breech") != low.id:
+		return _worker_fail("  Затвор перенесли издали")
+	st.enemies.clear()
+	high.cd = 0
+	first = _plant(sim, "knight", heavy + Vector3.BACK * 24)
+	second = _plant(sim, "orc", first.pos + Vector3.BACK * 2)
+	sim._loose_weapon(high, first.pos, 1, 1.0)
+	_fly_shots(sim, 2.0)
+	if first.alive or second.hp != second.max_hp:
+		return _worker_fail("  Снятый затвор продолжил пробивать броню")
+	h.pos = heavy + Vector3.RIGHT * 4
+	sim.command(1, ["breech", high.id])
+	if st.get("breech") != high.id:
+		return _worker_fail("  Днём не вернули затвор на помост")
+	h.pos = field + Vector3.LEFT * 2
+	sim.command(1, ["breech", low.id])
+	st.phase = "night"
+	h.pos = heavy + Vector3.RIGHT * 4
+	sim.command(1, ["breech", high.id])
+	if st.get("breech") != low.id:
+		return false
+	st.enemies.clear()
+	var outside := _plant(sim, "orc", field + Vector3.BACK * 12)
+	sim._loose_weapon(low, outside.pos, 1, 1.0)
+	if st.shots.size() < 3:
+		return _worker_fail("  Нет веера картечи")
+	_fly_shots(sim, 1.0)
+	if outside.hp != outside.max_hp:
+		return _worker_fail("  Картечь пробила стену")
+	low.cd = 0
+	var left := _plant(sim, "orc", field + Vector3(-2, 0, -5))
+	var right := _plant(sim, "orc", field + Vector3(2, 0, -5))
+	sim._loose_weapon(low, field + Vector3.FORWARD * 5, -1, Defs.CREW_CD)
+	_fly_shots(sim, 1.0)
+	print("  Затвор · рассвет, перенос, снимок, сохранение, броня, стена, веер")
+	return left.hp < left.max_hp and right.hp < right.max_hp
+
+
+func _tusk_field() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	var pos := Vector3(5, 0, 17)
+	h.pos = pos
+	st.workshop_path = "fortifications"
+	st.stock = {"wood": 200, "stone": 200, "iron": 100, "crystal": 0}
+	var beast := _plant(sim, "elephant", Vector3(1, 0, 47))
+	sim._damage_enemy(beast, beast.hp, "sword", 1)
+	sim._dawn()
+	if st.get("breech") != -1:
+		return _worker_fail("  Затвор потерян до доставки станка")
+	st.cannon_unlocked = true
+	var plan := CastlePlan.new()
+	var title := Label.new()
+	plan._st = st
+	plan._my_id = h.id
+	plan._hint = title
+	plan.pin(CastlePlan.FIELD.get_center())
+	plan.command_at(CastlePlan.ORIGIN + Vector2(pos.x, pos.z) * CastlePlan.SCALE)
+	var opt: Dictionary = plan.options_for(h).get("use", {})
+	plan.free()
+	title.free()
+	if opt.get("cmd") != ["yard", -2, pos]:
+		return _worker_fail("  На плане не выбрали полевое орудие")
+	sim.command(1, opt.cmd)
+	if st.yards.platforms.size() != 1:
+		return false
+	var gun := st.yards.platforms[0]
+	var u := sim._spawn_soldier(_bow_arm(st), "archer")
+	sim.command(1, ["crew"])
+	if not st.on_post(u) or u.crew != gun.id:
+		return _worker_fail("  Нет назначения на полевую пушку")
+	for i in 900:
+		sim._move_crew(u, Defs.SOLDIERS.archer, Defs.TICK)
+		if u.pos.distance_to(gun.pos) < 0.5:
+			break
+	if not st.on_platform(u) or u.pos.distance_to(gun.pos) > 0.5:
+		return _worker_fail("  Расчёт не дошёл до ворот")
+	st.enemies.clear()
+	sim.command(1, ["use"])
+	if h.mount != gun.id:
+		return _worker_fail("  Герой не сменил расчёт у ворот")
+	var at := pos + Vector3.LEFT * 8
+	sim.command(1, ["fire", at])
+	if st.shots.size() != 1:
+		return _worker_fail("  До установки ожидалось одно ядро")
+	_fly_shots(sim, 1.0)
+	sim.command(1, ["breech", gun.id])
+	sim.command(1, ["use"])
+	if not st.hero_fits(h.pos.x, h.pos.z) or st.get("breech") != gun.id:
+		return false
+	gun.cd = 0
+	st.phase = "night"
+	_plant(sim, "orc", pos + Vector3.BACK * 11)
+	sim._crew_weapon(u, gun)
+	if not st.shots.is_empty():
+		return _worker_fail("  Расчёт открыл огонь сквозь стену")
+	_plant(sim, "orc", at)
+	sim._crew_weapon(u, gun)
+	if st.shots.size() != Defs.GRAPE_SIDE * 2 + 1 or st.shots.values()[0].soldier_id != u.id:
+		return _worker_fail("  Расчёт не выстрелил картечью")
+	var client := GameState.new(WorldMap.new(7))
+	client.unpack_full(st.pack_full())
+	for part in st.pack_dynamic():
+		client.unpack_dynamic(bytes_to_var(var_to_bytes(part)), -1)
+	print("  Полевая · план, укрепления, герой, расчёт, картечь на клиенте ", client.shots.size())
+	return client.shots.size() == st.shots.size() and client.block == st.block

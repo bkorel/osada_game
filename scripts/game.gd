@@ -769,6 +769,24 @@ func _auto() -> void:
 		elif what == "mason_book" and _clock > 1.0 and not hud.journal.visible:
 			hud.open_journal()
 		return
+	if what == "tusk_breech" and mode == "solo" and args.has("shot"):
+		if not st.cannon_unlocked:
+			sim._emit(["cannon_unlocked", true])
+			sim._emit(["stock", st.stock.merged({"wood": 200, "stone": 200, "iron": 100}, true)])
+			h.pos = Vector3(-9, 0, 15)
+			sim.command(my_id, ["yard", -1, h.pos])
+			Sim.CopperBreech.recover(sim)
+			h.pos = Vector3(5, 0, 17)
+			if args.has("plan"):
+				hud.plan.pin(CastlePlan.FIELD.get_center())
+				hud.plan.command_at(CastlePlan.ORIGIN + Vector2(5, 17) * CastlePlan.SCALE)
+			else:
+				sim.command(my_id, ["yard", -2, h.pos])
+				if args.has("field"):
+					sim.command(my_id, ["breech", st.structs.size() - 1])
+		elif args.has("plan"):
+			hud.plan.show()
+		return
 	if what == "yard_cannon" and mode == "solo" and args.has("shot"):
 		if not st.cannon_unlocked:
 			sim._emit(["cannon_unlocked", true])
@@ -1064,7 +1082,7 @@ func _combat_point(mouse: Vector2) -> Variant:
 	var dir := cam.project_ray_normal(mouse)
 	var hit: Variant = terrain.pick(origin, dir)
 	var h: GameState.Hero = st.heroes.get(my_id)
-	var cannon := h != null and h.mount >= 0 and st.structs[h.mount].weapon == "yard_cannon"
+	var cannon := h != null and h.mount >= 0 and st.structs[h.mount].weapon in Defs.CANNONS
 	for e: GameState.Enemy in st.enemies.values():
 		if (e.watch_id < 0 and not (cannon and st.flies(e))) or not e.alive or not fog.seen(e.pos.x, e.pos.z):
 			continue
@@ -1104,7 +1122,7 @@ func _input_frame(dt: float) -> void:
 		if h.mount >= 0:
 			# у орудия без мыши прицел по земле водят клавиши движения
 			var tower := st.structs[h.mount]
-			var reach := st.weapon_range(tower.weapon) if tower.weapon != "" else 40.0
+			var reach := st.gun_range(tower) if tower.weapon != "" else 40.0
 			var off := Vector3(_aim.x - tower.pos.x, 0, _aim.z - tower.pos.z) + dir * 34.0 * dt
 			off = off.limit_length(reach)
 			_aim = Vector3(tower.pos.x + off.x, 0, tower.pos.z + off.z)
@@ -1112,7 +1130,7 @@ func _input_frame(dt: float) -> void:
 			# пешком без мыши герой бьёт и стреляет туда, куда смотрит
 			_aim = h.pos + Vector3(-sin(h.yaw), 0, -cos(h.yaw)) * 6.0
 		_aim.y = st.ground(_aim.x, _aim.z)
-		if ((hud.ranged_primary and h.mount < 0) or (h.mount >= 0 and st.structs[h.mount].weapon == "yard_cannon")) and not cam.is_position_behind(_aim):
+		if ((hud.ranged_primary and h.mount < 0) or (h.mount >= 0 and st.structs[h.mount].weapon in Defs.CANNONS)) and not cam.is_position_behind(_aim):
 			hud.crossbow_cursor = cam.unproject_position(_aim)
 	var aim_dir := Vector3(_aim.x - h.pos.x, 0, _aim.z - h.pos.z)
 	aim_dir = aim_dir.normalized() if aim_dir.length() > 0.2 else Vector3(0, 0, -1)
@@ -1375,6 +1393,12 @@ func _unhandled_input(event: InputEvent) -> void:
 				if _look:
 					_cam_yaw_goal -= PI / 4.0
 					_yaw_back = 10.0
+			KEY_B:
+				var h: GameState.Hero = st.heroes.get(my_id)
+				if h != null:
+					var gun := st.breech_target(h)
+					if gun != null and gun.id != st.breech:
+						_cmd(["breech", gun.id])
 			KEY_C:
 				if _look:
 					_cam_yaw_goal += PI / 4.0
@@ -1490,12 +1514,19 @@ func _on_event(ev: Array, following: Array) -> void:
 				"delivered":
 					hud.toast("Боезапас во дворе · порох %d/%d · перезарядка пушек −%d%%" % [
 						ev[2], Defs.POWDER_MAX, roundi(ev[2] * Defs.POWDER_RELOAD * 100.0)])
+		"breech":
+			if _shown:
+				hud.plan.queue_redraw()
+				if ev.size() > 2 and ev[2]:
+					hud.toast("С будки слона снят медный затвор · " + ("на помосте" if ev[1] >= 0 else "в запасе") + " · B у пушки днём")
+				else:
+					hud.toast(st.gun_label(st.structs[ev[1]]) + " · B у другой пушки днём")
 		"trophy":
 			if not _shown:
 				return
 			var task: Dictionary = ev[1]
 			if ev[2]:
-				hud.toast("Станок во дворе · пушки доступны обоим героям")
+				hud.toast("Станок доставлен · Tab → помост или полевая пушка")
 			elif task.rev == 1:
 				hud.toast("У разбитой пушки уцелел станок · [J] Дневник")
 			elif task.carrier == my_id:
@@ -1523,13 +1554,13 @@ func _on_event(ev: Array, following: Array) -> void:
 				_structs[ev[1]].aim_at(ev[2])
 			if ev.size() >= 6 and ev[3] == my_id:
 				_mark_boulder(ev[4], ev[5])
-			if st.structs[ev[1]].weapon == "yard_cannon":
+			if st.structs[ev[1]].weapon in Defs.CANNONS:
 				var muzzle := _structs[ev[1]].weapon_muzzle() + Vector3(ev[2]) * 2.0
 				if fog.seen(muzzle.x, muzzle.z):
 					fx.puff(muzzle, Color("d3b794"), 16, 3.5, 1.5)
 					fx.burst(muzzle, Color("ffae42"), 9, 4.0, 0.13, 0.32, 1.2, 60.0, false, 1.5)
 				if sim == null:
-					_loaded_at[ev[1]] = _clock + st.weapon_reload("yard_cannon") * (1.0 if st.structs[ev[1]].user >= 0 else Defs.CREW_CD)
+					_loaded_at[ev[1]] = _clock + st.weapon_reload(st.structs[ev[1]].weapon) * (1.0 if st.structs[ev[1]].user >= 0 else Defs.CREW_CD)
 			if sim == null and st.structs[ev[1]].weapon == "catapult":
 				var duration := st.weapon_reload("catapult")
 				_loaded_at[ev[1]] = _clock + (duration if ev.size() >= 6 else duration * Defs.CREW_CD)
@@ -2863,7 +2894,7 @@ func _update_camera(dt: float) -> void:
 		var weapon: String = st.structs[h.mount].weapon
 		var spread := float(Defs.WEAPONS[weapon].get("radius", 1.2)) if weapon != "" else 1.2
 		var target := st.weapon_target(st.structs[h.mount], _aim)
-		show_reload = (weapon in ["catapult", "yard_cannon"] or st.structs[h.mount].hot_until > st.time) and not hud.plan.visible and st.over == ""
+		show_reload = (weapon in ["catapult", "yard_cannon", "field_cannon"] or st.structs[h.mount].hot_until > st.time) and not hud.plan.visible and st.over == ""
 		risk = weapon == "catapult" and st.boulder_risk(target)
 		if risk:
 			_draw_aim_mark(target, spread, Color("ff332b", 0.97))
@@ -3271,7 +3302,9 @@ func _struct_lines(s: GameState.Struct) -> PackedStringArray:
 		var w: Dictionary = Defs.WEAPONS.get(s.weapon, {})
 		if s.hot_until > st.time:
 			lines.append("Перегрев · ещё %.1f с" % (s.hot_until - st.time))
-		if w.has("dmg"):
+		if s.weapon in Defs.CANNONS:
+			lines.append("%s · урон %d" % [st.gun_label(s), st.gun_damage(s)])
+		elif w.has("dmg"):
 			lines.append("Атака %d" % roundi(st.weapon_damage(s.weapon)))
 	if st.clay_protects(s):
 		lines.append("Красная глина · засыпка вдвое дольше" if s.kind == "rwall" else "Красная глина · не загорается")
@@ -3451,7 +3484,7 @@ func _struct_height(s: GameState.Struct) -> float:
 	# Луч к врагу над разметкой не должен упираться в ещё не построенную стену.
 	if s.kind == "rwall" and not s.built and _structs[s.id].wall_mark_visible():
 		return StructView.WALL_MARK_LIFT
-	if s.kind in ["depot", "gun_platform"] and not s.alive():
+	if s.kind in ["depot", "gun_platform", "field_gun"] and not s.alive():
 		return 0.75
 	if s.top > 0.0:
 		return s.top

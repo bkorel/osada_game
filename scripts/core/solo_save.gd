@@ -164,7 +164,7 @@ class Snapshot:
 		var leaders: Array[GameState.Shot] = []
 		var shared := {}
 		for arrow: GameState.Shot in shots.values():
-			if arrow.kind != "arrow" or arrow.foe or arrow.owner < 0:
+			if arrow.kind != "yard_ball" and (arrow.kind != "arrow" or arrow.foe or arrow.owner < 0):
 				continue
 			for first in leaders:
 				if is_same(arrow.hit, first.hit):

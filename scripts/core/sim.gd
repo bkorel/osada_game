@@ -110,6 +110,8 @@ var _retreated: Array = []  # виды ушедших по пределу ноч
 var _field_out := PackedInt32Array()  # шаги до ворот для отступающих; пусто до первого предела
 var _plant_wait := Defs.PLANT_EVERY
 var _planted_today := 0
+const CopperBreech := preload("res://scripts/core/copper_breech.gd")
+var _breech_pending := false
 var _scout_done := false  # доклад дозора уже был сегодня
 var _camp_intel := {}     # id мастерской → последнее подтверждение за день
 var _intel_day := -1
@@ -766,6 +768,10 @@ func command(id: int, cmd: Array) -> void:
 		"powder":
 			if cmd.size() == 2 and cmd[1] is int and cmd[1] == st.powder.get("rev", -1):
 				PowderWagon.take(self, h)
+		"breech":
+			var gun := st.breech_target(h)
+			if gun != null and cmd.size() == 2 and cmd[1] is int and gun.id == cmd[1] and gun.id != st.breech:
+				_emit(["breech", gun.id])
 		"trophy":
 			CannonTrophy.accept(self, h, cmd)
 		"chronicle":
@@ -1089,7 +1095,7 @@ func _use(h: GameState.Hero, opt: Dictionary = {}) -> void:
 			s.user = -1
 			h.mount = -1
 			var inward := Vector3(-signf(s.pos.x), 0, -signf(s.pos.z)) if s.kind == "tower" else Vector3(0, 0, -1)
-			h.pos = _crew_foot(s) if s.kind == "gun_platform" else s.pos + inward.normalized() * Defs.DISMOUNT_DISTANCE
+			h.pos = _crew_foot(s) if s.kind in Defs.GUN_SITES else s.pos + inward.normalized() * Defs.DISMOUNT_DISTANCE
 			h.pos.y = st.ground(h.pos.x, h.pos.z)
 			h.mark = h.pos
 			_struct_changed(s)
@@ -1103,8 +1109,8 @@ func _use(h: GameState.Hero, opt: Dictionary = {}) -> void:
 				var pay: Dictionary = offer["cost"]
 				cost = pay
 			if _pay(h.id, cost):
-				if s.kind == "gun_platform":
-					s = YardSites.platform(st.structs.size(), opt.pos)
+				if s.kind in Defs.GUN_SITES:
+					s = YardSites.platform(st.structs.size(), opt.pos, s.kind == "field_gun")
 				elif s.kind == "watchtower":
 					s.pos = opt["pos"]
 				elif s.kind in YardSites.KINDS:
@@ -1116,6 +1122,8 @@ func _use(h: GameState.Hero, opt: Dictionary = {}) -> void:
 				s.hp = s.max_hp
 				_dirty = true
 				_struct_changed(s)
+				if s.weapon == "yard_cannon" and st.breech == -1:
+					_emit(["breech", s.id])
 				if s.kind == "rwall":
 					_open_ring_gate(s)
 				_eject(s)
@@ -1367,7 +1375,7 @@ func _fire(h: GameState.Hero, target: Vector3) -> void:
 
 ## Общий выстрел орудия: и герой, и расчёт. owner −1 — не герой, «задел своих» ему не сказать.
 func _loose_weapon(s: GameState.Struct, target: Vector3, owner: int, cd_mul: float, soldier_id: int = -1, crew_mark: Array = []) -> void:
-	if s.weapon == "" or s.cd > 0.0 or s.hot_until > st.time or (s.kind == "gun_platform" and (not s.alive() or not target.is_finite())):
+	if s.weapon == "" or s.cd > 0.0 or s.hot_until > st.time or (s.kind in Defs.GUN_SITES and (not s.alive() or not target.is_finite())):
 		return
 	var w: Dictionary = Defs.WEAPONS[s.weapon]
 	target = st.weapon_target(s, target)
@@ -1379,16 +1387,8 @@ func _loose_weapon(s: GameState.Struct, target: Vector3, owner: int, cd_mul: flo
 	var dir := flat / dist
 	s.cd = st.weapon_reload(s.weapon) * cd_mul
 	var fire := ["fire", s.id, dir]
-	if s.weapon == "yard_cannon":
-		var shot := _shot("yard_ball", st.cannon_origin(s))
-		shot.dir = (st.cannon_aim(s, target, crew_mark) - shot.pos).normalized()
-		shot.speed = w.speed
-		shot.dur = st.weapon_range(s.weapon) / (shot.speed * Vector2(shot.dir.x, shot.dir.z).length())
-		shot.dmg = st.weapon_damage(s.weapon)
-		shot.owner = owner
-		shot.soldier_id = soldier_id
-		shot.launch = s.id
-		fire[2] = shot.dir
+	if s.weapon in Defs.CANNONS:
+		fire[2] = CopperBreech.fire(self, s, target, owner, soldier_id, crew_mark)
 	elif s.weapon == "ballista":
 		var shot := _shot("bolt", origin + dir * 1.6)
 		var aim := target + Vector3.UP * 0.9
@@ -1809,6 +1809,9 @@ func _dawn() -> void:
 	_douse_castle_torches()
 	_emit(["night_report", _tally.finish(st)])
 	_emit(["phase", "day", st.day + 1, Defs.DAY_LEN])
+	if _breech_pending:
+		_breech_pending = false
+		CopperBreech.recover(self)
 	_scout_done = false
 	_post_report = false
 	_haul_fill_all()
@@ -3738,10 +3741,10 @@ func _earn_xp(u: GameState.Soldier, points: float) -> void:
 
 ## Измеритель боя перехватывает _damage_enemy. Передаём ему прежний id героя,
 ## а вклад солдата считаем по результату того же удара, уже после брони.
-func _garrison_hit(e: GameState.Enemy, amount: float, how: String, soldier_id: int, hero_id: int = -1, tone: String = "foe", watch := false) -> void:
+func _garrison_hit(e: GameState.Enemy, amount: float, how: String, soldier_id: int, hero_id: int = -1, tone: String = "foe", watch := false, breach := false) -> void:
 	var u: GameState.Soldier = st.soldiers.get(soldier_id)
 	if u == null or hero_id >= 0:
-		_damage_enemy(e, amount, how, hero_id, tone)
+		_damage_enemy(e, amount, how, hero_id, tone, breach)
 		return
 	if not e.alive or amount <= 0.0 or e.egg_time > Defs.PHOENIX_HATCH:
 		return
@@ -3751,7 +3754,7 @@ func _garrison_hit(e: GameState.Enemy, amount: float, how: String, soldier_id: i
 	var egg := e.egg_time
 	_striker = u
 	_from_watch = watch
-	_damage_enemy(e, amount, how, hero_id, tone)
+	_damage_enemy(e, amount, how, hero_id, tone, breach)
 	_striker = null
 	_from_watch = false
 	var lost := before if egg == 0.0 and e.egg_time > 0.0 else before - e.hp
@@ -3764,7 +3767,7 @@ func _garrison_hit(e: GameState.Enemy, amount: float, how: String, soldier_id: i
 
 # ---------- враги ----------
 
-func _damage_enemy(e: GameState.Enemy, amount: float, how: String, hero_id: int = -1, tone: String = "foe") -> void:
+func _damage_enemy(e: GameState.Enemy, amount: float, how: String, hero_id: int = -1, tone: String = "foe", breach := false) -> void:
 	if not e.alive or e.egg_time > Defs.PHOENIX_HATCH:
 		return
 	var hero: GameState.Hero = st.heroes.get(hero_id)
@@ -3772,7 +3775,7 @@ func _damage_enemy(e: GameState.Enemy, amount: float, how: String, hero_id: int 
 		amount *= 1.0 + hero.mastery_bonus("damage") / 100.0
 	if how == "arrow":
 		amount *= 1.0 - float(Defs.ENEMIES[e.kind].get("armor", 0.0))
-	elif hero_id < 0 and how in ["bolt", "boulder", "yard_ball"]:
+	elif not breach and hero_id < 0 and how in ["bolt", "boulder", "yard_ball"]:
 		amount *= 1.0 - st.artillery_protection(e)
 	elif e.kind == "shieldbearer" and amount > 0.0 and how in ["sword", "knife", "claw"]:
 		e.shield_down = true
@@ -3805,6 +3808,8 @@ func _damage_enemy(e: GameState.Enemy, amount: float, how: String, hero_id: int 
 		e.form = false
 		e.lift = 0.0
 		e.died = st.time
+		if e.kind == "elephant" and how != "siege" and st.breech == -2:
+			_breech_pending = true
 		if e.kind == "cannon" and how != "siege":
 			CannonTrophy.drop(self, e.pos)
 		if e.trophy_guard:
@@ -3934,7 +3939,7 @@ func _damage_struct(s: GameState.Struct, amount: float, at: Vector3, by: String 
 	if s.hp <= 0.0:
 		_fx("collapse", s.pos, s.id)
 		if s.slot:
-			if s.kind == "gun_platform" and st.heroes.has(s.user):
+			if s.kind in Defs.GUN_SITES and st.heroes.has(s.user):
 				_use(st.heroes[s.user], {"what": "dismount", "s": s})
 			_drop_crew(s)
 	if s.kind == "sanctuary":
@@ -7892,10 +7897,7 @@ func _tick_shots(dt: float) -> void:
 		var done := false
 		var wagon_t := st.powder_hit(prev, s.pos, block_t) if hero_shot else block_t
 		if s.kind == "yard_ball":
-			var victim := st.cannon_victim(st.structs[s.launch], prev, s.pos, wagon_t)
-			if victim != null:
-				_garrison_hit(victim, s.dmg, s.kind, s.soldier_id, s.owner)
-				done = true
+			done = CopperBreech.impact(self, s, prev, wagon_t)
 		elif s.foe:
 			for h: GameState.Hero in st.heroes.values():
 				if not h.alive:
@@ -11039,6 +11041,11 @@ func _crew_reached(u: GameState.Soldier, tower: GameState.Struct) -> bool:
 
 ## Подножие: у орудия — с внутренней стороны двора; у вышки — рядом с основанием снаружи.
 func _crew_foot(tower: GameState.Struct) -> Vector3:
+	if tower.kind == "field_gun":
+		for step: int in YardSites.STEP:
+			var p := WorldMap.cell_center(tower.cells[0] + step)
+			if st.yards.in_yard(p) and st.hero_fits(p.x, p.z):
+				return p
 	if tower.kind == "gun_platform":
 		for step: int in YardSites.STEP:
 			for side in [0, -1, 1]:
@@ -11250,7 +11257,7 @@ func _crew_weapon(u: GameState.Soldier, tower: GameState.Struct) -> void:
 
 
 func _crew_mark(tower: GameState.Struct) -> Array:
-	if tower.weapon in ["ballista", "yard_cannon"]:
+	if tower.weapon == "ballista" or tower.weapon in Defs.CANNONS:
 		return _crew_mark_bolt(tower)
 	if tower.weapon == "catapult":
 		return _crew_mark_stone(tower)
@@ -11259,12 +11266,12 @@ func _crew_mark(tower: GameState.Struct) -> Array:
 
 ## Ближайший враг волны, до которого болт долетает. Разброс — поворот направления.
 func _crew_mark_bolt(tower: GameState.Struct) -> Array:
-	var cannon := tower.weapon == "yard_cannon"
+	var cannon := tower.weapon in Defs.CANNONS
 	var origin := st.cannon_origin(tower) if cannon else Vector3(tower.pos.x, tower.top + 1.5, tower.pos.z)
 	var best: GameState.Enemy = null
 	var best_aim := Vector3.ZERO
 	var best_y := 0.0
-	var reach := st.weapon_range(tower.weapon)
+	var reach := st.gun_range(tower)
 	var best_d := reach
 	var night := 1.0 if st.is_night() else 0.0
 	for e: GameState.Enemy in st.enemies.values():
@@ -11278,7 +11285,7 @@ func _crew_mark_bolt(tower: GameState.Struct) -> Array:
 		if not st.sight_at(e.pos.x, e.pos.z, night):
 			continue
 		var aim := _aim_ahead(origin, e, "yard_ball" if cannon else "bolt")
-		if cannon and (_xz(origin, aim) < Defs.WEAPONS.yard_cannon.min or _xz(origin, aim) > reach):
+		if cannon and (_xz(origin, aim) < Defs.WEAPONS[tower.weapon].min or _xz(origin, aim) > reach):
 			continue
 		var chest := Vector3(aim.x, st.ground(aim.x, aim.z) + 0.9, aim.z)
 		if _flies(e) and Defs.shot_air("bolt"):

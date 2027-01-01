@@ -391,6 +391,9 @@ var base_stock: Array = []        # склады четырёх баз: дере
 var camp_workshops: Array[Struct] = []
 var yards := YardSites.new()
 var cannon_unlocked: bool = false
+var field_site := YardSites.platform(-2, Vector3.ZERO, true)
+# −2 — ещё не добыт, −1 — в запасе, иначе номер единственного орудия.
+var breech := -2
 var cannon_site := YardSites.platform(-1, Vector3.ZERO)
 var camp_intel := {}              # база → день наблюдения, ступень, предел, потери, живые мастерские, план ремонта
 var _camp_plots: Array[Array] = [] # площадки каждой базы в порядке карты
@@ -1385,6 +1388,8 @@ func on_post(u: Soldier) -> bool:
 func on_platform(u: Soldier) -> bool:
 	if not on_post(u):
 		return false
+	if structs[u.crew].kind == "field_gun":
+		return u.pos.distance_to(structs[u.crew].pos) <= Defs.CREW_ASIDE + 0.2
 	return u.pos.y >= structs[u.crew].top - 0.75
 
 
@@ -3477,6 +3482,42 @@ func crossbow_block(h: Hero, dir: Vector3) -> Vector3:
 	return Vector3.INF
 
 
+func breech_target(h: Hero) -> Struct:
+	if not h.alive or is_night() or breech == -2:
+		return null
+	if h.mount >= 0:
+		var mounted := structs[h.mount]
+		return mounted if mounted.kind in Defs.GUN_SITES and mounted.alive() else null
+	var nearest: Struct = null
+	var best := INF
+	for gun in yards.platforms:
+		var d := Vector2(h.pos.x - gun.pos.x, h.pos.z - gun.pos.z).length()
+		if gun.alive() and d <= _use_reach(gun) and d < best:
+			best = d
+			nearest = gun
+	return nearest
+
+
+func grape(gun: Struct) -> bool:
+	return gun.id >= 0 and breech == gun.id and gun.kind == "field_gun"
+
+
+func gun_range(gun: Struct) -> float:
+	return Defs.GRAPE_RANGE if grape(gun) else weapon_range(gun.weapon)
+
+
+func gun_damage(gun: Struct) -> float:
+	return weapon_damage(gun.weapon) * (Defs.GRAPE_DAMAGE if grape(gun) else 1.0)
+
+
+func gun_label(gun: Struct) -> String:
+	if grape(gun):
+		return "Медный затвор · картечь веером"
+	if gun.id >= 0 and gun.id == breech:
+		return "Медный затвор · пробитие брони"
+	return "Ядро · одна цель"
+
+
 ## Ядро летит по прямой через точку прицела. Для ручного выстрела
 ## поднимаем ствол только по видимому летуну непосредственно под меткой.
 func cannon_aim(gun: Struct, target: Vector3, crew: Array = []) -> Vector3:
@@ -3497,12 +3538,12 @@ func cannon_aim(gun: Struct, target: Vector3, crew: Array = []) -> Vector3:
 
 
 func cannon_origin(gun: Struct) -> Vector3:
-	return gun.pos + Vector3.UP * (gun.top + 1.5)
+	return gun.pos + Vector3.UP * (gun.top + 1.5 * (Defs.FIELD_SCALE if gun.kind == "field_gun" else 1.0))
 
 
 ## Отрезок может пересечь сразу несколько целей. Сравниваем вход в объём
 ## каждой с первой преградой, независимо от порядка появления врагов.
-func cannon_victim(gun: Struct, a: Vector3, b: Vector3, limit: float, visible_only := false) -> Enemy:
+func cannon_victim(gun: Struct, a: Vector3, b: Vector3, limit: float, visible_only := false, struck := {}, fired_range := 0.0) -> Enemy:
 	var ray := b - a
 	var length := ray.length()
 	if length < 0.0001:
@@ -3510,9 +3551,9 @@ func cannon_victim(gun: Struct, a: Vector3, b: Vector3, limit: float, visible_on
 	ray /= length
 	var best := limit * length
 	var victim: Enemy = null
-	var reach := weapon_range(gun.weapon)
+	var reach := fired_range if fired_range > 0.0 else gun_range(gun)
 	for e: Enemy in enemies.values():
-		if not e.alive or Vector2(e.pos.x - gun.pos.x, e.pos.z - gun.pos.z).length() > reach:
+		if not e.alive or struck.has(e.id) or Vector2(e.pos.x - gun.pos.x, e.pos.z - gun.pos.z).length() > reach:
 			continue
 		var to := e.pos + Vector3.UP * (1.0 + e.lift) - a
 		var along := to.dot(ray)
@@ -3570,7 +3611,7 @@ func weapon_target(tower: Struct, target: Vector3) -> Vector3:
 	if dist < 0.5 or tower.weapon == "":
 		return target
 	var low := float(Defs.WEAPONS[tower.weapon].get("min", 0.0))
-	var point := tower.pos + flat * (clampf(dist, low, weapon_range(tower.weapon)) / dist)
+	var point := tower.pos + flat * (clampf(dist, low, gun_range(tower)) / dist)
 	point.y = ground(point.x, point.z)
 	return point
 
@@ -3620,7 +3661,7 @@ func boulder_risk(at: Vector3) -> bool:
 ## Базовое время для героя и подсказки. У расчёта остаётся свой множитель.
 func weapon_reload(kind: String) -> float:
 	var base := float(Defs.WEAPONS[kind]["cd"])
-	if kind == "yard_cannon":
+	if kind in Defs.CANNONS:
 		base *= 1.0 - powder_level * Defs.POWDER_RELOAD
 	return base * Defs.ARTILLERY_CD if workshop_path == "artillery" else base
 
@@ -3690,7 +3731,7 @@ func _workshop_offers(site: Struct) -> Dictionary:
 
 ## Одна причина отказа для меню и для команды, пока второй игрок тоже тратит запас.
 func weapon_blocked(kind: String) -> String:
-	if kind == "yard_cannon":
+	if kind in Defs.CANNONS:
 		return "Пушку ставят на плане двора"
 	if not has_building("workshop"):
 		return "Нужна мастерская"
@@ -3747,11 +3788,11 @@ func depot_offer(h: Hero, pos: Vector3) -> Dictionary:
 ## На плане можно заранее выбрать место без материалов. Оплачиваем
 ## только при E у площадки, с теми же ценой и дальностью, что у кольев.
 func yard_offer(h: Hero, id: int, at: Vector3) -> Dictionary:
-	if id < -1 or id >= structs.size() or not at.is_finite() or not inside_walls(at):
+	if id < -2 or id >= structs.size() or not at.is_finite() or not inside_walls(at):
 		return {}
-	if id == -1 and not cannon_unlocked:
+	if id < 0 and not cannon_unlocked:
 		return {}
-	var s := cannon_site if id == -1 else structs[id]
+	var s := field_site if id == -2 else (cannon_site if id == -1 else structs[id])
 	if s.built or s.kind not in YardSites.KINDS or not h.alive or h.mount >= 0:
 		return {}
 	var pos := YardSites.snap(s, at)
@@ -4021,6 +4062,8 @@ func _read_magic(h: Hero, ev: Array) -> void:
 ## Применить событие к состоянию. Сервер вызывает это сам, клиент — получив событие по сети.
 func apply(ev: Array) -> void:
 	match ev[0]:
+		"breech":
+			breech = int(ev[1])
 		"cannon_unlocked":
 			cannon_unlocked = bool(ev[1])
 		"burrow":
@@ -4032,8 +4075,8 @@ func apply(ev: Array) -> void:
 			depots.reveal(ev[1])
 		"struct":
 			var id := int(ev[1])
-			if id == structs.size() and ev[10] == "gun_platform" and ev.size() > 16:
-				var gun := YardSites.platform(id, ev[16])
+			if id == structs.size() and ev[10] in Defs.GUN_SITES and ev.size() > 16:
+				var gun := YardSites.platform(id, ev[16], ev[10] == "field_gun")
 				structs.append(gun)
 				yards.platforms.append(gun)
 				for cell in gun.cells:
@@ -4083,7 +4126,7 @@ func apply(ev: Array) -> void:
 				s.crew = int(ev[14])
 			if ev.size() > 15:
 				s.post_kind = String(ev[15])
-			if s.kind in YardSites.KINDS and s.kind != "gun_platform":
+			if s.kind in YardSites.KINDS and s.kind not in Defs.GUN_SITES:
 				s.yard_shift = int(ev[16]) if ev.size() > 16 else 0
 				yards.place(self, s, s.yard_shift)
 				yards.invalidate()
@@ -4337,7 +4380,7 @@ func struct_event(s: Struct) -> Array:
 	var ev := ["struct", s.id, s.hp, s.max_hp, s.tier, s.built, s.weapon, s.user, s.blocks, s.burn, s.kind, s.model, s.mode, s.post, s.crew, s.post_kind]
 	if s.kind == "depot":
 		ev.append_array([s.pos, s.depot_wood, s.depot_stone, s.depot_iron])
-	elif s.kind in ["watchtower", "gun_platform"]:
+	elif s.kind in ["watchtower", "gun_platform", "field_gun"]:
 		ev.append(s.pos)
 	elif s.kind in YardSites.KINDS:
 		ev.append(s.yard_shift)
@@ -4944,7 +4987,7 @@ func pack_full() -> Dictionary:
 		if String(bags[id].kind) != "":
 			row.append(bags[id].kind)
 		bs.append(row)
-	return {"seed": map.seed_value, "wild_sites": wild_layout().duplicate(true), "wild_revision": wild_revision, "wild": wild.duplicate(true), "trophy": trophy.duplicate(true), "cannon_unlocked": cannon_unlocked, "chronicle": chronicle.duplicate(true), "escort": escort.duplicate(true), "rescued": rescued.duplicate(), "escort_cargo": escort_cargo.duplicate(), "structs": ss, "workshop": workshop_upgrades.duplicate(), "berries": berries, "depot_known": depots.known.duplicate(), "nodes": ns, "plants": plants, "craters": craters, "orders": crater_orders.duplicate(), "stock": stock, "bases": base_stock.duplicate(true), "phase": ["phase", phase, day, phase_left], "wave": ["wave", wave_faction, wave_dirs, wave_total], "wave_left": wave_left, "horn_by": horn_by, "bow_side": bow_side, "bow_status": bow_status, "flank": flank_event(flank_dir, flank_left), "over": over, "fall_report": fall_report.duplicate(true), "bags": bs, "heroes": hero_rows, "soldiers": _pack_soldiers(), "trains": _pack_trains(), "army_orders": _army_orders.duplicate(), "specialties": specialties.duplicate(), "meal": meal, "forge_arms": forge_arms_event(), "castle_paths": castle_paths_event(), "torches": ["torches", torch_lit.duplicate()], "night_report": night_report.duplicate(true), "reinforcements": _reinforcements.duplicate(), "camp_intel": camp_intel.duplicate(true), "burrows": burrows.duplicate(true), "powder": powder.duplicate(), "powder_level": powder_level, "mason": mason_layout().duplicate(true)}
+	return {"seed": map.seed_value, "wild_sites": wild_layout().duplicate(true), "wild_revision": wild_revision, "wild": wild.duplicate(true), "trophy": trophy.duplicate(true), "cannon_unlocked": cannon_unlocked, "chronicle": chronicle.duplicate(true), "escort": escort.duplicate(true), "rescued": rescued.duplicate(), "escort_cargo": escort_cargo.duplicate(), "structs": ss, "workshop": workshop_upgrades.duplicate(), "berries": berries, "depot_known": depots.known.duplicate(), "nodes": ns, "plants": plants, "craters": craters, "orders": crater_orders.duplicate(), "stock": stock, "bases": base_stock.duplicate(true), "phase": ["phase", phase, day, phase_left], "wave": ["wave", wave_faction, wave_dirs, wave_total], "wave_left": wave_left, "horn_by": horn_by, "bow_side": bow_side, "bow_status": bow_status, "flank": flank_event(flank_dir, flank_left), "over": over, "fall_report": fall_report.duplicate(true), "bags": bs, "heroes": hero_rows, "soldiers": _pack_soldiers(), "trains": _pack_trains(), "army_orders": _army_orders.duplicate(), "specialties": specialties.duplicate(), "meal": meal, "forge_arms": forge_arms_event(), "castle_paths": castle_paths_event(), "torches": ["torches", torch_lit.duplicate()], "night_report": night_report.duplicate(true), "reinforcements": _reinforcements.duplicate(), "camp_intel": camp_intel.duplicate(true), "burrows": burrows.duplicate(true), "powder": powder.duplicate(), "powder_level": powder_level, "mason": mason_layout().duplicate(true), "breech": breech}
 
 
 func unpack_full(data: Dictionary) -> void:
@@ -4952,7 +4995,7 @@ func unpack_full(data: Dictionary) -> void:
 	# Снимок заменяет и хвост построек, и разведку предыдущей партии.
 	yards.platforms.clear()
 	yards.invalidate()
-	while structs.size() > map.structs.size() and structs.back().kind in ["depot", "gun_platform"]:
+	while structs.size() > map.structs.size() and structs.back().kind in ["depot", "gun_platform", "field_gun"]:
 		var old: Struct = structs.pop_back()
 		for cell in old.cells:
 			block[cell] = 0
@@ -5000,6 +5043,7 @@ func unpack_full(data: Dictionary) -> void:
 	powder_level = data.get("powder_level", 0)
 	_powder_seq = -1
 	trophy = data.get("trophy", {}).duplicate(true)
+	breech = data.get("breech", -2)
 	cannon_unlocked = data.get("cannon_unlocked", false)
 	chronicle = data.get("chronicle", {"routes": [0, 0, 0, 0], "visits": [0, 0, 0, 0], "order": []}).duplicate(true)
 	escort = data.get("escort", {}).duplicate(true)
