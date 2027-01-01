@@ -210,6 +210,9 @@ class Enemy:
 	var target_struct := -1
 	var target_hero := -1
 	var target_soldier := -1       # свой солдат, если цель не герой; вместе с target_hero не ставится
+	var battery_axis := Vector3.ZERO # общее направление марша пушек, только хост
+	var cannon_aim := Vector3.ZERO   # линия выстрела фиксируется до начала отдачи, только хост
+	var cannon_fired := false        # с этой позиции уже выпущено ядро, только хост
 	var next_cell := -1
 	var repath := 0.0
 	var pose := false              # держит позу удара: фигура замирает на последнем кадре attack
@@ -3183,6 +3186,9 @@ func shot_top(s: Struct) -> float:
 ## ниже его верха. Больше единицы — линия свободна. launch — башня орудия: с её
 ## площадки болт уходит и о неё саму не гаснет. Навесные снаряды сюда не попадают.
 func shot_line(a: Vector3, b: Vector3, launch: int, shot: Shot = null) -> float:
+	var ball := shot != null and shot.kind == "enemy_ball"
+	if ball:
+		shot.target_struct = -1
 	var dx := b.x - a.x
 	var dz := b.z - a.z
 	var cx := int(floor((a.x + Defs.HALF) / Defs.CELL))
@@ -3210,16 +3216,32 @@ func shot_line(a: Vector3, b: Vector3, launch: int, shot: Shot = null) -> float:
 		t_max_z = maxf((cz * Defs.CELL - Defs.HALF - a.z) / dz, 0.0)
 		t_delta_z = -Defs.CELL / dz
 	var t0 := 0.0
-	for _i in 48:
+	var length := Vector2(dx, dz).length() if ball else 0.0
+	for _i in (Defs.GRID * 2 if ball else 48):
 		if cx < 0 or cz < 0 or cx >= Defs.GRID or cz >= Defs.GRID:
 			return 2.0
 		var t1 := minf(1.0, minf(t_max_x, t_max_z))
 		var cell := cz * Defs.GRID + cx
-		var hit := _cell_shot_hit(cell, a, b, t0, maxf(t1, t0), launch, shot != null)
+		var hit := _cell_shot_hit(cell, a, b, t0, maxf(t1, t0), launch, shot != null and not ball)
+		if ball:
+			# Скала закрывает всю клетку. Насыпь может подняться между её краями.
+			if map.cells[cell] == WorldMap.ROCK:
+				return t0
+			var end := hit if hit >= 0.0 else t1
+			var steps := maxi(1, ceili(length * (end - t0) / Defs.ENEMY_BALL_STEP))
+			for step in steps + 1:
+				var t := lerpf(t0, end, float(step) / steps)
+				var p := a.lerp(b, t)
+				if p.y <= ground(p.x, p.z):
+					return t
 		if hit >= 0.0:
 			if shot != null:
 				var target := struct_at(cell)
-				shot.target_struct = target.id if target.camp >= 0 else -1
+				if ball:
+					if target.camp < 0 and target.breakable():
+						shot.target_struct = target.id
+				else:
+					shot.target_struct = target.id if target.camp >= 0 else -1
 			return hit
 		if t1 >= 1.0:
 			return 2.0
@@ -4626,6 +4648,7 @@ func _unpack_shots(list: Array) -> void:
 			s = Shot.new()
 			s.id = a[0]
 			s.kind = a[1]
+			s.foe = s.kind == "enemy_ball"
 			shots[s.id] = s
 		seen[s.id] = true
 		s.pos = a[2]

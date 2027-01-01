@@ -153,7 +153,7 @@ func _visible_at(pos: Vector3) -> bool:
 
 
 ## Разовый всплеск частиц.
-func burst(pos: Vector3, color: Color, amount: int, speed: float, size: float, life: float, gravity: float = -9.0, spread: float = 180.0, chips: bool = false, glow: float = 0.0) -> void:
+func burst(pos: Vector3, color: Color, amount: int, speed: float, size: float, life: float, gravity: float = -9.0, spread: float = 180.0, chips: bool = false, glow: float = 0.0, direction: Vector3 = Vector3.UP) -> void:
 	var p := CPUParticles3D.new()
 	p.mesh = _chip if chips else _dot
 	p.material_override = _pmat if glow <= 0.0 else _glow_mat(glow)
@@ -161,7 +161,7 @@ func burst(pos: Vector3, color: Color, amount: int, speed: float, size: float, l
 	p.explosiveness = 0.92
 	p.amount = amount
 	p.lifetime = life
-	p.direction = Vector3.UP
+	p.direction = direction
 	p.spread = spread
 	p.initial_velocity_min = speed * 0.4
 	p.initial_velocity_max = speed
@@ -265,6 +265,48 @@ func flash(pos: Vector3, color: Color, energy: float, reach: float, time: float)
 	var tw := create_tween()
 	tw.tween_property(light, "light_energy", 0.0, time)
 	tw.tween_callback(light.queue_free)
+
+
+func cannon_fire(pos: Vector3, dir: Vector3) -> void:
+	flash(pos + dir * 0.45, Color("ffb754"), 10.0, 8.0, 0.19)
+	burst(pos, Color("ffab39"), 13, 10.0, 0.48, 0.17, 0.0, 20.0, false, 3.5, dir)
+	burst(pos, Color("ffe28c"), 10, 14.0, 0.10, 0.30, -6.5, 28.0, false, 2.8, dir)
+	puff(pos + dir * 0.9, Color("918578"), 13, 1.55, 1.65)
+
+
+## Тёмное чугунное ядро с коротким огненным следом. Локальный нос смотрит в −Z.
+static func enemy_ball() -> Node3D:
+	var ball := MeshInstance3D.new()
+	var sphere := SphereMesh.new()
+	sphere.radius = 0.25
+	sphere.height = 0.5
+	sphere.radial_segments = 16
+	sphere.rings = 8
+	var iron := StandardMaterial3D.new()
+	iron.albedo_color = Color("494345")
+	iron.metallic = 0.75
+	iron.roughness = 0.32
+	iron.emission_enabled = true
+	iron.emission = Color("612313")
+	sphere.material = iron
+	ball.mesh = sphere
+	var trail := MeshInstance3D.new()
+	var cone := CylinderMesh.new()
+	cone.top_radius = 0.18
+	cone.bottom_radius = 0.0
+	cone.height = 1.65
+	cone.radial_segments = 10
+	var ember := StandardMaterial3D.new()
+	ember.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	ember.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	ember.albedo_color = Color(2.4, 0.52, 0.08, 0.72)
+	cone.material = ember
+	trail.mesh = cone
+	trail.rotation.x = -PI * 0.5
+	trail.position.z = cone.height * 0.5 + 0.16
+	trail.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	ball.add_child(trail)
+	return ball
 
 
 func boom(pos: Vector3, power: float) -> void:

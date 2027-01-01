@@ -640,6 +640,16 @@ const HAUL_PIT := 18.0
 const HAUL_CAMP := 20.0
 # Осадный в толпе: столько секунд без метра хода — и он бросает в ближайшую постройку.
 const SIEGE_STALL := 3.0
+const ENEMY_BALL_SPEED := 46.0
+const ENEMY_BALL_STEP := 0.25    # четыре пробы на метр сетки высот
+const CANNON_MUZZLE_HEIGHT := 1.55
+const CANNON_MUZZLE_FRONT := 2.2
+const CANNON_TURN := 1.65        # радиан в секунду при наводке
+const CANNON_SEEK := 0.35        # интервал поиска новой линии огня на марше
+const BATTERY_MIN := 2
+const BATTERY_MAX := 3
+const BATTERY_GAP := 4.2
+const BATTERY_SEARCH := 6        # радиус поиска свободного выхода, в клетках
 # Подход волны. Пешие melee/shooter/incendiary (не machine) держат зазор больше тела,
 # чтобы взмах меча и валун не накрывали всю пачку. Машины, летуны и тыл (rear) — как раньше.
 const WAVE_SEP := 2.2          # желаемый зазор между центрами пеших соседей сбоку, м
@@ -693,6 +703,7 @@ const ENEMIES := {
 	# Номера видов в снимке зависят от порядка ключей. Новые виды только в конце.
 	"shieldbearer": {"h": 2.0, "name": "Щитоносец", "hint": "Щит защищает от орудий расчёта до первого ближнего боя.", "faction": "humans", "hp": 130.0, "speed": 3.1, "r": 0.5, "dmg": 16.0, "struct": 13.0, "cd": 1.15, "reach": 1.9, "hit": 0.45, "alen": 0.67, "pace": 1.16, "move": "ground", "role": "melee", "cost": 4.0},
 	"banner_orc": {"h": 2.1, "name": "Орк-знаменосец", "hint": "Защищает себя и наземных бойцов Орды рядом от орудий расчёта.", "faction": "horde", "hp": 100.0, "speed": 3.5, "r": 0.55, "dmg": 14.0, "struct": 16.0, "cd": 1.2, "reach": 1.9, "hit": 0.5, "alen": 0.67, "pace": 1.7, "move": "ground", "role": "melee", "cost": 5.0},
+	"cannon": {"h": 2.5, "name": "Пушка", "hint": "Бьёт прямой наводкой по первой преграде. Ближайший свободный отряд выходит к батарее.", "faction": "humans", "hp": 210.0, "speed": 2.7, "r": 1.4, "dmg": 0.0, "struct": 110.0, "cd": 4.0, "reach": 2.5, "hit": 0.55, "alen": 1.4, "pace": 1.0, "move": "ground", "role": "siege", "range": 34.0, "shot": "enemy_ball", "cost": 12.0, "machine": true, "bar": true},
 }
 
 const FACTION_NAME := {"horde": "Орда", "beasts": "Чудовища", "humans": "Осаждающие", "necropolis": "Некрополис", "all": "Все силы врага"}

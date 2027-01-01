@@ -1520,6 +1520,15 @@ func _on_fx(kind: String, pos: Vector3, a: Variant, b: Variant, following: Array
 	var known := fog.known(pos.x, pos.z)
 	var seen := fog.seen(pos.x, pos.z)
 	match kind:
+		"cannon_fire":
+			if seen:
+				fx.cannon_fire(pos, a)
+		"cannon_impact":
+			if seen:
+				var outward: Vector3 = -a
+				fx.dust_hit(pos, outward)
+				fx.burst(pos, Color("d4b691"), 12, 5.5, 0.20, 0.7, -13.0, 60.0, true, 0.0, outward)
+				fx.puff(pos, Color("a39684"), 9, 1.1, 0.85)
 		"combat_sound":
 			if seen and a == "watch_bow":
 				# У эффекта есть точка выстрела, но нет номера расчёта.
@@ -2294,6 +2303,9 @@ func _sync_shots(dt: float) -> void:
 			node.look_at(node.position + s.dir, Vector3.UP)
 		if s.kind == "boulder":
 			node.rotate_object_local(Vector3.RIGHT, _clock * 5.0)
+		if s.kind == "enemy_ball":
+			node.visible = fog.seen(s.pos.x, s.pos.z) and fog.seen(node.position.x, node.position.z)
+			continue
 		node.visible = fog.known(s.pos.x, s.pos.z)
 		if s.kind == "fire_arrow":
 			_arrow_lit(node, node.visible)
@@ -2353,6 +2365,8 @@ func _add_arrow_glint(node: Node3D, kind: String) -> MeshInstance3D:
 
 
 func _make_shot(kind: String) -> Node3D:
+	if kind == "enemy_ball":
+		return Fx.enemy_ball()
 	if kind == "cloud":
 		return LichCloud.new(fog.tex, terrain.noise_tex)
 	# У горящей стрелы и сгустков нет glb: собираются ниже. has() на пустое имя пишет «Нет модели».

@@ -393,6 +393,10 @@ func _suite() -> bool:
 	ok = _run("zeppelin_bomb", _zeppelin_bomb) and ok
 	ok = _run("zeppelin_lands", _zeppelin_lands) and ok
 	ok = _run("zeppelin_down", _zeppelin_down) and ok
+	ok = _run("battery_points", _battery_points) and ok
+	ok = _run("battery_ball", _battery_ball) and ok
+	ok = _run("battery_siege", _battery_siege) and ok
+	ok = _run("battery_sortie", _battery_sortie) and ok
 	ok = _run("siege_reach", _siege_reach) and ok
 	ok = _run("own_boulder_wall", _own_boulder_wall) and ok
 	ok = _run("own_boulder_yard", _own_boulder_yard) and ok
@@ -30197,3 +30201,136 @@ func _wild_measure() -> bool:
 				break
 		print("  Зерно 7, ", mode, ": ", total, " мкс, верх ", peak, " тиков ", count)
 	return true
+
+
+## Во время разметки волны поле путей ещё может быть пустым. Саму
+## проходимость ворот проверяем всегда, в том числе после обрушения скалы.
+func _battery_points() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	if not sim.has_method("battery_points"):
+		return false
+	var gate := sim._base_gate(2)
+	var field := sim._field
+	sim._field = PackedInt32Array()
+	var points: PackedVector3Array = sim.call("battery_points", gate, 3)
+	if points.size() != 3:
+		return false
+	var cell := WorldMap.cell_of(points[1].x, points[1].z)
+	st.map.cells[cell] = WorldMap.ROCK
+	var group: Array = sim.call("spawn_battery", gate, 3, 2)
+	sim._field = field
+	for gun: GameState.Enemy in group:
+		var at := WorldMap.cell_of(gun.pos.x, gun.pos.z)
+		if gun.lane != 2 or not sim._enemy_can_enter(at, false):
+			return false
+		for other: GameState.Enemy in group:
+			if other != gun and sim._xz(gun.pos, other.pos) < float(Defs.ENEMIES["cannon"]["r"]) * 2.0:
+				return false
+	var pair: PackedVector3Array = sim.call("battery_points", gate, 2)
+	print("  Ворота без поля %d, со скалой %d, после расчёта пара %d" % [points.size(), group.size(), pair.size()])
+	return group.size() == 3 and pair.size() == 2
+
+
+## На пути ядра стоит ближняя стена. Насыпь и скала закрывают её и при наводке, и в полёте.
+func _battery_ball() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	if not sim.has_method("enemy_ball_target"):
+		return false
+	var wall := st.struct_at(WorldMap.cell_of(-Defs.WALL, 9))
+	var muzzle := Vector3(-47, 1.55, 9)
+	var aim := Vector3(-15, 1.55, 9)
+	if wall == null or wall.kind != "wall" or sim.call("enemy_ball_target", muzzle, aim) != wall.id:
+		return false
+	var rock := WorldMap.cell_of(-37, 9)
+	var old := st.map.cells[rock]
+	st.map.cells[rock] = WorldMap.ROCK
+	var foe := sim.spawn_enemy("cannon", Vector3(-49, 0, 9))
+	var blocked := sim.call("fire_enemy_ball", foe, muzzle, aim, 111.0) == null
+	st.map.cells[rock] = old
+	var crest := int(Defs.HALF + 9) * WorldMap.N + int(Defs.HALF - 37)
+	var ground := st.map.heights[crest]
+	st.map.heights[crest] = 5.0
+	var hill: bool = sim.call("enemy_ball_target", muzzle, aim) == -1
+	st.map.heights[crest] = ground
+	var hp := wall.hp
+	var s: GameState.Shot = sim.call("fire_enemy_ball", foe, muzzle, aim, 111.0)
+	if s == null or s.kind != "enemy_ball":
+		return false
+	st.map.cells[rock] = WorldMap.ROCK
+	sim._tick_shots(1.0)
+	var stopped := st.shots.is_empty() and wall.hp == hp
+	st.map.cells[rock] = old
+	sim.call("fire_enemy_ball", foe, muzzle, aim, 111.0)
+	sim._tick_shots(Defs.TICK)
+	var flight := wall.hp == hp and st.shots.size() == 1
+	sim._tick_shots(1.0)
+	print("  Скала %s, насыпь %s, преграда в полёте %s, полёт %s, урон %.1f" % [blocked, hill, stopped, flight, hp - wall.hp])
+	return blocked and hill and stopped and flight and st.shots.is_empty() and wall.hp < hp
+
+
+func _battery_siege() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	if not sim.has_method("spawn_battery"):
+		return false
+	st.phase = "night"
+	sim._queue.clear()
+	var guns: Array = sim.call("spawn_battery", Vector3(-67, 0, 9), 3, 0)
+	if guns.size() != 3:
+		return false
+	var gun: GameState.Enemy = guns[1]
+	var start := gun.pos
+	for e: GameState.Enemy in guns:
+		if e.kind != "cannon" or e.lane != 0 or e.pos.distance_to(start) < 2.5 and e != gun:
+			return false
+	gun.yaw += PI
+	for tick in int(18.0 / Defs.TICK):
+		_step_sim(sim)
+		if not st.shots.is_empty() and gun.attack_t >= 0.0 and gun.hit_done:
+			break
+	if gun.moving or gun.pos.x <= start.x or gun.act_seq == 0 or gun.target_struct < 0:
+		print("  Пушка %s, атак %d, цель %d" % [gun.pos, gun.act_seq, gun.target_struct])
+		return false
+	var target: GameState.Struct = st.structs[gun.target_struct]
+	var hp := target.hp
+	var peer := GameState.new(WorldMap.new(7))
+	peer.unpack_full(st.pack_full())
+	for packet in st.pack_dynamic():
+		peer.unpack_dynamic(bytes_to_var(var_to_bytes(packet)), -1)
+	var seen: GameState.Enemy = peer.enemies.get(gun.id)
+	if seen == null or seen.kind != "cannon" or seen.act_seq != gun.act_seq or absf(angle_difference(gun.yaw, seen.yaw)) > 0.05:
+		return false
+	var ball := false
+	for s: GameState.Shot in peer.shots.values():
+		if s.kind == "enemy_ball" and s.foe and s.dir.x > 0.8:
+			ball = true
+	for tick in int(1.0 / Defs.TICK):
+		_step_sim(sim)
+	print("  Путь %.1f м, цель %s, урон %.1f, ядро у клиента %s" % [start.distance_to(gun.pos), target.kind, hp - target.hp, ball])
+	return target.kind == "wall" and hp > target.hp and ball
+
+
+func _battery_sortie() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	if not Defs.ENEMIES.has("cannon") or not _two_swords(sim, st):
+		return false
+	st.phase = "night"
+	_drop_squad(st, 0, 32, 9)
+	_drop_squad(st, 1, -32, 9)
+	var gun := sim.spawn_enemy("cannon", Vector3(-52, 0, 9))
+	sim._prepare_bands()
+	var approach := _band_post(sim, 1).distance_to(gun.pos) > Defs.SORTIE_POST
+	gun.cd = 0.0
+	for tick in int(2.0 / Defs.TICK):
+		_step_sim(sim)
+	var lead := _commander_of(st, 1)
+	var sortie := _band_post(sim, 1).distance_to(gun.pos) < Defs.SORTIE_POST and lead.pos.x < -33.0
+	var held := _band_post(sim, 0).distance_to(gun.pos) > Defs.SORTIE_POST
+	var intruder := sim.spawn_enemy("orc", st.sanctuary.pos + Vector3(5, 0, 0))
+	sim._prepare_bands()
+	var back := (sim._bands[1].goal as Vector3).distance_to(st.sanctuary.pos) < Defs.STONE_ALERT
+	print("  До осады ждут %s, ближайший идёт %s, второй на месте %s, назад к Камню %s" % [approach, sortie, held, back])
+	return approach and sortie and held and back and intruder.alive

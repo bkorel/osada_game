@@ -40,6 +40,8 @@ class Band:
 	var review := 0.0
 	var urgent := false
 	var intruder := -1
+	var cannon := -1               # приказ на вылазку, только один на всё войско
+	var recalled := false          # срочный возврат от батареи к Камню
 	var shooter := -1              # кто попал по строю на посту
 	var exposed := Vector3.ZERO    # место попадания, откуда пришлось уйти
 	var reply_by := 0.0
@@ -2375,9 +2377,69 @@ func spawn_enemy(kind: String, pos: Vector3, camp: int = -1) -> GameState.Enemy:
 	e.hp = e.max_hp
 	e.lift = float(d.get("alt", 0.0))
 	e.yaw = atan2(e.pos.x, e.pos.z)
+	if kind == "cannon":
+		e.battery_axis = _battery_axis(pos)
 	e.cd = rng.randf_range(0.0, 0.6)
 	st.add_enemy(e)
 	return e
+
+
+## Вдоль стены пушки расходятся в шеренгу. На косом подходе общий курс
+## идёт к центру крепости, чтобы не пройти мимо неё с дальнего угла карты.
+func _battery_axis(pos: Vector3) -> Vector3:
+	if minf(absf(pos.x), absf(pos.z)) < Defs.WALL:
+		return -_outward(pos)
+	return Vector3(-pos.x, 0, -pos.z).normalized()
+
+
+func _battery_free(p: Vector3, taken: PackedVector3Array) -> bool:
+	if maxf(absf(p.x), absf(p.z)) >= Defs.HALF:
+		return false
+	var cell := WorldMap.cell_of(p.x, p.z)
+	if not _enemy_can_enter(cell, false) or (not _field.is_empty() and _field[cell] >= INF):
+		return false
+	for other in taken:
+		if _xz(other, p) < 2.0 * float(Defs.ENEMIES["cannon"]["r"]):
+			return false
+	return true
+
+
+func battery_points(pos: Vector3, count: int) -> PackedVector3Array:
+	var axis := _battery_axis(pos)
+	var side := Vector3(-axis.z, 0.0, axis.x)
+	var points := PackedVector3Array()
+	count = clampi(count, Defs.BATTERY_MIN, Defs.BATTERY_MAX)
+	for i in count:
+		var want := pos + side * (i - (count - 1) * 0.5) * Defs.BATTERY_GAP
+		var spot := want
+		if not _battery_free(want, points):
+			# Два ствола у тесных ворот не должны выбирать одну и ту же клетку.
+			var best := float(INF)
+			var from := WorldMap.cell_center(WorldMap.cell_of(want.x, want.z))
+			for x in range(-Defs.BATTERY_SEARCH, Defs.BATTERY_SEARCH + 1):
+				for z in range(-Defs.BATTERY_SEARCH, Defs.BATTERY_SEARCH + 1):
+					var at := from + Vector3(x, 0, z) * Defs.CELL
+					var dist := _xz(at, want)
+					if dist < best and _battery_free(at, points):
+						spot = at
+						best = dist
+			if best == INF:
+				continue
+		spot.y = st.ground(spot.x, spot.z)
+		points.append(spot)
+	return points
+
+
+func spawn_battery(pos: Vector3, count: int = Defs.BATTERY_MIN, lane: int = -1) -> Array[GameState.Enemy]:
+	var group: Array[GameState.Enemy] = []
+	if lane < 0:
+		lane = _lane_of(pos)
+	for spot in battery_points(pos, count):
+		var gun := spawn_enemy("cannon", spot)
+		gun.lane = lane
+		gun.battery_axis = _battery_axis(pos)
+		group.append(gun)
+	return group
 
 
 # ---------- ремонт мостов ----------
@@ -2552,7 +2614,8 @@ func _bridge_step(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
 func _open_spot(pos: Vector3) -> Vector3:
 	var g := Defs.GRID
 	var cell := WorldMap.cell_of(pos.x, pos.z)
-	if _enemy_can_enter(cell, false) and _field[cell] < INF:
+	# В предпросмотре волны поле путей может ещё не быть рассчитано.
+	if _enemy_can_enter(cell, false) and (_field.is_empty() or _field[cell] < INF):
 		return pos
 	var cx := cell % g
 	var cz := cell / g
@@ -2565,7 +2628,7 @@ func _open_spot(pos: Vector3) -> Vector3:
 			if nx < 0 or nz < 0 or nx >= g or nz >= g:
 				continue
 			var n := nz * g + nx
-			if not _enemy_can_enter(n, false) or _field[n] >= INF:
+			if not _enemy_can_enter(n, false) or (not _field.is_empty() and _field[n] >= INF):
 				continue
 			var c := WorldMap.cell_center(n)
 			var dist := Vector2(c.x - pos.x, c.z - pos.z).length()
@@ -3814,6 +3877,9 @@ func _move_enemy(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
 			if d["move"] == "fly":
 				_flyer_above_wall(e)
 			return
+	if e.kind == "cannon":
+		_cannon_step(e, d, dt)
+		return
 	if e.wild_owner != "" and e.kind != "wolf":
 		WildQuests.attack(self, e, d, dt)
 		return
@@ -4522,6 +4588,12 @@ func _begin(e: GameState.Enemy, hero_id: int, struct_id: int, soldier_id: int = 
 
 
 func _strike(e: GameState.Enemy, d: Dictionary) -> void:
+	if e.kind == "cannon":
+		var muzzle := _cannon_muzzle(e)
+		e.cannon_fired = fire_enemy_ball(e, muzzle, e.cannon_aim, e.damage(float(d["struct"]))) != null
+		if not e.cannon_fired:
+			e.target_struct = -1
+		return
 	if e.wild_owner != "" and e.kind != "wolf":
 		WildQuests.hit(self, e, d)
 		return
@@ -6290,6 +6362,81 @@ func _lob_arc(from: Vector3, to: Vector3, ignore: int) -> float:
 	return arc
 
 
+func _cannon_muzzle(e: GameState.Enemy, aim: Vector3 = Vector3.ZERO) -> Vector3:
+	var origin := e.pos + Vector3.UP * Defs.CANNON_MUZZLE_HEIGHT
+	var dir := Vector3.FORWARD.rotated(Vector3.UP, e.yaw)
+	if aim != Vector3.ZERO:
+		dir = Vector3(aim.x - origin.x, 0, aim.z - origin.z).normalized()
+	var muzzle := origin + dir * Defs.CANNON_MUZZLE_FRONT
+	# В упор дуло может оказаться уже за преградой. Проверка с казённой
+	# части не даёт выстрелить через скалу или пропустить ближайшую кладку.
+	var probe := GameState.Shot.new()
+	probe.kind = "enemy_ball"
+	var stop := st.shot_line(origin, muzzle, -1, probe)
+	return origin.lerp(muzzle, stop * 0.5) if stop <= 1.0 else muzzle
+
+
+func _cannon_seek(e: GameState.Enemy, d: Dictionary) -> Vector3:
+	var reach := float(d["range"])
+	# Стреляем прямо по курсу взвода. За проломом поле ведёт к
+	# следующей преграде, в том числе к воротам цитадели и Камню.
+	if not st.inside_walls(e.pos):
+		var end := e.pos + e.battery_axis * reach
+		end.y = Defs.CANNON_MUZZLE_HEIGHT
+		if enemy_ball_target(_cannon_muzzle(e, end), end) >= 0:
+			return end
+	var id := _siege_target(e, d)
+	if id >= 0:
+		var end := st.structs[id].pos + Vector3.UP * Defs.CANNON_MUZZLE_HEIGHT
+		if enemy_ball_target(_cannon_muzzle(e, end), end) >= 0:
+			return end
+	# В тесноте застрявшая машина ищет открытую часть стены рядом.
+	if _siege_stalled(e):
+		var best := Vector3.ZERO
+		for s: GameState.Struct in st.structs:
+			if s.camp >= 0 or not s.blocks or not s.alive() or not s.breakable():
+				continue
+			var dist := _xz(e.pos, s.pos)
+			if dist > reach:
+				continue
+			var end := s.pos + Vector3.UP * Defs.CANNON_MUZZLE_HEIGHT
+			if enemy_ball_target(_cannon_muzzle(e, end), end) >= 0:
+				reach = dist
+				best = end
+		return best
+	return Vector3.ZERO
+
+
+func _cannon_step(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
+	if e.repath <= 0.0:
+		e.repath = Defs.CANNON_SEEK
+		e.cannon_aim = _cannon_seek(e, d)
+	if e.cannon_aim != Vector3.ZERO:
+		e.moving = false
+		var to := e.cannon_aim - e.pos
+		var yaw := atan2(-to.x, -to.z)
+		e.yaw = rotate_toward(e.yaw, yaw, Defs.CANNON_TURN * dt)
+		if e.cd <= 0.0 and is_zero_approx(angle_difference(e.yaw, yaw)):
+			var id := enemy_ball_target(_cannon_muzzle(e), e.cannon_aim)
+			if id >= 0:
+				_begin(e, -1, id)
+			else:
+				e.repath = 0.0
+		return
+	e.target_struct = -1
+	e.cannon_fired = false
+	var cell := WorldMap.cell_of(e.pos.x, e.pos.z)
+	var next := _best_neighbor(_field, cell)
+	# По открытой земле катим параллельно, а у воды, деревьев и
+	# обрывов возвращаемся на обычный наземный путь через мост.
+	var ahead := e.pos + e.battery_axis * Defs.CELL
+	var front := WorldMap.cell_of(ahead.x, ahead.z)
+	if not st.inside_walls(e.pos) and _field[front] < _field[cell] and _enemy_can_enter(front, false) and not _siege_stalled(e):
+		_steer(e, d, ahead, dt, 1.0)
+	else:
+		_steer(e, d, WorldMap.cell_center(next) if next >= 0 else st.sanctuary.pos, dt, 1.0)
+
+
 func _siege_target(e: GameState.Enemy, d: Dictionary) -> int:
 	var cell := WorldMap.cell_of(e.pos.x, e.pos.z)
 	var reach := float(d["range"])
@@ -7428,12 +7575,58 @@ func _shot(kind: String, pos: Vector3) -> GameState.Shot:
 	return s
 
 
+## Наводка и реальный полёт идут по одним клеткам. Неразрушимая башня
+## заслоняет стену так же, как скала. Орудие само задаёт высоту и дальность.
+func enemy_ball_target(muzzle: Vector3, aim: Vector3) -> int:
+	var probe := GameState.Shot.new()
+	probe.kind = "enemy_ball"
+	st.shot_line(muzzle, aim, -1, probe)
+	return probe.target_struct
+
+
+func fire_enemy_ball(e: GameState.Enemy, muzzle: Vector3, aim: Vector3, damage: float) -> GameState.Shot:
+	var target := enemy_ball_target(muzzle, aim)
+	if target < 0 or muzzle.is_equal_approx(aim) or not e.alive or e.retreat:
+		return null
+	var s := _shot("enemy_ball", muzzle)
+	s.from = muzzle
+	s.to = aim
+	s.dir = muzzle.direction_to(aim)
+	s.speed = Defs.ENEMY_BALL_SPEED
+	s.dur = muzzle.distance_to(aim) / s.speed
+	s.foe = true
+	s.foe_kind = e.kind
+	s.owner = e.id
+	s.struct_dmg = damage
+	s.target_struct = target
+	_fx("cannon_fire", muzzle, s.dir, e.id)
+	return s
+
+
+func _tick_enemy_ball(s: GameState.Shot) -> void:
+	var next := s.from.lerp(s.to, minf(s.t / s.dur, 1.0))
+	var hit := st.shot_line(s.pos, next, -1, s)
+	if hit <= 1.0:
+		var at := s.pos.lerp(next, hit)
+		if s.target_struct >= 0:
+			_damage_struct(st.structs[s.target_struct], s.struct_dmg, at, s.foe_kind)
+		_fx("cannon_impact", at, s.dir)
+		st.shots.erase(s.id)
+	elif s.t >= s.dur:
+		st.shots.erase(s.id)
+	else:
+		s.pos = next
+
+
 func _tick_shots(dt: float) -> void:
 	for s: GameState.Shot in st.shots.values():
 		if s.kind == "cloud":
 			_tick_cloud(s, dt)
 			continue
 		s.t += dt
+		if s.kind == "enemy_ball":
+			_tick_enemy_ball(s)
+			continue
 		if s.arc > 0.0:
 			var u := clampf(s.t / s.dur, 0.0, 1.0)
 			var prev := s.pos
@@ -11878,7 +12071,7 @@ func _front_gap(at: Vector3) -> float:
 
 ## Общий расчёт для обоих командиров. До первого живого противника
 ## остаётся прежняя подготовка по весу очереди.
-func _band_fronts() -> Dictionary[int, Front]:
+func _band_fronts(siege: Array[GameState.Enemy]) -> Dictionary[int, Front]:
 	var fronts: Dictionary[int, Front] = {}
 	for e: GameState.Enemy in st.enemies.values():
 		if not e.alive or e.camp >= 0 or e.retreat or _tail_of.has(e.id) or _sword_high(e) or st.inside_walls(e.pos):
@@ -11891,6 +12084,8 @@ func _band_fronts() -> Dictionary[int, Front]:
 			if s.camp < 0 and s.blocks and s.alive() and WALLISH.has(s.kind):
 				contact = true
 				at = s.pos
+				if e.kind == "cannon" and e.cannon_fired:
+					siege.append(e)
 		var dir_i := _post_dir(at)
 		var eta := 0.0 if contact else _front_gap(at) / (float(Defs.ENEMIES[e.kind]["speed"]) * _slow_mul(e))
 		var front: Front = fronts.get(dir_i)
@@ -12136,6 +12331,37 @@ func _stone_danger() -> bool:
 	return false
 
 
+## Подход машин ещё не причина бросать ворота. Когда батарея открыла
+## огонь, посылаем ровно один свободный строй и не меняем его на полпути.
+func _battery_order(groups: Dictionary, siege: Array[GameState.Enemy]) -> Dictionary:
+	if siege.is_empty() or _stone_alert:
+		return {}
+	var nearest := float(INF)
+	var order := {}
+	for squad: int in groups:
+		var band: Band = _bands.get(squad)
+		var leader: GameState.Soldier = null
+		var busy := band != null and (band.intruder >= 0 or band.shooter >= 0)
+		for u: GameState.Soldier in groups[squad]:
+			if u.kind not in Defs.SWORD_ROLES:
+				continue
+			if u.kind == "commander" and _is_leader(u) and not u.hidden and u.crew < 0:
+				leader = u
+			var foe: GameState.Enemy = st.enemies.get(u.target)
+			if u.attack_t >= 0.0 or (foe != null and foe.alive and _sword_reaches(u, foe)):
+				busy = true
+		if leader == null:
+			continue
+		for gun in siege:
+			if band != null and band.cannon == gun.id:
+				return {squad: gun}
+			var dist := _xz(leader.pos, gun.pos)
+			if not busy and dist < nearest:
+				nearest = dist
+				order = {squad: gun}
+	return order
+
+
 func _prepare_bands() -> void:
 	_stone_alert = _stone_danger()
 	_fire_marks.clear()
@@ -12162,8 +12388,10 @@ func _prepare_bands() -> void:
 		if extra != 0 and extra != 1:
 			order.append(extra)
 	var fronts: Dictionary[int, Front] = {}
+	var siege: Array[GameState.Enemy] = []
 	if pending and st.phase == "night" and not groups.is_empty():
-		fronts = _band_fronts()
+		fronts = _band_fronts(siege)
+	var order_gun := _battery_order(groups, siege)
 	var primary: Band = null
 	for squad in order:
 		var units: Array[GameState.Soldier] = groups[squad] as Array[GameState.Soldier]
@@ -12172,7 +12400,7 @@ func _prepare_bands() -> void:
 			band = Band.new()
 			_bands[squad] = band
 		seen[squad] = true
-		_drive_band(band, units, pending, squad, fronts, primary)
+		_drive_band(band, units, pending, squad, fronts, primary, order_gun.get(squad))
 		if squad == 0 and band.leader != null:
 			primary = band
 	var drop: Array = []
@@ -12183,7 +12411,7 @@ func _prepare_bands() -> void:
 		_bands.erase(key)
 
 
-func _drive_band(band: Band, units: Array[GameState.Soldier], pending: bool, squad: int, fronts: Dictionary[int, Front], primary: Band) -> void:
+func _drive_band(band: Band, units: Array[GameState.Soldier], pending: bool, squad: int, fronts: Dictionary[int, Front], primary: Band, gun: GameState.Enemy) -> void:
 	var followers: Array[GameState.Soldier] = []
 	var leader: GameState.Soldier = null
 	var home := -1
@@ -12215,6 +12443,9 @@ func _drive_band(band: Band, units: Array[GameState.Soldier], pending: bool, squ
 			break
 	var old_dir := band.dir
 	var was_inside := band.intruder >= 0
+	var old_gun := band.cannon
+	band.cannon = -1
+	band.recalled = leader != null and _stone_alert and (old_gun >= 0 or band.recalled)
 	band.urgent = false
 	if leader != null and st.phase == "night" and pending:
 		band.mode = "out"
@@ -12224,7 +12455,27 @@ func _drive_band(band: Band, units: Array[GameState.Soldier], pending: bool, squ
 		# Вдвоём за одним прорвавшимся только если снаружи больше никого нет.
 		if breach == null and taken >= 0 and fronts.is_empty():
 			breach = st.enemies[taken]
-		if breach != null:
+		if band.recalled:
+			# Даже если второй командир уже выбрал прорвавшегося, не оставляем
+			# отозванный отряд на дальнем посту, пока Камню грозит опасность.
+			breach = _intruder(st.sanctuary.pos, -1)
+			band.intruder = breach.id if breach != null else -1
+			band.goal = breach.pos if breach != null else st.sanctuary.pos
+			band.post = band.goal
+			band.dir = _post_dir(band.goal)
+			band.shooter = -1
+			band.arrived = false
+			band.urgent = true
+		elif gun != null:
+			band.cannon = gun.id
+			band.intruder = -1
+			band.dir = _post_dir(gun.pos)
+			band.goal = gun.pos
+			band.post = gun.pos
+			band.shooter = -1
+			band.arrived = _xz(leader.pos, gun.pos) <= Defs.SORTIE_POST
+			band.urgent = true
+		elif breach != null:
 			band.intruder = breach.id
 			band.dir = _post_dir(breach.pos)
 			band.goal = breach.pos
@@ -12280,7 +12531,7 @@ func _drive_band(band: Band, units: Array[GameState.Soldier], pending: bool, squ
 	if band.mode != "yard":
 		# Старый маршрут ещё секунду уводил в противоположную сторону.
 		# Новый строим в первый свободный тик, как при выходе из казармы.
-		if band.urgent and (old_dir != band.dir or was_inside != (band.intruder >= 0)):
+		if old_gun != band.cannon or (band.urgent and (old_dir != band.dir or was_inside != (band.intruder >= 0))):
 			band.field = PackedInt32Array()
 		_ensure_field(band, units)
 
@@ -12355,7 +12606,9 @@ func _move_march(u: GameState.Soldier, band: Band, spec: Dictionary, dt: float) 
 	var leader: GameState.Soldier = band.leader
 	var foe: GameState.Enemy = null
 	var chase := band.mode == "out" and leader != null and (band.arrived or band.intruder >= 0)
-	if chase:
+	if band.recalled and _xz(u.pos, st.sanctuary.pos) > Defs.STONE_ALERT:
+		u.target = -1
+	elif chase:
 		var guard := band if u == leader and band.arrived and band.intruder < 0 else null
 		foe = _soldier_foe(u, leader.pos, Defs.SORTIE_AGGRO, Defs.SORTIE_LEASH, guard)
 	else:
