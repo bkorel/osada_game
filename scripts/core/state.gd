@@ -3072,12 +3072,17 @@ func shot_hits_enemy(s: Shot, prev: Vector3, e: Enemy, block_t: float) -> bool:
 	var c: Vector3 = e.pos + Vector3(0, 1.0 + e.lift, 0)
 	if absf(c.x - s.pos.x) > 6.0 or absf(c.z - s.pos.z) > 6.0:
 		return false
-	if seg_t(prev, s.pos, c) >= block_t:
+	var t := seg_t(prev, s.pos, c)
+	if t >= block_t:
 		return false
-	var gap := seg_dist(prev, s.pos, c)
+	var slack := r + Defs.SHOT_MARGIN
 	if flies(e) and Defs.shot_air(s.kind):
-		gap = seg_flat(prev, s.pos, c)
-	return gap < r + Defs.SHOT_MARGIN
+		# Только баллиста башни требует касания в пространстве.
+		# У самострела дозора и арбалета героя остаётся прежняя проекция.
+		if s.kind == "bolt" and s.launch >= 0 and s.launch < structs.size() and structs[s.launch].weapon == "ballista":
+			return prev.lerp(s.pos, t).distance_squared_to(c) < slack * slack
+		return seg_flat(prev, s.pos, c) < slack
+	return seg_dist(prev, s.pos, c) < slack
 
 
 ## Старт, уклон и срок полёта обычного болта одинаковы у хоста и под прицелом.

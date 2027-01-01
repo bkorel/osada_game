@@ -594,6 +594,10 @@ func _suite() -> bool:
 	ok = _run("scout_report", _scout_report) and ok
 	ok = _run("fly_hero_bolt", _fly_hero_bolt) and ok
 	ok = _run("fly_crew_bolt", _fly_crew_bolt) and ok
+	ok = _run("fly_bolt_height", _fly_bolt_height) and ok
+	ok = _run("fly_bolt_contact", _fly_bolt_contact) and ok
+	ok = _run("fly_bolt_spread", _fly_bolt_spread) and ok
+	ok = _run("fly_bolt_priority", _fly_bolt_priority) and ok
 	ok = _run("fly_archers", _fly_archers) and ok
 	ok = _run("fly_crossbow", _fly_crossbow) and ok
 	ok = _run("fly_catapult", _fly_catapult) and ok
@@ -16348,6 +16352,198 @@ func _fly_crew_bolt() -> bool:
 					aim_y = _shot_y_at(shot, at)
 	print("  летун, баллиста расчёта: −%.0f, болт на %.1f (грудь %.1f)" % [full - wy.hp, aim_y, chest])
 	return wy.hp < full and aim_y > chest - 2.0
+
+
+## На одном месте в плане. Баллиста промахивается по высоте, арбалет героя не изменён.
+func _fly_bolt_height() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var tower := _crew_gate(st, "ballista")
+	var wy := _plant(sim, "wyvern", Vector3.ZERO)
+	wy.lift = 7.0
+	var bolt := GameState.Shot.new()
+	bolt.kind = "bolt"
+	bolt.launch = tower.id
+	var chest := wy.pos + Vector3.UP * (1.0 + wy.lift)
+	for dy: float in [-6.0, -2.1, -1.9, 0.0, 1.9, 2.1, 6.0]:
+		var prev := chest + Vector3(-1, dy, 0)
+		bolt.pos = chest + Vector3(1, dy, 0)
+		var expected := absf(dy) < float(Defs.ENEMIES.wyvern.r) + Defs.SHOT_MARGIN
+		if st.shot_hits_enemy(bolt, prev, wy, 2.0) != expected or st.shot_hits_enemy(bolt, prev, wy, 0.1):
+			print("  неверный контакт баллисты на высоте ", dy)
+			return false
+	bolt.launch = -1
+	return st.shot_hits_enemy(bolt, bolt.pos + Vector3.LEFT * 2.0, wy, 2.0)
+
+
+## Для стрельбы с упреждением высоту проверяем в точке прицела, урон — на отрезке тика.
+## В серии с разбросом отдельно измеряем, как часто проекция даёт более раннее касание.
+func _fly_bolt_contact() -> bool:
+	return _fly_bolt_trials(false)
+
+
+func _fly_bolt_spread() -> bool:
+	return _fly_bolt_trials(true)
+
+
+func _fly_bolt_trials(spread: bool) -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var pack := _crew_man(sim, st, "ballista", true)
+	var tower: GameState.Struct = pack.get("tower")
+	var man: GameState.Soldier = pack.get("man")
+	if tower == null or man == null:
+		return false
+	var h: GameState.Hero = pack.h
+	st.enemies.clear()
+	_sight_night(st)
+	var at := _sight_field(tower, 26.0)
+	var wy := _plant(sim, "wyvern", at)
+	var spec: Dictionary = Defs.ENEMIES[wy.kind]
+	var origin := Vector3(tower.pos.x, tower.top + 1.5, tower.pos.z)
+	var slack := float(spec.r) + Defs.SHOT_MARGIN
+	var ok := true
+	var hits := 0
+	var close := 0
+	var max_gap := 0.0
+	var roles := ["расчёт", "расчёт без разброса", "герой", "герой прямо"]
+	for trial in (64 if spread else roles.size()):
+		var role: String = "расчёт" if spread else roles[trial]
+		var crew := role.begins_with("расчёт")
+		for course: Vector3 in [Vector3.FORWARD, Vector3.RIGHT]:
+			wy.hp = wy.max_hp
+			wy.pos = Vector3(at.x, st.ground(at.x, at.z), at.z)
+			wy.lift = 7.0
+			wy.moving = true
+			wy.attack_t = -1.0
+			wy.step_x = course.x
+			wy.step_z = course.z
+			sim._aim_ok = true
+			sim._aim.pos = wy.pos + course * 26.0
+			sim._aim.radius = Defs.HERO_RADIUS
+			tower.cd = 0.0
+			st.shots.clear()
+			sim.events.clear()
+			var aim := wy.pos if role == "герой прямо" else sim._aim_ahead(origin, wy, "bolt")
+			if crew:
+				h.mount = -1
+				tower.user = -1
+				st.sight_open()
+				if role == "расчёт":
+					sim._crew_weapon(man, tower)
+				else:
+					sim._loose_weapon(tower, aim, -1, Defs.CREW_CD, man.id)
+				st.sight_close()
+			else:
+				h.mount = tower.id
+				tower.user = h.id
+				sim.command(h.id, ["fire", aim])
+			if st.shots.size() != 1:
+				return false
+			var shot: GameState.Shot = st.shots.values()[0]
+			var dir := shot.dir
+			var angle := Vector2(dir.x, dir.z).angle_to(Vector2(aim.x - origin.x, aim.z - origin.z))
+			var limit := deg_to_rad(Defs.CREW_SPREAD) if role == "расчёт" else 0.0
+			ok = absf(angle) <= limit + 0.00001 and shot.speed == Defs.WEAPONS.ballista.speed and ok
+			ok = _near(_shot_y_at(shot, aim), st.ground(aim.x, aim.z) + 1.0 + wy.lift) and ok
+			var gap := INF
+			for step in 30:
+				var prev := shot.pos
+				sim.events.clear()
+				# Расчёт стреляет после движения врага. Команда героя приходит до него.
+				if step > 0 or not crew:
+					sim._fly(wy, spec, Defs.TICK)
+				sim._tick_shots(Defs.TICK)
+				ok = shot.dir == dir and ok
+				if wy.hp < wy.max_hp:
+					for ev: Array in sim.events:
+						if ev[0] != "fx" or ev[1] != "hit" or ev[3] != wy.id or ev[4] != "bolt":
+							continue
+						var point: Vector3 = ev[2]
+						var near := prev.lerp(shot.pos, st.seg_t(prev, shot.pos, point))
+						gap = near.distance_to(point)
+						hits += 1
+						close += int(gap <= slack)
+						max_gap = maxf(max_gap, gap)
+						ok = st.seg_flat(prev, shot.pos, point) < slack and ok
+					break
+				if not st.shots.has(shot.id):
+					break
+			if role == "герой прямо" and course == Vector3.RIGHT:
+				ok = wy.hp == wy.max_hp and is_inf(gap) and ok
+			else:
+				ok = _near(wy.max_hp - wy.hp, st.weapon_damage("ballista")) and is_finite(gap) and ok
+				ok = gap < slack and ok
+	var expected := 128 if spread else 7
+	print("  баллиста по виверне, урон %d/%d, в пределах %.2f м в пространстве %d, максимум %.4f м" % [hits, expected, slack, close, max_gap])
+	return hits == expected and close == hits and ok
+
+
+## Две цели в разном порядке. Для прямого прицела сохраняется прежняя высота.
+## Стрельба вслепую разрешена, прогноз скрытого летуна не поднимает болт.
+func _fly_bolt_priority() -> bool:
+	var pack := _sight_crew("ballista")
+	var sim: Sim = pack.get("sim")
+	var st: GameState = pack.get("st")
+	var tower: GameState.Struct = pack.get("tower")
+	var man: GameState.Soldier = pack.get("man")
+	if sim == null or tower == null or man == null:
+		return false
+	var h: GameState.Hero = pack.h
+	var origin := Vector3(tower.pos.x, tower.top + 1.5, tower.pos.z)
+	var ok := true
+	for mode: String in ["прямо", "прогноз", "летун", "земля", "вслепую", "вслепую прямо"]:
+		for reverse in [false, true]:
+			st.enemies.clear()
+			st.shots.clear()
+			tower.cd = 0.0
+			var blind := mode.begins_with("вслепую")
+			var at := _sight_field(tower, 55.0 if blind else 26.0)
+			var wy := _plant(sim, "wyvern", at + Vector3.RIGHT * 1.85)
+			wy.moving = true
+			wy.step_x = -1.0
+			wy.attack_t = -1.0
+			wy.lift = 7.0
+			var aim := at
+			if mode != "прямо" and mode != "вслепую прямо":
+				aim = sim._aim_ahead(origin, wy, "bolt")
+				if mode == "прогноз":
+					aim.x -= 1.85
+			var want := st.ground(aim.x, aim.z) + 0.9
+			if not blind:
+				var other := _plant(sim, "orc" if mode == "земля" else "wyvern", aim + Vector3.RIGHT * 1.20)
+				if mode == "прогноз":
+					other.pos = Vector3(at.x + 1.20, wy.pos.y, at.z)
+					other.moving = true
+					other.step_x = -1.0
+					other.attack_t = -1.0
+				if mode != "земля":
+					other.lift = 4.0
+					var point := sim._aim_ahead(origin, other, "bolt") if mode == "прогноз" else other.pos
+					want = st.ground(point.x, point.z) + 1.0 + other.lift
+				if reverse:
+					st.enemies.erase(wy.id)
+					st.enemies[wy.id] = wy
+			else:
+				if st.sight_at(wy.pos.x, wy.pos.z, 1.0):
+					return false
+				h.mount = -1
+				tower.user = -1
+				sim._crew_weapon(man, tower)
+				if not st.shots.is_empty():
+					return false
+				if mode == "вслепую прямо":
+					want = wy.pos.y + 1.0 + wy.lift
+			h.mount = tower.id
+			tower.user = h.id
+			sim.command(h.id, ["fire", aim])
+			if st.shots.size() != 1:
+				return false
+			var y := _shot_y_at(st.shots.values()[0], aim)
+			if not _near(y, want):
+				print("  баллиста, %s, обратный порядок %s, высота %.3f вместо %.3f" % [mode, reverse, y, want])
+				ok = false
+	return ok
 
 
 ## Лучники: нетопырь на 4 м и виверна на 7 м над местом, куда достаёт лук.

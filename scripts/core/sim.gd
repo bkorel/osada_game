@@ -1267,7 +1267,7 @@ func _fire(h: GameState.Hero, target: Vector3) -> void:
 
 
 ## Общий выстрел орудия: и герой, и расчёт. owner −1 — не герой, «задел своих» ему не сказать.
-func _loose_weapon(s: GameState.Struct, target: Vector3, owner: int, cd_mul: float, soldier_id: int = -1) -> void:
+func _loose_weapon(s: GameState.Struct, target: Vector3, owner: int, cd_mul: float, soldier_id: int = -1, crew_mark: Array = []) -> void:
 	if s.weapon == "" or s.cd > 0.0:
 		return
 	var w: Dictionary = Defs.WEAPONS[s.weapon]
@@ -1284,9 +1284,11 @@ func _loose_weapon(s: GameState.Struct, target: Vector3, owner: int, cd_mul: flo
 		var shot := _shot("bolt", origin + dir * 1.6)
 		var aim := target + Vector3.UP * 0.9
 		if Defs.shot_air("bolt"):
-			var up := _flyer_under(target)
-			if up != null:
-				aim.y = st.ground(up.pos.x, up.pos.z) + 1.0 + up.lift
+			# У расчёта цель выбрана до разброса. Повторный поиск мог бы подменить её другой.
+			if crew_mark.is_empty():
+				aim.y = _manual_bolt_y(origin, target)
+			elif crew_mark.size() > 1:
+				aim.y = crew_mark[1]
 		shot.dir = (aim - shot.pos).normalized()
 		shot.speed = float(w["speed"])
 		# Дальность отсчитывается от центра башни по земле, болт стартует впереди и выше.
@@ -7013,21 +7015,44 @@ func _shot_hits(e: GameState.Enemy, kind: String) -> bool:
 	return st.shot_hits(e, kind)
 
 
-## Ближайший живой летун под точкой прицела, в том же допуске, что и попадание болта.
-func _flyer_under(at: Vector3) -> GameState.Enemy:
+func _bolt_chest_y(at: Vector3, e: GameState.Enemy) -> float:
+	return st.ground(at.x, at.z) + 1.0 + e.lift
+
+
+## Летун прямо под прицелом задаёт уклон даже при стрельбе вслепую.
+## Прогноз видимого летуна нужен только при пустом прицеле, чтобы не отнять
+## у героя выстрел по наземной цели. Направление на карте всегда задаёт герой.
+func _manual_bolt_y(origin: Vector3, at: Vector3) -> float:
 	var best: GameState.Enemy = null
 	var best_d := 1.0e9
-	for e in st.enemies.values():
-		var foe: GameState.Enemy = e
-		if not foe.alive or not _flies(foe):
+	var ahead_y := at.y + 0.9
+	var ahead_d := 1.0e9
+	var ground := false
+	var night := 1.0 if st.is_night() else 0.0
+	for foe: GameState.Enemy in st.enemies.values():
+		if not foe.alive:
 			continue
-		var dist := _xz(foe.pos, at)
 		var slack := float(Defs.ENEMIES[foe.kind]["r"]) + Defs.SHOT_MARGIN
-		if dist > slack or dist >= best_d:
+		var dist := _xz(foe.pos, at)
+		if not _flies(foe):
+			if dist <= slack and st.sight_at(foe.pos.x, foe.pos.z, night):
+				ground = true
 			continue
-		best_d = dist
-		best = foe
-	return best
+		if dist <= slack:
+			if dist < best_d:
+				best_d = dist
+				best = foe
+			continue
+		if best != null or ground or not foe.moving:
+			continue
+		var ahead := _aim_ahead(origin, foe, "bolt")
+		dist = _xz(ahead, at)
+		if dist <= slack and dist < ahead_d and st.sight_at(foe.pos.x, foe.pos.z, night):
+			ahead_d = dist
+			ahead_y = _bolt_chest_y(ahead, foe)
+	if best != null:
+		return _bolt_chest_y(best.pos, best)
+	return at.y + 0.9 if ground else ahead_y
 
 
 func _hero_arrow(h: GameState.Hero, shot: GameState.Shot, dir: Vector3) -> Vector3:
@@ -10388,7 +10413,7 @@ func _crew_weapon(u: GameState.Soldier, tower: GameState.Struct) -> void:
 		return
 	var at: Vector3 = marks[0]
 	_face_soldier(u, at, 1.0)
-	_loose_weapon(tower, at, -1, Defs.CREW_CD, u.id)
+	_loose_weapon(tower, at, -1, Defs.CREW_CD, u.id, marks)
 
 
 func _crew_mark(tower: GameState.Struct) -> Array:
@@ -10404,6 +10429,7 @@ func _crew_mark_bolt(tower: GameState.Struct) -> Array:
 	var origin := Vector3(tower.pos.x, tower.top + 1.5, tower.pos.z)
 	var best: GameState.Enemy = null
 	var best_aim := Vector3.ZERO
+	var best_y := 0.0
 	var reach := st.weapon_range(tower.weapon)
 	var best_d := reach
 	var night := 1.0 if st.is_night() else 0.0
@@ -10420,12 +10446,13 @@ func _crew_mark_bolt(tower: GameState.Struct) -> Array:
 		var aim := _aim_ahead(origin, e, "bolt")
 		var chest := Vector3(aim.x, st.ground(aim.x, aim.z) + 0.9, aim.z)
 		if _flies(e) and Defs.shot_air("bolt"):
-			chest.y = st.ground(aim.x, aim.z) + 1.0 + e.lift
+			chest.y = _bolt_chest_y(aim, e)
 		if _shot_line(origin, chest, tower.id) <= 1.0:
 			continue
 		best_d = dist
 		best = e
 		best_aim = aim
+		best_y = chest.y
 		if _fire_marks.has(e.id):
 			break
 	if best == null:
@@ -10435,7 +10462,9 @@ func _crew_mark_bolt(tower: GameState.Struct) -> Array:
 		return []
 	var ang := deg_to_rad(rng.randf_range(-Defs.CREW_SPREAD, Defs.CREW_SPREAD))
 	flat = flat.rotated(Vector3.UP, ang)
-	return [origin + flat]
+	# Высоту летуна берём в той же точке, что и при проверке препятствий.
+	# У наземной цели по-прежнему важен рельеф под точкой с разбросом.
+	return [origin + flat, best_y] if _flies(best) else [origin + flat]
 
 
 ## Враг, вокруг которого в радиусе взрыва больше всего других врагов волны. Свои выстрел не отменяют.
