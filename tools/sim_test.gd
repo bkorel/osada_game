@@ -393,6 +393,7 @@ func _suite() -> bool:
 	ok = _run("escort_clock", _escort_clock) and ok
 	ok = _run("escort_guard", _escort_guard) and ok
 	ok = _run("escort_ambush", _escort_ambush) and ok
+	ok = _run("escort_cargo", _escort_cargo) and ok
 	ok = _run("escort_dusk", _escort_dusk) and ok
 	ok = _run("shot_wall", _shot_wall) and ok
 	ok = _run("crossbow_block", _crossbow_block) and ok
@@ -27016,6 +27017,12 @@ func _escort_ambush() -> bool:
 				if trip.status == "success":
 					break
 			var paid: int = st.stock[good]
+			# Сверяем с реальной сохранностью на финише, до боя показан предельный груз.
+			var maximum := int(Defs.ESCORT_GOODS[n][-story - 1][good])
+			if paid - before != maxi(1, floori(maximum * (float(trip.hp) / float(trip.max_hp)))):
+				return false
+			if trip.hp < trip.max_hp:
+				row = st.escort_entry(h)
 			var cargo := Chronicle._gift({good: paid - before})
 			if trip.status != "success" or trip.pos != trip.goal or st.get("rescued")[n] != route or paid <= before or cargo not in row.effect:
 				print("  глава %d, путь %d, на финише %s, %s" % [n + 1, route, trip.status, cargo])
@@ -28064,3 +28071,27 @@ func _relic_effects() -> bool:
 							return false
 	print("  Отдельные строки реликвий и даров · проверено %d, подсказка %.0f из %.0f" % [checked, longest, width])
 	return checked == 16 and longest <= width
+
+
+## Прочность в момент доставки определяет реальную награду и запись в дневнике.
+func _escort_cargo() -> bool:
+	for health in [140.0, 139.0, 70.0, 1.0]:
+		var st := GameState.new(WorldMap.new(7))
+		var sim := Sim.new(st, 7)
+		var h := sim.add_hero(1)
+		st.chronicle.routes[0] = -2
+		st.escort = {"chapter": 0, "day": 1, "hp": health, "max_hp": 140.0, "status": "moving",
+			"cursor": 2, "pos": Vector3.ZERO, "route": 1}
+		var before: int = st.stock.wood
+		sim._escort._fought = true
+		sim._escort._deliver(sim)
+		var got: int = st.stock.wood - before
+		print("  целость обоза ", health, ", дерево ", got)
+		if got != maxi(1, floori(10.0 * health / 140.0)):
+			return false
+		var copy := GameState.new(WorldMap.new(7))
+		st.apply(["phase", "day", 2, Defs.DAY_LEN])
+		copy.unpack_full(bytes_to_var(var_to_bytes(st.pack_full())))
+		if Chronicle._gift({"wood": got}) not in copy.escort_entry(h).effect:
+			return false
+	return true

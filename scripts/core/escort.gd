@@ -55,6 +55,15 @@ static func _gift(st: GameState, n: int) -> Dictionary:
 	return Defs.ESCORT_GOODS[n][-st.chronicle.routes[n] - 1]
 
 
+## Теряем долю груза вместе с прочностью, но целая единица доезжает
+## на любой выжившей повозке. Справочник наград остаётся неизменным.
+static func surviving(st: GameState, n: int, fraction: float) -> Dictionary:
+	var goods := _gift(st, n).duplicate()
+	for key: String in goods:
+		goods[key] = maxi(1, floori(int(goods[key]) * clampf(fraction, 0.0, 1.0)))
+	return goods
+
+
 static func _risk(n: int, i: int) -> String:
 	var tally := {}
 	for kind: String in Defs.ESCORT_RAIDERS[n][i]:
@@ -81,7 +90,10 @@ static func entry(st: GameState, h: GameState.Hero) -> Dictionary:
 	if choice >= 0:
 		return {}
 	var last := (n + 1) * Defs.CHAPTER_DAYS
-	var cargo := Chronicle._gift(_gift(st, n))
+	var fraction := st.escort_cargo[n]
+	if st.rescued[n] == 0 and st.escort.get("chapter", -1) == n and st.escort.get("status", "") in ["moving", "waiting", "ambush"]:
+		fraction = float(st.escort.hp) / float(st.escort.max_hp)
+	var cargo := Chronicle._gift(surviving(st, n, fraction))
 	var row := {"title": TITLES[n], "stage": "Сопровождение", "lore": LORE[n][-choice - 1],
 		"effect": "Доведи обоз %s до темноты · %s" % [TO[n], cargo],
 		"target": Vector3.INF, "hint": "", "actions": []}
@@ -89,6 +101,8 @@ static func entry(st: GameState, h: GameState.Hero) -> Dictionary:
 	if st.rescued[n] != 0:
 		row.stage = "Люди спасены"
 		row.lore = ARRIVED[n][-choice - 1]
+		if fraction < 1.0:
+			row.lore = "Люди добрались до двора. Часть груза потеряна при повреждении повозки."
 		row.effect = "Во дворе встретили обоз · " + cargo
 		row.hint = "Пришли короткой дорогой" if st.rescued[n] == 1 else "Пришли в обход"
 		return row
@@ -123,7 +137,7 @@ static func entry(st: GameState, h: GameState.Hero) -> Dictionary:
 	row.target = roads.start
 	row.other = roads.goal
 	row.paths = roads.paths
-	row.effect += "\nОдна попытка в день. Держись в пределах %d м от обоза." % int(Defs.ESCORT_REACH)
+	row.effect += "\nПовреждения уменьшают груз. Одна попытка в день. Держись в %d м." % int(Defs.ESCORT_REACH)
 	row.hint = "%s · до заката дня %d" % [FROM[n], last]
 	if st.is_night():
 		row.hint = "Дождись утра · " + row.hint
@@ -270,7 +284,7 @@ func _deliver(sim: Sim) -> void:
 		_fail(sim)
 		return
 	var stock := st.stock.duplicate()
-	var gift := _gift(st, n)
+	var gift := surviving(st, n, float(st.escort.hp) / float(st.escort.max_hp))
 	for key in gift:
 		stock[key] += gift[key]
 	_report(sim, "success")
