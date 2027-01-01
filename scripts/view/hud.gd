@@ -878,11 +878,18 @@ func setup(p_state: GameState, p_fog: FogView, p_id: int) -> void:
 	_place_primary()
 	_refresh_primary()
 	_panels = [res_panel, _dawn, top, minimap, _roster, hero_panel, abilities, primary_button, _prompts, _depot_panel]
-	_help = _label(14, DIM)
+	_help = _label(14, INK)
 	_help.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	_help.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_help.text = _weapon_help
-	_shadow(_help)
+	# Расширяем только подложку, чтобы не сдвигать приёмы и не менять область наведения.
+	var help_bg := StyleBoxFlat.new()
+	help_bg.bg_color = Color("1c1916")
+	help_bg.set_corner_radius_all(5)
+	help_bg.set_expand_margin_all(3)
+	help_bg.expand_margin_left = 10
+	help_bg.expand_margin_right = 10
+	_help.add_theme_stylebox_override("normal", help_bg)
 	bottom.add_child(_help)
 	_panels.append(_help)
 
