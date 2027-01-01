@@ -355,6 +355,7 @@ func _suite() -> bool:
 	ok = _run("bat_one_hit", _bat_one_hit) and ok
 	ok = _run("bat_swarm", _bat_swarm) and ok
 	ok = _run("wyvern_gap", _wyvern_gap) and ok
+	ok = _run("phoenix_nest", _phoenix_nest) and ok
 	ok = _run("phoenix_egg", _phoenix_egg) and ok
 	ok = _run("phoenix_rise", _phoenix_rise) and ok
 	ok = _run("phoenix_raid", _phoenix_raid) and ok
@@ -1805,6 +1806,21 @@ func _decoy_raid() -> bool:
 
 
 ## Последний феникс ещё держит ночь, пока вместо него лежит яйцо.
+func _phoenix_nest() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var start := Vector3(-3.57, 0, 27.37)
+	var p := Phoenix._nest(sim, start)
+	print("  Гнездо у стены ", start, " → ", p)
+	for x in [-1.5, 0.0, 1.5]:
+		for z in [-1.5, 0.0, 1.5]:
+			var cell := WorldMap.cell_of(p.x + x, p.z + z)
+			var s := st.struct_at(cell)
+			if st.moat_at(cell) or (s != null and s.alive()):
+				return false
+	return p.distance_to(start) < 6.0
+
+
 func _phoenix_egg() -> bool:
 	if not Defs.ENEMIES.has("phoenix"):
 		print("  У Орды нет феникса")

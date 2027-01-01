@@ -14,6 +14,7 @@ static var _plumage: StandardMaterial3D
 
 var _bird := Node3D.new()
 var _egg := Node3D.new()
+var _nest: MeshInstance3D
 var _head: MeshInstance3D
 var _cap: MeshInstance3D
 var _wings: Array[MeshInstance3D] = []
@@ -31,7 +32,7 @@ var _seq := -1
 
 
 static func prime() -> void:
-	for key in ["body", "head", "wing", "tip", "tail", "shell", "cap"]:
+	for key in ["body", "head", "wing", "tip", "tail", "shell", "cap", "nest"]:
 		if not _parts.has(key):
 			_parts[key] = _bake(key)
 
@@ -54,6 +55,9 @@ func _init(in_shell := false) -> void:
 		var plume := _part("tail", _bird, Vector3(i * 0.135, 0.02, 0.64))
 		plume.scale.z = 1.0 - absf(i) * 0.19
 		_tail.append(plume)
+	_nest = _part("nest", model, Vector3.ZERO)
+	_nest.visible = in_shell
+	_egg.position.y = 0.16
 	_part("shell", _egg, Vector3.ZERO)
 	_cap = _part("cap", _egg, Vector3.ZERO)
 	_egg.visible = in_shell
@@ -114,6 +118,16 @@ static func _bake(key: String) -> ArrayMesh:
 			_quill(parts, Vector3.ZERO, Vector3(0, -0.45, 4.24), 0.32, RED, FIRE, 0.42)
 			_quill(parts, Vector3(0, 0.10, 0.1), Vector3(0, -0.26, 3.74), 0.17, AMBER, RED, 0.42)
 			_quill(parts, Vector3(0, 0.16, 0.1), Vector3(0, -0.22, 3.19), 0.062, IVORY, AMBER, 0.36)
+		"nest":
+			# Перья уложены по касательной. Внутренние угли просвечивают между концами.
+			for i in 18:
+				var a := TAU * i / 18
+				var side := Vector3(cos(a), 0, sin(a))
+				var along := Vector3(-side.z, 0, side.x)
+				var base := side * 0.68 + Vector3.UP * 0.15
+				var tip := side * 1.04 + along * 0.89 + Vector3.UP * (0.31 + 0.16 * (i % 3))
+				_quill(parts, base - along * 0.57, tip, 0.27, COAL, RED, -0.08)
+				_quill(parts, base + Vector3.UP * 0.13 - along * 0.48, tip + Vector3.UP * 0.09, 0.12, FIRE, SUN if i % 3 == 0 else AMBER, -0.05)
 		"cap", "shell":
 			_shell(parts, key == "cap")
 	parts.index()
@@ -223,8 +237,9 @@ static func _shell(s: SurfaceTool, cap: bool) -> void:
 		if not last.is_empty():
 			for j in 18:
 				var n := (j + 1) % 18
-				var a: Color = tone[i - 1]
-				var b: Color = tone[i]
+				var shade := 0.22 * (1.0 - cos(TAU * j / 18 - 0.65))
+				var a: Color = tone[i - 1].darkened(shade)
+				var b: Color = tone[i].darkened(shade)
 				if j % 2 == 1:
 					a = a.darkened(0.14)
 					b = b.darkened(0.14)
@@ -250,13 +265,14 @@ func animate(st: GameState, e: GameState.Enemy, fog: FogView, dt: float, hints: 
 	var egg := e.egg_time > 0.0 and e.egg_time <= Defs.PHOENIX_HATCH
 	var falling := e.egg_time > Defs.PHOENIX_HATCH
 	var hatch := 1.0 - smoothstep(0.0, 0.7, e.egg_time) if egg else 0.0
+	_nest.visible = egg
 	_egg.visible = egg
 	_bird.visible = not egg or hatch > 0.0
 	if _label.visible != (egg and hints):
 		_label.visible = egg and hints
 		var tint := Color(1.0, 0.48, 0.08, 0.68) if _label.visible else Color.TRANSPARENT
 		for piece: MeshInstance3D in _egg.get_children():
-			piece.set_instance_shader_parameter("xray", tint)
+			piece.set_instance_shader_parameter("xray", tint.lightened(0.55) if piece == _cap else tint)
 	_bar.position.y = 2.66 if egg else 3.65
 	if egg:
 		_label.text = "Разбейте яйцо · %d с" % ceili(e.egg_time)
@@ -297,6 +313,7 @@ func die(bury: bool = true, ground_y: float = NAN, settled: bool = false) -> voi
 	_coals.hide()
 	if _egg.visible:
 		_bird.hide()
+		_nest.hide()
 		_egg.hide()
 	super(bury, ground_y, settled)
 

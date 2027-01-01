@@ -748,6 +748,7 @@ const WEB_CD := 9.0
 const WEB_GRACE := 3.0
 const WEB_RANGE := 7.0
 const WEB_RADIUS := 0.8
+const PHOENIX_NEST_RADIUS := 1.5
 const PHOENIX_FALL := 0.8
 const PHOENIX_HATCH := 8.0
 const PHOENIX_EGG_HP := 96.0

@@ -17,6 +17,11 @@ static func _dry(st: GameState, p: Vector3) -> bool:
 static func _safe(st: GameState, p: Vector3) -> bool:
 	if not _dry(st, p):
 		return false
+	# Центр бывает на суше, а перья и край скорлупы уже в кладке.
+	for x in [-1, 0, 1]:
+		for z in [-1, 0, 1]:
+			if (x != 0 or z != 0) and not _dry(st, p + Vector3(x, 0, z) * Defs.PHOENIX_NEST_RADIUS):
+				return false
 	# Узкая полоса между водой и кладкой может не оставить места для замаха.
 	for dir: Vector3 in [Vector3.LEFT, Vector3.RIGHT, Vector3.BACK, Vector3.FORWARD]:
 		if _dry(st, p + dir * Defs.CELL):
