@@ -3318,7 +3318,7 @@ func _update_light(dt: float) -> void:
 	sun.rotation_degrees = Vector3(lerpf(lerpf(-54.0, -30.0, dusk), -18.0, n), lerpf(lerpf(-34.0, -62.0, dusk), -78.0, n), 0)
 	# У низкой луны длинные тени. Дальние концы смягчаем, сохраняя направление заката.
 	sun.light_angular_distance = 1.8 * n
-	sun.shadow_opacity = lerpf(1.0, 0.60, n)
+	sun.shadow_opacity = lerpf(0.82, 0.60, n)
 	# В тени зубцов бойцы и трава раньше проваливались в чёрный.
 	# Небо оставляет блики на металле, рассеянный свет возвращает цвет в тени.
 	env.ambient_light_energy = lerpf(0.42, 0.65, n)

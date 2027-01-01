@@ -59,7 +59,7 @@ void fragment() {
 		float b = texture(noise_tex, wpos.xz * 0.17 - flow * 1.7 + vec2(0.4, 0.2)).r;
 		float w = a * 0.6 + b * 0.4;
 		vec3 c = mix(deep, shallow, smoothstep(0.35, 0.75, w));
-		ALBEDO = mix(c, vec3(0.85, 0.93, 0.95), smoothstep(0.71, 0.76, w) * 0.55);
+		ALBEDO = mix(c, vec3(0.85, 0.93, 0.95), smoothstep(0.71, 0.81, w) * 0.27);
 		ROUGHNESS = 0.12;
 		METALLIC = 0.25;
 		SPECULAR = 0.7;
@@ -82,7 +82,7 @@ void fragment() {
 		float mid = 1.0 - smoothstep(0.6, 5.9, abs(profile.x) + 1.6 * (broad - 0.5));
 		float sand = texture(noise_tex, wpos.xz * 0.087 + 0.06 * (vec2(ripple, chop) - 0.5)).r;
 		vec3 bank = mix(vec3(0.054, 0.262, 0.191), vec3(0.213, 0.434, 0.244), sand);
-		vec3 channel = mix(vec3(0.013, 0.218, 0.21), vec3(0.007, 0.093, 0.161), mid);
+		vec3 channel = mix(vec3(0.013, 0.193, 0.195), vec3(0.006, 0.074, 0.133), mid);
 		vec3 color = mix(bank, channel, depth);
 		color *= 0.73 + (broad - 0.35) * 0.84 + 0.28 * ripple;
 		color += vec3(0.012, 0.131, 0.115) * smoothstep(0.54, 0.86, ripple + (broad - 0.5) * 0.53);
@@ -107,16 +107,20 @@ void fragment() {
 		}
 		vec3 normal = normalize(mat3(VIEW_MATRIX) * vec3(0.14 * (chop - 0.5), 1.0, 0.32 * (ripple + chop - 1.0)));
 		if (shoal && UV2.x < 0.5) {
-			vec3 scales = COLOR.rgb * mix(vec3(0.21, 0.63, 0.73), vec3(1.0, 0.36, 0.045), fish.y);
+			vec3 scales = COLOR.rgb * mix(vec3(0.43, 0.77, 0.74), vec3(1.0, 0.46, 0.061), fish.y);
 			float flash = (0.67 + 0.64 * fleck) * (0.86 + 0.14 * sin(clock * 6.8 + fish.x));
-			color = mix(scales * flash, color, clamp(0.13 + immersion * 0.99, 0.24, 0.69));
+			color = mix(scales * flash, color, clamp(0.09 + immersion * 0.92, 0.18, 0.67));
 			// Холодный блик на чешуе при низкой луне слабеет с глубиной.
 			color += moon * COLOR.rgb * vec3(0.21, 0.28, 0.32) * flash * (1.0 - immersion);
 			normal = normalize(mix(normal, FRONT_FACING ? NORMAL : -NORMAL, 0.61));
 		}
-		float sheen = edge * 0.52 + ribbon * 0.36 + sparkle * 0.77 + wake;
-		ALBEDO = mix(color, vec3(0.78, 0.97, 1.0), clamp(sheen, 0.0, 1.0));
-		ROUGHNESS = 0.235 - 0.1 * sparkle;
+		// Блик от ряби не должен перекрывать силуэт плывущей рыбы.
+		float sheen = edge * 0.50 + ribbon * 0.24 + sparkle * 0.39 + wake;
+		if (shoal && UV2.x < 0.5) {
+			sheen *= 0.19;
+		}
+		ALBEDO = mix(color, vec3(0.66, 0.91, 0.96), clamp(sheen, 0.0, 1.0));
+		ROUGHNESS = 0.28 - 0.09 * sparkle;
 		METALLIC = 0.04;
 		SPECULAR = 0.43;
 		NORMAL = normal;

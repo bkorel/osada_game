@@ -36,7 +36,7 @@ void fragment() {
 		float grass = smoothstep(2.6, 4.6, UV.x) * smoothstep(28.0, 31.5, max(abs(wpos.x), abs(wpos.z)));
 		// Крупные пятна общие с корнями в grass.gdshader, мелкие зависят от зерна карты.
 		float clearing = smoothstep(0.28, 0.72, big);
-		vec3 turf = mix(vec3(0.096, 0.190, 0.069), vec3(0.190, 0.263, 0.096), clearing);
+		vec3 turf = mix(vec3(0.089, 0.175, 0.061), vec3(0.165, 0.238, 0.080), clearing);
 		turf *= mix(0.90, 1.08, patch);
 		// Узкие тропы уже вписаны в цвет вершин. Не закрашиваем их зеленью.
 		float meadow = smoothstep(0.0, 0.08, c.g - c.r);
