@@ -892,6 +892,17 @@ const NIGHT_PLAN := [
 ]
 
 const WAVE_CAP := 110
+# После победы повторяются пять поздних составов. Растёт общий отряд,
+# но свободные места в бою ждут и подкрепления, и десант.
+const WAVE_CYCLE := 5
+const RANK_BUDGET := 20         # проценты от исходного бюджета, без сложного процента
+const RANK_HP := 15
+const RANK_DAMAGE := 10
+const RANK_EXTRA := 10
+const RANK_WAVE_MAX := 220
+const RANK_DEPLOY := 2          # за тик из очереди и десанта вместе, даже после долгой задержки
+const RANK_SPAN := 115.0
+const RANK_STEP := 0.65
 # Дозор замечает вторую колонну, когда закончился выход первой.
 const FLANK_FIRST := 8
 const FLANK_GAP_MIN := 2
@@ -986,6 +997,31 @@ const CAMPS := [
 	{"at": Vector3(56, 0, -76), "kind": "wolf", "n": 4},
 	{"at": Vector3(-74, 0, -18), "kind": "wolf", "n": 3},
 ]
+
+
+static func wave_rank(day: int) -> int:
+	return 0 if day <= NIGHTS else 1 + (day - NIGHTS - 1) / WAVE_CYCLE
+
+
+static func wave_day(day: int) -> int:
+	return maxi(day, 1) if day <= NIGHTS else NIGHTS - WAVE_CYCLE + 1 + (day - NIGHTS - 1) % WAVE_CYCLE
+
+
+static func wave_plan(day: int) -> Dictionary:
+	var plan: Dictionary = NIGHT_PLAN[wave_day(day) - 1]
+	if day <= NIGHTS:
+		return plan
+	var late := plan.duplicate()
+	late.budget = float(plan.budget) * (100 + wave_rank(day) * RANK_BUDGET) / 100.0
+	return late
+
+
+static func wave_cap(day: int) -> int:
+	return mini(WAVE_CAP + wave_rank(day) * RANK_EXTRA, RANK_WAVE_MAX)
+
+
+static func rank_note(rank: int) -> String:
+	return "Ранг %d · здоровье +%d%% · урон +%d%%" % [rank, rank * RANK_HP, rank * RANK_DAMAGE]
 
 
 static func shot_air(kind: String) -> bool:

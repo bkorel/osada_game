@@ -83,6 +83,7 @@ var _nodes_dirty := false
 var _nodes_ready := 0.0          # раньше этого времени поле из-за залежей не пересобираем
 var _sprout_dirty := false       # саженец стал деревом: клетка закрылась, пути своих устарели
 var _queue: Array = []
+var _wave_room := Defs.WAVE_CAP
 var _draft: Array = []
 var _draft_day := -1
 var _draft_players := 0
@@ -1749,7 +1750,7 @@ func _observe_workshops(dirs: Array) -> Dictionary:
 
 
 func _tick_reinforcements() -> void:
-	var plan: Dictionary = Defs.NIGHT_PLAN[clampi(st.day - 1, 0, Defs.NIGHT_PLAN.size() - 1)]
+	var plan := Defs.wave_plan(st.day)
 	var dirs := _night_bases(plan["faction"])
 	var seen := _observe_workshops(dirs)
 	if seen.is_empty() or (_intel_day == st.day and _camp_intel == seen and _draft_players == players):
@@ -1790,7 +1791,7 @@ func _scout_omen(plan: Dictionary) -> String:
 
 ## Доклад дозора: стороны/фракция/примета и текст знамени. Одна функция — и событие, и подсказка.
 func scout_report() -> Dictionary:
-	var plan: Dictionary = Defs.NIGHT_PLAN[clampi(st.day - 1, 0, Defs.NIGHT_PLAN.size() - 1)]
+	var plan := Defs.wave_plan(st.day)
 	var faction := String(plan["faction"])
 	var dirs: Array = []
 	var omen := ""
@@ -1811,6 +1812,8 @@ func scout_report() -> Dictionary:
 		sub = "%s. Враг идёт %s." % [fac_name, " и ".join(names)]
 		if omen != "" and Defs.ENEMIES.has(omen):
 			sub += " Примета: %s." % String(Defs.ENEMIES[omen]["name"]).to_lower()
+	if st.day > Defs.NIGHTS:
+		sub += "\n" + Defs.rank_note(Defs.wave_rank(st.day))
 	return {"faction": faction, "dirs": dirs, "omen": omen, "title": title, "sub": sub}
 
 
@@ -2008,19 +2011,34 @@ func _plan_flanks() -> void:
 	var saved := rng.state
 	var night := Defs.FLANK_FIRST
 	while night <= Defs.NIGHTS:
-		var plan: Dictionary = Defs.NIGHT_PLAN[night - 1]
-		var lanes: Array = []
-		for lane in Defs.BASES.size():
-			if Defs.BASES[lane]["faction"] != plan["faction"]:
-				lanes.append(lane)
-		_flank_days[night] = lanes[rng.randi_range(0, lanes.size() - 1)]
+		_pick_flank(night)
 		night += rng.randi_range(Defs.FLANK_GAP_MIN, Defs.FLANK_GAP_MAX)
+	# На стыке кругов нельзя получить два обхода подряд. Первый берём по
+	# расписанию, затем интервалы 2 и 3 вместе дают ровно один круг.
+	_pick_flank(night)
+	_pick_flank(night + Defs.FLANK_GAP_MIN)
 	rng.state = saved
+
+
+func _pick_flank(night: int) -> void:
+	var plan := Defs.wave_plan(night)
+	var lanes: Array = []
+	for lane in Defs.BASES.size():
+		if Defs.BASES[lane]["faction"] != plan["faction"]:
+			lanes.append(lane)
+	_flank_days[night] = lanes[rng.randi_range(0, lanes.size() - 1)]
+
+
+func _flank_lane() -> int:
+	var day := st.day
+	if day > Defs.NIGHTS:
+		day = Defs.wave_day(day) + Defs.WAVE_CYCLE
+	return int(_flank_days.get(day, -1))
 
 
 ## В ночь всех сил набираем из четырёх лагерей, но одни ворота молчат до обхода.
 func _main_dirs(dirs: Array) -> Array:
-	var lane := int(_flank_days.get(st.day, -1))
+	var lane := _flank_lane()
 	if lane not in dirs:
 		return dirs
 	var main := dirs.duplicate()
@@ -2037,9 +2055,9 @@ func _move_column(item: Dictionary, lane: int) -> void:
 ## Резерв остаётся в той же очереди: он входит в остаток волны и отступает
 ## по пределу ночи наравне со всеми. Распределяем уже после прибавок лагерей.
 func _reserve_flank(dirs: Array, returned: int) -> void:
-	if not _flank_days.has(st.day):
+	var lane := _flank_lane()
+	if lane < 0:
 		return
-	var lane := int(_flank_days[st.day])
 	var count := roundi(_queue.size() * Defs.FLANK_SHARE)
 	if count <= 0:
 		return
@@ -2106,6 +2124,7 @@ func _prepare_wave(plan: Dictionary, dirs: Array) -> void:
 	_draft_day = st.day
 	_draft_players = players
 	_draft_start = rng.state
+	var cap := Defs.wave_cap(st.day)
 	var budget := float(plan["budget"]) * (1.0 + Defs.PARTY_BUDGET * (players - 1))
 	var mix: Dictionary = plan["mix"]
 	var total_w := 0.0
@@ -2121,7 +2140,7 @@ func _prepare_wave(plan: Dictionary, dirs: Array) -> void:
 		var need := float(Defs.ENEMIES[kind]["cost"])
 		key = String(kind)
 		for _n in int(sure[kind]):
-			if units.size() >= Defs.WAVE_CAP or need > budget:
+			if units.size() >= cap or need > budget:
 				break
 			budget -= need
 			units.append(key)
@@ -2134,12 +2153,12 @@ func _prepare_wave(plan: Dictionary, dirs: Array) -> void:
 		var need := float(info["cost"])
 		key = String(kind)
 		for _slot in dirs.size():
-			if units.size() >= Defs.WAVE_CAP or need > budget:
+			if units.size() >= cap or need > budget:
 				break
 			budget -= need
 			units.append(key)
 	var guard := 0
-	while units.size() < Defs.WAVE_CAP and guard < 600:
+	while units.size() < cap and guard < 600:
 		guard += 1
 		if not _mix_fits(mix, budget):
 			break
@@ -2179,7 +2198,7 @@ func _start_night() -> void:
 			_tail_hero = h.id
 			_tail_left = Defs.WAVE_TAIL
 			break
-	var plan: Dictionary = Defs.NIGHT_PLAN[clampi(st.day - 1, 0, Defs.NIGHT_PLAN.size() - 1)]
+	var plan := Defs.wave_plan(st.day)
 	var dirs := _night_bases(String(plan["faction"]))
 	_prepare_wave(plan, dirs)
 	if rng.state == _draft_start:
@@ -2217,6 +2236,8 @@ func _start_night() -> void:
 		slot_of.append(dirs.find(site.camp))
 	_queue.clear()
 	var span := minf(50.0, units.size() * 0.9)
+	if st.day > Defs.NIGHTS:
+		span = maxf(span, minf(Defs.RANK_SPAN, units.size() * Defs.RANK_STEP))
 	for i in units.size():
 		var from: Vector3 = _base_gate(int(dirs[slot_of[i]]))
 		_queue.append({"t": 3.0 + span * i / maxf(units.size(), 1.0), "kind": units[i], "pos": from + Vector3(rng.randf_range(-5, 5), 0, rng.randf_range(-5, 5)), "lane": dirs[slot_of[i]]})
@@ -2227,7 +2248,7 @@ func _start_night() -> void:
 	# Щиты и знамёна набираются только по плану, иначе обе роли встретятся на шестую ночь.
 	var fresh := _queue.size()
 	for kind in _retreated:
-		if _queue.size() >= Defs.WAVE_CAP:
+		if _queue.size() >= Defs.wave_cap(st.day):
 			break
 		if kind == "shieldbearer" or kind == "banner_orc":
 			continue
@@ -2248,6 +2269,15 @@ func _start_night() -> void:
 func _tick_spawns(_dt: float) -> void:
 	if st.phase != "night":
 		return
+	# Большая очередь не превращается в толпу за один тик после взрыва.
+	# Оставшиеся места делят между собой десант и поднятые некромантом.
+	var late := st.day > Defs.NIGHTS
+	if late:
+		_wave_room = Defs.WAVE_CAP
+		for e: GameState.Enemy in st.enemies.values():
+			if e.camp < 0 and e.alive:
+				_wave_room -= 1
+		_wave_room = mini(_wave_room, Defs.RANK_DEPLOY)
 	while not _queue.is_empty():
 		if _queue[0].has("flank"):
 			_warn_flank(_queue[0]["flank"])
@@ -2261,6 +2291,10 @@ func _tick_spawns(_dt: float) -> void:
 			_emit(st.flank_event(-1, 0.0))
 		elif left > 0.0:
 			return
+		if late:
+			if _wave_room <= 0:
+				return
+			_wave_room -= 1
 		var item: Dictionary = _queue.pop_front()
 		var born := spawn_enemy(item["kind"], item["pos"])
 		var lane := int(item.get("lane", -1))
@@ -2282,7 +2316,9 @@ func spawn_enemy(kind: String, pos: Vector3, camp: int = -1) -> GameState.Enemy:
 	e.pos = Vector3(pos.x, st.ground(pos.x, pos.z), pos.z)
 	e.home = e.pos
 	e.camp = camp
-	e.max_hp = float(d["hp"]) * (1.0 + Defs.PARTY_HP * (players - 1))
+	e.wave_rank = Defs.wave_rank(st.day) if camp < 0 and st.is_night() else 0
+	e.pair = players == 2
+	e.max_hp = e.full_hp()
 	e.hp = e.max_hp
 	e.lift = float(d.get("alt", 0.0))
 	e.yaw = atan2(e.pos.x, e.pos.z)
@@ -3510,7 +3546,7 @@ func _move_enemy(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
 			if absf(e.pos.z - field.pos.z) > Defs.FARM_HALF.y + Defs.FARM_FIRE_REACH:
 				continue
 			if field.alive() and field.burn <= 0.0 and st.farm_gap(field, e.pos) <= Defs.FARM_FIRE_REACH:
-				_ignite(field, Defs.FARM_FIRE)
+				_ignite(field, Defs.FARM_FIRE, e.wave_rank)
 				_struct_changed(field)
 	e.cd = maxf(e.cd - dt, 0.0)
 	e.repath -= dt
@@ -4267,7 +4303,7 @@ func _strike(e: GameState.Enemy, d: Dictionary) -> void:
 			s.dir = (aim - s.pos).normalized()
 			s.speed = 30.0
 			s.dur = (aim - s.pos).length() / s.speed + 0.25
-			s.dmg = float(d["dmg"])
+			s.dmg = e.damage(d["dmg"])
 			s.foe = true
 			_fx("combat_sound", s.pos, "enemy_bow")
 			return
@@ -4295,7 +4331,7 @@ func _strike(e: GameState.Enemy, d: Dictionary) -> void:
 					return
 				if absf(e.lift - _griffin_lift(_aim.soldier)) > float(d["reach"]) + 2.0:
 					return
-			_damage_aim(float(d["dmg"]), e.kind)
+			_damage_aim(e.damage(d["dmg"]), e.kind)
 		return
 	if e.target_struct < 0:
 		if role == "lich":
@@ -4311,7 +4347,7 @@ func _strike(e: GameState.Enemy, d: Dictionary) -> void:
 		if bool(d.get("lob", false)):
 			if _dist_to_cells(e.pos, s.cells) <= float(d["reach"]):
 				var hit_at := (e.pos + s.pos) * 0.5 + Vector3(0, 1.2, 0)
-				_damage_struct(s, float(d["struct"]), hit_at, e.kind)
+				_damage_struct(s, e.damage(d["struct"]), hit_at, e.kind)
 				return
 			_loose_lob(e, d, s.pos, s.id)
 			return
@@ -4322,15 +4358,15 @@ func _strike(e: GameState.Enemy, d: Dictionary) -> void:
 		var dist := _xz(shot.from, shot.to)
 		shot.dur = 1.1 + dist / 32.0
 		shot.arc = 4.0 + dist * 0.16
-		shot.dmg = float(d["dmg"])
-		shot.struct_dmg = float(d["struct"])
+		shot.dmg = e.damage(d["dmg"])
+		shot.struct_dmg = e.damage(d["struct"])
 		shot.radius = float(d["splash"])
 		shot.foe = true
 		shot.target_struct = s.id
 		return
 	var hit_at := (e.pos + s.pos) * 0.5 + Vector3(0, 1.2, 0)
 	if role == "bomber":
-		_blast(s.pos, float(d["splash"]), float(d["dmg"]), float(d["struct"]), s.id, false, null, e.kind)
+		_blast(s.pos, float(d["splash"]), e.damage(d["dmg"]), e.damage(d["struct"]), s.id, false, null, e.kind)
 		var before := e.hp
 		e.alive = false
 		e.hp = 0.0
@@ -4341,7 +4377,7 @@ func _strike(e: GameState.Enemy, d: Dictionary) -> void:
 		_float_hurt(_num_key("e", e.id), before, e.pos + Vector3(0, 1.0 + e.lift, 0), "foe", true)
 		_fx("boom", e.pos, 1.3)
 		return
-	var amount := float(d["struct"])
+	var amount := e.damage(d["struct"])
 	if Defs.STRUCT[s.kind].get("repair", "") == "wood":
 		amount *= float(d.get("wood_bonus", 1.0))
 	_damage_struct(s, amount, hit_at, e.kind)
@@ -4782,15 +4818,15 @@ func _drake_breath(e: GameState.Enemy, d: Dictionary, job: Dictionary) -> void:
 	var at: Vector3 = job["at"]
 	var radius := float(d["scorch"])
 	var burn: Dictionary = d["burn"]
-	var amount := float(d["struct"])
-	var body := float(d["dmg"])
+	var amount := e.damage(d["struct"])
+	var body := e.damage(d["dmg"])
 	for s: GameState.Struct in st.structs:
 		if not s.breakable() or not s.alive() or s.camp >= 0 or s.kind == "bridge":
 			continue
 		if _xz(s.pos, at) > radius:
 			continue
 		if _wood_target(s):
-			_ignite(s, burn)
+			_ignite(s, burn, e.wave_rank)
 		_damage_struct(s, amount, s.pos + Vector3(0, 1.5, 0), "", -1, e.kind)
 	for h: GameState.Hero in st.heroes.values():
 		if h.alive and _xz(h.pos, at) <= radius:
@@ -4813,8 +4849,8 @@ func _drake_bite(e: GameState.Enemy, d: Dictionary, job: Dictionary) -> void:
 			var hit_at := (e.pos + s.pos) * 0.5 + Vector3(0, 1.2, 0)
 			if s.kind == "wall":
 				hit_at = e.pos + Vector3.UP * e.lift
-			_damage_struct(s, float(d["struct"]), hit_at, e.kind)
-	var body := float(d["dmg"])
+			_damage_struct(s, e.damage(d["struct"]), hit_at, e.kind)
+	var body := e.damage(d["dmg"])
 	for h: GameState.Hero in st.heroes.values():
 		if h.alive and _xz(e.pos, h.pos) <= reach + Defs.HERO_RADIUS:
 			_note_torch_hit(h.pos)
@@ -4939,16 +4975,17 @@ func _loose_fire(e: GameState.Enemy, d: Dictionary) -> void:
 		if not _wood_target(s):
 			return
 		aim = s.pos + Vector3(0, 1.8, 0)
-		struct_dmg = float(d["struct"])
+		struct_dmg = e.damage(d["struct"])
 		struct_id = s.id
 	elif e.target_hero >= 0 or e.target_soldier >= 0:
 		if not _load_target(e) or not _aim_alive():
 			return
 		aim = _aim.pos + Vector3(0, 1.0, 0)
-		hero_dmg = float(d["dmg"])
+		hero_dmg = e.damage(d["dmg"])
 	else:
 		return
 	var shot := _shot("fire_arrow", origin)
+	shot.burn_rank = e.wave_rank
 	shot.from = origin
 	shot.to = aim
 	var flat := aim - origin
@@ -4980,7 +5017,7 @@ func _loose_blob(e: GameState.Enemy, d: Dictionary) -> void:
 	var dist := _xz(origin, aim)
 	shot.dur = 0.55 + dist / 22.0
 	shot.arc = 6.0 + dist * 0.12
-	shot.dmg = float(d["dmg"])
+	shot.dmg = e.damage(d["dmg"])
 	shot.foe = true
 	_fx("combat_cast", origin, e.kind)
 
@@ -5284,6 +5321,8 @@ func _tower_land(e: GameState.Enemy, d: Dictionary, job: Dictionary) -> void:
 			_drop.erase(e.id)
 		return
 	if st.time < float(job["next"]):
+		return
+	if e.wave_rank > 0 and _born.size() >= _wave_room:
 		return
 	_born.append([String(crew[sent]), _tower_spot(e, int(job["wall"]), sent)])
 	sent += 1
@@ -5657,8 +5696,8 @@ func _zeppelin_loose(e: GameState.Enemy, d: Dictionary) -> void:
 	var dist := _xz(shot.from, shot.to)
 	shot.dur = 0.55 + dist / 22.0
 	shot.arc = 1.2
-	shot.dmg = float(d["dmg"])
-	shot.struct_dmg = float(d["struct"])
+	shot.dmg = e.damage(d["dmg"])
+	shot.struct_dmg = e.damage(d["struct"])
 	shot.radius = float(d["splash"])
 	shot.foe = true
 	shot.target_struct = wall.id
@@ -5713,6 +5752,8 @@ func _zeppelin_land(e: GameState.Enemy, d: Dictionary, job: Dictionary) -> void:
 			_drop.erase(e.id)
 		return
 	if st.time < float(job["next"]):
+		return
+	if e.wave_rank > 0 and _born.size() >= _wave_room:
 		return
 	_born.append([String(crew[sent]), _tower_spot(e, int(job["wall"]), sent)])
 	sent += 1
@@ -5915,8 +5956,8 @@ func _loose_lob(e: GameState.Enemy, d: Dictionary, aim: Vector3, struct_id: int)
 	var dist := _xz(origin, land)
 	shot.dur = 1.15 + dist / 28.0
 	shot.arc = _lob_arc(origin, land, struct_id)
-	shot.dmg = float(d["dmg"])
-	shot.struct_dmg = float(d["struct"])
+	shot.dmg = e.damage(d["dmg"])
+	shot.struct_dmg = e.damage(d["struct"])
 	shot.radius = float(d["splash"])
 	shot.foe = true
 	# Метка навеса лежит в hit: отдельного поля у снаряда нет, снимок его не возит.
@@ -6501,8 +6542,8 @@ func _frost_breath(e: GameState.Enemy, d: Dictionary, job: Dictionary) -> void:
 	var at: Vector3 = job["at"]
 	var radius := float(d["scorch"])
 	var frost: Dictionary = d["frost"]
-	var amount := float(d["struct"])
-	var body := float(d["dmg"])
+	var amount := e.damage(d["struct"])
+	var body := e.damage(d["dmg"])
 	for s: GameState.Struct in st.structs:
 		if not s.breakable() or not s.alive() or s.camp >= 0 or s.kind == "bridge":
 			continue
@@ -6533,12 +6574,12 @@ func _sip(e: GameState.Enemy, d: Dictionary) -> void:
 	if _aim.hero != null:
 		before = _aim.hero.hp
 		_note_torch_hit(_aim.hero.pos)
-		_damage_hero(_aim.hero, float(d["dmg"]), e.kind)
+		_damage_hero(_aim.hero, e.damage(d["dmg"]), e.kind)
 		after = _aim.hero.hp
 	elif _aim.soldier != null:
 		before = _aim.soldier.hp
 		_note_torch_hit(_aim.soldier.pos)
-		_damage_soldier(_aim.soldier, float(d["dmg"]), e.kind)
+		_damage_soldier(_aim.soldier, e.damage(d["dmg"]), e.kind)
 		after = _aim.soldier.hp
 	var taken := maxf(before - after, 0.0)
 	if taken <= 0.0:
@@ -6740,7 +6781,7 @@ func _loose_cloud(e: GameState.Enemy, d: Dictionary) -> void:
 	var span := _xz(origin, land)
 	shot.dur = 0.9 + span / 24.0
 	shot.arc = _lob_arc(origin, land, -1)
-	shot.dmg = float(spec["dps"])
+	shot.dmg = e.damage(spec["dps"])
 	shot.radius = float(spec["splash"])
 	shot.hang = float(spec["hang"])
 	shot.foe = true
@@ -6959,6 +7000,8 @@ func _raise_pick(spec: Dictionary, bulk: bool) -> String:
 
 
 func _raise_near(e: GameState.Enemy, spec: Dictionary) -> void:
+	if e.wave_rank > 0 and _born.size() >= _wave_room:
+		return
 	if _risen_living(false) >= int(spec["cap"]):
 		return
 	var radius := float(spec["range"])
@@ -7180,9 +7223,9 @@ func _tick_shots(dt: float) -> void:
 
 ## Срок ставит заново тот, кто зажёг. Скорость горения — его, пока огонь не сбит и не погас.
 ## Событие — когда огонь погас, строение пало, просело за 40% или ушло больше 4% прочности.
-func _ignite(s: GameState.Struct, burn: Dictionary) -> void:
+func _ignite(s: GameState.Struct, burn: Dictionary, rank: int = 0) -> void:
 	s.burn = float(burn["time"])
-	_burn_rate[s.id] = float(burn["dps"])
+	_burn_rate[s.id] = float(burn["dps"]) * (1.0 + rank * Defs.RANK_DAMAGE / 100.0)
 
 
 func _tick_burn(dt: float) -> void:
@@ -7286,7 +7329,7 @@ func _land_fire(s: GameState.Shot) -> void:
 		if not _wood_target(b):
 			return
 		var spec: Dictionary = Defs.ENEMIES["fire_archer"]["burn"]
-		_ignite(b, spec)
+		_ignite(b, spec, s.burn_rank)
 		_damage_struct(b, s.struct_dmg, s.to, "", -1, s.kind)
 		return
 	for h: GameState.Hero in st.heroes.values():

@@ -7,6 +7,7 @@ signal landed(at: Vector3)
 
 static var _looped := {}
 static var _bar_mesh: QuadMesh
+static var _crest_mesh: QuadMesh
 static var _bar_mat: ShaderMaterial
 # Доля ночи общая для огней и накладки. На закате обновляем один материал на всю стаю.
 static var night := 0.0:
@@ -46,6 +47,7 @@ var _fall_hold := false
 var _offscreen := false
 var _shadow_want := false
 var _bar: MeshInstance3D
+var _ranked := false
 var _meshes: Array = []
 var _flash := 0.0
 var _flash_peak := 0.0
@@ -1155,6 +1157,17 @@ class LadderPose extends SkeletonModifier3D:
 		rig.set_bone_global_pose(bone, pose)
 
 
+## Знак и полоска делят один прямоугольник. Не добавляем узлов над каждым бойцом.
+func mark_rank(rank: int, color: Color) -> void:
+	_ranked = true
+	if _crest_mesh == null:
+		_crest_mesh = QuadMesh.new()
+		_crest_mesh.size = Vector2(1.5, 0.52)
+	_bar.mesh = _crest_mesh
+	_bar.position.y = height + 0.625
+	_bar.set_instance_shader_parameter("crest", Vector4(color.r, color.g, color.b, rank))
+
+
 ## В bar.gdshader базис фигуры заменён осями камеры, размер задаёт сама сетка.
 func health_rect(cam: Camera3D) -> Rect2:
 	if _bar == null or not _bar.is_visible_in_tree():
@@ -1170,8 +1183,9 @@ func health_rect(cam: Camera3D) -> Rect2:
 
 
 func set_hp(frac: float, show_full: bool = false) -> void:
-	_bar.visible = _marks and not _dead and (frac < 0.999 or show_full)
-	_bar.set_instance_shader_parameter("frac", clampf(frac, 0.0, 1.0))
+	var show_bar := frac < 0.999 or show_full
+	_bar.visible = _marks and not _dead and (show_bar or _ranked)
+	_bar.set_instance_shader_parameter("frac", clampf(frac, 0.0, 1.0) if show_bar else -1.0)
 
 
 ## Полоска, силуэт, лунный свет и вспышка. В серой зоне их нет: они рисуются поверх тумана.
@@ -1405,6 +1419,9 @@ func die(bury: bool = true, ground_y: float = NAN, settled: bool = false) -> voi
 	if hero_tools != null:
 		hero_tools.reset_actions()
 	_dead = true
+	if _ranked:
+		for mi: MeshInstance3D in _meshes:
+			mi.set_instance_shader_parameter("rank_light", Vector4.ZERO)
 	if _ladder != null:
 		_ladder.active = false
 	_clear_impact()

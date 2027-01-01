@@ -177,6 +177,8 @@ class Hero:
 class Enemy:
 	var id := 0
 	var kind := ""
+	var wave_rank := 0
+	var pair := false              # численность на выходе, до возможного ухода напарника
 	var pos := Vector3.ZERO
 	var yaw := 0.0
 	var hp := 1.0
@@ -217,6 +219,13 @@ class Enemy:
 	var haul_n := 0                # сколько несёт на склад базы; хост, в снимок не входит
 	var haul_res := ""             # wood | stone | iron, пока руки заняты
 	var haul_node := -1            # залежь, к которой идёт; −1 — несёт на склад или стоит
+
+	func full_hp() -> float:
+		var base := float(Defs.ENEMIES[kind].hp) * (1.0 + Defs.PARTY_HP * int(pair))
+		return base * (1.0 + wave_rank * Defs.RANK_HP / 100.0)
+
+	func damage(base: float) -> float:
+		return base * (1.0 + wave_rank * Defs.RANK_DAMAGE / 100.0)
 
 
 const _LADDER_BIT := 0x8000  # лестница и расчёт орудия взаимно исключаются
@@ -313,6 +322,7 @@ class Shot:
 	var speed := 0.0
 	var foe := false               # выпущен врагом
 	var foe_kind := ""             # вид метателя при выпуске валуна, только у хоста
+	var burn_rank := 0             # урон огня определён в момент выстрела
 	var dmg := 0.0
 	var struct_dmg := 0.0
 	var radius := 0.0
@@ -2233,7 +2243,8 @@ func horn_offer(id: int) -> Dictionary:
 ## Сначала по одной мастерской каждой базы, потом вторые, затем обычная пехота.
 ## Для доклада можно подставить состояние разведанных площадок вместо настоящего.
 func camp_reinforcements(dirs: Array, main_count: int, shops: Dictionary = {}) -> Array[Struct]:
-	var plan: Dictionary = Defs.NIGHT_PLAN[clampi(day - 1, 0, Defs.NIGHT_PLAN.size() - 1)]
+	var plan := Defs.wave_plan(day)
+	var cap := Defs.wave_cap(day)
 	var left := float(plan["budget"]) * Defs.CAMP_BONUS_SHARE
 	var first: Array[Struct] = []
 	var second: Array[Struct] = []
@@ -2253,7 +2264,7 @@ func camp_reinforcements(dirs: Array, main_count: int, shops: Dictionary = {}) -
 		var pair: Array = Defs.CAMP_BONUS[s.kind][Defs.BASES[s.camp]["faction"]]
 		var price := float(Defs.ENEMIES[pair[0]]["cost"])
 		for i in int(pair[1]):
-			if main_count + result.size() >= Defs.WAVE_CAP:
+			if main_count + result.size() >= cap:
 				return result
 			if price > left:
 				break
@@ -4009,6 +4020,7 @@ func _cells_span_mid_x(s: Struct) -> float:
 # ---------- зеркалирование: подвижные сущности ----------
 
 const SNAP_ENEMIES := 90        # врагов в одном пакете, чтобы пакет помещался в MTU
+const SNAP_RANKED := 55
 
 var _snap_seq := 0
 var _volley_seq := -1
@@ -4045,7 +4057,29 @@ static func _decode_heroes(data: Variant) -> Variant:
 	return null
 
 
-## Снимок подвижных сущностей: массив пакетов. Враги — 12 байт, свои солдаты — 18, с историей — 25.
+## Участник позднего штурма несёт ранг с собой. Старый отряд может ещё
+## отступать, а пакет прийти раньше события смены суток. Малые ранги занимают байт.
+static func _write_rank(buf: StreamPeerBuffer, e: Enemy) -> void:
+	var value := e.wave_rank * 2 + int(e.pair)
+	while value >= 128:
+		buf.put_u8((value & 127) | 128)
+		value >>= 7
+	buf.put_u8(value)
+
+
+static func _read_rank(buf: StreamPeerBuffer) -> int:
+	var value := 0
+	var shift := 0
+	while buf.get_available_bytes() > 0 and shift < 63:
+		var low := buf.get_u8()
+		value |= (low & 127) << shift
+		if low < 128:
+			return value
+		shift += 7
+	return 0
+
+
+## Снимок подвижных сущностей: массив пакетов. Враги — 12 байт плюс ранг, свои солдаты — 18, с историей — 25.
 ## Солдат целиком в первом пакете: их мало, дробить незачем.
 func pack_dynamic() -> Array:
 	var hs := []
@@ -4065,15 +4099,16 @@ func pack_dynamic() -> Array:
 			ss.append([s.id, s.kind, s.pos, s.dir])
 	var kinds: Array = Defs.ENEMIES.keys()
 	var list: Array = enemies.values()
-	var parts := maxi(int(ceil(list.size() / float(SNAP_ENEMIES))), 1)
+	var per_part := SNAP_RANKED if day > Defs.NIGHTS else SNAP_ENEMIES
+	var parts := maxi(ceili(list.size() / float(per_part)), 1)
 	_snap_seq += 1
 	var out := []
 	for part in parts:
 		var buf := StreamPeerBuffer.new()
-		for i in range(part * SNAP_ENEMIES, mini((part + 1) * SNAP_ENEMIES, list.size())):
+		for i in range(part * per_part, mini((part + 1) * per_part, list.size())):
 			var e: Enemy = list[i]
 			_write_count(buf, e.id)
-			buf.put_u8(kinds.find(e.kind))
+			buf.put_u8(kinds.find(e.kind) | (128 if e.wave_rank > 0 else 0))
 			buf.put_16(clampi(int(round(e.pos.x * 100.0)), -32767, 32767))
 			buf.put_16(clampi(int(round(e.pos.z * 100.0)), -32767, 32767))
 			buf.put_u8(int(fposmod(e.yaw, TAU) / TAU * 255.0))
@@ -4082,6 +4117,8 @@ func pack_dynamic() -> Array:
 			buf.put_u8((1 if e.alive else 0) | (2 if e.moving else 0) | (4 if e.pose else 0) | (8 if e.air else 0) | (16 if e.form else 0) | (32 if e.shield_down else 0) | (64 if e.guard_post >= 0 or e.ambusher else 0) | (128 if e.watch_id >= 0 else 0))
 			buf.put_u8(e.act_seq & 0xff)
 			buf.put_u8(int(clampf(e.lift, 0.0, 25.0) * 10.0))
+			if e.wave_rank > 0:
+				_write_rank(buf, e)
 		var troops := _pack_soldiers() if part == 0 else PackedByteArray()
 		# Доля подготовки едет здесь, а не событием struct: таймер меняется каждый тик.
 		var trains := _pack_trains() if part == 0 else PackedByteArray()
@@ -4328,7 +4365,8 @@ func unpack_dynamic(data: Array, own_id: int) -> void:
 	buf.data_array = data[7]
 	while buf.get_available_bytes() >= 12:
 		var id := _read_count(buf)
-		var kind: String = kinds[buf.get_u8()]
+		var code := buf.get_u8()
+		var kind: String = kinds[code & 127]
 		var x := buf.get_16() / 100.0
 		var z := buf.get_16() / 100.0
 		var yaw := buf.get_u8() / 255.0 * TAU
@@ -4336,6 +4374,7 @@ func unpack_dynamic(data: Array, own_id: int) -> void:
 		var flags := buf.get_u8()
 		var act := buf.get_u8()
 		var lift := buf.get_u8() / 10.0
+		var rank := _read_rank(buf) if (code & 128) != 0 else 0
 		var e: Enemy = enemies.get(id)
 		if e == null:
 			e = Enemy.new()
@@ -4346,8 +4385,10 @@ func unpack_dynamic(data: Array, own_id: int) -> void:
 		_snap_seen[id] = true
 		e.pos = Vector3(x, ground(x, z), z)
 		e.yaw = yaw
-		e.max_hp = 1.0
-		e.hp = hp
+		e.wave_rank = rank >> 1
+		e.pair = (rank & 1) != 0
+		e.max_hp = e.full_hp() if e.wave_rank > 0 else 1.0
+		e.hp = hp * e.max_hp
 		e.alive = (flags & 1) != 0
 		e.moving = (flags & 2) != 0
 		e.pose = (flags & 4) != 0

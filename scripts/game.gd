@@ -9,6 +9,7 @@ signal finished
 signal entered
 
 const _ShooterTrim := preload("res://scripts/view/shooter_trim.gd")
+const _WaveAura := preload("res://scripts/view/wave_aura.gd")
 const BerryView := preload("res://scripts/view/berry_view.gd")
 const _FlierView := preload("res://scripts/view/flier_view.gd")
 const _DragonView := preload("res://scripts/view/dragon_view.gd")
@@ -60,6 +61,7 @@ var _outer_sites: Array[StructView] = []
 var _wall_combat_until := 0.0
 var _heroes := {}
 var _enemies := {}
+var _wave_aura: _WaveAura
 var _ladders := {}               # участки с действующими приставными лестницами
 var _soldiers := {}
 var _rising := {}             # id врага, для которого rise пришёл раньше фигуры
@@ -460,7 +462,10 @@ func _build_view(local: Dictionary = {}) -> void:
 	_update_light(100.0 if local.is_empty() else 0.0)
 	if local.is_empty() and not st.is_night():
 		var first := "Собери дерево и камень, укрепи замок. Ночью придёт орда."
-		hud.banner("День %d" % st.day, first if st.day == 1 else "Дневник  ·  [J]  " + Chronicle.TITLES[Chronicle.chapter(st.day)], 6.0)
+		var hint: String = first if st.day == 1 else "Дневник  ·  [J]  " + Chronicle.TITLES[Chronicle.chapter(st.day)]
+		if st.day > Defs.NIGHTS:
+			hint = Defs.rank_note(Defs.wave_rank(st.day))
+		hud.banner("День %d" % st.day, hint, 6.0)
 	if args.has("cam"):
 		var parts: PackedStringArray = String(args["cam"]).split(",")
 		_free_cam = true
@@ -1708,6 +1713,8 @@ func _make_enemy(e: GameState.Enemy, model_name: String) -> UnitView:
 	view.walk_speed = clampf(float(d["speed"]) / float(d.get("pace", 1.3 * pow(view.height, 0.7))), 0.45, 2.3)
 	if view is _DragonView:
 		view.bind_body()
+	if e.wave_rank > 0:
+		_WaveAura.mark(view, e)
 	view.set_meta("seq", e.act_seq)
 	view.set_meta("model", model_name)
 	view.reel(e.id)
@@ -2015,6 +2022,12 @@ func _sync_enemies(dt: float) -> void:
 				roster = null # Для всей сводки достаточно одного пересечения за кадр.
 			var show_bar: bool = spec.get("bar", false)
 			view.set_hp(e.hp / e.max_hp, show_bar)
+			if e.wave_rank > 0 and seen and st.over == "":
+				if _wave_aura == null:
+					_wave_aura = _WaveAura.new()
+					add_child(_wave_aura)
+					_wave_aura.setup(fog)
+				_wave_aura.add_ring(view.position, spec.r, e.wave_rank)
 		else:
 			view.place(pos, e.yaw)
 		if e.act_seq != int(view.get_meta("seq")):
@@ -2033,6 +2046,8 @@ func _sync_enemies(dt: float) -> void:
 			view.set_pose(e.pose)
 			if want_rise:
 				view.play_rise()
+	if _wave_aura != null:
+		_wave_aura.finish()
 	_blade_contacts.clear()
 	for id in _enemies.keys():
 		if st.enemies.has(id):
@@ -2989,12 +3004,16 @@ func _enemy_lines(e: GameState.Enemy) -> PackedStringArray:
 	var info: Dictionary = Defs.ENEMIES[e.kind]
 	var lines := PackedStringArray()
 	lines.append("Дозорный · " + String(info["name"]) if e.watch_id >= 0 else String(info["name"]))
+	if e.wave_rank > 0:
+		lines.append(Defs.rank_note(e.wave_rank))
 	if e.watch_id >= 0 and e.max_hp == 1.0:
 		# Клиент получает только долю здоровья.
 		lines.append("Здоровье %d%%" % ceili(e.hp * 100.0))
 	else:
 		lines.append("Здоровье %d / %d" % [maxi(int(ceil(e.hp)), 0), maxi(int(ceil(e.max_hp)), 1)])
-	lines.append("Атака %d" % int(round(float(info["dmg"]))))
+	lines.append("Атака %d" % roundi(e.damage(info.dmg)))
+	if e.wave_rank > 0 and info.struct > 0.0:
+		lines.append("По постройкам %d" % roundi(e.damage(info.struct)))
 	var reduction := _hero_effects.visible_protection(e)
 	if e.kind == "shieldbearer":
 		if e.shield_down:

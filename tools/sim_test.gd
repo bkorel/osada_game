@@ -359,6 +359,10 @@ func _suite() -> bool:
 	ok = _run("wood_slow", _wood_slow) and ok
 	ok = _run("tower_docks", _tower_docks) and ok
 	ok = _run("wave_fill", _wave_fill) and ok
+	ok = _run("wave_ranks", _wave_ranks) and ok
+	ok = _run("rank_hits", _rank_hits) and ok
+	ok = _run("rank_queue", _rank_queue) and ok
+	ok = _run("rank_flank", _rank_flank) and ok
 	ok = _run("wave_groups", _wave_groups) and ok
 	ok = _run("wave_roles", _wave_roles) and ok
 	ok = _run("flank_plan", _flank_plan) and ok
@@ -3271,6 +3275,141 @@ func _wave_pressure() -> bool:
 			ok = ok and sim._queue.size() == Defs.WAVE_CAP - 1
 			print("  подкрепления: ночь %d, героев %d, добавлено %d" % [day, party, count])
 	return ok
+
+
+## Дополнительные ночи возвращаются к последнему кругу, а не к одной общей атаке.
+func _wave_ranks() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var counts := {}
+	for day: int in [16, 20, 21, 22, 23, 24, 25, 26, 50, 100, 105, 1000]:
+		st.day = day
+		st.phase = "day"
+		sim.rng.seed = 7
+		var report := sim.scout_report()
+		sim._start_night()
+		var budget := sim.wave_rest
+		for row: Dictionary in sim._queue:
+			budget += float(Defs.ENEMIES[row.kind].cost)
+		print("  ночь %d · %s · бюджет %.1f · бойцов %d · %s" % [day, st.wave_faction, budget, st.wave_total, report.sub])
+		if st.wave_faction != Defs.NIGHT_PLAN[15 + (day - 1) % 5].faction or report.faction != st.wave_faction:
+			return false
+		if (day > Defs.NIGHTS) != ("Ранг" in report.sub):
+			return false
+		var base: float = Defs.NIGHT_PLAN[15 + (day - 1) % 5].budget
+		var rank := maxi(0, (day - 16) / 5)
+		if not is_equal_approx(budget, base * (1.0 + rank * 0.2)):
+			return false
+		counts[day] = st.wave_total
+	return counts[16] < counts[21] and counts[21] < counts[26] and counts[20] < counts[25] and counts[25] < counts[50] and counts[100] > Defs.WAVE_CAP
+
+
+## Усиливается только штурм. В одной части снимка могут оказаться враги
+## разных ночей, носильщики и охрана. Получатель узнаёт ранг до смены фазы.
+func _rank_hits() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var replica := GameState.new(st.map)
+	sim.add_hero(1)
+	sim.add_hero(2)
+	st.phase = "night"
+	for day: int in [20, 21, 25, 26, 50, 100, 1000]:
+		st.day = day
+		var rank := maxi(0, (day - 16) / 5)
+		var dmg := 1.0 + 0.10 * rank
+		var at := sim._base_gate(0)
+		var orc := sim.spawn_enemy("orc", at)
+		var guard := sim.spawn_enemy("orc", at, 0)
+		var wall := _struct_near(st, "wall", Vector3(-16, 0, -Defs.WALL))
+		wall.hp = wall.max_hp
+		orc.target_struct = wall.id
+		sim._strike(orc, Defs.ENEMIES.orc)
+		var hit := wall.max_hp - wall.hp
+		var troll := sim.spawn_enemy("troll", at)
+		troll.target_struct = wall.id
+		sim._strike(troll, Defs.ENEMIES.troll)
+		var shot: GameState.Shot = st.shots.values().back()
+		print("  ночь %d · вдвоём орк %.2f ОЗ, стена −%.2f, валун %.2f, охрана %.2f ОЗ" % [day, orc.max_hp, hit, shot.dmg, guard.max_hp])
+		if not is_equal_approx(hit, 16.0 * dmg) or not is_equal_approx(shot.dmg, 26.0 * dmg):
+			return false
+		if not is_equal_approx(guard.max_hp, 135.0) or not is_equal_approx(orc.max_hp, 135.0 * (1.0 + 0.15 * rank)):
+			return false
+		# Огонь продолжает тлеть с силой стрелка, даже если сменилась ночь.
+		if day == 25:
+			var gate := _of_kind(st, "gate")
+			var archer := sim.spawn_enemy("fire_archer", at)
+			archer.target_struct = gate.id
+			sim._loose_fire(archer, Defs.ENEMIES.fire_archer)
+			var fire: GameState.Shot = st.shots.values().back()
+			var before := gate.hp
+			st.day = 26
+			sim._land_fire(fire)
+			sim._tick_burn(1.0)
+			if not is_equal_approx(before - gate.hp, (10.0 + 4.0) * dmg):
+				return false
+		orc.hp *= 0.4
+		for packet in st.pack_dynamic():
+			replica.unpack_dynamic(bytes_to_var(var_to_bytes(packet)), -1)
+		for e: GameState.Enemy in st.enemies.values():
+			var copy: GameState.Enemy = replica.enemies.get(e.id)
+			if copy == null or copy.kind != e.kind or copy.wave_rank != e.wave_rank:
+				return false
+			if e.wave_rank > 0 and (not is_equal_approx(copy.max_hp, e.max_hp) or absf(copy.hp - e.hp) > e.max_hp / 255.0 + 0.01):
+				return false
+	return true
+
+
+func _rank_queue() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	st.day = 100
+	sim._flank_days.clear()
+	sim._start_night()
+	st.night_time = 200.0
+	var total := st.wave_total
+	for tick in 180:
+		var before := sim._queue.size()
+		sim._tick_spawns(Defs.TICK)
+		if before - sim._queue.size() > 2:
+			return false
+	if sim._queue.is_empty() or total - sim._queue.size() != Defs.WAVE_CAP:
+		return false
+	var remaining := sim._queue.size()
+	for e: GameState.Enemy in st.enemies.values():
+		if e.camp < 0:
+			e.alive = false
+	for tick in 180:
+		sim._tick_spawns(Defs.TICK)
+	var replica := GameState.new(st.map)
+	var packets := st.pack_dynamic()
+	packets.reverse()
+	for packet in packets:
+		replica.unpack_dynamic(bytes_to_var(var_to_bytes(packet)), -1)
+	print("  очередь %d · вышло %d · после освобождения мест %d · пакетов %d" % [total, total - remaining, remaining - sim._queue.size(), packets.size()])
+	return sim._queue.is_empty() and replica.enemies.size() == st.enemies.size()
+
+
+## Проверяем стык обычного расписания и повторяющихся кругов на разных зёрнах.
+func _rank_flank() -> bool:
+	var map := WorldMap.new(7)
+	for key in range(1, 8):
+		var st := GameState.new(map)
+		var sim := Sim.new(st, key)
+		var last := 0
+		for night in range(8, 101):
+			st.day = night
+			var lane := sim._flank_lane()
+			if lane < 0:
+				continue
+			if last != 0 and night - last not in [2, 3]:
+				return false
+			if Defs.BASES[lane].faction == Defs.wave_plan(night).faction:
+				return false
+			last = night
+		if last < 98:
+			return false
+	print("  обходы до сотой ночи на семи зёрнах · между ними одна или две ночи")
+	return true
 
 
 ## После набора остаток меньше самого дешёвого в составе ночи: дорогой жребий не обрывает волну.

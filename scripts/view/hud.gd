@@ -1642,6 +1642,7 @@ func _draw_deposit() -> void:
 
 
 func resume_after_victory() -> void:
+	_banner_t = 0.0
 	_play.process_mode = Node.PROCESS_MODE_INHERIT
 	_play.show()
 	set_process(true)
