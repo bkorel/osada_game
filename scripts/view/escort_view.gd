@@ -105,13 +105,17 @@ func _march(e: Dictionary, dt: float) -> void:
 		_cart.visible = _seen(axle) and _seen(axle - half_track) and _seen(axle + half_track)
 		var hp := clampf(float(e.hp) / maxf(1.0, e.max_hp), 0.0, 1.0)
 		driver.set_hp(hp, true)
-		var title := "До цели"
+		var title := "Осталось"
 		if e.status == "ambush":
 			title = "Засада!"
 		elif e.status == "waiting":
 			title = "Обоз ждёт"
 		var left := _game.st.escort_remaining()
 		_mark.text = "%s · %d м" % [title, ceili(left)] if moving else title
+		var hero: GameState.Hero = _game.st.heroes.get(_game.my_id)
+		if hero != null and hero.alive:
+			var gap := Vector2(at.x - hero.pos.x, at.z - hero.pos.z).length()
+			_mark.text += "\nДо обоза %d м · рядом до %d м" % [ceili(gap), int(Defs.ESCORT_REACH)]
 		_mark.modulate = Color("#ff785c") if e.status == "ambush" or hp < 0.35 else Color("#ffe3a2")
 	for i in range(1, _people.size()):
 		_follower(i, moving, seen, dt)

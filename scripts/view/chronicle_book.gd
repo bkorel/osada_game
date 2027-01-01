@@ -171,7 +171,7 @@ func refresh(h: GameState.Hero, dt: float) -> void:
 			var meters := ceili(_distance(h.pos, trip.pos))
 			var label := "Засада!" if trip.status == "ambush" else "Обоз ждёт" if trip.status == "waiting" else "Обоз"
 			var where := _direction(trip.pos - h.pos) + " " if meters > Defs.ESCORT_REACH else ""
-			text = "%s · %d/%d · %s%d м" % [label, ceili(trip.hp), int(trip.max_hp), where, meters]
+			text = "%s · %d/%d · %s%d из %d м" % [label, ceili(trip.hp), int(trip.max_hp), where, meters, int(Defs.ESCORT_REACH)]
 			active = trip.status == "moving"
 		elif page == road and not _target.is_finite():
 			text = page.stage
