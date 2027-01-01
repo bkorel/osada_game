@@ -15,17 +15,32 @@ def kite_shield(W=0.29, H=0.96):
             return W * (0.06 + 0.94 * (v / 0.55) ** 0.75)
         return W * (1.0 - 0.08 * ((v - 0.55) / 0.45) ** 2)
 
+    def depth(x):
+        return 0.05 - x * x * 0.8
+
     def fn(u, v):
         x = (2.0 * u - 1.0) * hw(v)
-        return (x, 0.05 - x * x * 1.5, (v - 0.58) * H)
+        return (x, depth(x), (v - 0.58) * H)
 
-    face = grid(8, 10, fn, col=YELLOW)
+    # У grid обход по X, затем Z даёт нормаль в −Y. Разворачиваем
+    # только расписную сторону, к руке обращена кожаная подкладка.
+    face = grid(8, 10, lambda u, v: fn(1.0 - u, v), col=YELLOW)
+    back = grid(8, 10, fn, col=P.leather_dark)
+    move(back, at=(0, -0.012, 0))
     paint_faces(face, lambda c, n: BLACK if (c.x > 0) != (c.z > 0.02) else None)
     edge = [fn(1.0, v / 10.0) for v in range(11)] + [fn(u / 4.0, 1.0) for u in range(3, 0, -1)] + [fn(0.0, v / 10.0) for v in range(10, -1, -1)]
     edge.append(edge[0])
     rim = tube(edge, 0.02, col=DSTEEL_HI, seg=5, mat=METAL(), caps=False, smooth=60)
     boss = sphere(0.055, at=(0, 0.06, 0.02), col=DSTEEL_HI, seg=8, scale=(1, 0.6, 1), mat=METAL())
-    return join([face, rim, boss], "shield")
+    # На замахе и при падении край щита должен проходить мимо лат.
+    # Две петли с обратной стороны охватывают предплечье.
+    straps = []
+    for x in (-0.07, 0.11):
+        y = depth(x) - 0.008
+        straps.append(tube([(x, y, -0.09), (x, -0.15, -0.09), (x, -0.23, -0.045),
+                            (x, -0.23, 0.045), (x, -0.15, 0.09), (x, y, 0.09)],
+                           0.019, col=P.leather, seg=6, caps=False))
+    return join([face, back, rim, boss] + straps, "shield")
 
 
 def longsword(length=1.0):
@@ -106,7 +121,11 @@ def knight():
     for side, sx in (("l", -1.0), ("r", 1.0)):
         sh, el, wrs = J["shoulder_" + side], J["elbow_" + side], J["wrist_" + side]
         pos = sh + Vector((sx * 0.03, 0, 0.04))
-        b.add(move(lathe([(0.15, -0.045), (0.148, 0.01), (0.11, 0.07), (0.05, 0.1), (0.0, 0.105)], col=DSTEEL, seg=12, mat=M, smooth=180, scale=(1.0, 0.95, 1.0)), at=pos, rot=(0, sx * 22, 0)), "chest")
+        # Сверху и со спины щит виден ребром. На наплечниках те же цвета отряда.
+        cap = lathe([(0.15, -0.045), (0.148, 0.01), (0.11, 0.07), (0.05, 0.1), (0.0, 0.105)],
+                    col=YELLOW, seg=12, smooth=180, scale=(1.0, 0.95, 1.0))
+        paint_faces(cap, lambda c, n: BLACK if c.z < 0.01 else None)
+        b.add(move(cap, at=pos, rot=(0, sx * 22, 0)), "chest")
         b.add(move(lathe([(0.146, -0.07), (0.158, -0.055), (0.158, -0.04), (0.146, -0.03)], col=P.brass, seg=12, mat=M, cap=False, scale=(1.0, 0.95, 1.0)), at=pos, rot=(0, sx * 22, 0)), "chest")
         b.add(band(sh.lerp(el, 0.18), sh.lerp(el, 0.5), s["arm_r"][0] * 1.22, s["arm_r"][0] * 1.12, col=DSTEEL_HI, seg=10, mat=M), "arm_" + side)
         b.add(sphere(s["arm_r"][1] * 1.4, at=el + Vector((0, -0.015, 0)), col=DSTEEL_HI, seg=8, mat=M), "arm_" + side)
@@ -117,7 +136,7 @@ def knight():
         b.add(spike(Vector((an.x, an.y + s["foot"][1] * 0.5, 0.045)), Vector((an.x, an.y + s["foot"][1] * 0.92, 0.02)), 0.05, col=DSTEEL, seg=6, mat=M), "foot_" + side)
 
     # --- щит и меч ---
-    b.strap(kite_shield(), "l", along=0.5, off=0.1)
+    b.strap(kite_shield(), "l", along=0.5, off=0.15)
     b.equip(longsword(), "r")
     b.build()
 

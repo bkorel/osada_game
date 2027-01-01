@@ -614,6 +614,7 @@ func _suite() -> bool:
 	ok = _run("cyclops_lob", _cyclops_lob) and ok
 	ok = _run("cyclops_club", _cyclops_club) and ok
 	ok = _run("cyclops_goblin", _cyclops_goblin) and ok
+	ok = _run("knight_shield", _knight_shield) and ok
 	ok = _run("flight_skin", _flight_skin) and ok
 	ok = _run("griffin_rules", _griffin_rules) and ok
 	ok = _run("griffin_soft", _griffin_soft) and ok
@@ -18976,6 +18977,42 @@ func _crater_fill() -> bool:
 	var open := st.hero_can_enter(cell) and sim._enemy_can_enter(cell, false)
 	print("  воронка, засыпка: было %.2f, подсказка «%s», заказов %d → %d, стало %.2f, проход %d" % [deep0, what, ordered, orders, left, 1 if open else 0])
 	return deep0 >= Defs.CRATER_DEEP and what == "crater" and ordered == 1 and orders == 0 and left < Defs.CRATER_FILL_TO and open
+
+
+## На левом предплечье лицевая сторона щита смотрит наружу (−X в исходной позе).
+## Цвета в файле есть и при вывернутых гранях, но снаружи их тогда не видно.
+func _knight_shield() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var game := _march_view(st)
+	var foe := sim.spawn_enemy("knight", Vector3(0, 0, 12))
+	game._sync_enemies(0.02)
+	var view: UnitView = game._enemies[foe.id]
+	var yellow := 0
+	var black := 0
+	for mi: MeshInstance3D in view.model.find_children("*", "MeshInstance3D", true, false):
+		var rig := mi.get_node(mi.skeleton) as Skeleton3D
+		if rig == null or mi.skin == null:
+			continue
+		for i in mi.mesh.get_surface_count():
+			var mat := mi.get_active_material(i) as StandardMaterial3D
+			if mat == null or not mat.vertex_color_use_as_albedo or mat.metallic > 0.0:
+				continue
+			var arr := mi.mesh.surface_get_arrays(i)
+			var colors: PackedColorArray = arr[Mesh.ARRAY_COLOR]
+			var normals: PackedVector3Array = arr[Mesh.ARRAY_NORMAL]
+			var bones: PackedInt32Array = arr[Mesh.ARRAY_BONES]
+			for j in colors.size():
+				if normals[j].x > -0.6 or mi.skin.get_bind_name(bones[j * 4]) != &"fore_l":
+					continue
+				var c := colors[j]
+				if c.r > 0.6 and c.g > 0.3 and c.b < 0.1:
+					yellow += 1
+				elif c.v < 0.05:
+					black += 1
+	game.free()
+	print("  щит рыцаря, снаружи жёлтых вершин ", yellow, ", чёрных ", black)
+	return yellow > 0 and black > 0
 
 
 # ---------- грифон ----------
