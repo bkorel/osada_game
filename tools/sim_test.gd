@@ -414,6 +414,7 @@ func _suite() -> bool:
 	ok = _run("escort_detour", _escort_detour) and ok
 	ok = _run("escort_ambush", _escort_ambush) and ok
 	ok = _run("escort_cargo", _escort_cargo) and ok
+	ok = _run("escort_shards", _escort_shards) and ok
 	ok = _run("escort_dusk", _escort_dusk) and ok
 	ok = _run("shot_wall", _shot_wall) and ok
 	ok = _run("crossbow_block", _crossbow_block) and ok
@@ -28631,6 +28632,72 @@ func _relic_effects() -> bool:
 							return false
 	print("  Отдельные строки реликвий и даров · проверено %d, подсказка %.0f из %.0f" % [checked, longest, width])
 	return checked == 16 and longest <= width
+
+
+## Встречу со стражей и число поющих осколков определяет груз при сдаче.
+func _escort_shards() -> bool:
+	const SAVE := preload("res://scripts/core/solo_save.gd")
+	var peer := GameState.new(WorldMap.new(7))
+	var font := ThemeDB.fallback_font
+	var width := ChronicleBook.PAGE.x - ChronicleBook.LEFT - 62
+	for hp: float in [Defs.ESCORT_HP - 1.0, 1.0, Defs.ESCORT_HP, 0.0]:
+		var st := GameState.new(WorldMap.new(7))
+		var sim := Sim.new(st, 7)
+		var h := sim.add_hero(1)
+		st.day = Defs.NIGHTS
+		st.chronicle.routes[2] = -2 if hp == 1.0 else -1
+		st.chronicle.routes[3] = -2
+		var route := 2 if hp == 1.0 else 1
+		peer.unpack_full(bytes_to_var(var_to_bytes(st.pack_full())))
+		sim.events.clear()
+		sim._emit(["escort", {"chapter": 3, "day": st.day, "hp": hp, "max_hp": Defs.ESCORT_HP,
+			"status": "moving", "cursor": 2, "pos": Vector3.ZERO, "goal": Vector3.ONE, "route": route}])
+		var road: String = st.escort_entry(h).lore
+		var before := int(st.stock.crystal)
+		if hp > 0.0:
+			sim._escort._fought = true
+			sim._escort._deliver(sim)
+		else:
+			sim._escort._fail(sim)
+		for ev: Array in sim.events:
+			peer.apply(bytes_to_var(var_to_bytes(ev)))
+		var got := int(st.stock.crystal) - before
+		var row := st.escort_entry(h)
+		var line: String = st.epilogue()[1]
+		print("  Прочность %.0f, осколков %d · %s · %s" % [hp, got, row.lore, line])
+		if st.epilogue() != peer.epilogue() or row != peer.escort_entry(peer.heroes[1]):
+			return false
+		if hp == 0.0:
+			if got != 0 or not line.ends_with("Обоз разбит. Стража у Камня всё ждёт родных.") or row.lore != Escort.UNDELIVERED[3][1]:
+				return false
+			continue
+		if Chronicle._gift({"crystal": got}) not in row.effect:
+			return false
+		if hp == Defs.ESCORT_HP:
+			if got != 2 or not line.ends_with("К стражам пришли родные. Оба осколка поют.") or row.lore != Escort.ARRIVED[3][1]:
+				return false
+			continue
+		if got != 1 or not line.ends_with("К стражам пришли родные. Один осколок поёт.") or "один осколок" not in row.lore \
+				or "Семьи" not in row.lore or "поврежд" not in row.lore or "последний осколок" not in road:
+			return false
+		if font.get_string_size(line, HORIZONTAL_ALIGNMENT_LEFT, -1, 21).x > 1194.0 \
+				or font.get_multiline_string_size(row.lore, HORIZONTAL_ALIGNMENT_LEFT, width, 21).y > font.get_height(21) * 4 + 2:
+			return false
+		# После победы ни текущей повозки, ни запаса кристаллов уже может не быть.
+		st.stock.crystal = 0
+		st.apply(["phase", "night", Defs.NIGHTS, 0.0])
+		st.over = "victory"
+		if not sim.continue_siege() or not st.escort.is_empty() or st.day != 21:
+			return false
+		peer.unpack_full(bytes_to_var(var_to_bytes(st.pack_full())))
+		var data: Dictionary = SAVE.Snapshot.new().capture(sim)
+		var loaded: Sim = SAVE.Snapshot.new().restore(bytes_to_var(var_to_bytes(data)))
+		if loaded == null:
+			return false
+		for state: GameState in [st, peer, loaded.st]:
+			if state.epilogue()[1] != line or state.escort_entry(state.heroes[1]) != row:
+				return false
+	return true
 
 
 ## Прочность в момент доставки определяет реальную награду и запись в дневнике.

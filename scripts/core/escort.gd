@@ -94,7 +94,9 @@ static func entry(st: GameState, h: GameState.Hero) -> Dictionary:
 	var fraction := st.escort_cargo[n]
 	if st.rescued[n] == 0 and st.escort.get("chapter", -1) == n and st.escort.get("status", "") in ["moving", "waiting", "ambush"]:
 		fraction = float(st.escort.hp) / float(st.escort.max_hp)
-	var cargo := Chronicle._gift(surviving(st, n, fraction))
+	var goods := surviving(st, n, fraction)
+	var cargo := Chronicle._gift(goods)
+	var one_shard: bool = n == 3 and choice == -2 and goods.crystal == 1
 	var row := {"title": TITLES[n], "stage": "Сопровождение", "lore": LORE[n][-choice - 1],
 		"effect": "Доведи обоз %s до темноты · %s" % [TO[n], cargo],
 		"target": Vector3.INF, "hint": "", "actions": []}
@@ -102,7 +104,9 @@ static func entry(st: GameState, h: GameState.Hero) -> Dictionary:
 	if st.rescued[n] != 0:
 		row.stage = "Люди спасены"
 		row.lore = ARRIVED[n][-choice - 1]
-		if fraction < 1.0:
+		if one_shard:
+			row.lore = "Семьи добрались до стражей. В повреждённой повозке уцелел один осколок. «Слышите? Он всё ещё поёт»."
+		elif fraction < 1.0:
 			row.lore = "Люди добрались до двора. Часть груза потеряна при повреждении повозки."
 		row.effect = "Во дворе встретили обоз · " + cargo
 		row.hint = "Пришли короткой дорогой" if st.rescued[n] == 1 else "Пришли в обход"
@@ -118,6 +122,8 @@ static func entry(st: GameState, h: GameState.Hero) -> Dictionary:
 				row.effect = "Не успели до заката." if st.is_night() else "Сопровождение прервалось."
 			row.hint = "Попробуй снова на рассвете" if st.day < last and st.over == "" else "Срок вышел"
 			return row
+		if one_shard:
+			row.lore = "Семьи стражей берегут последний осколок. «Слышите? Он всё ещё поёт»."
 		row.target = trip.pos
 		row.other = trip.goal
 		row.stage = {"moving": "В пути", "waiting": "Ждём у обоза", "ambush": "Засада"}[trip.status]

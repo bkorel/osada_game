@@ -315,9 +315,14 @@ static func ending(st: GameState) -> Array:
 			line += " В лодке — семья из лагеря врага."
 	elif path[3] == -2:
 		title = "Живая стража" if path[2] == -2 else "Последняя клятва"
-		line = "К стражам пришли родные. Оба осколка поют." if delivered else "Стража у Камня всё ждёт своих с того берега."
 		if wrecked:
 			line = "Обоз разбит. Стража у Камня всё ждёт родных."
+		elif delivered:
+			# После рассвета самой повозки уже нет, а кристаллы со склада могли потратить.
+			var goods := Escort.surviving(st, 3, st.escort_cargo[3])
+			line = "К стражам пришли родные. " + ("Один осколок поёт." if goods.crystal == 1 else "Оба осколка поют.")
+		else:
+			line = "Стража у Камня всё ждёт своих с того берега."
 	else:
 		line = "Камень уцелел. " + (UNFINISHED[3][path[3] - 1] if path[3] > 0 else LOST[3])
 	return [title, _names(st) + " " + line, _homecoming(st), _seal(st)]
