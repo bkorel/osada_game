@@ -450,6 +450,7 @@ func _suite() -> bool:
 	ok = _run("greatsword_arc", _greatsword_arc) and ok
 	ok = _run("longbow_aim", _longbow_aim) and ok
 	ok = _run("guard_sortie", _guard_sortie) and ok
+	ok = _run("bow_stone", _bow_stone) and ok
 	ok = _run("longbow_split", _longbow_split) and ok
 	ok = _run("response_front", _response_front) and ok
 	ok = _run("response_flank", _response_flank) and ok
@@ -28162,3 +28163,44 @@ func _sword_light() -> bool:
 				print("  подсветка меча ", offset, " ", lift, " ", active, " ", e.hp)
 				return false
 	return true
+
+
+func _bow_stone() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	sim.add_hero(1)
+	sim.fill_crew()
+	var tower := _crew_gate(st, "ballista")
+	var gunner := st.crew_man(tower)
+	var bow := _bow_arm(st)
+	var b := sim._spawn_soldier(bow, "longbow")
+	st.phase = "night"
+	st.bow_side = 1
+	st.enemies.clear()
+	var at := st.sanctuary.pos
+	var spider := sim.spawn_enemy("spider", at + Vector3.RIGHT * 2.0)
+	var flying := sim.spawn_enemy("wyvern", at + Vector3.BACK * 4.0)
+	flying.lift = 6.0
+	var picks := {}
+	for i in 40:
+		sim._tick_soldiers(Defs.TICK)
+		for u: GameState.Soldier in st.soldiers.values():
+			if u.attack_t >= 0.0 and not st.on_post(u):
+				picks[u.target] = true
+		if not picks.is_empty():
+			break
+	if not picks.has(spider.id) or st.crew_man(tower) != gunner or st.bow_side != 1:
+		print("  у Камня ", picks, " должны переключиться на ", spider.id)
+		return false
+	spider.alive = false
+	for i in 90:
+		sim._tick_soldiers(Defs.TICK)
+		if b.target == flying.id and b.attack_t >= 0.0:
+			break
+	if b.target != flying.id:
+		return false
+	flying.alive = false
+	for i in 480:
+		sim._tick_soldiers(Defs.TICK)
+	print("  от Камня снова на север ", b.pos)
+	return b.pos.z < -18.0 and st.bow_side == 1 and st.crew_man(tower) == gunner

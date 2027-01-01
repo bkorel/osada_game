@@ -154,6 +154,7 @@ var _yards: Array[GameState.Struct] = []
 var _yards_ready := false
 var _bows_ready := 0
 var _bow_targets := {}           # один враг в радиусе нескольких стрелков считается один раз
+var _stone_alert := false
 var _fire_marks := {}            # цели поддержки обоих отрядов, только на хосте
 var _bands := {}                 # номер отряда -> Band
 var _decks_this_step := {}       # одному строю достаточно одного поиска доступных площадок за тик
@@ -9143,6 +9144,8 @@ func _move_soldier(u: GameState.Soldier, dt: float) -> void:
 		if u.kind in ["archer", "longbow"] and u.bow_origin != Vector3.INF:
 			var night := 1.0 if st.is_night() else 0.0
 			for e: GameState.Enemy in st.enemies.values():
+				if _stone_alert and _xz(e.pos, st.sanctuary.pos) > Defs.STONE_ALERT:
+					continue
 				if not _bow_targets.has(e.id) and st.bow_target(e, u.bow_origin, float(spec["range"]), night):
 					_bow_targets[e.id] = true
 		u.attack_t += dt
@@ -10622,7 +10625,16 @@ func _move_archer(u: GameState.Soldier, spec: Dictionary, dt: float) -> void:
 	if u.home >= 0 and u.home < st.structs.size():
 		anchor = st.muster_point(st.structs[u.home])
 	var ordered := st.bow_side >= 0 and _at_bow_front(u)
-	if ordered:
+	if _stone_alert and u.kind in ["archer", "longbow"]:
+		# Если цель уже в досягаемости, не теряем время на спуск.
+		# Иначе возвращаемся на площадку двора. Сам приказ сохраняется.
+		anchor = st.sanctuary.pos
+		from_pad = false
+		if u.ladder < 0 and (_feet_up(u) or st.inside_walls(u.pos)):
+			var threat := _archer_aim(u, anchor, false)
+			if threat != null and (not _feet_up(u) or st._outer_wall_at(u.pos.x, u.pos.z) != null):
+				post = u.pos
+	elif ordered:
 		const SIDES := [Vector3.BACK, Vector3.FORWARD, Vector3.RIGHT, Vector3.LEFT]
 		anchor = SIDES[st.bow_side] * Defs.WALL
 		post = _bow_place(u, anchor, true)
@@ -11048,10 +11060,18 @@ func _archer_aim(u: GameState.Soldier, anchor: Vector3, from_pad: bool, count_ta
 		var foe: GameState.Enemy = e
 		if not st.bow_target(foe, origin, reach, night):
 			continue
+		if _stone_alert and _xz(foe.pos, st.sanctuary.pos) > Defs.STONE_ALERT:
+			continue
 		# Считаем в том же проходе, с теми же проверками высоты, дальности и тумана.
 		if count_targets:
 			_bow_targets[foe.id] = true
 		if marked != null:
+			continue
+		if _stone_alert:
+			var near := _xz(foe.pos, st.sanctuary.pos)
+			if near < best_d:
+				best = foe
+				best_d = near
 			continue
 		if _fire_marks.has(foe.id) and _xz(foe.pos, u.pos) <= reach:
 			if not count_targets:
@@ -11729,7 +11749,19 @@ func _shift_archers(archers: Array[GameState.Soldier], from: int, to: int, n: in
 		moved += 1
 
 
+func _stone_danger() -> bool:
+	if not st.is_night() or not st.sanctuary.alive():
+		return false
+	for foe: GameState.Enemy in st.enemies.values():
+		if not foe.alive or foe.camp >= 0 or _xz(foe.pos, st.sanctuary.pos) > Defs.STONE_ALERT:
+			continue
+		if _shot_hits(foe, "arrow") and st.sight_at(foe.pos.x, foe.pos.z, 1.0):
+			return true
+	return false
+
+
 func _prepare_bands() -> void:
+	_stone_alert = _stone_danger()
 	_fire_marks.clear()
 	_assign_archers()
 	var groups := {}
