@@ -380,6 +380,7 @@ func _suite() -> bool:
 	ok = _run("wood_slow", _wood_slow) and ok
 	ok = _run("tower_docks", _tower_docks) and ok
 	ok = _run("battery_wave", _battery_wave) and ok
+	ok = _run("lord_nights", _lord_nights) and ok
 	ok = _run("wave_fill", _wave_fill) and ok
 	ok = _run("wave_ranks", _wave_ranks) and ok
 	ok = _run("rank_hits", _rank_hits) and ok
@@ -3789,6 +3790,44 @@ func _rank_flank() -> bool:
 		if last < 98:
 			return false
 	print("  обходы до сотой ночи на семи зёрнах · между ними одна или две ночи")
+	return true
+
+
+## Предводитель приходит в свою ночь ровно раз. Уцелевшие в конце
+## штурма не должны вернуться вне очереди вместе с обычными отставшими.
+func _lord_nights() -> bool:
+	var days := {
+		"broodmother": [10, 15, 17, 20], "phoenix": [11, 16, 20],
+		"centipede": [12, 17, 20], "archlich": [14, 15, 19, 20],
+		"cursed_swordsman": [], "cursed_archer": [],
+	}
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	for party in [1, 2]:
+		sim.players = party
+		for night in range(1, 31):
+			var day := Defs.wave_day(night)
+			var plan: Dictionary = Defs.NIGHT_PLAN[day - 1]
+			for kind in days:
+				if plan.get("sure", {}).get(kind, 0) != int(day in days[kind]):
+					print("  Ночь %d · не по расписанию %s" % [night, kind])
+					return false
+			st.day = night
+			st.phase = "day"
+			sim._retreated.assign(days.keys())
+			sim._start_night()
+			var counts := {}
+			for row: Dictionary in sim._queue:
+				if row.kind in days:
+					counts[row.kind] = counts.get(row.kind, 0) + 1
+			for kind in days:
+				if counts.get(kind, 0) != int(day in days[kind]):
+					print("  Ночь %d · в штурме %s" % [night, counts])
+					return false
+			if (st.wave_faction == "all") != (night % 5 == 0) or st.wave_total > Defs.wave_cap(night):
+				return false
+			sim.events.clear()
+	print("  Предводители · 60 штурмов, одиночная и парная осада, два круга после победы")
 	return true
 
 

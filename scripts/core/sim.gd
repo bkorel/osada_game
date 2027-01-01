@@ -2377,7 +2377,8 @@ func _start_night() -> void:
 	for kind in _retreated:
 		if _queue.size() + reserved >= Defs.wave_cap(st.day):
 			break
-		if kind in ["shieldbearer", "banner_orc", "cannon", "elephant"]:
+		if kind in ["shieldbearer", "banner_orc", "cannon", "elephant", "archlich", "phoenix",
+				"centipede", "broodmother", "cursed_archer", "cursed_swordsman"]:
 			continue
 		var lane_i: int = int(dirs[rng.randi() % dirs.size()])
 		_queue.push_front({"t": 3.0, "kind": String(kind), "pos": _base_gate(lane_i) + Vector3(rng.randf_range(-5, 5), 0, rng.randf_range(-5, 5)), "lane": lane_i})
