@@ -318,11 +318,16 @@ func _label(button: Button, at: Vector2, font_size: int, color: Color) -> Label:
 
 func _refresh_mastery(st: GameState, h: GameState.Hero, points: int) -> void:
 	# После последней траты игрок по-прежнему видит действующие бонусы.
-	_mastery_row.visible = points > 0 or h.mastery.max() > 0
+	_mastery_row.visible = st.day > Defs.NIGHTS or points > 0 or h.mastery.max() > 0
 	_mastery_points.visible = _mastery_row.visible
 	if not _mastery_row.visible:
 		return
-	_mastery_points.text = "Очки мастерства  %d" % points
+	if st.day > Defs.NIGHTS:
+		# Рядом с заклинанием вторая строка помещается в высоту кнопки.
+		var gap := "\n" if h.spell != "" else "  ·  "
+		_mastery_points.text = "Мастерство %d%s+1 в день %d" % [points, gap, st.next_mastery_day()]
+	else:
+		_mastery_points.text = "Очки мастерства  %d" % points
 	_mastery_points.modulate = Color("74d7be") if points > 0 else Color("c9beab")
 	for i in MASTERY_KEYS.size():
 		var offer := st.mastery_offer(h, MASTERY_KEYS[i])
@@ -330,8 +335,11 @@ func _refresh_mastery(st: GameState, h: GameState.Hero, points: int) -> void:
 		var button := _mastery_buttons[i]
 		button.disabled = not offer.ok
 		var detail := "Вложено очков  %d" % offer.rank
-		if offer.ok:
-			detail = "Вложено %d   ·   Shift+%d  (+%d%%)" % [offer.rank, i + 1, offer.step]
+		if offer.limit > 0 and offer.rank >= offer.limit:
+			detail = "Ранг %d · Достигнут предел" % offer.rank
+		elif offer.ok:
+			var action := "Ранг %d · Shift+%d (+%d%%)" if st.day > Defs.NIGHTS else "Вложено %d   ·   Shift+%d  (+%d%%)"
+			detail = action % [offer.rank, i + 1, offer.step]
 		button.text = "%s  +%d%%\n%s" % [offer.title, offer.bonus, detail]
 
 
@@ -351,6 +359,9 @@ func refresh(st: GameState, h: GameState.Hero, blocked: bool) -> void:
 	_level.text = level_format % [p.level, p.xp, goal]
 	_xp.value = 100.0 if p.max else 100.0 * (p.xp - p.floor) / (p.next - p.floor)
 	_points.text = "Очки приёмов  %d" % p.points
+	if st.day > Defs.NIGHTS and p.max:
+		# После последнего уровня длинный счётчик XP не указывает на следующий выбор.
+		_level.text = "Уровень %d" % p.level
 	_points.modulate = Color("ffda83") if p.points > 0 else Color("c9beab")
 	# Четвёртая кнопка — отдельный заряд. Наведение снимает Game.
 	_refresh_spell(st, h)
@@ -399,6 +410,11 @@ func tip_at(h: GameState.Hero, at: Vector2, st: GameState = null) -> PackedStrin
 				var mastery := _mastery_offers[MASTERY_KEYS[i]]
 				var lines := PackedStringArray([mastery.title, MASTERY_EFFECTS[i],
 					"Сейчас  +%d%%   ·   За очко мастерства  +%d%%" % [mastery.bonus, mastery.step]])
+				if st != null and st.day > Defs.NIGHTS:
+					lines.append("После победы за каждые %d ночей герой получает очко." % Defs.MASTERY_NIGHTS)
+					lines.append("Следующее очко в день %d. Выбор можно отложить." % st.next_mastery_day())
+					if mastery.limit > 0:
+						lines.append("Предел восстановления  +%d%%" % (mastery.limit * mastery.step))
 				if not mastery.ok:
 					lines.append(mastery.reason)
 				return lines

@@ -229,11 +229,13 @@ const HERO_LEVEL_XP := [0, 40, 100, 180, 280, 400, 540, 700, 880,
 const HERO_TRAINING_LIMIT := 9
 const HERO_POINTS_PER_LEVEL := 1
 const MASTERY_POINTS_PER_LEVEL := 1
+const MASTERY_NIGHTS := 5  # одно личное очко за столько отражённых штурмов после победы
 # Индексы в снимке героя. Шаг ветки — в процентах от базового значения.
 const MASTERY := {
 	"health": {"index": 0, "title": "Здоровье", "step": 5},
 	"damage": {"index": 1, "title": "Урон", "step": 4},
-	"recovery": {"index": 2, "title": "Восстановление приёмов", "step": 6},
+	# Даже с «Порывом» остаётся около двух секунд между веерами.
+	"recovery": {"index": 2, "title": "Восстановление приёмов", "step": 6, "limit": 15},
 }
 const ABILITY_COST := 1
 const HERO_GEAR_COST := {"wood": 20, "iron": 12}

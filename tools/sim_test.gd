@@ -280,6 +280,8 @@ func _suite() -> bool:
 	ok = _run("mastery_damage", _mastery_damage) and ok
 	ok = _run("mastery_recovery", _mastery_recovery) and ok
 	ok = _run("mastery_net", _mastery_net) and ok
+	ok = _run("mastery_nights", _mastery_nights) and ok
+	ok = _run("mastery_endless", _mastery_endless) and ok
 	ok = _run("magic_buy", _magic_buy) and ok
 	ok = _run("magic_buy_blocked", _magic_buy_blocked) and ok
 	ok = _run("magic_hits", _magic_hits) and ok
@@ -28656,3 +28658,113 @@ func _continue_victory() -> bool:
 	st.day = 20
 	print("  победа сохранена, рассветов ", dawns, ", у обоих день 21, повторных побед до ночи 10001 нет")
 	return not sim.call("continue_siege")
+
+
+## На рассвете после 25-й ночи у каждого свой выбор. Повтор фазы с рогом,
+## возвращение в ту же партию и опоздавший пакет не выдают второе очко.
+func _mastery_nights() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var a := sim.add_hero(1, "hero_meshy")
+	var b := sim.add_hero(2, "hero_red")
+	sim._hero_xp(a, 1925)
+	if not _mastery_buy(sim, a, "health", 1):
+		return false
+	for day in [20, 21, 25]:
+		st.apply(["phase", "day", day, Defs.DAY_LEN])
+		if a.mastery_points != 3 or b.mastery_points != 0 or a.max_hp != 126.0:
+			return false
+	st.apply(["phase", "night", 25, 0.0])
+	var client := GameState.new(st.map)
+	client.unpack_full(bytes_to_var(var_to_bytes(st.pack_full())))
+	var earlier := st.pack_dynamic()
+	sim.events.clear()
+	sim._emit(["phase", "day", 26, Defs.DAY_LEN])
+	if a.mastery_points != 4 or b.mastery_points != 1:
+		print("  рассвет 26-го дня, ожидали 4 и 1, получили ", a.mastery_points, " и ", b.mastery_points)
+		return false
+	for ev in sim.events:
+		client.apply(ev)
+	for part in earlier:
+		client.unpack_dynamic(bytes_to_var(var_to_bytes(part)), a.id)
+	if client.heroes[a.id].mastery_points != 4 or client.heroes[b.id].mastery_points != 1:
+		return false
+	if not _mastery_buy(sim, b, "damage", 1):
+		return false
+	for i in 2:
+		st.apply(["phase", "day", 26, Defs.HORN_BEFORE])
+		if a.mastery_points != 4 or b.mastery_points != 0 or b.mastery != [0, 1, 0]:
+			return false
+	sim.remove_hero(b.id)
+	st.apply(["phase", "day", 31, Defs.DAY_LEN])
+	var back := sim.add_hero(3, b.look)
+	if a.mastery_points != 5 or back.mastery_points != 1 or back.mastery != [0, 1, 0]:
+		return false
+	if not _mastery_buy(sim, a, "recovery", 1):
+		return false
+	sim._hero_xp(a, 3800 - a.xp)
+	st.apply(["phase", "day", 31, Defs.HORN_BEFORE])
+	for part in st.pack_dynamic():
+		client.unpack_dynamic(bytes_to_var(var_to_bytes(part)), a.id)
+	client.apply(["phase", "day", 31, Defs.DAY_LEN])
+	print("  мастерство после победы, день 31, свободно ", a.mastery_points, " и ", back.mastery_points)
+	return a.mastery == [1, 0, 1] and a.mastery_points == 9 and a.ability_points == 8 and back.ability_points == 0 \
+		and client.heroes[a.id].mastery_points == 9 and client.heroes[back.id].mastery_points == 1
+
+
+func _mastery_endless() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1, "hero_red")
+	st.apply(["phase", "day", 521, Defs.DAY_LEN])
+	if h.mastery_points != 100 or not _mastery_buy(sim, h, "recovery", 15):
+		return false
+	var cap := st.mastery_offer(h, "recovery")
+	sim.command(h.id, ["mastery", "recovery", 15])
+	if cap.ok or cap.reason == "" or not cap.cmd.is_empty() or h.mastery_points != 85:
+		return false
+	if not is_equal_approx(HeroTechniques.cooldown_for(h, 1), Defs.RANGER_CD[0] / 1.9):
+		return false
+	if not _mastery_buy(sim, h, "health", 40) or not _mastery_buy(sim, h, "damage", 45):
+		return false
+	var enemy := _plant(sim, "orc", Vector3(0, 0, 40))
+	enemy.hp = 1000.0
+	sim._damage_enemy(enemy, 10.0, "sword", h.id)
+	if h.mastery_points != 0 or h.max_hp != 360.0 or h.hp != 360.0 or enemy.hp != 972.0:
+		return false
+	# И день, и свободный остаток уже не помещаются в 16 бит.
+	st.apply(["phase", "day", 1000026, Defs.DAY_LEN])
+	var late := GameState.new(st.map)
+	late.unpack_full(bytes_to_var(var_to_bytes(st.pack_full())))
+	if late.day != st.day or late.heroes[h.id].mastery_points != 199901:
+		return false
+	# Глубокий ранг задаём сразу. Сама следующая покупка идёт обычной командой.
+	h.mastery[0] += 100000
+	h.mastery_points -= 100000
+	h.hp = h.max_hp
+	if not _mastery_buy(sim, h, "health", 1):
+		return false
+	for part in st.pack_dynamic():
+		late.unpack_dynamic(bytes_to_var(var_to_bytes(part)), h.id)
+	var mirror: GameState.Hero = late.heroes[h.id]
+	print("  мастерство, день ", late.day, ", свободно ", mirror.mastery_points, ", вложено ", mirror.mastery)
+	if mirror.mastery_points != 99900 or mirror.mastery != [100041, 45, 15] or mirror.max_hp != 600366.0 or mirror.hp != mirror.max_hp:
+		return false
+	# Измеряем обе строки мастерства с зарядом и без него. Минимум у нижнего
+	# ряда приёмов без окна зависит от подстановки шрифта на кнопках «Авто».
+	for spell: String in ["meteor", ""]:
+		var bar := Hud.AbilityBar.new()
+		bar._ready()
+		mirror.spell = spell
+		bar.refresh(late, mirror, false)
+		var hint: String = bar._mastery_points.text
+		var header: float = bar.get_child(0).get_combined_minimum_size().x
+		var row := bar._mastery_row.get_combined_minimum_size().x
+		var ok := "99900" in hint and "1000031" in hint and "500205%" in bar._mastery_buttons[0].text
+		ok = ok and header > 0 and header <= 975 and row > 0 and row <= 975
+		ok = ok and bar._mastery_buttons[2].disabled and not bar._mastery_buttons[1].disabled
+		print("  мастерство, ширина заголовка ", header, ", кнопок ", row, ", заряд ", spell != "")
+		bar.free()
+		if not ok:
+			return false
+	return true

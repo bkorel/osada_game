@@ -394,6 +394,7 @@ func add_hero(id: int, look: String = "") -> GameState.Hero:
 			h.spell = previous.spell
 			h.spell_spent = previous.spell_spent
 		_away_heroes.erase(h.look)
+	st.sync_mastery(h)
 	h.pos = _spawn_point(h.slot)
 	h.mark = h.pos
 	st.heroes[id] = h

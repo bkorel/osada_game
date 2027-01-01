@@ -137,7 +137,8 @@ class Hero:
 
 	func mastery_bonus(key: String) -> int:
 		var branch: Dictionary = Defs.MASTERY[key]
-		return mastery[branch.index] * int(branch.step)
+		var rank: int = mastery[branch.index]
+		return mini(rank, int(branch.get("limit", rank))) * int(branch.step)
 
 	func shoot_interval() -> float:
 		var base := Defs.BOLT_CD - (Defs.RELIC_BOLT_TIME if relics.has("shuttle") else 0.0)
@@ -2702,6 +2703,29 @@ func forge_arms_level(branch: String) -> int:
 	return 0
 
 
+## В день 21 позади только основная осада. Первая награда за продолжение
+## появляется на следующее утро после пяти дополнительных ночей.
+func _night_mastery(on_day: int) -> int:
+	return maxi(0, on_day - 1 - Defs.NIGHTS) / Defs.MASTERY_NIGHTS
+
+
+func next_mastery_day() -> int:
+	return Defs.NIGHTS + 1 + (_night_mastery(day) + 1) * Defs.MASTERY_NIGHTS
+
+
+## Сверяем общий заработок с уже вложенными рангами. Снимок может прийти
+## до события рассвета или после него, поэтому не прибавляем очко вслепую.
+func sync_mastery(h: Hero, on_day: int = day) -> void:
+	var nights := _night_mastery(on_day)
+	if nights == 0:
+		return
+	var levels := maxi(0, h.level - Defs.HERO_TRAINING_LIMIT)
+	var left := levels * Defs.MASTERY_POINTS_PER_LEVEL + nights
+	for rank in h.mastery:
+		left -= rank
+	h.mastery_points = maxi(h.mastery_points, left)
+
+
 ## Оба порога — от начала партии. На последнем уровне шкала заполнена.
 func hero_progress(h: Hero) -> Dictionary:
 	var level := h.level
@@ -2746,12 +2770,15 @@ func mastery_offer(h: Hero, key: String) -> Dictionary:
 		return {}
 	var branch: Dictionary = Defs.MASTERY[key]
 	var rank: int = h.mastery[branch.index]
+	var limit := int(branch.get("limit", 0))
 	var reason := _growth_reason(h)
+	if limit > 0 and rank >= limit:
+		reason = "Достигнут предел восстановления"
 	if reason == "" and h.mastery_points <= 0:
 		reason = "Не хватает очков мастерства"
 	var ok := reason == ""
 	return {"ok": ok, "cmd": ["mastery", key, rank] if ok else [], "reason": reason,
-		"rank": rank, "title": branch.title, "bonus": h.mastery_bonus(key), "step": branch.step}
+		"rank": rank, "title": branch.title, "bonus": h.mastery_bonus(key), "step": branch.step, "limit": limit}
 
 
 func relic_entries(h: Hero) -> Array:
@@ -3800,6 +3827,7 @@ func apply(ev: Array) -> void:
 				bow_side = -1
 				escort = {}
 				for h: Hero in heroes.values():
+					sync_mastery(h, ev[2])
 					h.enchant = ""
 					h.spell = ""
 					h.spell_spent = false
@@ -4363,6 +4391,7 @@ func _unpack_heroes(list: Array, own_id: int) -> void:
 			h.look = String(a[20])
 		if a.size() > 21:
 			HeroTechniques.unpack(h, a[21])
+			sync_mastery(h)
 		if a.size() > 22:
 			_read_magic(h, a[22])
 	for id in heroes.keys():
@@ -4502,6 +4531,7 @@ func unpack_full(data: Dictionary) -> void:
 		hero.look = String(row[6])
 		if row.size() > 7:
 			HeroTechniques.unpack(hero, row[7])
+			sync_mastery(hero)
 		if row.size() > 8:
 			_read_magic(hero, row[8])
 		if row.size() > 10:
