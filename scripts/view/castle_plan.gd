@@ -25,6 +25,8 @@ const NEXT_ROUTES := Rect2(1088, 105, 40, 38)
 const ROUTES_PER_PAGE := 3
 
 var target: GameState.Struct
+var _site := Vector3.INF
+var _pointer := Vector2.ZERO
 var _st: GameState
 var _fog: FogView
 var _supply := false
@@ -73,6 +75,7 @@ func open_plan() -> void:
 
 
 func inspect(point: Vector2) -> void:
+	_pointer = point
 	_hover = _pick(point)
 	queue_redraw()
 
@@ -101,13 +104,76 @@ func pin(point: Vector2) -> void:
 	_supply = false
 	_show_report = false
 	target = null if target == s else s
+	_site = Vector3.INF
 	_building = not s.built
 	_update_hint()
 	queue_redraw()
 
 
+func _choosing() -> bool:
+	return target != null and not target.built and target.kind in YardSites.KINDS
+
+
+func goal_position() -> Vector3:
+	if target == null:
+		return Vector3.INF
+	if _choosing():
+		var pos := _site if _site.is_finite() else target.pos
+		return pos if _st.yards.reason(_st, target, pos, false) == "" else Vector3.INF
+	return target.pos
+
+
+## Личная метка переезжает вместе с кольями. Перекрытые площадки
+## можно выбрать в списке справа, даже если их больше нет в мире.
+func plot_position(s: GameState.Struct) -> Vector3:
+	if s.built or s.kind not in YardSites.KINDS:
+		return s.pos
+	if s == target:
+		return goal_position()
+	if _st.yards.reason(_st, s, s.pos, false) != "":
+		return Vector3.INF
+	if _choosing() and _site.is_finite() and goal_position().is_finite():
+		if YardSites.bounds(target, _site).intersects(YardSites.bounds(s, s.pos)):
+			return Vector3.INF
+	return s.pos
+
+
+func options_for(h: GameState.Hero) -> Dictionary:
+	var opts := _st.options_for(h)
+	if not _choosing() or opts.has("revive"):
+		return opts
+	var pos := goal_position()
+	if pos.is_finite():
+		var order := _st.yard_offer(h, target.id, pos)
+		if not order.is_empty():
+			opts.erase("weapons")
+			opts.erase("army")
+			opts["use"] = order
+			return opts
+	var old: GameState.Struct = opts.get("use", {}).get("s")
+	if old != null and not old.built and plot_position(old) != old.pos:
+		opts.erase("use")
+	return opts
+
+
+func _preview(point: Vector2) -> Vector3:
+	if not _choosing() or _show_report or _supply:
+		return Vector3.INF
+	var p := (point - ORIGIN) / SCALE
+	if maxf(absf(p.x), absf(p.y)) >= 245.0 / SCALE:
+		return Vector3.INF
+	return YardSites.snap(target, Vector3(p.x, 0, p.y))
+
+
 ## Полоса вокруг стен удобнее тонкого прямоугольника конкретной секции.
 func command_at(point: Vector2) -> Array:
+	var pos := _preview(point)
+	if pos.is_finite():
+		if _st.yards.reason(_st, target, pos) == "":
+			_site = pos
+			_update_hint()
+		inspect(point)
+		return []
 	var d := point - ORIGIN
 	var distance := maxf(absf(d.x), absf(d.y))
 	if distance < 245.0 or distance > 340.0:
@@ -123,7 +189,15 @@ func order_label(side: int) -> String:
 	return "Лучники  ·  Автооборона" if side < 0 else "Лучники  ·  %s до рассвета" % SIDES[side]
 
 
+func _button(i: int) -> Rect2:
+	return Rect2(751 + 127 * (i % 3), 480 + 39 * (i / 3), 122, 34)
+
+
 func _pick(point: Vector2) -> GameState.Struct:
+	if not _supply and not _show_report:
+		for i in _st.yards.houses.size():
+			if _button(i).has_point(point):
+				return _st.yards.houses[i]
 	for s in _tiles:
 		if _rect(s).has_point(point):
 			return s
@@ -395,6 +469,8 @@ func _update_hint() -> void:
 	if target.kind in WALLS:
 		name_text += " · " + _side(target)
 	var lines := _remaining(_price(target), target.built, true)
+	if _choosing():
+		lines.insert(0, "Подойди к флажку и нажми E" if goal_position().is_finite() else "На плане укажи место ПКМ")
 	_hint.text = "[Tab]  %s%s\n%s" % [name_text, report_hint, "\n".join(lines)]
 
 
@@ -427,15 +503,19 @@ func _rect(s: GameState.Struct) -> Rect2:
 			span = Vector2(span.y, span.x)
 	elif s.kind in TOWERS:
 		span = Vector2(22, 22) if s.kind == "turret" else Vector2(38, 38)
-	elif s.kind == "barracks_musket":
-		center += Vector2(-35, 17)
-	elif s.kind in ["hut", "mage_tower"]:
-		center = ORIGIN + Vector2(signf(s.pos.x) * 66, -219)
-	elif s.kind in ["infirmary", "storehouse"]:
-		center = ORIGIN + Vector2(signf(s.pos.x) * 191, -157)
+	elif s.kind in YardSites.KINDS:
+		var at := plot_position(s)
+		if not at.is_finite():
+			return Rect2()
+		return _plot_rect(s, at)
 	elif s.kind == "sanctuary":
 		span = Vector2(152, 62)
 	return Rect2((center - span * 0.5).round(), span)
+
+
+func _plot_rect(s: GameState.Struct, at: Vector3) -> Rect2:
+	var area := YardSites.bounds(s, at)
+	return Rect2(ORIGIN + area.position * SCALE, area.size * SCALE).grow(-1.5)
 
 
 func _text(at: Vector2, width: float, caption: String, px: int, tone: Color, align := HORIZONTAL_ALIGNMENT_LEFT) -> void:
@@ -456,6 +536,13 @@ func _draw() -> void:
 	draw_line(Vector2(720, 28), Vector2(720, 753), LINE)
 	draw_rect(Rect2(ORIGIN - Vector2.ONE * 269, Vector2.ONE * 538), Color("202e31"))
 	draw_rect(Rect2(ORIGIN - Vector2.ONE * 119, Vector2.ONE * 238), Color("283640"))
+	var preview := _preview(_pointer)
+	if preview.is_finite():
+		var edge := (Defs.WALL - Defs.CELL * 0.5) * SCALE
+		for i in range(-11, 12):
+			var at := i * Defs.CELL * SCALE
+			draw_line(ORIGIN + Vector2(-edge, at), ORIGIN + Vector2(edge, at), LINE)
+			draw_line(ORIGIN + Vector2(at, -edge), ORIGIN + Vector2(at, edge), LINE)
 	for s in _tiles:
 		_draw_tile(s)
 	if _st.bow_side >= 0:
@@ -475,12 +562,23 @@ func _draw() -> void:
 			here = _rect(at_hero).position + Vector2(5, 4)
 		draw_circle(here, 8, Color("142634"))
 		draw_circle(here, 5, Color("63c9ff"))
-	_text(Vector2(36, 762), 660, "ЛКМ  ·  личная цель       ПКМ  ·  лучники к стене       Отпусти Tab для выхода", 16, PAPER)
-	_draw_info(_hover if _hover != null else target)
+	var guide := "ЛКМ  ·  личная цель       ПКМ  ·  лучники к стене       Отпусти Tab для выхода"
+	var tone := PAPER
+	if preview.is_finite():
+		var rect := _plot_rect(target, preview)
+		var reason := _st.yards.reason(_st, target, preview)
+		tone = MINT if reason == "" else BAD
+		draw_rect(rect, Color(tone, 0.24))
+		draw_rect(rect, tone, false, 3.0)
+		guide = reason if reason != "" else "ПКМ  ·  выбрать место        Затем отпусти Tab и нажми E у флажка"
+	_draw_info(target if preview.is_finite() or _hover == null else _hover)
+	_text(Vector2(36, 762), 660, guide, 16, tone)
 
 
 func _draw_tile(s: GameState.Struct) -> void:
 	var rect := _rect(s)
+	if not rect.has_area():
+		return
 	var tint := GOLD if not s.built else MINT
 	if s.built and s.hp < s.max_hp:
 		tint = BAD if not s.alive() else GOLD
@@ -495,6 +593,8 @@ func _draw_tile(s: GameState.Struct) -> void:
 			var p := rect.get_center()
 			draw_line(p - Vector2(5, 5), p + Vector2(5, 5), Color.BLACK, 2)
 			draw_line(p - Vector2(5, -5), p + Vector2(5, -5), Color.BLACK, 2)
+	elif s.kind in YardSites.KINDS:
+		_draw_plot(s, rect, tint)
 	else:
 		draw_rect(rect, Color("1a2229") if s.built else Color("302d28"))
 		draw_rect(rect, tint.darkened(0.38), false, 1)
@@ -513,6 +613,26 @@ func _draw_tile(s: GameState.Struct) -> void:
 		draw_rect(rect.grow(1), GOLD if s == target else PAPER, false, 3)
 	if s == target:
 		draw_circle(rect.end - Vector2(3, rect.size.y - 3), 6, GOLD)
+
+
+func _draw_plot(s: GameState.Struct, rect: Rect2, tint: Color) -> void:
+	const NAMES := {"barracks_bow": "Луки", "barracks_sword": "Мечи", "barracks_musket": "Мушк.",
+		"mage_tower": "Маги", "hut": "Хижина", "workshop": "Цех", "forge": "Кузня"}
+	draw_rect(rect, Color("1a2229") if s.built else Color("302d28"))
+	draw_rect(rect, tint.darkened(0.38), false, 1)
+	var from := rect.position
+	_text(from + Vector2(0, 16), rect.size.x, NAMES.get(s.kind, _title(s)), 12, PAPER, HORIZONTAL_ALIGNMENT_CENTER)
+	if s.built:
+		_text(from + Vector2(0, 38), rect.size.x, "%d%%" % ceili(100 * s.hp / s.max_hp), 13, tint, HORIZONTAL_ALIGNMENT_CENTER)
+		draw_rect(Rect2(from + Vector2(5, 47), Vector2((rect.size.x - 10) * s.hp / s.max_hp, 3)), tint)
+	else:
+		var price := _price(s)
+		var at := from + Vector2(rect.size.x * 0.5 - 14, 35 - 6 * (price.size() - 1))
+		for res in Defs.RES:
+			if price.has(res):
+				draw_rect(Rect2(at, Vector2(8, 8)), Defs.RES_COLOR[res])
+				_text(at + Vector2(11, 9), 20, str(price[res]), 12, PAPER)
+				at.y += 13
 
 
 func _draw_price(rect: Rect2, cost: Dictionary) -> void:
@@ -563,21 +683,29 @@ func _draw_info(s: GameState.Struct) -> void:
 
 func _draw_store(s: GameState.Struct) -> void:
 	if s == null:
-		_text(Vector2(751, 132), 380, "Выбери место на плане", 26, PAPER)
-		_text(Vector2(751, 175), 380, "Наведи на здание или стену.", 19, MUTED)
-		_text(Vector2(751, 203), 380, "ЛКМ закрепит стройку или ремонт.", 19, MUTED)
-		_text(Vector2(751, 244), 380, "Под запасами будет видно,", 19, MUTED)
-		_text(Vector2(751, 272), 380, "сколько ещё нужно добыть.", 19, MUTED)
+		_text(Vector2(751, 132), 380, "Стройка и ремонт", 26, PAPER)
+		_text(Vector2(751, 175), 380, "ЛКМ закрепит цель на плане.", 19, MUTED)
+		_text(Vector2(751, 205), 380, "Повторный щелчок снимет её.", 19, MUTED)
+		_text(Vector2(751, 259), 380, "До первой постройки", 20, GOLD)
+		_text(Vector2(751, 291), 380, "Выбери здание на плане или в списке.", 18, PAPER)
+		_text(Vector2(751, 321), 380, "ПКМ укажи свободное место во дворе.", 18, PAPER)
+		_text(Vector2(751, 351), 380, "Отпусти Tab и нажми E у флажка.", 18, PAPER)
+		_text(Vector2(751, 401), 380, "Руины восстанавливай на месте по R.", 18, MUTED)
 	else:
 		_draw_details(s)
-	_text(Vector2(751, 482), 370, "Склад замка", 21, PAPER)
-	var i := 0
-	for res in Defs.RES:
-		var y := 520 + 28 * i
-		draw_rect(Rect2(752, y - 13, 13, 13), Defs.RES_COLOR[res])
-		_text(Vector2(779, y), 240, Defs.RES_NAME[res], 18, MUTED)
-		_text(Vector2(1021, y), 100, str(_st.stock.get(res, 0)), 18, PAPER, HORIZONTAL_ALIGNMENT_RIGHT)
-		i += 1
+	for i in _st.yards.houses.size():
+		var house := _st.yards.houses[i]
+		var button := _button(i)
+		var color := GOLD if house == target else (MINT if house.alive() else (BAD if house.built else PAPER))
+		draw_rect(button, Color("514434") if house == target else Color("25323b"))
+		draw_rect(button, color if house == _hover or house == target else LINE, false, 1.5)
+		_text(button.position + Vector2(0, 23), button.size.x, SHORT.get(house.kind, _title(house)), 16, color, HORIZONTAL_ALIGNMENT_CENTER)
+	_text(Vector2(751, 621), 370, "Склад замка", 17, PAPER)
+	for i in Defs.RES.size():
+		var res: String = Defs.RES[i]
+		var x := 752 + i * 76
+		draw_rect(Rect2(x, 635, 12, 12), Defs.RES_COLOR[res])
+		_text(Vector2(x + 18, 647), 56, str(_st.stock.get(res, 0)), 17, PAPER)
 
 
 func _draw_details(s: GameState.Struct) -> void:
@@ -608,7 +736,12 @@ func _draw_details(s: GameState.Struct) -> void:
 	var action := "Закрепить ремонт" if s.built else "Закрепить стройку"
 	if s == target:
 		action = "Снять цель"
-	_text(Vector2(751, 442), 380, "ЛКМ   ·   " + action, 20, GOLD)
+	if s.kind in YardSites.KINDS and not s.built:
+		action = "ЛКМ снять цель  ·  ПКМ выбрать место" if s == target else "ЛКМ выбрать  ·  ПКМ указать место"
+		_text(Vector2(751, 442), 380, action, 17, GOLD)
+		_text(Vector2(751, 466), 380, "После выбора нажми E у флажка", 16, MUTED)
+	else:
+		_text(Vector2(751, 442), 380, "ЛКМ   ·   " + action, 20, GOLD)
 
 
 func _draw_cost_breakdown(cost: Dictionary, repair: bool, y: int) -> void:

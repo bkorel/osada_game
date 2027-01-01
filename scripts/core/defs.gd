@@ -70,6 +70,7 @@ const RING_MOAT_DEPTH := 2
 const RING_GATE_PEN := 1400
 const TOWER_TOP := 8.5
 const GATE_TOWER_TOP := 9.92
+const DISMOUNT_DISTANCE := 5.2
 const SANCTUARY := Vector3(0, 0, 2)
 const HERO_SPAWN := Vector3(0, 0, 7.5)
 const HERO_SPAWN_OFFSET := 1.4  # от оси ворот, с запасом для плеч обоих героев

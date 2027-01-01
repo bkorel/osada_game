@@ -802,6 +802,15 @@ func command(id: int, cmd: Array) -> void:
 				h.dodge_left = Defs.DODGE_TIME
 		"use":
 			_use(h)
+		"yard":
+			if cmd.size() == 3 and cmd[1] is int and cmd[2] is Vector3:
+				var offer := st.yard_offer(h, cmd[1], cmd[2])
+				if offer.is_empty():
+					return
+				if offer.reason != "":
+					_say(h.id, offer.reason)
+				else:
+					_use(h, offer)
 		"weapon":
 			if cmd.size() >= 2:
 				_build_weapon(h, cmd[1], int(cmd[2]) if cmd.size() > 2 else -1)
@@ -1020,8 +1029,9 @@ func _forge_arms(h: GameState.Hero, branch: String) -> void:
 	_fx("built", forge.pos + Vector3(0, forge.top, 0), forge.id)
 
 
-func _use(h: GameState.Hero) -> void:
-	var opt: Dictionary = st.options_for(h).get("use", {})
+func _use(h: GameState.Hero, opt: Dictionary = {}) -> void:
+	if opt.is_empty():
+		opt = st.options_for(h).get("use", {})
 	if opt.is_empty():
 		return
 	# У воронки строения нет: там вместо него позиция.
@@ -1037,7 +1047,7 @@ func _use(h: GameState.Hero) -> void:
 			s.user = -1
 			h.mount = -1
 			var inward := Vector3(-signf(s.pos.x), 0, -signf(s.pos.z)) if s.kind == "tower" else Vector3(0, 0, -1)
-			h.pos = s.pos + inward.normalized() * 5.2
+			h.pos = s.pos + inward.normalized() * Defs.DISMOUNT_DISTANCE
 			h.pos.y = st.ground(h.pos.x, h.pos.z)
 			h.mark = h.pos
 			_struct_changed(s)
@@ -1053,6 +1063,9 @@ func _use(h: GameState.Hero) -> void:
 			if _pay(h.id, cost):
 				if s.kind == "watchtower":
 					s.pos = opt["pos"]
+				elif s.kind in YardSites.KINDS:
+					var delta: Vector3 = (opt.pos - s.pos) / Defs.CELL
+					s.yard_shift = roundi(delta.x) + roundi(delta.z) * Defs.GRID
 				s.built = true
 				# Нулевая прочность не становится стеной: иначе _dial закрывает клетку насовсем.
 				s.blocks = s.breakable()
@@ -1061,7 +1074,7 @@ func _use(h: GameState.Hero) -> void:
 				_struct_changed(s)
 				if s.kind == "rwall":
 					_open_ring_gate(s)
-				_eject()
+				_eject(s)
 				_fx("built", s.pos, s.id)
 		"depot":
 			if _pay(h.id, opt["cost"], true):
@@ -1115,37 +1128,41 @@ func _raise_depot(s: GameState.Struct) -> void:
 ## Строение стало преградой (построили, подняли из руин): героев и бойцов, оказавшихся
 ## внутри, ставим рядом снаружи. Бойца без выноса постройка съедала: он оставался
 ## в текстурах и не мог выйти. Положение бойца клиентам уносит снимок, события не надо.
-func _eject() -> void:
+func _eject(raised: GameState.Struct = null) -> void:
+	var yard := raised != null and raised.kind in YardSites.KINDS
 	for h: GameState.Hero in st.heroes.values():
 		if not h.alive or h.mount >= 0 or st.hero_fits(h.pos.x, h.pos.z) or st.on_wall_walk(h.pos):
 			continue
-		var spot := _eject_spot(h.pos)
+		var spot := _eject_spot(h.pos, yard and st.yards.in_yard(h.pos))
 		if spot.y < -100.0:
 			continue
 		h.pos = spot
 		h.mark = h.pos
 		events.append(["warp", h.id, h.pos])
 	for u: GameState.Soldier in st.soldiers.values():
+		# Новая площадка могла занять и место ушедшего на пост бойца.
+		if yard and u.alive and u.home >= 0 and u.kind != "griffin" and st.struct_gap(u.slot, raised) <= Defs.HERO_RADIUS:
+			u.slot = _stand_at(st.structs[u.home], u.slot_i, _yard_squad(u))
 		if not u.alive or u.hidden or st.hero_fits(u.pos.x, u.pos.z):
 			continue
 		# Площадка башни — клетка самой башни. Вынос принял бы её за плен и посадил расчёт на землю.
 		if st.on_platform(u) or u.ladder >= 0 or (_shoots(u) and _feet_up(u) and _masonry_under(u.pos) != null):
 			continue
-		var spot := _eject_spot(u.pos)
+		var spot := _eject_spot(u.pos, yard and st.yards.in_yard(u.pos))
 		if spot.y < -100.0:
 			continue
 		u.pos = spot
 
 
 ## Ближайшая по расширяющимся кольцам точка, куда герой помещается. Нет такой — y = -999.
-func _eject_spot(at: Vector3) -> Vector3:
+func _eject_spot(at: Vector3, yard := false) -> Vector3:
 	for ring in range(1, 25):
 		var r := ring * 0.4
 		for k in 16:
 			var a := TAU * k / 16.0
 			var x := at.x + cos(a) * r
 			var z := at.z + sin(a) * r
-			if st.hero_fits(x, z):
+			if (not yard or st.yards.in_yard(Vector3(x, 0, z))) and st.hero_fits(x, z):
 				return Vector3(x, st.ground(x, z), z)
 	return Vector3(0.0, -999.0, 0.0)
 
@@ -1202,7 +1219,7 @@ func _upgrade(h: GameState.Hero, knives_only: bool = false) -> void:
 		elif String(offer["what"]) == "hut":
 			# Участок вырос в apply: пути и герой внутри новой клетки должны это увидеть.
 			_dirty = true
-			_eject()
+			_eject(s)
 
 
 func _repair_rate(s: GameState.Struct) -> float:
@@ -1251,7 +1268,7 @@ func _repair(h: GameState.Hero, dt: float) -> void:
 	h.working = true
 	if was_down:
 		_dirty = true
-		_eject()
+		_eject(s)
 	# Починка гасит сразу: герой уже тратит дерево, отдельного ведра на огонь нет.
 	var doused := s.burn > 0.0
 	if doused:
@@ -7575,7 +7592,7 @@ func _stand_at(s: GameState.Struct, index: int, squad: int = 0) -> Vector3:
 	if index >= slots and s.kind != "infirmary":
 		return _extra_stand(st.muster_point(s, squad))
 	var p := st.formation_slot(s, index, squad)
-	if st.hero_fits(p.x, p.z):
+	if _inside_stand(p.x, p.z):
 		return p
 	for ring in range(1, 8):
 		var r := ring * 0.45
@@ -7583,9 +7600,9 @@ func _stand_at(s: GameState.Struct, index: int, squad: int = 0) -> Vector3:
 			var a := TAU * float(k) / 8.0
 			var x := p.x + cos(a) * r
 			var z := p.z + sin(a) * r
-			if st.hero_fits(x, z):
+			if _inside_stand(x, z):
 				return Vector3(x, st.ground(x, z), z)
-	return p
+	return _extra_stand(s.pos)
 
 
 # ---------- работяги ----------
@@ -8764,6 +8781,16 @@ func _struct_stand(s: GameState.Struct) -> Vector3:
 
 func _hut_door(s: GameState.Struct) -> Vector3:
 	var fwd := GameState.struct_forward(s)
+	if s.yard_shift != 0:
+		# У разгрузки нужен запас до границы REACH: рабочий останавливается
+		# за 0,45 м до цели. У стены заходим с другой стороны дома.
+		var side := Vector3(fwd.z, 0, -fwd.x)
+		for dir: Vector3 in [fwd, -fwd, side, -side]:
+			var at := s.pos + dir * 3.6
+			if st.yards.in_yard(at) and st.hero_fits(at.x, at.z):
+				at.y = st.ground(at.x, at.z)
+				return at
+		return _open_near(s.pos)
 	var dists: Array[float] = [3.6, 4.4, 2.6, 5.2]
 	for dist in dists:
 		var p := s.pos + fwd * dist
@@ -9236,9 +9263,7 @@ func _doctor_pad(u: GameState.Soldier) -> Vector3:
 		var fall := home.pos + GameState.struct_forward(home) * 4.8
 		fall.y = st.ground(fall.x, fall.z)
 		return _doctor_fit(fall)
-	var forward := GameState.struct_forward(yard)
-	if u.squad != 0:
-		forward = -forward
+	var forward := st._rank_direction(yard, u.squad)
 	var right := Vector3(forward.z, 0.0, -forward.x)
 	var lateral := (float(u.slot_i) - 0.5) * 1.4
 	var p := st.muster_point(yard, u.squad) + (-forward) * 2.6 + right * lateral
@@ -9247,7 +9272,7 @@ func _doctor_pad(u: GameState.Soldier) -> Vector3:
 
 
 func _doctor_fit(p: Vector3) -> Vector3:
-	if st.hero_fits(p.x, p.z):
+	if _inside_stand(p.x, p.z):
 		return p
 	for ring in range(1, 8):
 		var r := float(ring) * 0.45
@@ -9255,9 +9280,9 @@ func _doctor_fit(p: Vector3) -> Vector3:
 			var a := TAU * float(k) / 8.0
 			var x := p.x + cos(a) * r
 			var z := p.z + sin(a) * r
-			if st.hero_fits(x, z):
+			if _inside_stand(x, z):
 				return Vector3(x, st.ground(x, z), z)
-	return p
+	return _extra_stand(p)
 
 
 ## Раз в несколько секунд — всем раненым своим в радиусе, включая самого доктора.

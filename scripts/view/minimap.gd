@@ -409,8 +409,8 @@ func _draw() -> void:
 			var spot := _to_map(wall.pos)
 			draw_circle(spot, 4.0, Color("502119"))
 			draw_arc(spot, 4.0, 0, TAU, 16, CastlePlan.BAD, 2.0, true)
-	if plan != null and plan.target != null:
-		var at := _to_map(plan.target.pos)
+	if plan != null and plan.goal_position().is_finite():
+		var at := _to_map(plan.goal_position())
 		draw_arc(at, 7.0, 0, TAU, 20, Color("342719"), 4.0, true)
 		draw_arc(at, 7.0, 0, TAU, 20, CastlePlan.GOLD, 2.0, true)
 	_draw_watch_points()

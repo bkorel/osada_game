@@ -595,6 +595,7 @@ func _process(dt: float) -> void:
 		_hide_world_hints.call_deferred()
 	_sync_burn()
 	_preview_outer_wall()
+	_preview_yards()
 	_update_light(dt)
 	_update_enemy_shadows(dt)
 	if st.over == "":
@@ -1199,7 +1200,7 @@ func _unhandled_input(event: InputEvent) -> void:
 				var h: GameState.Hero = st.heroes.get(my_id)
 				if h == null or st.over != "":
 					return
-				var opts := st.options_for(h)
+				var opts := hud.plan.options_for(h)
 				if opts.has("weapons"):
 					drop_look()
 					hud.open_choice(opts["weapons"])
@@ -1214,8 +1215,8 @@ func _unhandled_input(event: InputEvent) -> void:
 				elif hud.offers_gear(opts):
 					drop_look()
 					hud.open_forge(opts)
-				elif not opts.has("revive"):
-					_cmd(["use"])
+				elif not opts.has("revive") and opts.has("use"):
+					_cmd(opts.use.get("cmd", ["use"]))
 			KEY_F:
 				var h: GameState.Hero = st.heroes.get(my_id)
 				if h != null and st.upgrade_offer(h).get("what", "") != "forge":
@@ -2382,6 +2383,18 @@ func _arrow_lit(node: Node3D, on: bool) -> void:
 				p.restart()
 
 
+func _preview_yards() -> void:
+	for s in st.yards.houses:
+		var view := _structs[s.id]
+		if s.built:
+			view.visible = true
+			continue
+		var pos := hud.plan.plot_position(s)
+		view.visible = pos.is_finite()
+		if view.visible:
+			view.position = pos
+
+
 func _preview_outer_wall() -> void:
 	var hero: GameState.Hero = st.heroes.get(my_id)
 	var nearest: StructView = null
@@ -2770,6 +2783,9 @@ func _first_soldier() -> GameState.Soldier:
 
 
 func _struct_seen(s: GameState.Struct) -> bool:
+	if not s.built and s.kind in YardSites.KINDS:
+		var view := _structs[s.id]
+		return view.visible and fog.seen(view.position.x, view.position.z)
 	if s.kind == "depot":
 		return fog.known(s.pos.x, s.pos.z)
 	if s.kind == "rwall" and not s.built and not _structs[s.id].wall_preview_visible():
@@ -2978,6 +2994,9 @@ func _struct_height(s: GameState.Struct) -> float:
 
 
 func _struct_aabb(s: GameState.Struct) -> AABB:
+	if not s.built and s.kind in YardSites.KINDS:
+		var plot := YardSites.bounds(s, _structs[s.id].position)
+		return AABB(Vector3(plot.position.x, 0, plot.position.y), Vector3(plot.size.x, _struct_height(s), plot.size.y))
 	var min_x := s.pos.x - 1.5
 	var max_x := s.pos.x + 1.5
 	var min_z := s.pos.z - 1.5

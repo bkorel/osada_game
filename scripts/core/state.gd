@@ -9,6 +9,7 @@ class Struct:
 	var pos := Vector3.ZERO
 	var yaw := 0.0
 	var cells := PackedInt32Array()
+	var yard_shift := 0            # сдвиг в клетках от исходной площадки, до расширения хижины
 	var hp := 0.0
 	var max_hp := 0.0
 	var tier := 1
@@ -348,6 +349,7 @@ var night_time := 0.0
 var stock := {}
 var base_stock: Array = []        # склады четырёх баз: дерево, камень, железо. Ночь не тратит
 var camp_workshops: Array[Struct] = []
+var yards := YardSites.new()
 var camp_intel := {}              # база → день наблюдения, ступень, предел, потери, живые мастерские
 var _camp_support: Array[Struct] = []
 var _reinforcements: Array[String] = []
@@ -483,6 +485,10 @@ func _init(p_map: WorldMap) -> void:
 		s.model = d.get("model", "?")
 		s.model_at = d.get("model_at", s.pos)
 		structs.append(s)
+		if s.kind in YardSites.KINDS:
+			# Расширение хижины не должно менять исходные клетки карты.
+			s.cells = s.cells.duplicate()
+			yards.houses.append(s)
 		if s.kind == "camp_workshop":
 			camp_workshops.append(s)
 		elif Defs.CAMP_BONUS.has(s.kind):
@@ -2140,12 +2146,22 @@ static func struct_forward(s: Struct) -> Vector3:
 ## Второй отряд — с обратной стороны той же казармы, чтобы строи не встали друг в друга
 ## и не сели на проходы вдоль двора (клетки x=−23/−21 и x=−13).
 func muster_point(s: Struct, squad: int = 0) -> Vector3:
-	var forward := struct_forward(s)
-	if squad != 0:
-		forward = -forward
-	var p := _rank_anchor(s) + forward * 6.4
+	var p := _rank_anchor(s) + _rank_direction(s, squad) * 6.4
 	p.y = ground(p.x, p.z)
 	return p
+
+
+## После переноса фасад может смотреть прямо на стену. Для такого дома
+## ищем свободную сторону двора, иначе гарнизон родится за воротами.
+func _rank_direction(s: Struct, squad: int) -> Vector3:
+	var front := struct_forward(s) * (1.0 if squad == 0 else -1.0)
+	if s.yard_shift != 0:
+		var side := Vector3(front.z, 0, -front.x)
+		for dir: Vector3 in [front, side, -side, -front]:
+			var p := _rank_anchor(s) + dir * 6.4
+			if yards.in_yard(p) and hero_fits(p.x, p.z):
+				return dir
+	return front
 
 
 ## Откуда строится шеренга. Узкая казарма мечников сдвинута к наружной стене,
@@ -2162,9 +2178,7 @@ func _rank_anchor(s: Struct) -> Vector3:
 ## Место в строю. 0 — командир на шаг впереди, остальные шеренгой.
 ## Индекс больше 5 — вторая шеренга той же ширины: так десятый лучник не упирается в стену.
 func formation_slot(s: Struct, index: int, squad: int = 0) -> Vector3:
-	var forward := struct_forward(s)
-	if squad != 0:
-		forward = -forward
+	var forward := _rank_direction(s, squad)
 	var right := Vector3(forward.z, 0.0, -forward.x)
 	var lateral := 0.0
 	var ahead := 0.9
@@ -3324,6 +3338,24 @@ func depot_offer(h: Hero, pos: Vector3) -> Dictionary:
 	return {"ok": reason == "", "reason": reason, "cost": cost, "cmd": ["depot", at], "pos": at}
 
 
+## На плане можно заранее выбрать место без материалов. Оплачиваем
+## только при E у площадки, с теми же ценой и дальностью, что у кольев.
+func yard_offer(h: Hero, id: int, at: Vector3) -> Dictionary:
+	if id < 0 or id >= structs.size() or not at.is_finite() or not inside_walls(at):
+		return {}
+	var s := structs[id]
+	if s.built or s.kind not in YardSites.KINDS or not h.alive or h.mount >= 0:
+		return {}
+	var pos := YardSites.snap(s, at)
+	if not yards.in_yard(h.pos) or Vector2(h.pos.x - pos.x, h.pos.z - pos.z).length() > _use_reach(s):
+		return {}
+	var problem := yards.reason(self, s, pos)
+	var info: Dictionary = Defs.STRUCT[s.kind]
+	var text := "Построить: %s (%s) — %s" % [info.name, Defs.cost_text(info.cost), info.hint]
+	return {"what": "build", "s": s, "pos": pos, "cost": info.cost, "text": text if problem == "" else problem,
+		"reason": problem, "cmd": ["yard", s.id, pos]}
+
+
 ## Что герой может сделать прямо сейчас с тем, что рядом. Одна логика для сервера и подсказок.
 ## Возвращает {"use": {...}, "repair": Struct, "upgrade": {...}, "weapons": Struct}
 func options_for(h: Hero) -> Dictionary:
@@ -3387,7 +3419,11 @@ func options_for(h: Hero) -> Dictionary:
 				out["weapons"] = s
 		elif not s.built:
 			var site := nest_offer(s)
-			if site.is_empty():
+			if s.kind in YardSites.KINDS:
+				site = yard_offer(h, s.id, s.pos)
+				if site.is_empty() or site.reason != "":
+					continue
+			elif site.is_empty():
 				var info: Dictionary = Defs.STRUCT[s.kind]
 				# Ворота кольца без цены: их ставит первая секция стороны, а не отдельная покупка.
 				if info.has("cost"):
@@ -3592,6 +3628,10 @@ func apply(ev: Array) -> void:
 				s.crew = int(ev[14])
 			if ev.size() > 15:
 				s.post_kind = String(ev[15])
+			if s.kind in YardSites.KINDS:
+				s.yard_shift = int(ev[16]) if ev.size() > 16 else 0
+				yards.place(self, s, s.yard_shift)
+				yards.invalidate()
 			# Клетки в событие не входят: и хост, и клиент достраивают их из яруса.
 			if s.kind == "hut" and s.tier >= 2:
 				_widen_hut(s)
@@ -3631,6 +3671,7 @@ func apply(ev: Array) -> void:
 			depots.new_resource(n)
 			depots.paths = null
 		"crater":
+			yards.invalidate()
 			depots.paths = null
 			craters.append([ev[1], ev[2], ev[3], ev[4]])
 			# Отрицательная глубина — засыпка: земля поднимается не выше исходной.
@@ -3813,6 +3854,8 @@ func struct_event(s: Struct) -> Array:
 		ev.append_array([s.pos, s.depot_wood, s.depot_stone, s.depot_iron])
 	elif s.kind == "watchtower":
 		ev.append(s.pos)
+	elif s.kind in YardSites.KINDS:
+		ev.append(s.yard_shift)
 	return ev
 
 
@@ -3844,7 +3887,7 @@ func _widen_hut(s: Struct) -> void:
 		if cx <= 0:
 			continue
 		var west := c - 1
-		if owned.has(west) or block[west] != 0:
+		if owned.has(west) or (block[west] != 0 and struct_at(west).built):
 			continue
 		owned[west] = true
 		add.append(west)

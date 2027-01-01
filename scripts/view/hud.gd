@@ -1816,13 +1816,14 @@ func _draw_goal_flag() -> void:
 
 func _place_goal_flag() -> void:
 	var s := plan.target
+	var pos := plan.goal_position()
 	var cam := get_viewport().get_camera_3d()
 	if s == null or plan.goal_finished() or cam == null or plan.visible or choice_open() \
-			or st.over != "" or not _fog.known(s.pos.x, s.pos.z):
+			or st.over != "" or not pos.is_finite() or not _fog.known(pos.x, pos.z):
 		_goal_flag.hide()
 		return
 	# По мере разрушения стены флажок опускается вместе с кладкой.
-	var at := s.pos + Vector3.UP
+	var at := pos + Vector3.UP
 	if s.alive():
 		if s.kind in ["wall", "cwall", "rwall"]:
 			var crest := Defs.WALL2_CREST if s.tier == 2 else Defs.WALL_TOP + 1.6
@@ -1832,7 +1833,7 @@ func _place_goal_flag() -> void:
 		else:
 			at.y = s.pos.y + s.top
 	# Вблизи верх второго яруса может выйти за кадр, пока сама стена ещё видна.
-	_goal_flag.visible = cam.is_position_in_frustum(at) or cam.is_position_in_frustum(s.pos)
+	_goal_flag.visible = cam.is_position_in_frustum(at) or cam.is_position_in_frustum(pos)
 	if not _goal_flag.visible:
 		return
 	var point := cam.unproject_position(at)
@@ -2189,7 +2190,7 @@ func _watch_prompt(h: GameState.Hero, lines: Array, offer: Dictionary = {}) -> v
 
 func _update_prompts(h: GameState.Hero, got: Dictionary) -> void:
 	var lines: Array = []
-	var opts := st.options_for(h)
+	var opts := plan.options_for(h)
 	# Наведение не меняет цель R. Из соседних секций отмечаем лишь выбранную правилами.
 	var repair_target: GameState.Struct = opts.get("repair")
 	_tip_repair.visible = repair_target != null and repair_target == _tip_target

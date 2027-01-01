@@ -612,6 +612,9 @@ func _suite() -> bool:
 	ok = _run("sight_archers", _sight_archers) and ok
 	ok = _run("sight_hero", _sight_hero) and ok
 	ok = _run("yard_pass", _yard_pass) and ok
+	ok = _run("yard_site", _yard_site) and ok
+	ok = _run("yard_plan", _yard_plan) and ok
+	ok = _run("yard_supply", _yard_supply) and ok
 	ok = _run("lead_archers_move", _lead_archers_move) and ok
 	ok = _run("lead_ice", _lead_ice) and ok
 	ok = _run("lead_archers_still", _lead_archers_still) and ok
@@ -28204,3 +28207,171 @@ func _bow_stone() -> bool:
 		sim._tick_soldiers(Defs.TICK)
 	print("  от Камня снова на север ", b.pos)
 	return b.pos.z < -18.0 and st.bow_side == 1 and st.crew_man(tower) == gunner
+
+
+## Метка на плане не покупает дом. Первое принятое E закрепляет и руины.
+func _yard_site() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	var mate := sim.add_hero(2)
+	var store := _of_kind(st, "storehouse")
+	var old := store.pos
+	var old_cells := store.cells.duplicate()
+	var site := Vector3(-9, 0, 15)
+	var cmd := ["yard", store.id, site]
+	st.stock = {"wood": 200, "stone": 100, "iron": 20, "crystal": 10}
+	h.pos = old
+	sim.command(1, cmd)
+	if store.built or st.stock.wood != 200:
+		return false
+	h.pos = site + Vector3.BACK * 4.0
+	mate.pos = old
+	sim.events.clear()
+	sim._dirty = false
+	sim.command(1, cmd)
+	sim.command(2, ["yard", store.id, old])
+	if not store.alive() or store.pos != site or not sim._dirty or st.stock.wood != 170:
+		print("  склад не построен на выбранной площадке ", site, ", сейчас ", store.pos)
+		return false
+	var client := GameState.new(WorldMap.new(7))
+	for ev: Array in sim.events:
+		client.apply(ev)
+	if client.structs[store.id].pos != site or client.block != st.block or not st.storehouse_offer(h).ok:
+		return false
+	for cell in old_cells:
+		if st.struct_at(cell) != null:
+			return false
+	for cell in store.cells:
+		if st.struct_at(cell) != store or st.hero_can_enter(cell):
+			return false
+	sim._damage_struct(store, store.hp, store.pos)
+	var forge := _of_kind(st, "forge")
+	sim.command(1, ["yard", forge.id, site])
+	if forge.built:
+		return _worker_fail("  Застроили руины склада")
+	sim.command(2, ["yard", store.id, old])
+	var late := GameState.new(WorldMap.new(7))
+	late.unpack_full(st.pack_full())
+	if store.alive() or late.structs[store.id].pos != site or late.block != st.block or st.stock.wood != 170:
+		return false
+	if st.options_for(mate).has("repair") or st.options_for(h).get("repair") != store:
+		return false
+	sim._repair(h, Defs.TICK)
+	print("  двор: склад на новом месте, событие, снимок руин, починка")
+	return store.alive() and store.pos == site
+
+
+func _yard_plan() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	var hut := _of_kind(st, "hut")
+	var bow := _of_kind(st, "barracks_bow")
+	var old := hut.pos
+	st.stock.wood = 0
+	var before := st.stock.duplicate()
+	for s in st.yards.houses:
+		if st.yards.reason(st, s, s.pos) != "":
+			return _worker_fail("  Нельзя строить на прежнем месте " + s.kind)
+	var plan := CastlePlan.new()
+	var title := Label.new()
+	var fog := FogView.new()
+	plan._st = st
+	plan._my_id = h.id
+	plan._hint = title
+	plan._fog = fog
+	plan.pin(plan._button(st.yards.houses.find(hut)).get_center())
+	var ok := plan.target == hut and plan.goal_position() == hut.pos
+	var at := Vector3(18, 0, -1)
+	plan.command_at(CastlePlan.ORIGIN + Vector2(at.x, at.z) * CastlePlan.SCALE)
+	var chosen := plan.goal_position()
+	h.pos = old
+	ok = ok and not plan.options_for(h).has("use") and not plan.plot_position(bow).is_finite()
+	h.pos = at + Vector3.BACK * 4.0
+	var action: Dictionary = plan.options_for(h).get("use", {})
+	ok = ok and action.get("s") == hut and chosen != old and hut.pos == old and st.stock == before
+	plan.command_at(CastlePlan.ORIGIN)
+	ok = ok and plan.goal_position() == chosen
+	plan.free()
+	title.free()
+	fog.free()
+	if not ok:
+		return _worker_fail("  Личный выбор места или подсказка у хижины расходятся")
+	var command: Array = action.cmd
+	sim.command(h.id, command)
+	if hut.built or st.stock != before:
+		return _worker_fail("  Покупка без материалов передвинула хижину")
+	st.stock = {"wood": 400, "stone": 200, "iron": 40, "crystal": 0}
+	for point: Vector3 in [Vector3.ZERO, Vector3(0, 0, 17), Vector3(22, 0, 1), Vector3(-8, 0, 21), Vector3.INF, Vector3(28, 0, 15)]:
+		h.pos = point if point.is_finite() else Vector3.ZERO
+		sim.command(h.id, ["yard", hut.id, point])
+		if hut.built:
+			return _worker_fail("  Принята запретная площадка %s" % point)
+	h.pos = at + Vector3.BACK * 4.0
+	var enemy := _plant(sim, "orc", at)
+	sim.command(h.id, command)
+	if hut.built or st.stock.wood != 400:
+		return _worker_fail("  Стройка поверх живого врага")
+	enemy.alive = false
+	sim.command(h.id, command)
+	sim.command(h.id, ["yard", bow.id, at])
+	if not hut.built or bow.built or hut.pos != chosen:
+		return _worker_fail("  Вместе с хижиной на участке оказалась казарма")
+	sim.command(h.id, ["upgrade"])
+	if hut.cells.size() != 9 or st.map.structs[hut.id].cells.size() != 6:
+		return _worker_fail("  Нет места под расширение хижины")
+	h.pos = old + Vector3.BACK * 4.0
+	sim.command(h.id, ["yard", bow.id, old])
+	var late := GameState.new(st.map)
+	late.unpack_full(bytes_to_var(var_to_bytes(st.pack_full())))
+	for s: GameState.Struct in [hut, bow]:
+		if not s.alive() or s.pos != late.structs[s.id].pos or s.cells != late.structs[s.id].cells:
+			return false
+		for c in s.cells:
+			if st.struct_at(c) != s:
+				return false
+	print("  двор: личная метка, запретные участки, обмен местами, расширение хижины и поздний вход")
+	return late.block == st.block
+
+
+## Фасад у южной стены. Боевой строй и место разгрузки должны остаться во дворе.
+func _yard_supply() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	sim.add_hero(2)
+	st.stock = {"wood": 1000, "stone": 1000, "iron": 1000, "crystal": 0, "food": 100}
+	var bow := _of_kind(st, "barracks_bow")
+	var store := _of_kind(st, "storehouse")
+	var hut := _of_kind(st, "hut")
+	h.pos = Vector3(18, 0, 23.5)
+	sim.command(1, ["yard", bow.id, Vector3(18, 0, 21)])
+	if not st.hero_fits(h.pos.x, h.pos.z) or not st.inside_walls(h.pos):
+		return _worker_fail("  Постройка у стены выставила героя за ворота")
+	h.pos = Vector3(-17, 0, 17)
+	sim.command(1, ["yard", store.id, Vector3(-17, 0, 21)])
+	sim.command(1, ["storehouse_up"])
+	if not bow.built or not store.built or store.tier != 2:
+		return _worker_fail("  У южной стены нет казармы или склада")
+	for i in 6:
+		var u := sim._spawn_soldier(bow, "archer")
+		if not st.hero_fits(u.pos.x, u.pos.z) or not st.inside_walls(u.pos):
+			return _worker_fail("  Лучник появился за стеной или в преграде %s" % u.pos)
+	sim.fill_hut()
+	var depot := _haul_site(sim)
+	if depot == null:
+		return _worker_fail("  У склада на новом месте нельзя разместить мини-склад")
+	sim._tick_barracks(float(Defs.STRUCT.hut.every))
+	var driver := _haul_driver(st, depot)
+	if driver == null:
+		return false
+	var stock_before: int = st.stock.wood
+	depot.depot_wood = Defs.DEPOT_CART_CAP
+	for i in int(180.0 / Defs.TICK):
+		st.time += Defs.TICK
+		sim._move_worker(driver, Defs.TICK)
+		if st.stock.wood != stock_before:
+			break
+	print("  двор: возчик у склада ", store.pos, ", разгрузка ", driver.pos, ", хижина ", hut.pos)
+	return _xy(driver.pos, store.pos) <= Defs.REACH and st.stock.wood == stock_before + Defs.DEPOT_CART_CAP
