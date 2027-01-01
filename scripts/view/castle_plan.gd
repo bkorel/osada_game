@@ -39,7 +39,8 @@ var urgent: Array[GameState.Struct] = []
 var _dawn_left := 0.0
 var _show_report := false
 var _walls_at_dawn := ""
-var _repair_at_dawn := ""
+var _repair_at_dawn := {}
+var _urgent_count_at_dawn := 0
 
 
 func setup(st: GameState, my_id: int, hint: Label, fog: FogView) -> void:
@@ -149,19 +150,25 @@ func dawn() -> String:
 		var report := _st.night_report
 		lines.append("Убито %d, из них лучниками %d  ·  Урон %d" % [report.total, report.rows.archer.kills, _total_damage(report)])
 	lines.append(_walls_at_dawn)
-	if _repair_at_dawn != "":
-		lines.append(_repair_at_dawn)
+	if not _repair_at_dawn.is_empty():
+		var label := "Ремонт двух участков" if _urgent_count_at_dawn > 1 else "Ремонт участка"
+		lines.append(label + "  ·  " + _repair_text(_repair_at_dawn))
 	return "\n".join(lines)
+
+
+func _damaged_wall(s: GameState.Struct) -> bool:
+	return s.kind in WALLS and s.built and s.hp < s.max_hp
 
 
 func _record_damage() -> void:
 	urgent.clear()
 	_dawn_left = 0.0
-	_repair_at_dawn = ""
+	_repair_at_dawn = {}
+	_urgent_count_at_dawn = 0
 	var breaches := 0
 	var damaged: Array[GameState.Struct] = []
 	for s in _tiles:
-		if s.kind not in WALLS or not s.built or s.hp >= s.max_hp:
+		if not _damaged_wall(s):
 			continue
 		if not s.alive():
 			breaches += 1
@@ -174,14 +181,19 @@ func _record_damage() -> void:
 		return a.hp / a.max_hp < b.hp / b.max_hp)
 	urgent = damaged.slice(0, 2)
 	_dawn_left = 12.0
+	_urgent_count_at_dawn = urgent.size()
+	_repair_at_dawn = _repair_cost(urgent)
+	var holes := "Проломов нет" if breaches == 0 else "Проломов %d" % breaches
+	_walls_at_dawn = "%s  ·  Повреждено участков %d" % [holes, damaged.size()]
+
+
+func _repair_cost(sections: Array[GameState.Struct]) -> Dictionary:
 	var cost := {}
-	for s in urgent:
+	for s in sections:
 		var price := _price(s)
 		for key in price:
 			cost[key] = int(cost.get(key, 0)) + int(price[key])
-	var holes := "Проломов нет" if breaches == 0 else "Проломов %d" % breaches
-	_walls_at_dawn = "%s  ·  Повреждено участков %d" % [holes, damaged.size()]
-	_repair_at_dawn = ("Ремонт двух участков" if urgent.size() > 1 else "Ремонт участка") + "  ·  " + _repair_text(cost)
+	return cost
 
 
 func _process(dt: float) -> void:
@@ -776,21 +788,54 @@ func _draw_report(report: Dictionary) -> void:
 		if not report.rows.has(key):
 			continue
 		_report_row(Vector2(x, y), NAMES[key], report.rows[key])
-		y += 26
+		y += 24
 	draw_line(Vector2(x, y - 15), Vector2(x + width, y - 15), LINE)
 	if not report.gunners.is_empty():
 		_text(Vector2(x, y + 7), width, "У орудий · уже учтено выше", 18, GOLD)
 		y += 33
 		for key in report.gunners:
 			_report_row(Vector2(x, y), NAMES.get(key, "Герой"), report.gunners[key])
-			y += 26
+			y += 24
 	_text(Vector2(x, y), width, "Помощь — урон или лёд. Добил союзник.", 16, MUTED)
 	if report.has("volleys"):
 		_draw_volleys(Vector2(x, y + 30), report.volleys)
+	_draw_repairs(x, width)
+
+
+func _draw_repairs(x: float, width: float) -> void:
+	# Даже частичная починка закрывает проход. Утренние отметки исчезают по таймеру.
+	var breaches: Array[GameState.Struct] = []
+	for s in _tiles:
+		if _damaged_wall(s) and not s.alive():
+			breaches.append(s)
 	if _walls_at_dawn != "":
-		_text(Vector2(x, 588), width, "Стены и ворота на рассвете", 19, GOLD)
-		_text(Vector2(x, 612), width, _walls_at_dawn, 17, PAPER)
-		draw_multiline_string(ThemeDB.fallback_font, Vector2(x, 634), _repair_at_dawn, HORIZONTAL_ALIGNMENT_LEFT, width, 16, 2, MUTED)
+		_text(Vector2(x, 569), width, "Стены и ворота на рассвете", 19, GOLD)
+		_text(Vector2(x, 590), width, _walls_at_dawn, 17, PAPER)
+	var y := 611
+	if not _repair_at_dawn.is_empty() or not breaches.is_empty():
+		_repair_row(Vector2(x, y), "Полная починка", MUTED)
+		y += 21
+	if not _repair_at_dawn.is_empty():
+		var label := "Утром · 2 срочных участка" if _urgent_count_at_dawn > 1 else "Утром · 1 срочный участок"
+		_repair_row(Vector2(x, y), label, PAPER, _repair_at_dawn)
+		y += 21
+	if breaches.is_empty():
+		_text(Vector2(x, y), width, "Сейчас проломов нет", 17, MINT)
+	else:
+		var label := "Сейчас · все проломы (%d)" % breaches.size() if breaches.size() > 1 else "Сейчас · 1 пролом"
+		_repair_row(Vector2(x, y), label, GOLD, _repair_cost(breaches))
+
+
+func _repair_row(at: Vector2, title: String, tone: Color, cost: Dictionary = {}) -> void:
+	var px := 16 if cost.is_empty() else 17
+	var first := REPORT_BUTTON.size.x - 140
+	_text(at, first, title, px, tone)
+	for i in 2:
+		var key: String = ["wood", "stone"][i]
+		var caption: String = Defs.RES_NAME[key]
+		if not cost.is_empty():
+			caption = "до %d" % cost[key] if cost.has(key) else "—"
+		_text(at + Vector2(first + 70 * i, 0), 70, caption, px, tone, HORIZONTAL_ALIGNMENT_RIGHT)
 
 
 func _draw_volleys(at: Vector2, volleys: Dictionary) -> void:
