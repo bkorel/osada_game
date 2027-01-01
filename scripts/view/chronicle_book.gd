@@ -134,7 +134,7 @@ func _draw_landmark() -> void:
 			_landmark.draw_string(get_theme_default_font(), r.position + Vector2.DOWN * 21, title, HORIZONTAL_ALIGNMENT_CENTER, 200, 17, HONEY)
 	if _index < _sheets.size() and _sheets[_index].get("tab") == "mason" and st.mason.step < 5:
 		return
-	if _index < _sheets.size() and (_sheets[_index].has("wild") or _sheets[_index].get("tab") == "trophy"):
+	if _index < _sheets.size() and (_sheets[_index].has("wild") or _sheets[_index].get("tab") in ["trophy", "oath"]):
 		return
 	for p: Vector3 in [_target, _alt]:
 		if not p.is_finite() or not _fog.seen(p.x, p.z):
@@ -236,6 +236,11 @@ func refresh(h: GameState.Hero, dt: float) -> void:
 	_sheets.append(mason)
 	if not mason.actions.is_empty() and mason.actions[0].ok and nearby.is_empty():
 		nearby = mason.tab
+	var oath := FireOath.entry(st, h)
+	if not oath.is_empty():
+		_sheets.append(oath)
+		if not oath.actions.is_empty() and oath.actions[0].ok:
+			nearby = oath.tab
 	if not visible and not nearby.is_empty() and nearby != _near_trail:
 		tab = nearby
 	_near_trail = nearby
@@ -250,7 +255,7 @@ func refresh(h: GameState.Hero, dt: float) -> void:
 	_target = page.target
 	_alt = page.get("other", Vector3.INF)
 	var bearing := ""
-	if page.has("wild") and _target.is_finite() and not _fog.seen(_target.x, _target.z):
+	if (page.has("wild") or page.get("tab") == "oath") and _target.is_finite() and not _fog.seen(_target.x, _target.z):
 		bearing = _bearing(_target - h.pos)
 		page.hint += "  Иди на " + bearing + "."
 		_target = Vector3.INF
@@ -295,6 +300,11 @@ func refresh(h: GameState.Hero, dt: float) -> void:
 			active = trip.status == "moving"
 		elif page == road and not _target.is_finite():
 			text = page.stage
+	if page == oath:
+		if not oath.actions.is_empty():
+			text = "Поднять перо" if active else "Перо Феникса · " + (bearing if bearing != "" else _direction(_target - h.pos))
+		elif st.fire_oaths[h.look].stage == "active":
+			text = "Клятва огня · %d/%d" % [st.fire_oaths[h.look].count, Defs.OATH_RESCUES]
 	hint.text = "[J]  " + text
 	hint.add_theme_color_override("font_color", JADE if active else HONEY)
 	if visible:
@@ -381,7 +391,7 @@ func _gui_input(event: InputEvent) -> void:
 		var actions: Array = _sheets[_index].actions
 		var i := _hot - ACTION_BASE
 		if i < actions.size() and actions[i].ok:
-			var close: bool = _sheets[_index].has("wild") or _sheets[_index].get("tab") in ["trophy", "mason"]
+			var close: bool = _sheets[_index].has("wild") or _sheets[_index].get("tab") in ["trophy", "mason", "oath"]
 			requested.emit(actions[i].cmd)
 			if close:
 				dismissed.emit()
@@ -479,7 +489,20 @@ func _wheel(canvas: Control, center: Vector2, radius: float, ink: Color) -> void
 	canvas.draw_circle(center, radius * 0.31, ink, true, -1, true)
 
 
+func _feather(p: Vector2, ink: Color, k: float) -> void:
+	var stem := Vector2(0.6, -0.8) * k
+	var edge := Vector2(0.8, 0.6) * k
+	draw_line(p - stem * 11, p + stem * 11, ink, 1.8 * k, true)
+	for i in 4:
+		var at := p + stem * (i * 3 - 7)
+		for side: int in [-1, 1]:
+			draw_line(at, at + stem * 6 + edge * side * (4 - absf(i - 1.5)), ink, 1.7 * k, true)
+
+
 func _seal(p: Vector2, ink: Color, i: int) -> void:
+	if _sheets[i].get("tab") == "oath":
+		_feather(p, ink, 1.0)
+		return
 	if _sheets[i].get("tab") == "trophy":
 		_wheel(self, p, 9, ink)
 		return
@@ -631,11 +654,13 @@ func _draw() -> void:
 				_wrap(Vector2(x, y + 58), "«%s»." % note, 17, JADE, w, 1)
 		return
 	_line(Vector2(x, 43), String(page.stage).to_upper(), 16, HONEY, w - 110)
-	if _index in [1, 2] or page.has("wild") or page.get("tab") == "trophy":
+	if _index in [1, 2] or page.has("wild") or page.get("tab") in ["trophy", "oath"]:
 		var at := Vector2(x + w - 181, 55)
 		draw_circle(at, 47, Color("#101921"))
 		draw_arc(at, 47, 0.0, TAU, 64, EDGE, 1.5, true)
-		if page.get("tab") == "trophy":
+		if page.get("tab") == "oath":
+			_feather(at, HONEY, 2.8)
+		elif page.get("tab") == "trophy":
 			_wheel(self, at, 27, HONEY)
 		elif page.has("wild"):
 			_wood_seal(at, page, 2.55, HONEY)

@@ -778,6 +778,8 @@ func command(id: int, cmd: Array) -> void:
 				_emit(["breech", gun.id])
 		"bell_take", "bell_ring":
 			LostBell.accept(self, h, cmd)
+		"oath":
+			FireOath.take(self, h, cmd)
 		"trophy":
 			CannonTrophy.accept(self, h, cmd)
 		"decoy":
@@ -1804,6 +1806,7 @@ func _tick_phase(dt: float) -> void:
 		if st.meal != "":
 			_emit(["meal", ""])
 		Burrows.clear(self)
+		FireOath.dawn(self)
 		if st.day == Defs.NIGHTS:
 			_emit(["over", "victory"])
 			return
@@ -3855,6 +3858,7 @@ func _damage_enemy(e: GameState.Enemy, amount: float, how: String, hero_id: int 
 		if e.kind == "phoenix":
 			e.spent = true
 			if e.egg_time > 0.0:
+				FireOath.drop(self, e)
 				_fx("phoenix", e.pos, "broken")
 		if e.ambusher:
 			_escort.killed(e)
@@ -7990,7 +7994,7 @@ func _tick_shots(dt: float) -> void:
 						done = true
 						break
 		if hero_shot and s.enchant == "fire" and not done:
-			BroodWeb.bolt(self, prev, s.pos, minf(block_t, wagon_t))
+			BroodWeb.bolt(self, prev, s.pos, minf(block_t, wagon_t), s.owner)
 		if not done and wagon_t < block_t:
 			PowderWagon.burst(self, s.owner)
 			done = true
@@ -10676,7 +10680,16 @@ func _aim_ahead(origin: Vector3, e: GameState.Enemy, kind: String) -> Vector3:
 
 ## Стрела по дуге в того, кого взяли на замахе. Своих и стены не задевает — это решает падение.
 func _loose_archer(u: GameState.Soldier, spec: Dictionary) -> void:
+	var origin := u.pos + Vector3(0.0, 1.45, 0.0)
 	var foe: GameState.Enemy = st.enemies.get(u.target)
+	if u.oath_target >= 0:
+		var ally := FireOath.target(self, u)
+		if ally != null:
+			_send_arrow(u, spec, origin, ally.pos + Vector3.UP, ally.id)
+			return
+		# За время замаха нити уже сняли. Отдаём стрелу обычной цели.
+		if foe == null or not foe.alive:
+			foe = _archer_aim(u, u.pos, false)
 	if foe == null or not foe.alive or not _shot_hits(foe, "arrow"):
 		return
 	if _xz(u.pos, foe.pos) > GameState.bow_reach(float(spec["range"]), u.pos.y, foe.pos.y + foe.lift) + 3.0:
@@ -10684,12 +10697,16 @@ func _loose_archer(u: GameState.Soldier, spec: Dictionary) -> void:
 	# Замах уже начат, но цель ушла в серое: стрелу не выпускаем. Летящая долетает сама.
 	if not st.sight_at(foe.pos.x, foe.pos.z, 1.0 if st.is_night() else 0.0):
 		return
-	var origin := u.pos + Vector3(0.0, 1.45, 0.0)
 	var ahead := _aim_ahead(origin, foe, "arrow")
 	var aim := Vector3(ahead.x, st.ground(ahead.x, ahead.z) + 1.0, ahead.z)
 	if _flies(foe) and Defs.shot_air("arrow"):
 		aim.y += foe.lift
+	_send_arrow(u, spec, origin, aim)
+
+
+func _send_arrow(u: GameState.Soldier, spec: Dictionary, origin: Vector3, aim: Vector3, ally := -1) -> void:
 	var shot := _shot("arrow", origin)
+	shot.oath_target = ally
 	shot.soldier_id = u.id
 	shot.from = origin
 	shot.to = aim
@@ -10980,6 +10997,14 @@ func _musket_rank(u: GameState.Soldier, band: Band) -> Vector3:
 ## Попадание только по врагу, который к падению ещё у точки прицела.
 ## Высота летуна здесь не режет: это уже решило _shot_hits.
 func _land_archer(s: GameState.Shot) -> void:
+	if s.oath_target >= 0:
+		var ally: GameState.Soldier = st.soldiers.get(s.oath_target)
+		var saved := s.enchant == "fire" and ally != null and ally.alive and ally.web_left > 0.0 and _xz(ally.pos, s.to) <= Defs.ARCHER_HIT
+		if saved:
+			BroodWeb.burn(self, ally, s.owner)
+		if st.is_night() and s.enchant != "":
+			_tally.volley_land(s.enchant, saved)
+		return
 	var hit := false
 	var primary: GameState.Enemy = null
 	var nearest := INF
@@ -11513,6 +11538,14 @@ func _band_out(band: Band) -> bool:
 
 
 func _move_archer(u: GameState.Soldier, spec: Dictionary, dt: float) -> void:
+	if u.oath_target >= 0 and u.ladder < 0:
+		var ally := FireOath.target(self, u)
+		if ally != null:
+			_face_soldier(u, ally.pos, dt)
+			u.moving = false
+			u.target = -1
+			_begin_soldier(u)
+			return
 	var band: Band = _bands.get(u.squad) as Band
 	var post := u.slot
 	var anchor := u.slot

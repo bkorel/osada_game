@@ -42,16 +42,20 @@ static func held(sim: Sim, u: GameState.Soldier, dt: float) -> bool:
 	return false
 
 
-static func burn(sim: Sim, u: GameState.Soldier) -> void:
+static func burn(sim: Sim, u: GameState.Soldier, owner: int) -> void:
+	if u.web_left <= 0.0:
+		return
 	u.web_left = 0.0
+	if u.alive and owner >= 0:
+		FireOath.rescue(sim, owner)
 	u.web_grace = Defs.WEB_GRACE
 	sim._fx("magic", u.pos, "silk_fire", Defs.WEB_RADIUS)
 
 
-static func burst(sim: Sim, at: Vector3, radius: float) -> void:
+static func burst(sim: Sim, at: Vector3, radius: float, owner: int = -1) -> void:
 	for u: GameState.Soldier in sim.st.soldiers.values():
 		if u.web_left > 0.0 and sim._xz(at, u.pos) <= radius:
-			burn(sim, u)
+			burn(sim, u, owner)
 
 
 ## Огонь клинка достаёт нити даже без врага рядом. Боец не становится целью удара.
@@ -66,17 +70,17 @@ static func swing(sim: Sim, h: GameState.Hero) -> void:
 			continue
 		# Зубцы выше рук, но не разделяют людей на одном боевом ходу.
 		if sim.st.on_wall_walk(h.pos) and sim.st.on_wall_walk(u.pos):
-			burn(sim, u)
+			burn(sim, u, h.id)
 		elif sim.st.shot_line(h.pos + Vector3.UP, u.pos + Vector3.UP, -1) > 1.0:
-			burn(sim, u)
+			burn(sim, u, h.id)
 
 
 ## После ухода врага можно провести огненный болт через нити. Стена его остановит.
-static func bolt(sim: Sim, a: Vector3, b: Vector3, block_t: float) -> void:
+static func bolt(sim: Sim, a: Vector3, b: Vector3, block_t: float, owner: int) -> void:
 	for u: GameState.Soldier in sim.st.soldiers.values():
 		if u.web_left <= 0.0:
 			continue
 		var chest := u.pos + Vector3.UP
 		var t := sim.st.seg_t(a, b, chest)
 		if t < block_t and a.lerp(b, t).distance_to(chest) <= Defs.WEB_RADIUS:
-			burn(sim, u)
+			burn(sim, u, owner)

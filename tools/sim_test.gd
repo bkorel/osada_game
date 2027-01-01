@@ -291,6 +291,9 @@ func _suite() -> bool:
 	ok = _run("magic_buy", _magic_buy) and ok
 	ok = _run("magic_buy_blocked", _magic_buy_blocked) and ok
 	ok = _run("magic_hits", _magic_hits) and ok
+	ok = _run("oath_feather", _oath_feather) and ok
+	ok = _run("oath_rescue", _oath_rescue) and ok
+	ok = _run("oath_volley", _oath_volley) and ok
 	ok = _run("volley_fire", _volley_fire) and ok
 	ok = _run("volley_ice", _volley_ice) and ok
 	ok = _run("volley_ice_tally", _volley_ice_tally) and ok
@@ -32443,3 +32446,164 @@ func _false_flag() -> bool:
 			return false
 		print("  Чужое знамя · ", mode, " · отвлечено ", diverted, " из ", baseline.size())
 	return true
+
+
+func _oath_egg(sim: Sim, h: GameState.Hero, day: int) -> GameState.Enemy:
+	sim.st.apply(["phase", "night", day, 0.0])
+	var egg := _plant(sim, "phoenix", Vector3(0, 0, 56))
+	egg.egg_time = Defs.PHOENIX_HATCH
+	egg.lift = 0.0
+	sim._damage_enemy(egg, egg.hp * 2.0, "arrow", h.id)
+	return egg
+
+
+func _oath_feather() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	var r := sim.add_hero(2, "hero_red")
+	var peer := GameState.new(st.map)
+	for pair: Array in [[9, 10], [11, 15], [16, 17], [19, 20], [20, 22]]:
+		var egg := _oath_egg(sim, h, pair[0])
+		if st.get("fire_oaths") == null or st.get("fire_oaths").is_empty():
+			print("  Разбитое яйцо не оставило пера")
+			return false
+		var cmd := ["oath", egg.id]
+		h.pos = Vector3.ZERO
+		sim.command(h.id, cmd)
+		var rows: Dictionary = st.get("fire_oaths")
+		if rows[h.look].stage != "offered":
+			return false
+		h.pos = egg.pos
+		sim.command(h.id, cmd)
+		sim.command(h.id, cmd)
+		if rows[h.look].stage != "active" or rows[h.look].deadline != pair[1] or rows[r.look].stage != "offered":
+			return false
+		for ev: Array in sim.events:
+			if ev[0] == "oath":
+				peer.apply(ev)
+		if peer.get("fire_oaths") != rows:
+			return false
+		sim.events.clear()
+		st.apply(["phase", "night", pair[1], 0.0])
+		st.night_time = Defs.NIGHT_MIN
+		sim._tick_phase(Defs.TICK)
+		if pair[1] == Defs.NIGHTS:
+			sim.continue_siege()
+		sim.command(h.id, cmd)
+		if rows[h.look].stage != "expired":
+			return false
+	print("  Личные сроки до конца ночей 10, 15, 17, 20 и 22")
+	return true
+
+
+func _oath_rescue() -> bool:
+	var p := _volley_world()
+	var sim: Sim = p.sim
+	var st: GameState = p.st
+	var h: GameState.Hero = p.hero
+	var r: GameState.Hero = p.ranger
+	var egg := _oath_egg(sim, h, 11)
+	for hero: GameState.Hero in [h, r]:
+		hero.pos = egg.pos
+		sim.command(hero.id, ["oath", egg.id])
+	st.apply(["phase", "night", 15, 0.0])
+	var u: GameState.Soldier = p.bow
+	u.pos = h.pos + Vector3.BACK * 1.5
+	u.web_left = Defs.TICK
+	sim._move_soldier(u, Defs.TICK)
+	h.swing_dir = Vector3.BACK
+	u.pos = h.pos + Vector3.BACK * 1.5
+	u.web_left = Defs.WEB_TIME
+	Sim.BroodWeb.swing(sim, h)
+	Sim.BroodWeb.swing(sim, h)
+	if st.get("fire_oaths") == null:
+		return false
+	var rows: Dictionary = st.get("fire_oaths")
+	if rows[h.look].count != 1 or rows[r.look].count != 0:
+		return false
+	sim.remove_hero(h.id)
+	h = sim.add_hero(314, "hero_meshy")
+	h.pos = egg.pos
+	h.swing_dir = Vector3.BACK
+	sim.command(h.id, ["oath", egg.id])
+	if rows[h.look].count != 1:
+		return false
+	var save := preload("res://scripts/core/solo_save.gd")
+	var copy: Sim = save.Snapshot.new().restore(bytes_to_var(var_to_bytes(save.Snapshot.new().capture(sim))))
+	if copy == null or copy.st.get("fire_oaths") != rows:
+		return false
+	r.enchant = "fire"
+	u.pos = h.pos + Vector3.RIGHT * 5.0
+	u.web_left = Defs.WEB_TIME
+	sim.command(r.id, ["shoot", Vector3.RIGHT])
+	_fly_shots(sim, 0.4)
+	u.pos = h.pos + Vector3.BACK * 1.5
+	for i in 2:
+		u.web_left = Defs.WEB_TIME
+		Sim.BroodWeb.swing(sim, h)
+	var peer := GameState.new(st.map)
+	peer.unpack_full(st.pack_full())
+	print("  Освобождения клинком и болтом ", rows[h.look].count, " / ", rows[r.look].count)
+	return peer.get("fire_oaths") == rows and rows[h.look].stage == "done" and rows[r.look].count == 1
+
+
+func _oath_volley() -> bool:
+	var p := _volley_world()
+	var sim: Sim = p.sim
+	var st: GameState = p.st
+	var h: GameState.Hero = p.hero
+	var first: GameState.Soldier = p.bow
+	var second := sim._spawn_soldier(_bow_arm(st), "longbow")
+	var egg := _oath_egg(sim, h, 11)
+	h.pos = egg.pos
+	sim.command(h.id, ["oath", egg.id])
+	st.apply(["phase", "night", 15, 0.0])
+	h.enchant = "fire"
+	h.swing_dir = Vector3.BACK
+	var a := sim._spawn_soldier(_army_arm(st), "swordsman")
+	var b := sim._spawn_soldier(_army_arm(st), "swordsman")
+	a.pos = h.pos + Vector3.BACK
+	for i in 3:
+		a.web_left = Defs.WEB_TIME
+		Sim.BroodWeb.swing(sim, h)
+	h.pos = first.pos
+	second.pos = h.pos + Vector3.BACK
+	for ally: GameState.Soldier in [a, b]:
+		ally.pos = h.pos + Vector3.LEFT * 6.0 + Vector3.BACK * (3.0 if ally == a else -3.0)
+		ally.pos.y = st.ground(ally.pos.x, ally.pos.z)
+		ally.web_left = Defs.WEB_TIME
+	sim.command(h.id, ["ability", 3, p.foe.pos])
+	for bow: GameState.Soldier in [first, second]:
+		bow.target = -1
+		sim._move_soldier(bow, Defs.TICK)
+		sim._move_soldier(bow, 2.0)
+	sim._tick_shots(3.0)
+	if a.web_left > 0.0 or b.web_left > 0.0 or a.hp < a.max_hp or b.hp < b.max_hp:
+		print("  Две стрелы должны снять две разные сети")
+		return false
+	h.ability_cd[2] = 0.0
+	h.ability_lock = 0.0
+	a.web_left = Defs.WEB_TIME
+	sim.command(h.id, ["ability", 3, p.foe.pos])
+	first.target = p.foe.id
+	sim._loose_archer(first, Defs.SOLDIERS[first.kind])
+	sim._tick_shots(3.0)
+	print("  Второй залп бьёт по врагу, сеть осталась ", a.web_left)
+	if a.web_left <= 0.0 or p.foe.hp >= p.foe.max_hp:
+		return false
+	# Новая ночь с тем же артефактом. Пока тянули тетиву, сеть уже сгорела.
+	st.apply(["phase", "night", 17, 0.0])
+	h.enchant = "fire"
+	h.ability_cd[2] = 0.0
+	h.ability_lock = 0.0
+	a.web_left = Defs.WEB_TIME
+	sim.command(h.id, ["ability", 3, p.foe.pos])
+	if first.get("oath_target") != a.id:
+		return false
+	a.web_left = 0.0
+	first.target = p.foe.id
+	var hp: float = p.foe.hp
+	sim._loose_archer(first, Defs.SOLDIERS[first.kind])
+	sim._tick_shots(3.0)
+	return p.foe.hp < hp and first.volley == ""

@@ -26,6 +26,7 @@ const BellView := preload("res://scripts/view/lost_bell_view.gd")
 const FalseFlagView := preload("res://scripts/view/false_flag_view.gd")
 const TrophyView := preload("res://scripts/view/trophy_view.gd")
 const DecoyView := preload("res://scripts/view/decoy_view.gd")
+const OathFeather := preload("res://scripts/view/oath_feather.gd")
 const DepotPlacement := preload("res://scripts/view/depot_placement.gd")
 const _SoloSave := preload("res://scripts/core/solo_save.gd")
 const _AutoTechniques := preload("res://scripts/core/auto_techniques.gd")
@@ -54,6 +55,7 @@ var _bell_view: BellView
 var _flag_view: FalseFlagView
 var _trophy_view: TrophyView
 var _decoy_view: DecoyView
+var _feather: OathFeather
 var critters: CrittersView
 var castle_torches: CastleTorchesView
 var fx: Fx
@@ -572,6 +574,7 @@ func ready_view() -> void:
 	_flag_view.sync(st, fog)
 	_sync_trophy(0.0)
 	_sync_decoy()
+	_sync_feather()
 	_sync_shots(0.0)
 	_sync_hero_effects(0.0)
 	_sync_bags()
@@ -692,6 +695,7 @@ func _process(dt: float) -> void:
 	if _bell_view != null:
 		_bell_view.sync(st, fog, _clock, st.heroes.get(my_id))
 	_sync_decoy()
+	_sync_feather()
 	_berry_view.sync(st.berries, fog)
 	if st.over == "":
 		_sync_hero_effects(dt)
@@ -1504,6 +1508,20 @@ func _sync_decoy() -> void:
 	_decoy_view.sync(st, fog)
 
 
+func _sync_feather() -> void:
+	var h: GameState.Hero = st.heroes.get(my_id)
+	var row: Dictionary = st.fire_oaths.get(h.look, {}) if h != null else {}
+	if row.get("stage") != "offered" or st.over != "" or not fog.seen(row.pos.x, row.pos.z):
+		if _feather != null:
+			_feather.hide()
+		return
+	if _feather == null:
+		_feather = OathFeather.new()
+		add_child(_feather)
+	_feather.position = row.pos + Vector3.UP * (1.25 + 0.11 * sin(_clock * 3.0))
+	_feather.show()
+
+
 func _sync_trophy(dt: float) -> void:
 	if _powder_view == null and st.powder.get("status") in ["supply", "towed", "dropped"]:
 		_powder_view = PowderView.new()
@@ -1592,6 +1610,21 @@ func _on_event(ev: Array, following: Array) -> void:
 				"":
 					if ev[2]:
 						hud.toast("Огонь погас · обманка не сработала")
+		"oath":
+			var hero: GameState.Hero = st.heroes.get(my_id)
+			var task: Dictionary = ev[2]
+			if not _shown or hero == null or hero.look != ev[1] or st.fire_oaths.get(hero.look) != task:
+				return
+			match task.stage:
+				"offered":
+					hud.toast("На месте яйца осталось перо Феникса · [J] Клятва огня")
+				"active":
+					hud.toast("Клятва огня · освобождено %d/%d до конца ночи %d" % [task.count, Defs.OATH_RESCUES, task.deadline])
+				"done":
+					if task.used == 0:
+						hud.toast("Клятва исполнена · получено Перо Феникса")
+				"expired":
+					hud.toast("Клятва огня · срок истёк")
 		"trophy":
 			if not _shown:
 				return
@@ -3904,6 +3937,8 @@ func _hide_world_hints() -> void:
 		_powder_view.hide()
 	if is_instance_valid(_bell_view):
 		_bell_view.hide()
+	if is_instance_valid(_feather):
+		_feather.hide()
 	if is_instance_valid(_trophy_view):
 		_trophy_view.hide()
 	if is_instance_valid(_decoy_view):

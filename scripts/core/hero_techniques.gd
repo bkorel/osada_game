@@ -175,6 +175,7 @@ static func cast(sim: Sim, h: GameState.Hero, cmd: Array) -> void:
 		var group := sim.st.volley_targets(h)
 		sim._emit(sim.st.volley_event(group.ids, h, group.near))
 		if sim.st.is_night():
+			FireOath.volley(sim, h, group.ids)
 			sim._tally.volley_issue(h.enchant, group.ids.size())
 	if slot == 2 and target != origin:
 		h.pos = target

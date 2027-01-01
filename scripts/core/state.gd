@@ -316,6 +316,7 @@ class Soldier:
 	var volley := ""               # чары на одну следующую стрелу
 	var volley_owner := -1
 	var volley_left := 0.0
+	var oath_target := -1          # опутанный союзник на замахе, только хост
 	var slow := 0.0                # секунд холода; ход считает хост, клиенту едет уже место
 	var slow_mul := 1.0
 	var died := -1.0               # секунда смерти, −1 пока жив; хост
@@ -326,6 +327,7 @@ class Soldier:
 		volley = key
 		volley_owner = owner
 		volley_left = left
+		oath_target = -1
 
 
 	func veteran() -> bool:
@@ -359,6 +361,7 @@ class Shot:
 	var owner := -1
 	var enchant := ""              # чары на момент выпуска болта героя или навесной стрелы
 	var soldier_id := -1           # кто выпустил снаряд; клиенту нужен только у зачарованной стрелы
+	var oath_target := -1          # в чью сеть летит стрела, только хост
 	var trial := ""                # испытание при выпуске стрелы, только у хоста
 	var launch := -1               # строение, с площадки которого вылетел; свои клетки его не гасят
 	var target_struct := -1
@@ -439,6 +442,7 @@ var _powder_seq := -1
 var bell_tags := {}
 var bell_names := PackedStringArray()
 var false_flag := {"stage": "ready", "carrier": 0, "scout": -1}
+var fire_oaths := {}            # облик → личная клятва и перо
 var trophy := {}                # станок, оставшийся после гибели вражеской пушки
 var decoy := {}                 # ложная батарея, огонь и посадка Феникса
 var chronicle := {"routes": [0, 0, 0, 0], "visits": [0, 0, 0, 0], "order": []}
@@ -4302,6 +4306,9 @@ func apply(ev: Array) -> void:
 			decoy = ev[1].duplicate()
 		"false_flag":
 			false_flag = ev[1].duplicate()
+		"oath":
+			if ev[2].rev > fire_oaths.get(ev[1], {}).get("rev", 0):
+				fire_oaths[ev[1]] = ev[2].duplicate()
 		"trophy":
 			if int(ev[1].rev) > int(trophy.get("rev", 0)):
 				trophy = ev[1].duplicate(true)
@@ -5021,7 +5028,7 @@ func pack_full() -> Dictionary:
 		if String(bags[id].kind) != "":
 			row.append(bags[id].kind)
 		bs.append(row)
-	return {"seed": map.seed_value, "wild_sites": wild_layout().duplicate(true), "wild_revision": wild_revision, "wild": wild.duplicate(true), "trophy": trophy.duplicate(true), "cannon_unlocked": cannon_unlocked, "chronicle": chronicle.duplicate(true), "escort": escort.duplicate(true), "rescued": rescued.duplicate(), "escort_cargo": escort_cargo.duplicate(), "structs": ss, "workshop": workshop_upgrades.duplicate(), "berries": berries, "depot_known": depots.known.duplicate(), "nodes": ns, "plants": plants, "craters": craters, "orders": crater_orders.duplicate(), "stock": stock, "bases": base_stock.duplicate(true), "phase": ["phase", phase, day, phase_left], "wave": ["wave", wave_faction, wave_dirs, wave_total], "wave_left": wave_left, "horn_by": horn_by, "bow_side": bow_side, "bow_status": bow_status, "flank": flank_event(flank_dir, flank_left), "over": over, "fall_report": fall_report.duplicate(true), "bags": bs, "heroes": hero_rows, "soldiers": _pack_soldiers(), "trains": _pack_trains(), "army_orders": _army_orders.duplicate(), "specialties": specialties.duplicate(), "meal": meal, "forge_arms": forge_arms_event(), "castle_paths": castle_paths_event(), "torches": ["torches", torch_lit.duplicate()], "night_report": night_report.duplicate(true), "reinforcements": _reinforcements.duplicate(), "camp_intel": camp_intel.duplicate(true), "burrows": burrows.duplicate(true), "powder": powder.duplicate(), "powder_level": powder_level, "mason": mason_layout().duplicate(true), "breech": breech, "bell_tags": bell_tags.duplicate(true), "bell_names": bell_names.duplicate(), "decoy": decoy.duplicate(), "false_flag": false_flag.duplicate()}
+	return {"seed": map.seed_value, "wild_sites": wild_layout().duplicate(true), "wild_revision": wild_revision, "wild": wild.duplicate(true), "trophy": trophy.duplicate(true), "cannon_unlocked": cannon_unlocked, "chronicle": chronicle.duplicate(true), "escort": escort.duplicate(true), "rescued": rescued.duplicate(), "escort_cargo": escort_cargo.duplicate(), "structs": ss, "workshop": workshop_upgrades.duplicate(), "berries": berries, "depot_known": depots.known.duplicate(), "nodes": ns, "plants": plants, "craters": craters, "orders": crater_orders.duplicate(), "stock": stock, "bases": base_stock.duplicate(true), "phase": ["phase", phase, day, phase_left], "wave": ["wave", wave_faction, wave_dirs, wave_total], "wave_left": wave_left, "horn_by": horn_by, "bow_side": bow_side, "bow_status": bow_status, "flank": flank_event(flank_dir, flank_left), "over": over, "fall_report": fall_report.duplicate(true), "bags": bs, "heroes": hero_rows, "soldiers": _pack_soldiers(), "trains": _pack_trains(), "army_orders": _army_orders.duplicate(), "specialties": specialties.duplicate(), "meal": meal, "forge_arms": forge_arms_event(), "castle_paths": castle_paths_event(), "torches": ["torches", torch_lit.duplicate()], "night_report": night_report.duplicate(true), "reinforcements": _reinforcements.duplicate(), "camp_intel": camp_intel.duplicate(true), "burrows": burrows.duplicate(true), "powder": powder.duplicate(), "powder_level": powder_level, "mason": mason_layout().duplicate(true), "breech": breech, "bell_tags": bell_tags.duplicate(true), "bell_names": bell_names.duplicate(), "decoy": decoy.duplicate(), "false_flag": false_flag.duplicate(), "fire_oaths": fire_oaths.duplicate(true)}
 
 
 func unpack_full(data: Dictionary) -> void:
@@ -5079,6 +5086,7 @@ func unpack_full(data: Dictionary) -> void:
 	bell_tags = data.get("bell_tags", {}).duplicate(true)
 	bell_names = data.get("bell_names", PackedStringArray()).duplicate()
 	false_flag = data.get("false_flag", {"stage": "ready", "carrier": 0, "scout": -1}).duplicate()
+	fire_oaths = data.get("fire_oaths", {}).duplicate(true)
 	trophy = data.get("trophy", {}).duplicate(true)
 	breech = data.get("breech", -2)
 	decoy = data.get("decoy", {}).duplicate()
