@@ -741,6 +741,11 @@ const PHOENIX_RISE := 0.55
 const PHOENIX_HEAT := 8.0
 const PHOENIX_SEEK := 0.35
 const PHOENIX_CLIMB := 8.0
+const DECOY_COST := {"wood": 15}
+const DECOY_POS := Vector3(-0.8, 0, 17)
+const DECOY_REACH := 2.8
+const DECOY_BURN := 8.0
+const DECOY_HOLD := 5.0
 
 const ENEMIES := {
 	"goblin": {"h": 1.3, "name": "Гоблин", "faction": "horde", "hp": 34.0, "speed": 5.4, "r": 0.4, "dmg": 6.0, "struct": 5.0, "cd": 0.85, "reach": 1.5, "hit": 0.43, "alen": 0.45, "pace": 2.0, "move": "ground", "role": "melee", "cost": 1.0, "wood_bonus": 1.6, "light": {"bone": "hand_l", "off": Vector3(0, 0.45, 0), "color": TORCH_COLOR, "range": 9.0, "atten": 1.3, "day": 0.5, "night": 2.4, "flick": TORCH_FLICK, "fire": {"kind": "flame", "at": [Vector3(0, 0.45, 0)]}}},

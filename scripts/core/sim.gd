@@ -779,6 +779,8 @@ func command(id: int, cmd: Array) -> void:
 			LostBell.accept(self, h, cmd)
 		"trophy":
 			CannonTrophy.accept(self, h, cmd)
+		"decoy":
+			Decoy.accept(self, h, cmd)
 		"chronicle":
 			Chronicle.accept(self, h, cmd)
 		"escort":
@@ -1616,6 +1618,8 @@ func tick(dt: float) -> void:
 	_tick_food(dt)
 	_tick_heroes(dt)
 	_tick_spawns(dt)
+	if not st.decoy.is_empty():
+		Decoy.tick(self)
 	if not st.burrows.is_empty():
 		Burrows.tick(self)
 	_field_wait -= dt
@@ -1813,6 +1817,8 @@ func continue_siege() -> bool:
 
 func _dawn() -> void:
 	PowderWagon.reset(self, true)
+	if not st.decoy.is_empty() and st.decoy.mode != "ready":
+		_emit(["decoy", {}, false])
 	_douse_castle_torches()
 	_emit(["night_report", _tally.finish(st)])
 	_emit(["phase", "day", st.day + 1, Defs.DAY_LEN])

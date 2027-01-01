@@ -43,6 +43,7 @@ var _previews := HBoxContainer.new()
 var _notice: Label
 var _workshop := GridContainer.new()
 var _purchases := {}
+var _decoy: Button
 var _close: Button
 var _dialog := PanelContainer.new()
 var _pending := ""
@@ -113,7 +114,15 @@ func _ready() -> void:
 		buy.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		buy.pressed.connect(_buy_workshop.bind(key))
 		_purchases[key] = buy
-	_close = _button(main, "Закрыть   ·   Esc", 230, 42)
+	var footer := HBoxContainer.new()
+	footer.alignment = BoxContainer.ALIGNMENT_CENTER
+	footer.add_theme_constant_override("separation", 14)
+	main.add_child(footer)
+	_decoy = _button(footer, "", 520, 42)
+	_decoy.add_theme_font_size_override("font_size", 18)
+	_decoy.tooltip_text = "Плотники поставят обманку у южных ворот.\nНочью зажгите фонарь [E] перед первым налётом.\nОгонь горит %d с. Успейте, и Феникс опустится под мечи на %d с." % [Defs.DECOY_BURN, Defs.DECOY_HOLD]
+	_decoy.pressed.connect(_buy_decoy)
+	_close = _button(footer, "Закрыть   ·   Esc", 230, 42)
 	_close.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	_close.pressed.connect(closed.emit)
 
@@ -506,6 +515,10 @@ func refresh(opts: Dictionary) -> bool:
 	_keys.assign(paths.keys())
 	var chosen := paths.values().any(func(offer: Dictionary) -> bool: return offer.selected)
 	_workshop.visible = not _tabs.visible
+	_decoy.visible = _workshop.visible and opts.has("decoy")
+	if _decoy.visible:
+		_decoy.text = opts.decoy.text
+		_decoy.disabled = not opts.decoy.ok
 	_previews.visible = _workshop.visible and not chosen
 	_path_hint.visible = _previews.visible
 	if _previews.visible and _previews.get_child_count() == 0:
@@ -590,6 +603,12 @@ func _buy_meal(kind: String) -> void:
 	var dish: Dictionary = _dishes[kind]
 	if not dish.buy.disabled:
 		requested.emit(dish.cmd)
+
+
+func _buy_decoy() -> void:
+	var offer: Dictionary = _current().get("decoy", {})
+	if _decoy.is_visible_in_tree() and offer.get("ok", false):
+		requested.emit(offer.cmd)
 
 
 func _buy_workshop(key: String) -> void:

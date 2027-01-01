@@ -355,6 +355,8 @@ func _suite() -> bool:
 	ok = _run("phoenix_egg", _phoenix_egg) and ok
 	ok = _run("phoenix_rise", _phoenix_rise) and ok
 	ok = _run("phoenix_raid", _phoenix_raid) and ok
+	ok = _run("decoy", _decoy) and ok
+	ok = _run("decoy_raid", _decoy_raid) and ok
 	ok = _run("shaman_heals", _shaman_heals) and ok
 	ok = _run("shaman_behind", _shaman_behind) and ok
 	ok = _run("shaman_alone", _shaman_alone) and ok
@@ -1684,6 +1686,118 @@ func _bat_swarm() -> bool:
 	print("  стая у орудия: герой %.0f из %.0f за %.1f с" % [h.hp, Defs.HERO_HP, float(ticks) * Defs.TICK])
 	print("  стая не сливается: мин. расстояние %.2f м" % min_d)
 	return h.alive and h.hp < Defs.HERO_HP and min_d >= 1.0
+
+
+func _decoy() -> bool:
+	var sim := _workshop_game()
+	var st := sim.st
+	st.day = 11
+	var h: GameState.Hero = st.heroes[1]
+	if not st.options_for(h).has("decoy"):
+		print("  Плотники не предлагают ложную батарею")
+		return false
+	var build: Array = st.options_for(h).decoy.cmd
+	var wood: int = st.stock.wood
+	var peer := GameState.new(WorldMap.new(7))
+	peer.unpack_full(st.pack_full())
+	sim.events.clear()
+	for id in [1, 2]:
+		sim.command(id, build)
+	for ev: Array in sim.events:
+		peer.apply(ev)
+	if st.decoy.get("mode") != "ready" or peer.decoy != st.decoy or peer.stock.wood != wood - Defs.DECOY_COST.wood:
+		return false
+	if not st.hero_fits(Defs.DECOY_POS.x, Defs.DECOY_POS.z):
+		return false
+	h.pos = Defs.DECOY_POS
+	sim.command(1, ["decoy", "light", st.day])
+	st.apply(["phase", "night", st.day, 0.0])
+	sim._dawn()
+	const Save := preload("res://scripts/core/solo_save.gd")
+	var data := Save.Snapshot.new().capture(sim)
+	var restored: Sim = Save.Snapshot.new().restore(bytes_to_var(var_to_bytes(data)))
+	if restored == null or restored.st.decoy != st.decoy or st.decoy.get("mode") != "ready":
+		return false
+	st.apply(["phase", "night", st.day, 0.0])
+	var light: Array = st.options_for(h).use.cmd
+	sim.command(2, light)
+	sim.command(1, ["decoy", "light", st.day - 1])
+	if st.decoy.mode != "ready":
+		return false
+	sim.command(1, light)
+	st.time += 1.0
+	sim.command(1, light)
+	peer.unpack_full(st.pack_full())
+	if peer.decoy != st.decoy or st.decoy.mode != "lit" or st.decoy.until != Defs.DECOY_BURN:
+		return false
+	st.time = st.decoy.until
+	sim.tick(Defs.TICK)
+	sim.command(2, ["decoy", "build", st.day])
+	if not st.decoy.is_empty():
+		return false
+	sim._dawn()
+	sim.command(2, build)
+	if not st.decoy.is_empty():
+		return false
+	sim.command(2, st.options_for(st.heroes[2]).decoy.cmd)
+	print("  Обманка · один заказ на двоих, снимок, рассвет, огонь без продления")
+	return st.decoy.get("mode") == "ready" and st.stock.wood == wood - 2 * Defs.DECOY_COST.wood
+
+
+func _decoy_raid() -> bool:
+	for attempt in ["early", "late", "timely"]:
+		var sim := _workshop_game()
+		var st := sim.st
+		var h: GameState.Hero = st.heroes[1]
+		var gate := _crew_gate(st, "ballista")
+		st.day = 11
+		sim.command(1, st.options_for(h).decoy.cmd)
+		st.apply(["phase", "night", st.day, 0.0])
+		h.pos = Defs.DECOY_POS + Vector3.RIGHT
+		var bird := sim.spawn_enemy("phoenix", gate.pos + Vector3.BACK * 2.0)
+		if attempt == "late":
+			bird.cd = 0.0
+			sim._tick_enemy(bird, Defs.TICK)
+			if bird.act_seq == 0:
+				return false
+		sim.command(1, st.options_for(h).use.cmd)
+		if attempt == "early":
+			st.time += Defs.DECOY_BURN - 0.2
+		for i in ceili(12.0 / Defs.TICK):
+			st.time += Defs.TICK
+			if not st.decoy.is_empty():
+				Decoy.tick(sim)
+			sim._tick_enemy(bird, Defs.TICK)
+			if gate.hot_until > 0.0 or st.decoy.get("mode") == "caught":
+				break
+		if attempt != "timely":
+			if gate.hot_until <= 0.0:
+				return false
+			continue
+		if gate.hot_until > 0.0 or not st.sword_reaches(h, bird, Vector3.LEFT) or st.decoy.get("mode") != "caught":
+			return false
+		var hp := bird.hp
+		h.swing_dir = Vector3.LEFT
+		sim._sword_hit(h)
+		if bird.hp >= hp:
+			return false
+		var peer := GameState.new(WorldMap.new(7))
+		peer.unpack_full(st.pack_full())
+		if peer.decoy != st.decoy or peer.decoy.bird != bird.id:
+			return false
+		var landing := bird.pos
+		for i in floori(Defs.DECOY_HOLD / Defs.TICK) - 1:
+			st.time += Defs.TICK
+			sim._tick_enemy(bird, Defs.TICK)
+			if bird.pos != landing or bird.lift > Defs.SWORD_LIFT:
+				return false
+		st.time += Defs.TICK * 2
+		Decoy.tick(sim)
+		sim._tick_enemy(bird, Defs.TICK)
+		if bird.pos == landing or not st.decoy.is_empty():
+			return false
+	print("  Феникс · ранний и запоздалый огонь не спасают башню, вовремя — 5 с под мечом")
+	return true
 
 
 ## Последний феникс ещё держит ночь, пока вместо него лежит яйцо.

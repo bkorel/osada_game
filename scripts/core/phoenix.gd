@@ -134,6 +134,8 @@ static func _aim(st: GameState, e: GameState.Enemy) -> Vector3:
 
 
 static func step(sim: Sim, e: GameState.Enemy, d: Dictionary, dt: float) -> void:
+	if Decoy.divert(sim, e, d, dt):
+		return
 	var point := _aim(sim.st, e)
 	if e.repath <= 0.0 or not point.is_finite():
 		target(sim.st, e)
@@ -153,6 +155,9 @@ static func step(sim: Sim, e: GameState.Enemy, d: Dictionary, dt: float) -> void
 
 
 static func hit(sim: Sim, e: GameState.Enemy, d: Dictionary) -> void:
+	if e.target_struct == Decoy.TARGET:
+		Decoy.hit(sim, e)
+		return
 	var st := sim.st
 	var point := _aim(st, e)
 	if not point.is_finite() or sim._xz(e.pos, point) > float(d.reach) + Defs.HERO_RADIUS:

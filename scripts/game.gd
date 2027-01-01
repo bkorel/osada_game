@@ -24,6 +24,7 @@ const WildView := preload("res://scripts/view/wild_view.gd")
 const PowderView := preload("res://scripts/view/powder_view.gd")
 const BellView := preload("res://scripts/view/lost_bell_view.gd")
 const TrophyView := preload("res://scripts/view/trophy_view.gd")
+const DecoyView := preload("res://scripts/view/decoy_view.gd")
 const DepotPlacement := preload("res://scripts/view/depot_placement.gd")
 const _SoloSave := preload("res://scripts/core/solo_save.gd")
 const _AutoTechniques := preload("res://scripts/core/auto_techniques.gd")
@@ -50,6 +51,7 @@ var _wild_view: WildView
 var _powder_view: PowderView
 var _bell_view: BellView
 var _trophy_view: TrophyView
+var _decoy_view: DecoyView
 var critters: CrittersView
 var castle_torches: CastleTorchesView
 var fx: Fx
@@ -564,6 +566,7 @@ func ready_view() -> void:
 	_escort_view.sync(0.0)
 	_wild_view.sync(st, st.heroes.get(my_id), fog, 0.0)
 	_sync_trophy(0.0)
+	_sync_decoy()
 	_sync_shots(0.0)
 	_sync_hero_effects(0.0)
 	_sync_bags()
@@ -682,6 +685,7 @@ func _process(dt: float) -> void:
 		add_child(_bell_view)
 	if _bell_view != null:
 		_bell_view.sync(st, fog, _clock, st.heroes.get(my_id))
+	_sync_decoy()
 	_berry_view.sync(st.berries, fog)
 	if st.over == "":
 		_sync_hero_effects(dt)
@@ -1485,6 +1489,15 @@ func _slide(pos: Vector3, step: Vector3, dodging := false) -> Vector3:
 	return st.crater_step(pos, to)
 
 
+func _sync_decoy() -> void:
+	if _decoy_view == null:
+		if st.decoy.is_empty():
+			return
+		_decoy_view = DecoyView.new()
+		add_child(_decoy_view)
+	_decoy_view.sync(st, fog)
+
+
 func _sync_trophy(dt: float) -> void:
 	if _powder_view == null and st.powder.get("status") in ["supply", "towed", "dropped"]:
 		_powder_view = PowderView.new()
@@ -1560,6 +1573,19 @@ func _on_event(ev: Array, following: Array) -> void:
 					hud.toast("С будки слона снят медный затвор · " + ("на помосте" if ev[1] >= 0 else "в запасе") + " · B у пушки днём")
 				else:
 					hud.toast(st.gun_label(st.structs[ev[1]]) + " · B у другой пушки днём")
+		"decoy":
+			if not _shown:
+				return
+			match ev[1].get("mode", ""):
+				"ready":
+					hud.toast("Обманка у южных ворот · перед первым налётом зажгите фонарь [E]")
+				"lit":
+					hud.toast("Сигнальный огонь · %d с" % Defs.DECOY_BURN)
+				"caught":
+					hud.toast("Феникс на земле · бейте мечом!")
+				"":
+					if ev[2]:
+						hud.toast("Огонь погас · обманка не сработала")
 		"trophy":
 			if not _shown:
 				return
@@ -3874,6 +3900,8 @@ func _hide_world_hints() -> void:
 		_bell_view.hide()
 	if is_instance_valid(_trophy_view):
 		_trophy_view.hide()
+	if is_instance_valid(_decoy_view):
+		_decoy_view.hide()
 	if is_instance_valid(_escort_view._mark):
 		_escort_view._mark.hide()
 		for person in _escort_view._people:
