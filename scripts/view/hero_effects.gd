@@ -111,9 +111,11 @@ var _deck_ink: StandardMaterial3D
 var _on_deck := false
 var _banners: Array[GameState.Enemy] = []
 var _directions: Array[Vector3] = []
+var _lit_bows: Array[UnitView] = []
 
 
 func _ready() -> void:
+	visibility_changed.connect(_release_bows)
 	for i in 65:
 		_directions.append(Vector3.FORWARD.rotated(Vector3.UP, TAU * i / 64.0))
 	mesh = _batch
@@ -462,8 +464,17 @@ func _haste_mark(view: UnitView, camera: Basis) -> void:
 		at += camera.x * 0.21
 
 
+## Лучник может уйти из обзора или лишиться метки без отдельного события.
+func _release_bows(keep: Array[UnitView] = []) -> void:
+	for view in _lit_bows:
+		if is_instance_valid(view) and not keep.has(view):
+			view.set_bow_tint(Color.TRANSPARENT)
+	_lit_bows = keep
+
+
 func _allies(st: GameState, fog: FogView, camera: Basis, soldiers: Dictionary, shots: Dictionary,
 		aim: GameState.Hero, aura: GameState.Hero) -> void:
+	var lit: Array[UnitView] = []
 	var preview := PackedInt32Array()
 	if aim != null and HeroTechniques.ready(aim, 3):
 		var tint := GOLD
@@ -488,7 +499,11 @@ func _allies(st: GameState, fog: FogView, camera: Basis, soldiers: Dictionary, s
 			_haste_mark(view, camera)
 		if bow:
 			var key := u.volley if u.volley != "" else aim.enchant
-			_bow_mark(view, camera, FIRE if key == "fire" else FROST, u.volley_left)
+			var color := FIRE if key == "fire" else FROST
+			view.set_bow_tint(Color(color, 0.94 if u.volley != "" else 0.76))
+			lit.append(view)
+			_bow_mark(view, camera, color, u.volley_left)
+	_release_bows(lit)
 	for s: GameState.Shot in st.shots.values():
 		if s.enchant == "" or s.soldier_id < 0 or not fog.seen(s.pos.x, s.pos.z):
 			continue

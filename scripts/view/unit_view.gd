@@ -85,6 +85,7 @@ var _breath_hz := 0.0
 var _breath_day := 0.0
 var _breath_night := 0.0
 var _xray := Color(1.0, 0.25, 0.2, 0.26)
+var _bow_tint := Color.TRANSPARENT
 var _is_hero := false
 var _infantry_side := 0.0
 var _charge: Node3D                 # сгусток заклинания у кистей на замахе
@@ -240,13 +241,26 @@ func _bind_shell() -> void:
 				continue
 			mi.set_surface_override_material(s, _writer_for(src))
 		mi.material_overlay = _overlay if _marks else null
-		mi.set_instance_shader_parameter("xray", _xray)
+		mi.set_instance_shader_parameter("xray", _silhouette())
 		mi.set_instance_shader_parameter("infantry_side", _infantry_side)
 		mi.set_instance_shader_parameter("flash", _flash_peak * smoothstep(0.0, FLASH_TIME, _flash))
 		if moon_rim > 0.0:
 			mi.set_instance_shader_parameter("moon_rim", moon_rim)
 			if _is_hero:
 				mi.set_instance_shader_parameter("is_hero", true)
+
+
+func _silhouette() -> Color:
+	return _bow_tint if _bow_tint.a > 0.0 else _xray
+
+
+## Трафарет пропускает цвет чар только за преградой. На виду остаются доспех и вспышка удара.
+func set_bow_tint(tint: Color) -> void:
+	if _bow_tint == tint:
+		return
+	_bow_tint = tint
+	for mi: MeshInstance3D in _meshes:
+		mi.set_instance_shader_parameter("xray", _silhouette())
 
 
 ## Свет из записи Defs: висит на кости и мерцает. Тень включает Game, и только у ближайших.
