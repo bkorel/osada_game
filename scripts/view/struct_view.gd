@@ -171,6 +171,8 @@ func refresh() -> void:
 			_static = _gun_platform() if _alive else _add_model(_ruins_model())
 	elif _is_yard():
 		_refresh_yard()
+		if _form == "house" and st.clay_protects(s):
+			preload("res://scripts/view/mason_view.gd").coat(_static)
 		_sync_castle_decor()
 	match s.kind:
 		"farm":

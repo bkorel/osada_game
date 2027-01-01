@@ -759,6 +759,8 @@ func command(id: int, cmd: Array) -> void:
 	if h == null or st.over != "":
 		return
 	match cmd[0]:
+		"mason":
+			MasonQuest.accept(self, h, cmd)
 		"wild":
 			WildQuests.accept(self, h, cmd)
 		"powder":
@@ -1701,6 +1703,8 @@ func tick(dt: float) -> void:
 	_tick_soldiers(dt)
 	_tick_shots(dt)
 	_tick_burn(dt)
+	if st.mason.get("step") == 2:
+		MasonQuest.tick(self)
 	if not st.wild.is_empty():
 		WildQuests.tick(self)
 	if not st.trophy.is_empty() and not st.cannon_unlocked:
@@ -5720,7 +5724,8 @@ func _fill_crossing(e: GameState.Enemy, d: Dictionary, dt: float) -> bool:
 		if work == 0.0:
 			e.act_seq += 1
 		work += dt
-		if work >= Defs.RING_LOAD_TIME:
+		var duration := Defs.RING_LOAD_TIME * (Defs.MASON_LOAD_FACTOR if st.clay_protects(wall) else 1.0)
+		if work >= duration:
 			work = 0.0
 			wall.moat_fill += 1
 			_struct_changed(wall)
@@ -7962,6 +7967,8 @@ func _tick_shots(dt: float) -> void:
 ## Срок ставит заново тот, кто зажёг. Скорость горения — его, пока огонь не сбит и не погас.
 ## Событие — когда огонь погас, строение пало, просело за 40% или ушло больше 4% прочности.
 func _ignite(s: GameState.Struct, burn: Dictionary, rank: int = 0) -> void:
+	if st.clay_protects(s):
+		return
 	s.burn = float(burn["time"])
 	_burn_rate[s.id] = float(burn["dps"]) * (1.0 + rank * Defs.RANK_DAMAGE / 100.0)
 

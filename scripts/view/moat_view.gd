@@ -3,6 +3,8 @@ extends Node3D
 ## с метровой сеткой карты, поэтому после попадания стык не расходится.
 
 var wall: GameState.Struct
+var _state: GameState
+var _clay := false
 var _map: WorldMap
 var _origin: Vector3
 var _along: Vector3
@@ -25,6 +27,7 @@ func setup(st: GameState, s: GameState.Struct, water: ShaderMaterial, shallow: S
 	wall = s
 	_deep_water = water
 	_shallow_water = shallow
+	_state = st
 	_map = st.map
 	var x := Vector3.RIGHT * signf(s.pos.x)
 	var z := Vector3.BACK * signf(s.pos.z)
@@ -58,6 +61,10 @@ func touches(x: float, z: float, r: float) -> bool:
 
 
 func refresh(ground_changed := false) -> void:
+	var clay := _state.clay_protects(wall)
+	if _clay != clay:
+		_clay = clay
+		ground_changed = true
 	if not ground_changed and _tier == wall.tier and _loads == wall.moat_fill:
 		return
 	if ground_changed or _tier != wall.tier:
@@ -137,6 +144,8 @@ func _cliff() -> void:
 	var layers := [Vector2(0, 0), Vector2(0.18, 0.21), Vector2(0.20, 0.58),
 		Vector2(0.37, 0.77), Vector2(0.42, 1.24), Vector2(0.55, 1.46), Vector2(0.65, Defs.RING_CLIFF)]
 	var colors := [Color("927348"), Color("785a42"), Color("947354"), Color("624d3d"), Color("40332a"), Color("312b2a")]
+	if _clay:
+		colors = [Color("ff9c58"), Color("db6637"), Color("ec7840"), Color("ae482d"), Color("803c28"), Color("522a20")]
 	var last := _rim(layers[0])
 	for j in range(1, layers.size()):
 		var row := _rim(layers[j])
@@ -171,6 +180,8 @@ func _shore() -> void:
 	for i in _length * 2:
 		var t := sin(17.5 * i + 2.3 * i * i + wall.id)
 		var u := 0.3 + 0.5 * i + 0.18 * t
+		if _clay and wall.tier == 3:
+			_stone(u, _width - 0.08, 0.32 + 0.05 * t, Color("ef7842"))
 		if t > 0.1:
 			_stone(u, 0.11, 0.11 + 0.19 * t, Color("766648"))
 		if t < 0.25:

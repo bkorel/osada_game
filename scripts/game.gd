@@ -19,6 +19,7 @@ const _BurrowView := preload("res://scripts/view/burrow_view.gd")
 const _PhoenixView := preload("res://scripts/view/phoenix_view.gd")
 const CartView := preload("res://scripts/view/cart_view.gd")
 const EscortView := preload("res://scripts/view/escort_view.gd")
+const MasonView := preload("res://scripts/view/mason_view.gd")
 const WildView := preload("res://scripts/view/wild_view.gd")
 const PowderView := preload("res://scripts/view/powder_view.gd")
 const TrophyView := preload("res://scripts/view/trophy_view.gd")
@@ -43,6 +44,7 @@ var terrain: TerrainView
 var nature: NatureView
 var _berry_view: BerryView
 var _escort_view: EscortView
+var _mason_view: MasonView
 var _wild_view: WildView
 var _powder_view: PowderView
 var _trophy_view: TrophyView
@@ -145,6 +147,7 @@ func start(p_mode: String, seed_value: int, lobby: bool = false) -> void:
 	map = WorldMap.new(seed_value)
 	st = GameState.new(map)
 	st.wild_layout()
+	st.mason_layout()
 	sim = Sim.new(st, seed_value)
 	sim.require_horn_day = true
 	if args.has("army2"):
@@ -404,6 +407,9 @@ func _build_view(local: Dictionary = {}) -> void:
 	_berry_view = BerryView.new()
 	add_child(_berry_view)
 	_escort_view = EscortView.new(self)
+	st.mason_layout()
+	_mason_view = MasonView.new()
+	add_child(_mason_view)
 	_wild_view = WildView.new()
 	add_child(_wild_view)
 	critters = CrittersView.new()
@@ -666,6 +672,7 @@ func _process(dt: float) -> void:
 	_update_fog(dt)
 	terrain.tick_water(_clock, cam, fog, _night)
 	_escort_view.sync(dt)
+	_mason_view.sync(st, fog)
 	_wild_view.sync(st, st.heroes.get(my_id), fog, dt)
 	_sync_trophy(dt)
 	_berry_view.sync(st.berries, fog)
@@ -716,12 +723,52 @@ func _brood_scene(hero: GameState.Hero) -> void:
 	sim.spawn_enemy("broodmother", Vector3(-5, 0, 37))
 
 
+## auto=mason|mason_book|mason_roof|mason_moat — только одиночный кадр.
+func _mason_shot(h: GameState.Hero, what: String) -> void:
+	if st.mason.sites.is_empty():
+		return
+	for i in 5:
+		if i == 2:
+			for part in range(1, 4):
+				h.pos = MasonQuest.rope_tip(st, part)
+				MasonQuest.tick(sim)
+			if what in ["mason", "mason_book"]:
+				h.pos = st.mason.sites[2] + Vector3.LEFT * 0.8
+				return
+		var row := st.mason_entry(h)
+		if row.actions.is_empty():
+			return
+		h.pos = row.target
+		sim.command(h.id, row.actions[0].cmd)
+	for s: GameState.Struct in st.structs:
+		var roof := what == "mason_roof"
+		if roof and s.kind != "infirmary":
+			continue
+		if not roof and (s.kind != "rwall" or s.pos.z != Defs.RING or s.pos.x < 0):
+			continue
+		s.built = true
+		if not roof:
+			s.tier = 3
+		sim._struct_changed(s)
+		h.pos = s.pos + (Vector3.BACK * 4 if roof else Vector3.FORWARD * 2)
+		var row := st.mason_entry(h)
+		if not row.actions.is_empty():
+			sim.command(h.id, row.actions[0].cmd)
+		return
+
+
 ## Сценарий без игрока — только для проверочных снимков (ключ auto=catapult|ballista|yard_cannon|chop|mine|fight|keys|horn|die).
 func _auto() -> void:
 	var h: GameState.Hero = st.heroes.get(my_id)
 	if h == null or sim == null:
 		return
 	var what := String(args["auto"])
+	if what in ["mason", "mason_book", "mason_roof", "mason_moat"] and mode == "solo" and args.has("shot"):
+		if st.mason.step == 0:
+			_mason_shot(h, what)
+		elif what == "mason_book" and _clock > 1.0 and not hud.journal.visible:
+			hud.open_journal()
+		return
 	if what == "yard_cannon" and mode == "solo" and args.has("shot"):
 		if not st.cannon_unlocked:
 			sim._emit(["cannon_unlocked", true])
@@ -1526,6 +1573,17 @@ func _on_event(ev: Array, following: Array) -> void:
 			var boulder: Array = ev[5] if ev[1] == "num" and ev.size() > 5 else []
 			var gain2 := int(ev[5]) if ev[1] == "chop" and ev.size() > 5 else 0
 			_on_fx(ev[1], ev[2], ev[3], ev[4], following, boulder, gain2)
+		"mason":
+			if ev[1].step == 6:
+				for view: StructView in _structs:
+					if st.clay_protects(view.s):
+						if view.s.kind == "rwall":
+							_clear_moat(view.s)
+						else:
+							view.refresh()
+			if _shown and (ev[1].step != 2 or ev[1].rope in [0, 3]):
+				hud.toast(["", "Закрепите верёвку у крюка", "Пройдите по кромке" if st.mason.rope < 3 else "Вытяните ученика · J",
+					"Ученик спасён! Вернитесь к мастеру", "Открыта жила глины", "Глина у героев · выбор в J", "Глина нанесена"][st.mason.step])
 		"chronicle":
 			for view: StructView in _structs:
 				view.sync_chapter()
@@ -3215,6 +3273,8 @@ func _struct_lines(s: GameState.Struct) -> PackedStringArray:
 			lines.append("Перегрев · ещё %.1f с" % (s.hot_until - st.time))
 		if w.has("dmg"):
 			lines.append("Атака %d" % roundi(st.weapon_damage(s.weapon)))
+	if st.clay_protects(s):
+		lines.append("Красная глина · засыпка вдвое дольше" if s.kind == "rwall" else "Красная глина · не загорается")
 	var note := _structs[s.id].chapter_note()
 	if note != "":
 		lines.append(note)
@@ -3551,6 +3611,10 @@ func _quest_clearing() -> Vector3:
 	if not st.trophy.is_empty() and not st.cannon_unlocked and not st.is_night():
 		var cart: Vector3 = st.trophy.pos
 		if Vector2(h.pos.x - cart.x, h.pos.z - cart.z).length() <= Defs.TROPHY_REACH:
+			return h.pos
+	if not st.is_night() and st.mason.step < 5 and not st.mason.sites.is_empty():
+		var site: Vector3 = st.mason.sites[MasonQuest.STOPS[st.mason.step]]
+		if Vector2(h.pos.x - site.x, h.pos.z - site.z).length() <= Defs.MASON_REACH:
 			return h.pos
 	var book: Dictionary = st.wild.get(h.look, {})
 	for q in st.wild_sites.size():

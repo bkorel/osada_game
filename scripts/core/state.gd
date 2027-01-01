@@ -421,6 +421,7 @@ var wave_left := 0
 var wave_total := 0
 var night_report := {}
 var fall_report := {}
+var mason := {}                 # общие точки, шаг спасения и единственный расход глины
 var wild_sites := []           # клетки трёх троп, те же после вырубки леса
 var wild_revision := 0          # номер последнего переноса для запоздавших событий
 var wild_groves := []           # исходные центры и радиусы, включая запасные рощи
@@ -2918,6 +2919,24 @@ func wild_layout() -> Array:
 	return wild_sites
 
 
+func mason_layout() -> Dictionary:
+	if mason.is_empty():
+		mason = {"sites": MasonQuest.plan(self), "rope": 0, "step": 0, "side": -1, "building": -1}
+	return mason
+
+
+func mason_entry(h: Hero) -> Dictionary:
+	return MasonQuest.entry(self, h)
+
+
+func clay_protects(s: Struct) -> bool:
+	if mason.get("step", 0) != 6:
+		return false
+	if s.kind == "rwall":
+		return mason.side == ring_side(s)
+	return s.kind == "infirmary" and mason.building == s.id
+
+
 func wild_entries(h: Hero) -> Array:
 	return WildQuests.entries(self, h)
 
@@ -4195,6 +4214,9 @@ func apply(ev: Array) -> void:
 			flank_left = 0.0
 			if dusk and meal == "hearty":
 				_refresh_meal_hp()
+		"mason":
+			if ev[1].step > mason.get("step", 0) or (ev[1].step == 2 and mason.get("step") == 2 and ev[1].rope > mason.rope):
+				mason = ev[1].duplicate(true)
 		"wild_sites":
 			if ev[1] > wild_revision:
 				wild_revision = ev[1]
@@ -4922,7 +4944,7 @@ func pack_full() -> Dictionary:
 		if String(bags[id].kind) != "":
 			row.append(bags[id].kind)
 		bs.append(row)
-	return {"seed": map.seed_value, "wild_sites": wild_layout().duplicate(true), "wild_revision": wild_revision, "wild": wild.duplicate(true), "trophy": trophy.duplicate(true), "cannon_unlocked": cannon_unlocked, "chronicle": chronicle.duplicate(true), "escort": escort.duplicate(true), "rescued": rescued.duplicate(), "escort_cargo": escort_cargo.duplicate(), "structs": ss, "workshop": workshop_upgrades.duplicate(), "berries": berries, "depot_known": depots.known.duplicate(), "nodes": ns, "plants": plants, "craters": craters, "orders": crater_orders.duplicate(), "stock": stock, "bases": base_stock.duplicate(true), "phase": ["phase", phase, day, phase_left], "wave": ["wave", wave_faction, wave_dirs, wave_total], "wave_left": wave_left, "horn_by": horn_by, "bow_side": bow_side, "bow_status": bow_status, "flank": flank_event(flank_dir, flank_left), "over": over, "fall_report": fall_report.duplicate(true), "bags": bs, "heroes": hero_rows, "soldiers": _pack_soldiers(), "trains": _pack_trains(), "army_orders": _army_orders.duplicate(), "specialties": specialties.duplicate(), "meal": meal, "forge_arms": forge_arms_event(), "castle_paths": castle_paths_event(), "torches": ["torches", torch_lit.duplicate()], "night_report": night_report.duplicate(true), "reinforcements": _reinforcements.duplicate(), "camp_intel": camp_intel.duplicate(true), "burrows": burrows.duplicate(true), "powder": powder.duplicate(), "powder_level": powder_level}
+	return {"seed": map.seed_value, "wild_sites": wild_layout().duplicate(true), "wild_revision": wild_revision, "wild": wild.duplicate(true), "trophy": trophy.duplicate(true), "cannon_unlocked": cannon_unlocked, "chronicle": chronicle.duplicate(true), "escort": escort.duplicate(true), "rescued": rescued.duplicate(), "escort_cargo": escort_cargo.duplicate(), "structs": ss, "workshop": workshop_upgrades.duplicate(), "berries": berries, "depot_known": depots.known.duplicate(), "nodes": ns, "plants": plants, "craters": craters, "orders": crater_orders.duplicate(), "stock": stock, "bases": base_stock.duplicate(true), "phase": ["phase", phase, day, phase_left], "wave": ["wave", wave_faction, wave_dirs, wave_total], "wave_left": wave_left, "horn_by": horn_by, "bow_side": bow_side, "bow_status": bow_status, "flank": flank_event(flank_dir, flank_left), "over": over, "fall_report": fall_report.duplicate(true), "bags": bs, "heroes": hero_rows, "soldiers": _pack_soldiers(), "trains": _pack_trains(), "army_orders": _army_orders.duplicate(), "specialties": specialties.duplicate(), "meal": meal, "forge_arms": forge_arms_event(), "castle_paths": castle_paths_event(), "torches": ["torches", torch_lit.duplicate()], "night_report": night_report.duplicate(true), "reinforcements": _reinforcements.duplicate(), "camp_intel": camp_intel.duplicate(true), "burrows": burrows.duplicate(true), "powder": powder.duplicate(), "powder_level": powder_level, "mason": mason_layout().duplicate(true)}
 
 
 func unpack_full(data: Dictionary) -> void:
@@ -4970,6 +4992,7 @@ func unpack_full(data: Dictionary) -> void:
 	bow_status = data.get("bow_status", Vector2i.ZERO)
 	apply(data["wave"])
 	night_report = data.get("night_report", {}).duplicate(true)
+	mason = data.get("mason", {}).duplicate(true)
 	wild_sites = data.get("wild_sites", []).duplicate(true)
 	wild_revision = data.get("wild_revision", 0)
 	wild = data.get("wild", {}).duplicate(true)

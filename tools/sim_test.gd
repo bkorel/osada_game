@@ -444,6 +444,8 @@ func _suite() -> bool:
 	ok = _run("escort_cargo", _escort_cargo) and ok
 	ok = _run("escort_shards", _escort_shards) and ok
 	ok = _run("cannon_trophy", _cannon_trophy) and ok
+	ok = _run("mason_rescue", _mason_rescue) and ok
+	ok = _run("mason_clay", _mason_clay) and ok
 	ok = _run("trophy_dawn", _trophy_dawn) and ok
 	ok = _run("escort_dusk", _escort_dusk) and ok
 	ok = _run("shot_wall", _shot_wall) and ok
@@ -31759,4 +31761,154 @@ func _powder_chase() -> bool:
 		if peer.powder_level != level or peer.weapon_reload("yard_cannon") != st.weapon_reload("yard_cannon"):
 			return false
 		print("  Доставка %d · порох %d · перезарядка %.2f с" % [turn + 1, level, st.weapon_reload("yard_cannon")])
+	return true
+
+
+func _mason_walk(sim: Sim, h: GameState.Hero) -> bool:
+	var st := sim.st
+	h.pos = st.mason.sites[2]
+	sim.command(h.id, ["mason", st.day, 2, -1])
+	if st.mason.step != 2 or not st.mason_entry(h).actions.is_empty():
+		return false
+	for part in range(1, 4):
+		h.pos = st.mason_entry(h).target + Vector3.FORWARD * 2
+		sim.tick(Defs.TICK)
+		if st.mason.rope != part - 1:
+			return false
+		h.pos = st.mason_entry(h).target
+		sim.tick(Defs.TICK)
+		if st.mason.rope != part:
+			return false
+	return true
+
+
+func _mason_rescue() -> bool:
+	const SAVE := preload("res://scripts/core/solo_save.gd")
+	for seed_id in [7, 1, 19, 42, 77, 301, 999, 2026]:
+		var st := GameState.new(WorldMap.new(seed_id))
+		var sim := Sim.new(st, seed_id)
+		var h := sim.add_hero(1)
+		var peer := GameState.new(WorldMap.new(seed_id))
+		var rope := Vector3.ZERO
+		for i in 5:
+			if i == 2 and not _mason_walk(sim, h):
+				return false
+			var page: Dictionary = st.mason_entry(h)
+			var p: Vector3 = page.target
+			if not p.is_finite() or p.z >= WorldMap.river_z(p.x) or not st.hero_fits(p.x, p.z):
+				return false
+			if i == 1:
+				rope = p
+			if i == 2 and (rope.distance_to(p) < 6 or page.actions[0].ok):
+				return false
+			var cmd: Array = page.actions[0].cmd
+			sim.command(1, cmd)
+			if st.mason.step != i:
+				return false
+			h.pos = p
+			st.phase = "night"
+			sim.command(1, cmd)
+			st.phase = "day"
+			if st.mason.step != i:
+				return false
+			sim.command(1, cmd)
+			sim.command(1, cmd)
+			for ev: Array in sim.events:
+				if ev[0] == "mason":
+					peer.apply(ev)
+			if peer.mason != st.mason or st.mason.step != i + 1:
+				return false
+		if not _relic_paths(st, Array(st.mason.sites)):
+			return false
+		print("  Карта ", seed_id, " · доступны мастер ", st.mason.sites[0], " и кромка ", rope, " → ", st.mason.sites[2])
+		if seed_id == 7:
+			sim._start_night()
+			st.night_time = Defs.NIGHT_MAX
+			sim.tick(Defs.TICK)
+			sim.events.clear()
+			var restored: Sim = SAVE.Snapshot.new().restore(bytes_to_var(var_to_bytes(SAVE.Snapshot.new().capture(sim))))
+			if restored == null or restored.st.is_night() or restored.st.mason != st.mason:
+				return false
+	return true
+
+
+func _mason_clay() -> bool:
+	for roof in [false, true]:
+		var st := GameState.new(WorldMap.new(7))
+		var sim := Sim.new(st, 7)
+		var h := sim.add_hero(1)
+		var friend := sim.add_hero(2, "hero_red")
+		for i in 5:
+			if i == 2 and not _mason_walk(sim, h):
+				return false
+			var page: Dictionary = st.mason_entry(h)
+			h.pos = page.target
+			sim.command(1, page.actions[0].cmd)
+		var house := _struct_near(st, "infirmary", Vector3.ZERO)
+		house.built = true
+		var wall := _struct_near(st, "rwall", Vector3(12, 0, Defs.RING))
+		var other := _struct_near(st, "rwall", Vector3(12, 0, -Defs.RING))
+		for w in [wall, other]:
+			w.built = true
+			w.tier = 3
+			st.apply(st.struct_event(w))
+		h.pos = wall.pos + Vector3.FORWARD * 2
+		friend.pos = house.pos + Vector3.BACK * 4
+		var ditch: Dictionary = st.mason_entry(h)
+		var coat: Dictionary = st.mason_entry(friend)
+		if ditch.actions.is_empty() or coat.actions.is_empty() or not ditch.actions[0].ok or not coat.actions[0].ok:
+			return false
+		sim.command(2 if roof else 1, coat.actions[0].cmd if roof else ditch.actions[0].cmd)
+		sim.command(1 if roof else 2, ditch.actions[0].cmd if roof else coat.actions[0].cmd)
+		var peer := GameState.new(WorldMap.new(7))
+		peer.unpack_full(bytes_to_var(var_to_bytes(st.pack_full())))
+		if peer.mason != st.mason or not st.mason_entry(h).actions.is_empty():
+			return false
+		var from_events := GameState.new(WorldMap.new(7))
+		for ev: Array in sim.events:
+			if ev[0] == "mason":
+				from_events.apply(ev)
+		if from_events.mason != st.mason:
+			return false
+		const SAVE := preload("res://scripts/core/solo_save.gd")
+		sim._start_night()
+		st.night_time = Defs.NIGHT_MAX
+		sim.tick(Defs.TICK)
+		sim.events.clear()
+		var restored: Sim = SAVE.Snapshot.new().restore(bytes_to_var(var_to_bytes(SAVE.Snapshot.new().capture(sim))))
+		if restored == null or restored.st.is_night() or restored.st.mason != st.mason:
+			return false
+		sim = restored
+		st = sim.st
+		wall = st.structs[wall.id]
+		other = st.structs[other.id]
+		house = st.structs[house.id]
+		if st.clay_protects(house) != roof or st.clay_protects(wall) == roof:
+			return false
+		var arrow := GameState.Shot.new()
+		arrow.target_struct = house.id
+		arrow.struct_dmg = Defs.ENEMIES.fire_archer.struct
+		arrow.to = house.pos
+		sim._land_fire(arrow)
+		if house.hp != house.max_hp - arrow.struct_dmg:
+			return false
+		sim._tick_burn(0.5)
+		if (house.hp == house.max_hp - arrow.struct_dmg) != roof:
+			return false
+		st.phase = "night"
+		for w: GameState.Struct in [wall, other]:
+			var edge := st.moat_lane(w) + st.ring_out_step(st.ring_side(w)) * (Defs.RING_MOAT_DEPTH + 1)
+			var e := _plant(sim, "orc", WorldMap.cell_center(edge))
+			if not sim._fill_crossing(e, Defs.ENEMIES.orc, Defs.RING_LOAD_TIME):
+				return false
+			if w.moat_fill != (0 if not roof and w == wall else 1):
+				return false
+		print("  Крыша ", roof, " · лазарет ", house.hp, " · корзины юг/север ", wall.moat_fill, "/", other.moat_fill)
+		if not roof:
+			st.time += Defs.RING_LOAD_TIME
+			var spot := WorldMap.cell_center(st.moat_lane(wall) + Defs.GRID * (Defs.RING_MOAT_DEPTH + 1))
+			var digger := _plant(sim, "orc", spot)
+			sim._fill_crossing(digger, Defs.ENEMIES.orc, Defs.RING_LOAD_TIME)
+			if wall.moat_fill != 1:
+				return false
 	return true

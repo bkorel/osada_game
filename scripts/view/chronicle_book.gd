@@ -119,6 +119,20 @@ func _draw_landmark() -> void:
 	if cam == null or not hint.is_visible_in_tree() or visible or st.is_night() or st.over != "":
 		return
 	_trail_labels(cam)
+	if not st.mason.is_empty() and st.mason.step < 5 and not st.mason.sites.is_empty():
+		var step: int = st.mason.step
+		var p: Vector3 = st.mason.sites[MasonQuest.STOPS[step]]
+		var title: String = "[J] " + MasonQuest.LABELS[step]
+		if step == 2 and st.mason.rope < 3:
+			p = MasonQuest.rope_tip(st, st.mason.rope + 1)
+			title = "Пройти по кромке"
+		var at := p + Vector3.UP * 2.6
+		if _fog.seen(p.x, p.z) and cam.is_position_in_frustum(at):
+			var r := Rect2(cam.unproject_position(at) - Vector2(100, 30), Vector2(200, 29))
+			_landmark.draw_rect(r, INK)
+			_landmark.draw_string(get_theme_default_font(), r.position + Vector2.DOWN * 21, title, HORIZONTAL_ALIGNMENT_CENTER, 200, 17, HONEY)
+	if _index < _sheets.size() and _sheets[_index].get("tab") == "mason" and st.mason.step < 5:
+		return
 	if _index < _sheets.size() and (_sheets[_index].has("wild") or _sheets[_index].get("tab") == "trophy"):
 		return
 	for p: Vector3 in [_target, _alt]:
@@ -213,6 +227,10 @@ func refresh(h: GameState.Hero, dt: float) -> void:
 			tab = trophy.tab
 		if not trophy.actions.is_empty() and trophy.actions[0].ok and st.trophy.carrier == 0:
 			nearby = trophy.tab
+	var mason := st.mason_entry(h)
+	_sheets.append(mason)
+	if not mason.actions.is_empty() and mason.actions[0].ok and nearby.is_empty():
+		nearby = mason.tab
 	if not visible and not nearby.is_empty() and nearby != _near_trail:
 		tab = nearby
 	_near_trail = nearby
@@ -358,7 +376,7 @@ func _gui_input(event: InputEvent) -> void:
 		var actions: Array = _sheets[_index].actions
 		var i := _hot - ACTION_BASE
 		if i < actions.size() and actions[i].ok:
-			var close: bool = _sheets[_index].has("wild") or _sheets[_index].get("tab") == "trophy"
+			var close: bool = _sheets[_index].has("wild") or _sheets[_index].get("tab") in ["trophy", "mason"]
 			requested.emit(actions[i].cmd)
 			if close:
 				dismissed.emit()
@@ -550,7 +568,8 @@ func _draw() -> void:
 			draw_rect(Rect2(r.position, Vector2(3, r.size.y)), HONEY)
 		var tint := HONEY if i == _index else PAPER
 		_seal(r.position + Vector2(27, r.size.y * 0.5), tint, i)
-		_line(r.position + Vector2(49, r.size.y * 0.5 + 6), _sheets[i].title, 17, tint, r.size.x - 51)
+		var caption: String = "Каменщик" if _sheets[i].get("tab") == "mason" else _sheets[i].title
+		_line(r.position + Vector2(49, r.size.y * 0.5 + 6), caption, 17, tint, r.size.x - 51)
 	_line(Vector2(24, 445), "Время идёт", 16, ASH)
 	_line(Vector2(24, 474), "◆   След на карте", 16, HONEY)
 	var page: Dictionary = _sheets[_index]
