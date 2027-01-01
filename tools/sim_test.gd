@@ -666,6 +666,7 @@ func _suite() -> bool:
 	ok = _run("map_wide", _map_wide) and ok
 	ok = _run("cliff_far", _cliff_far) and ok
 	ok = _run("haul_wood", _haul_wood) and ok
+	ok = _run("haul_pick_order", _haul_pick_order) and ok
 	ok = _run("haul_camps", _haul_camps) and ok
 	ok = _run("haul_stand", _haul_stand) and ok
 	ok = _run("camp_slots", _camp_slots) and ok
@@ -20836,6 +20837,52 @@ func _base_decor(map: WorldMap) -> bool:
 		if not has:
 			old = false
 	return near and clear and old
+
+
+class _HaulProbe extends Sim:
+	var gate_checks := 0
+
+	func _xz(a: Vector3, b: Vector3) -> float:
+		if a == Defs.BASES[0]["gate"]:
+			gate_checks += 1
+		return super(a, b)
+
+
+## У ворот два равноудалённых дерева и камень ближе обоих. Место не меняется,
+## но занятость, остаток, запрет после затыка и взросление учитываем при каждом выборе.
+func _haul_pick_order() -> bool:
+	var map := WorldMap.new(7)
+	map.nodes.clear()
+	var at: Vector3 = Defs.BASES[0]["gate"] + Vector3.FORWARD * 10.0
+	map._node("tree", "tree_oak_a", at.x + 5.0, at.z, 1.0)
+	map._node("tree", "tree_oak_a", at.x - 5.0, at.z, 1.0)
+	map._node("rock", "rock_c", at.x, at.z + 3.0, 1.0)
+	var st := GameState.new(map)
+	var sim := _HaulProbe.new(st, 7)
+	var e := sim.spawn_enemy("hauler", at, 0)
+	var other := sim.spawn_enemy("hauler", at, 0)
+	st.base_stock[0] = {"wood": 0, "stone": 5, "iron": 5}
+	var picks := [sim._haul_pick(e)]
+	sim.gate_checks = 0
+	other.haul_node = 0
+	picks.append(sim._haul_pick(e))
+	sim._emit(["node", 1, 0])
+	picks.append(sim._haul_pick(e))
+	other.haul_node = -1
+	sim._haul_bad[0] = st.time + 1.0
+	picks.append(sim._haul_pick(e))
+	st.time += 1.0
+	picks.append(sim._haul_pick(e))
+	var repeated := sim.gate_checks
+	sim._emit(["sprout", 3, "tree_birch", at.x, at.z - 2.0, 0.0, Defs.SAPLING_SCALE, 1, "sapling", st.day + 1])
+	picks.append(sim._haul_pick(e))
+	st.day += 1
+	sim._grow_saplings()
+	picks.append(sim._haul_pick(e))
+	e.pos = at + Vector3.RIGHT * 4.0
+	picks.append(sim._haul_pick(e))
+	print("  носильщик, цели %s, повторных замеров от ворот %d" % [picks, repeated])
+	return picks == [0, 1, 2, 2, 0, 0, 3, 0] and repeated == 0
 
 
 ## Добыча игрока не должна менять частоту рейсов носильщиков вражеских баз.

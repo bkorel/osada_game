@@ -134,6 +134,8 @@ var _haul_stuck := {}  # id носильщика → точка, откуда м
 var _haul_lap := {}    # id носильщика → бок обхода своего лагеря, чтобы у забора не качать
 var _siege_wait := {}  # id осадного → [точка, секунда], откуда мерили застой в толпе
 var _haul_bad := {}    # id залежи → секунда, до которой к ней не идём: прямая упёрлась
+var _haul_nodes: Array[Array] = []  # база → залежи в порядке карты, включая будущие деревья
+var _haul_indexed := 0
 var _rite := {}        # некромант: когда снова поднимать
 var _eat: Array = []   # трупы, забранные в этом тике; стираем после обхода врагов
 var _food_time := 0.0
@@ -2295,6 +2297,7 @@ func _spawn_camps() -> void:
 ## Утро восполняет недостающих. Случайность рождения не сдвигает ночь:
 ## зерно генератора возвращаем, перезарядка фигур уже записана.
 func _haul_fill_all() -> void:
+	_haul_index()
 	var saved := rng.state
 	for i in Defs.BASES.size():
 		_haul_fill(i)
@@ -2856,63 +2859,71 @@ func _haul_pick(e: GameState.Enemy) -> int:
 			continue
 		if other.haul_node >= 0:
 			claimed[other.haul_node] = true
-	var best := -1
-	var best_d := 1.0e12
-	var alt := -1
-	var alt_d := 1.0e12
-	# Дорогие условия (ямы, стоянки, прямая) — только у залежи ближе уже найденной:
-	# у баз сотни залежей дальнего пояса, полный разбор каждой не влезал в тик.
-	for n in st.nodes:
-		if claimed.has(n.id) or not _haul_near(e, n):
+	if _haul_indexed < st.nodes.size():
+		_haul_index()
+	# Сначала нужный ресурс, затем остальные. При равной дальности выигрывает
+	# прежняя первая залежь карты (меньший id). Дальние прямые зря не проверяем.
+	var order: Array[Array] = []
+	for n: GameState.ResNode in _haul_nodes[e.camp]:
+		if n.left <= 0 or n.kind == "sapling" or claimed.has(n.id) or float(_haul_bad.get(n.id, 0.0)) > st.time:
 			continue
-		var dist := _xz(e.pos, n.pos)
-		var res := String(Defs.NODES[n.kind]["res"])
-		if res == want and dist < best_d:
-			if not _haul_ok(e, n):
-				continue
-			best_d = dist
-			best = n.id
-		elif res != want and dist < alt_d:
-			if not _haul_ok(e, n):
-				continue
-			alt_d = dist
-			alt = n.id
-	if best >= 0:
-		return best
-	return alt
+		var preferred := String(Defs.NODES[n.kind]["res"]) == want
+		order.append([0 if preferred else 1, _xz(e.pos, n.pos), n.id])
+	order.sort()
+	for row in order:
+		var n := st.nodes[int(row[2])]
+		if _haul_clear(e.pos, n.pos, e.camp):
+			return n.id
+	return -1
 
 
-## Дешёвая часть условий: остаток, вид, досягаемость от ворот.
-func _haul_near(e: GameState.Enemy, n: GameState.ResNode) -> bool:
-	if n.left <= 0 or float(_haul_bad.get(n.id, 0.0)) > st.time:
+## Ворота, ямы и стоянки не двигаются. На рассвете всем носильщикам одной базы
+## нужен один и тот же список. Лесник дописывает саженцы в конец, при росте
+## меняется вид той же залежи. Остаток и свободную прямую проверяем в момент выбора.
+func _haul_index() -> void:
+	if _haul_nodes.is_empty():
+		for i in Defs.BASES.size():
+			_haul_nodes.append([])
+	if _haul_indexed == st.nodes.size():
+		return
+	var pits := PackedVector3Array()
+	for s: GameState.Struct in st.structs:
+		if s.kind == "quarry" or s.kind == "mine":
+			pits.append(s.pos)
+	for i in range(_haul_indexed, st.nodes.size()):
+		var n := st.nodes[i]
+		if not _haul_site_ok(n, pits):
+			continue
+		for camp in Defs.BASES.size():
+			if _haul_in_range(Defs.BASES[camp]["gate"], n.pos):
+				_haul_nodes[camp].append(n)
+	_haul_indexed = st.nodes.size()
+
+
+func _haul_in_range(gate: Vector3, pos: Vector3) -> bool:
+	if _xz(gate, pos) > Defs.HAUL_REACH:
 		return false
-	if n.kind != "tree" and n.kind != "stone" and n.kind != "rock" and n.kind != "iron":
-		return false
-	if st.inside_walls(n.pos):
-		return false
-	var gate: Vector3 = Defs.BASES[e.camp]["gate"]
-	if _xz(gate, n.pos) > Defs.HAUL_REACH:
-		return false
-	if gate.x * n.pos.x + gate.z * n.pos.z <= 0.0:
+	if gate.x * pos.x + gate.z * pos.z <= 0.0:
 		return false
 	var gate_d := sqrt(gate.x * gate.x + gate.z * gate.z)
-	var node_d := sqrt(n.pos.x * n.pos.x + n.pos.z * n.pos.z)
+	var node_d := sqrt(pos.x * pos.x + pos.z * pos.z)
 	return node_d <= gate_d + 12.0
 
 
-## Остальное: ямы каменоломни и шахты, стоянки, прямая без преград. Зовётся после _haul_near.
-func _haul_ok(e: GameState.Enemy, n: GameState.ResNode) -> bool:
-	for s: GameState.Struct in st.structs:
-		if s.kind != "quarry" and s.kind != "mine":
-			continue
-		if _xz(s.pos, n.pos) < Defs.HAUL_PIT:
+func _haul_site_ok(n: GameState.ResNode, pits: PackedVector3Array) -> bool:
+	if n.kind != "tree" and n.kind != "stone" and n.kind != "rock" and n.kind != "iron" and n.kind != "sapling":
+		return false
+	if st.inside_walls(n.pos):
+		return false
+	for pit in pits:
+		if _xz(pit, n.pos) < Defs.HAUL_PIT:
 			return false
 	for raw in Defs.CAMPS:
 		var camp: Dictionary = raw
 		var at: Vector3 = camp["at"]
 		if _xz(at, n.pos) < Defs.HAUL_CAMP:
 			return false
-	return _haul_clear(e.pos, n.pos, e.camp)
+	return true
 
 
 ## Прямая не задевает двор, скалу, воду без моста и чужие стены.
