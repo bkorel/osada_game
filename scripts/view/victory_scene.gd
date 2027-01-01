@@ -3,6 +3,7 @@ extends TitleScene
 ## На рассвете перед воротами гарнизон встречает победителей.
 
 signal menu_pressed
+signal continue_pressed
 
 const _RAISED := 3.35
 const EscortView := preload("res://scripts/view/escort_view.gd")
@@ -11,6 +12,8 @@ const EscortView := preload("res://scripts/view/escort_view.gd")
 ## Снимок до затемнения. Выход напарника уже не меняет состав строя и итоги.
 class Result:
 	var restart_caption := "В меню"
+	var can_continue := false
+	var guest := false
 	var ending := []
 	var last_choice := 0
 	var rescued: Array[int] = []
@@ -380,6 +383,8 @@ func _build_ui() -> void:
 	honours.result = result
 	layer.add_child(honours)
 	honours.back.pressed.connect(func() -> void: menu_pressed.emit())
+	if result.can_continue:
+		honours.proceed.pressed.connect(func() -> void: continue_pressed.emit())
 
 
 class Honours extends Control:
@@ -387,6 +392,7 @@ class Honours extends Control:
 	const CREAM := Color("#fff1cc")
 	var result: Result
 	var back := Button.new()
+	var proceed: Button
 	var heading := FontVariation.new()
 	var shade := GradientTexture2D.new()
 
@@ -423,12 +429,30 @@ class Honours extends Control:
 		focus.set_border_width_all(1)
 		focus.border_color = GOLD
 		back.add_theme_stylebox_override("focus", focus)
-		back.grab_focus()
+		if result.can_continue:
+			proceed = back.duplicate() as Button
+			proceed.text = "Продолжить"
+			proceed.tooltip_text = "День 21. Тот же замок и герои. Каждые пять ночей враг сильнее, а герои выбирают усиление."
+			proceed.add_theme_font_size_override("font_size", 23)
+			add_child(proceed)
+			back.add_theme_font_size_override("font_size", 18)
+			back.flat = true
+			for state: String in ["font_color", "font_hover_color", "font_pressed_color", "font_focus_color"]:
+				back.add_theme_color_override(state, GOLD if state == "font_color" else Color("#24190f"))
+			proceed.grab_focus()
+		else:
+			back.grab_focus()
 		resized.connect(_fit)
 		_fit()
 
 	func _fit() -> void:
-		back.position = Vector2(size.x * 0.5 + 350, size.y - 91)
+		if result.can_continue:
+			proceed.size = Vector2(244, 48)
+			proceed.position = Vector2(size.x * 0.5 + 330, size.y - 103)
+			back.size = Vector2(244, 36)
+			back.position = Vector2(size.x * 0.5 + 330, size.y - 49)
+		else:
+			back.position = Vector2(size.x * 0.5 + 350, size.y - 91)
 		queue_redraw()
 
 	func _draw() -> void:
@@ -439,6 +463,9 @@ class Honours extends Control:
 			_laurel()
 		draw_set_transform(center)
 		_text(heading, "ПОБЕДА", Vector2(3, 29), 82, CREAM, 5)
+		if result.can_continue or result.guest:
+			var note := "Замок выстоял! Впереди бесконечные волны." if result.can_continue else "Замок выстоял! Продолжить осаду может ведущий."
+			_text(get_theme_default_font(), note, Vector2(0, 75), 22, CREAM, 3)
 		draw_set_transform(Vector2(size.x * 0.5, size.y - 62))
 		if not result.ending.is_empty():
 			draw_rect(Rect2(-621, -191, 1242, 141), Color("#0b1722e8"))

@@ -396,7 +396,7 @@ func _draw() -> void:
 	draw_rect(Rect2(Vector2.ZERO, PAGE), EDGE, false, 2)
 	draw_line(Vector2(LEFT, 0), Vector2(LEFT, PAGE.y), EDGE)
 	_line(Vector2(24, 45), "ДНЕВНИК ОСАДЫ", 22, HONEY)
-	_line(Vector2(24, 76), "День %d из %d" % [st.day, Defs.NIGHTS], 17, ASH)
+	_line(Vector2(24, 76), st.phase_caption(), 17, ASH)
 	_line(Vector2(_exit.position.x + 14, 43), "J   /   Esc", 17, PAPER if _hot == 100 else ASH)
 	_buttons.clear()
 	_areas.clear()

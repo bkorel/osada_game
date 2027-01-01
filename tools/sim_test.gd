@@ -269,6 +269,7 @@ func _suite() -> bool:
 		ok = _run("night_flow(%d)" % night, _night_flow.bind(night)) and ok
 	ok = _run("late_nights", _late_nights) and ok
 	ok = _run("solo_dawn", _solo_dawn) and ok
+	ok = _run("continue_victory", _continue_victory) and ok
 	ok = _run("dawn_tally", _dawn_tally) and ok
 	ok = _run("fall_tally", _fall_tally) and ok
 	ok = _run("hero_xp", _hero_xp) and ok
@@ -28602,3 +28603,56 @@ func _check_solo_dawn(save: Variant, path: String) -> bool:
 		return false
 	print("  повреждённый файл отклонён, проверяю другую версию")
 	return save.read(path).is_empty() and save.error == save.OLD
+
+
+## Решение о продолжении принимает ведущий вне списка команд от героев.
+func _continue_victory() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	sim.add_hero(2, "hero_red")
+	st.day = Defs.NIGHTS
+	st.phase = "night"
+	st.night_time = Defs.NIGHT_MIN
+	st.sanctuary.hp -= 123.0
+	st.chronicle.routes[3] = 1
+	var hp := st.sanctuary.hp
+	h.xp = 1111
+	h.hp = 5
+	sim.tick(Defs.TICK)
+	if st.over != "victory" or not sim.has_method("continue_siege"):
+		return false
+	var ending := st.epilogue()
+	var hp_at_victory := h.hp
+	var copy := GameState.new(WorldMap.new(7))
+	copy.unpack_full(st.pack_full())
+	sim.events.clear()
+	sim.command(2, ["continue_siege"])
+	sim.tick(Defs.TICK)
+	if st.over != "victory" or st.day != Defs.NIGHTS or h.hp != hp_at_victory:
+		return false
+	if not sim.call("continue_siege") or sim.call("continue_siege"):
+		return false
+	var dawns := 0
+	for ev: Array in sim.events:
+		copy.apply(ev)
+		if ev[0] == "phase":
+			dawns += 1
+	for state: GameState in [st, copy]:
+		var row := state.story_entry(state.heroes[1])
+		if state.day != 21 or state.over != "" or state.phase != "day" or state.phase_left != Defs.DAY_LEN:
+			return false
+		if state.epilogue() != ending or not row.actions.is_empty() or row.stage != "Упущено":
+			return false
+		if state.heroes.size() != 2 or state.heroes[1].xp != 1111 or state.sanctuary.hp != hp:
+			return false
+	if h.hp != h.max_hp or dawns != 1 or st.night_report.get("night") != Defs.NIGHTS:
+		return false
+	for day: int in [21, 25, 26, 100, 256, 10001]:
+		if _night_end(day) != "day":
+			return false
+	st.over = "defeat"
+	st.phase = "night"
+	st.day = 20
+	print("  победа сохранена, рассветов ", dawns, ", у обоих день 21, повторных побед до ночи 10001 нет")
+	return not sim.call("continue_siege")

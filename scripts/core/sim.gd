@@ -1677,35 +1677,48 @@ func _tick_phase(dt: float) -> void:
 	if over:
 		_wave_retreat()
 	if (st.wave_left == 0 and st.night_time >= Defs.NIGHT_MIN) or over:
-		# Последняя ночь заканчивается победой без отдельной дневной фазы.
+		# Стаж и обед завершаются до финала. Ожидание решения не повторяет их.
 		for u: GameState.Soldier in st.soldiers.values():
 			if u.at_dusk and u.alive:
 				u.nights += 1
 			u.at_dusk = false
 		if st.meal != "":
 			_emit(["meal", ""])
-		if st.day >= Defs.NIGHTS:
+		if st.day == Defs.NIGHTS:
 			_emit(["over", "victory"])
 			return
-		_douse_castle_torches()
-		_emit(["night_report", _tally.finish(st)])
-		_emit(["phase", "day", st.day + 1, Defs.DAY_LEN])
-		_scout_done = false
-		_post_report = false
-		_haul_fill_all()
-		_camp_build_all()
-		_planted_today = 0
-		_grow_saplings()
-		# Новые деревья и воронки могли занять подготовленные опушки.
-		var bushes := PackedVector3Array()
-		for p in map.berry_sites(st.day):
-			if st.hero_fits(p.x, p.z):
-				bushes.append(p)
-		_emit(["berries", bushes])
-		for h: GameState.Hero in st.heroes.values():
-			if h.alive:
-				h.hp = h.max_hp
-		_fx("dawn", Vector3.ZERO)
+		_dawn()
+
+
+## Это действие ведущего с экрана победы. В command от напарника его нет.
+func continue_siege() -> bool:
+	if st.over != "victory" or st.day != Defs.NIGHTS or not st.is_night():
+		return false
+	_emit(["continue_siege"])
+	_dawn()
+	return true
+
+
+func _dawn() -> void:
+	_douse_castle_torches()
+	_emit(["night_report", _tally.finish(st)])
+	_emit(["phase", "day", st.day + 1, Defs.DAY_LEN])
+	_scout_done = false
+	_post_report = false
+	_haul_fill_all()
+	_camp_build_all()
+	_planted_today = 0
+	_grow_saplings()
+	# Новые деревья и воронки могли занять подготовленные опушки.
+	var bushes := PackedVector3Array()
+	for p in map.berry_sites(st.day):
+		if st.hero_fits(p.x, p.z):
+			bushes.append(p)
+	_emit(["berries", bushes])
+	for h: GameState.Hero in st.heroes.values():
+		if h.alive:
+			h.hp = h.max_hp
+	_fx("dawn", Vector3.ZERO)
 
 
 ## Под вечер, один раз за день: доклад дозора. Без rng — иначе сдвинется набор ночи.

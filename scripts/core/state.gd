@@ -2200,6 +2200,11 @@ func formation_slot(s: Struct, index: int, squad: int = 0) -> Vector3:
 	return p
 
 
+func phase_caption() -> String:
+	var title := ("Ночь %d" if is_night() else "День %d") % day
+	return title + (" из %d" % Defs.NIGHTS if day <= Defs.NIGHTS else " · Без конца")
+
+
 func is_night() -> bool:
 	return phase == "night"
 
@@ -3839,6 +3844,8 @@ func apply(ev: Array) -> void:
 			# Событие надёжное, но снимок с более свежим отсчётом мог прийти раньше.
 			if int(ev[3]) >= _flank_seq:
 				_set_flank(ev[1], ev[2], ev[3])
+		"continue_siege":
+			over = ""
 		"over":
 			over = ev[1]
 			fall_report = ev[2] if over == "defeat" and ev.size() > 2 else {}

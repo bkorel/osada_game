@@ -880,6 +880,8 @@ func _open_victory(result: _VictoryScene.Result, veil: Node = null) -> void:
 	scene.result = result
 	scene.name = "VictoryScene"
 	scene.menu_pressed.connect(_close_victory_preview if veil == null else _restart)
+	if result.can_continue:
+		scene.continue_pressed.connect(_game.continue_siege, CONNECT_DEFERRED)
 	add_child(scene)
 	_victory = scene
 	if veil == null:
@@ -891,6 +893,13 @@ func _open_victory(result: _VictoryScene.Result, veil: Node = null) -> void:
 	var tw := create_tween()
 	tw.tween_property(rect, "color:a", 0.0, 0.9)
 	tw.tween_callback(veil.queue_free)
+
+
+func _leave_victory() -> void:
+	if _victory != null:
+		remove_child(_victory)
+		_victory.queue_free()
+		_victory = null
 
 
 ## Слой поверх партии. process_mode ALWAYS: кнопки, Esc и снимок живут, пока дерево на паузе.

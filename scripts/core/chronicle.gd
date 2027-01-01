@@ -103,7 +103,7 @@ static func memory(st: GameState, n: int) -> String:
 	if route < 0:
 		return RESULT[n][-route - 1]
 	var final_night := st.is_night() and st.day == (n + 1) * Defs.CHAPTER_DAYS
-	if not final_night and chapter(st.day) <= n and st.over == "":
+	if st.day <= Defs.NIGHTS and not final_night and chapter(st.day) <= n and st.over == "":
 		return "Дело ещё открыто."
 	# На странице летописи под главой всего одна строка. Сохраняем попытку героя.
 	return UNFINISHED[n][route - 1] if route > 0 else LOST[n]
@@ -171,8 +171,10 @@ static func entry(st: GameState, h: GameState.Hero, visit: bool) -> Dictionary:
 		if not visit:
 			row.effect += "\nПомощь жителей в ночь %d · %s" % [upto, _support(-route - 1)]
 		row.hint = "Следующая глава · день %d" % (day + Defs.CHAPTER_DAYS + 1) if n < TITLES.size() - 1 else "Удержи Камень до конца осады"
+		if not visit and st.day > Defs.NIGHTS:
+			row.hint = "Осада выиграна · " + str(ending(st)[0])
 		return row
-	if st.day == upto and st.is_night():
+	if st.day > upto or (st.day == upto and st.is_night()):
 		row.stage = "Упущено"
 		row.lore = memory(st, n)
 		row.effect = LOST[n] if route > 0 else "В эту ночь жители не смогут помочь."
@@ -237,7 +239,7 @@ static func accept(sim: Sim, h: GameState.Hero, cmd: Array) -> void:
 
 ## Жители помогают на решающем штурме этой главы. Укрепление не меняет цену ремонта.
 static func guard(st: GameState, kind: String) -> float:
-	if not st.is_night() or st.day % Defs.CHAPTER_DAYS != 0:
+	if not st.is_night() or st.day > Defs.NIGHTS or st.day % Defs.CHAPTER_DAYS != 0:
 		return 1.0
 	var route: int = st.chronicle.routes[chapter(st.day)]
 	if route == -1 and kind == "wall":

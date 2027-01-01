@@ -1641,6 +1641,13 @@ func _draw_deposit() -> void:
 		_carry.draw_rect(icon, dot.color.lightened(0.55), false, 1.0)
 
 
+func resume_after_victory() -> void:
+	_play.process_mode = Node.PROCESS_MODE_INHERIT
+	_play.show()
+	set_process(true)
+	show()
+
+
 func show_end(result: String, button_text: String = "В меню") -> void:
 	if not _play.visible or result not in ["victory", "defeat"]:
 		return
@@ -1690,7 +1697,7 @@ static func fall_summary(state: GameState) -> VBoxContainer:
 	heading.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(heading)
 	var time := _label(18, DIM)
-	time.text = ("Ночь %d из %d" if state.is_night() else "День %d из %d") % [state.day, Defs.NIGHTS]
+	time.text = state.phase_caption()
 	time.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(time)
 	var report := state.fall_report
@@ -2077,11 +2084,11 @@ func _process(dt: float) -> void:
 	_place_repair_mark()
 	_place_goal_flag()
 	if st.is_night():
-		_clock.text = "Ночь %d из %d" % [st.day, Defs.NIGHTS]
+		_clock.text = st.phase_caption()
 		_sub.text = "%s · осталось врагов: %d" % [Defs.FACTION_NAME.get(st.wave_faction, ""), st.wave_left]
 		_clock.add_theme_color_override("font_color", Color(0.75, 0.82, 1.0))
 	else:
-		_clock.text = "День %d" % st.day
+		_clock.text = st.phase_caption() if st.day > Defs.NIGHTS else "День %d" % st.day
 		var left := int(ceil(st.phase_left))
 		_sub.text = "до заката %d:%02d" % [left / 60, left % 60]
 		_clock.add_theme_color_override("font_color", INK if left > Defs.BELL_BEFORE else Color(1.0, 0.7, 0.4))

@@ -115,6 +115,7 @@ var _victory_wait := -1.0
 var _victory_result: VictoryScene.Result
 var _victory_cut := false
 var _victory_veil: ColorRect
+var _victory_fade: Tween
 
 # Сколько огоньков врагов одновременно бросают тень. Ближе к герою — важнее.
 const ENEMY_SHADOW_LIGHTS := 4
@@ -194,7 +195,7 @@ func start(p_mode: String, seed_value: int, lobby: bool = false) -> void:
 				s.hp = s.max_hp
 				s.tier = 2
 	if args.has("day"):
-		st.day = clampi(int(args["day"]), 1, Defs.NIGHTS)
+		st.day = maxi(int(args["day"]), 1)
 		st.berries = map.berry_sites(st.day)
 	if args.has("night"):
 		st.phase_left = 0.5
@@ -763,13 +764,24 @@ func _auto() -> void:
 		set_meta("die_alive", h.alive)
 
 
-func _tick_sim(dt: float) -> void:
+func continue_siege() -> void:
+	if sim != null and mode in ["solo", "host"] and _victory_cut and st.over == "victory":
+		# Возобновляем тем же путём, что обычный рассвет, включая отправку событий.
+		_tick_sim(Defs.TICK, true)
+
+
+func _tick_sim(dt: float, after_victory := false) -> void:
 	# Долг не больше двух шагов: иначе один поиск залежи ставит в тот же кадр ещё несколько.
 	_acc = minf(_acc + dt, Defs.TICK_DEBT)
 	while _acc >= Defs.TICK:
 		_acc -= Defs.TICK
 		var day := st.day
-		sim.tick(Defs.TICK)
+		if after_victory:
+			after_victory = false
+			if not sim.continue_siege():
+				return
+		else:
+			sim.tick(Defs.TICK)
 		if not sim.events.is_empty():
 			var evs := sim.events.duplicate()
 			sim.events.clear()
@@ -1369,6 +1381,9 @@ func _on_event(ev: Array, following: Array) -> void:
 			for d in ev[2]:
 				names.append(Minimap.gate_side(int(d)))
 			hud.banner("Ночь %d: %s" % [st.day, Defs.FACTION_NAME.get(ev[1], "")], "Враг идёт %s. Числом: %d" % [" и ".join(names), int(ev[3])], 6.0)
+		"continue_siege":
+			if _shown:
+				_resume_field()
 		"over":
 			if _shown:
 				_show_end()
@@ -3357,6 +3372,8 @@ func _watch_victory(dt: float) -> void:
 	if _victory_wait < 0.0:
 		_victory_result = VictoryScene.Result.new(st)
 		_victory_result.restart_caption = _restart_caption()
+		_victory_result.can_continue = mode in ["solo", "host"]
+		_victory_result.guest = mode == "client"
 		_victory_wait = 0.0
 	_victory_wait += dt
 	if _victory_veil != null or _victory_wait < 2.0:
@@ -3371,11 +3388,45 @@ func _watch_victory(dt: float) -> void:
 	layer.add_child(_victory_veil)
 	add_child(layer)
 	var tw := create_tween()
+	_victory_fade = tw
 	tw.tween_property(_victory_veil, "color:a", 1.0, 0.85)
 	tw.tween_callback(_cut_to_victory)
 
 
+func _resume_field() -> void:
+	# Хозяин мог нажать кнопку до того, как у напарника закончилось затемнение.
+	if _victory_fade != null and _victory_fade.is_valid():
+		_victory_fade.kill()
+	if is_instance_valid(_victory_veil):
+		_victory_veil.get_parent().queue_free()
+	if _victory_cut:
+		get_parent().call("_leave_victory")
+		for child in get_children():
+			if child is WorldEnvironment:
+				(child as WorldEnvironment).environment = env
+		cam.current = true
+		_update_light(0.0)
+	_victory_cut = false
+	_victory_wait = -1.0
+	_victory_result = null
+	_victory_veil = null
+	_victory_fade = null
+	visible = true
+	hud.resume_after_victory()
+	_numbers.show()
+	_hero_effects.show()
+	for view: StructView in _structs:
+		if view._ring != null:
+			for part: Node3D in view._ring.get_children():
+				part.show()
+	set_process(true)
+	set_process_input(true)
+	set_process_unhandled_input(true)
+
+
 func _cut_to_victory() -> void:
+	if st.over != "victory":
+		return
 	_victory_cut = true
 	var layer := _victory_veil.get_parent()
 	var root := get_parent()
