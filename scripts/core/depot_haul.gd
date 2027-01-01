@@ -46,7 +46,7 @@ static func _load(sim: Sim, u: GameState.Soldier, depot: GameState.Struct) -> vo
 	var room := Defs.DEPOT_CART_CAP
 	# По одной единице каждого вида за круг, иначе постоянный приток
 	# древесины заполнит каждую телегу и железо останется лежать.
-	room = mini(room, depot.depot_wood + depot.depot_stone + depot.depot_iron)
+	room = mini(room, depot.depot_total())
 	for _round in room:
 		if room == 0:
 			break
@@ -88,7 +88,7 @@ static func _storehouse(st: GameState) -> GameState.Struct:
 
 static func drive(sim: Sim, u: GameState.Soldier, hut: GameState.Struct, dt: float) -> void:
 	var st := sim.st
-	var evening := st.is_night() or st.phase_left <= Defs.BELL_BEFORE
+	var evening := st.last_cart_trip()
 	if u.hidden:
 		if evening and hut.alive():
 			return
@@ -109,8 +109,7 @@ static func drive(sim: Sim, u: GameState.Soldier, hut: GameState.Struct, dt: flo
 			sim._worker_travel(u, u.aim_pos, dt)
 			return
 		u.moving = false
-		var amount := depot.depot_wood + depot.depot_stone + depot.depot_iron
-		if amount >= Defs.DEPOT_CART_CAP or (evening and amount > 0):
+		if st.cart_shortfall(depot.depot_total()) == 0:
 			_load(sim, u, depot)
 			return
 		if not evening:

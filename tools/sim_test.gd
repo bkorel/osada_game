@@ -462,6 +462,7 @@ func _suite() -> bool:
 	ok = _run("army_slow", _army_slow) and ok
 	ok = _run("depot_workers", _depot_workers) and ok
 	ok = _run("depot_iron", _depot_iron) and ok
+	ok = _run("depot_split", _depot_split) and ok
 	ok = _run("depot_cart", _depot_cart) and ok
 	ok = _run("depot_replace", _depot_replace) and ok
 	ok = _run("worker_produce", _worker_produce) and ok
@@ -10814,6 +10815,74 @@ func _depot_cart() -> bool:
 	var exact: bool = st.stock.wood == before.wood + 11 and st.stock.stone == before.stone + 9 and st.stock.iron == before.iron + 14
 	var empty := depot.depot_wood + depot.depot_stone + depot.depot_iron == 0 and u.cart_wood + u.cart_stone + u.cart_iron == 0
 	return exact and empty and u.hidden and mirror.hidden and mirror.cart_wood + mirror.cart_stone + mirror.cart_iron == 0
+
+
+## Два склада с половиной груза не дают полной телеги до колокола.
+func _depot_split() -> bool:
+	var sim := _depot_world()
+	var st := sim.st
+	st.phase_left = Defs.BELL_BEFORE + 1.0
+	st.stock.stone = 0
+	var hut := _of_kind(st, "hut")
+	hut.built = true
+	var a := Depots.make(st.structs.size(), Vector3(-37, 0, 31))
+	st.structs.append(a)
+	var b := Depots.make(st.structs.size(), Vector3(43, 0, 31))
+	st.structs.append(b)
+	var first := sim._spawn_soldier(hut, "worker")
+	var second := sim._spawn_soldier(hut, "worker")
+	first.depot_id = a.id
+	second.depot_id = b.id
+	first.pos = a.pos
+	second.pos = b.pos
+	a.depot_stone = 15
+	b.depot_stone = 15
+	var fog := FogView.new()
+	fog._mask.update(PackedVector3Array(), true)
+	var plan := CastlePlan.new()
+	plan._st = st
+	plan._my_id = 1
+	plan._fog = fog
+	var price := {"stone": 30}
+	var day := " / ".join(plan._remaining(price, false))
+	var ok := "№1 ещё 15" in day and "№2 ещё 15" in day and "Добыть" not in day
+	# Запас для рейса на третьем складе делает неполные рейсы необязательными.
+	var c := Depots.make(st.structs.size(), Vector3(-41, 0, -35))
+	st.structs.append(c)
+	c.depot_stone = 30
+	ok = ok and "До рейса" not in " / ".join(plan._remaining(price, false))
+	c.depot_stone = 0
+	c.depot_wood = 11
+	ok = ok and " / ".join(plan._remaining(price, false)) == day
+	c.hp = 0.0
+	c.depot_stone = 15
+	ok = ok and " / ".join(plan._remaining(price, false)) == day
+	for u in [first, second]:
+		Sim.DepotHaul.drive(sim, u, hut, Defs.TICK)
+	ok = ok and first.cart_stone == 0 and second.cart_stone == 0
+	var joined := GameState.new(st.map)
+	joined.unpack_full(bytes_to_var(var_to_bytes(st.pack_full())))
+	plan._st = joined
+	ok = ok and " / ".join(plan._remaining(price, false)) == day
+	plan._st = st
+	a.depot_iron = 14
+	var almost := " / ".join(plan._remaining(price, false))
+	ok = ok and "№1 ещё 1 ·" in almost
+	a.depot_wood = 1
+	var mixed := " / ".join(plan._remaining(price, false))
+	ok = ok and "№1" not in mixed and "№2 ещё 15" in mixed
+	Sim.DepotHaul.drive(sim, first, hut, Defs.TICK)
+	ok = ok and first.cart_stone == 15 and first.cart_iron == 14 and first.cart_wood == 1
+	st.phase_left = Defs.BELL_BEFORE
+	var bell := " / ".join(plan._remaining(price, false))
+	ok = ok and "ещё 15" not in bell and "неполный груз" in bell
+	Sim.DepotHaul.drive(sim, second, hut, Defs.TICK)
+	var transit := " / ".join(plan._remaining(price, false))
+	ok = ok and second.cart_stone == 15 and "Везут · камень 30" in transit and "неполный груз" not in transit
+	print("  Погрузка на двух складах · ", day, " → ", almost, " → ", mixed, " → ", bell, " → ", transit)
+	fog.free()
+	plan.free()
+	return ok
 
 
 func _depot_replace() -> bool:

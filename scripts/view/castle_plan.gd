@@ -238,10 +238,18 @@ func _supplies() -> Dictionary:
 	var carts := Vector3i.ZERO
 	var ready := Vector3i.ZERO
 	var ruins := Vector3i.ZERO
-	for s in _known_depots():
+	var partial := {}
+	var full := Vector3i.ZERO
+	var depots := _known_depots()
+	for i in depots.size():
+		var s := depots[i]
 		var amount := Vector3i(s.depot_wood, s.depot_stone, s.depot_iron)
 		if s.alive():
 			ready += amount
+			if s.depot_total() >= Defs.DEPOT_CART_CAP:
+				full += amount
+			elif amount != Vector3i.ZERO:
+				partial[i + 1] = s
 		else:
 			ruins += amount
 	for u: GameState.Soldier in _st.soldiers.values():
@@ -250,7 +258,9 @@ func _supplies() -> Dictionary:
 				carts += _cargo(u)
 			else:
 				ready += _cargo(u)
-	return {"main": main, "carts": _materials(carts), "ready": _materials(ready), "ruins": _materials(ruins)}
+				full += _cargo(u)
+	return {"main": main, "carts": _materials(carts), "ready": _materials(ready),
+		"ruins": _materials(ruins), "partial": partial, "full": _materials(full)}
 
 
 ## Каждый источник покрывает только остаток цены. Для оплаты доступен лишь запас замка.
@@ -286,7 +296,28 @@ func _cost_breakdown(cost: Dictionary) -> Dictionary:
 		if left > 0:
 			need[res] = left
 	return {"stock": stock, "bag": bag, "hauling": hauling, "waiting": waiting, "need": need,
-		"main": supplies.main, "restore": restore}
+		"main": supplies.main, "restore": restore, "trip": _trip_hint(supplies, waiting)}
+
+
+## В расчёт берём только маршруты с нужным сырьём. Если его хватает на
+## складах с полным грузом, ждать пополнения других точек необязательно.
+func _trip_hint(supplies: Dictionary, waiting: Dictionary) -> String:
+	if waiting.is_empty() or supplies.partial.is_empty():
+		return ""
+	var full: Dictionary = supplies.full
+	var routes := PackedStringArray()
+	for number in supplies.partial:
+		var s: GameState.Struct = supplies.partial[number]
+		if (s.depot_stone > 0 and waiting.get("stone", 0) > full.stone) \
+				or (s.depot_wood > 0 and waiting.get("wood", 0) > full.wood) \
+				or (s.depot_iron > 0 and waiting.get("iron", 0) > full.iron):
+			var left := _st.cart_shortfall(s.depot_total())
+			if left == 0:
+				return "У склада берут и неполный груз"
+			routes.append("№%d ещё %d" % [number, left])
+	if routes.size() > 2:
+		return "Неполных рейсов %d · см. снабжение" % routes.size()
+	return "До рейса " + " · ".join(routes) if not routes.is_empty() else ""
 
 
 func _delivery_hint(parts: Dictionary) -> String:
@@ -295,6 +326,8 @@ func _delivery_hint(parts: Dictionary) -> String:
 			return "Восстанови склад в замке"
 		if parts.restore:
 			return "Восстанови мини-склад"
+		if not parts.trip.is_empty():
+			return parts.trip
 		if not parts.bag.is_empty():
 			return "Сдай добычу и проверь снабжение"
 		return "Проверь вывоз в разделе «Снабжение»"
@@ -314,9 +347,13 @@ func _remaining(cost: Dictionary, repair: bool, show_total := false) -> PackedSt
 		lines.append("Добыть · " + (_repair_text(need) if repair else Defs.cost_text(need)))
 	else:
 		var action := _delivery_hint(parts)
-		if repair and show_total:
+		if repair and show_total and action == parts.trip:
+			lines.append(_repair_text(cost))
+		elif repair and show_total:
 			action = _repair_text(cost) + " · " + action.to_lower()
 		lines.append(action)
+	if need.is_empty() and not parts.bag.is_empty() and not parts.trip.is_empty() and parts.main and not parts.restore:
+		lines.append("Сдай добычу в замке")
 	if not hauling.is_empty():
 		lines.append("Везут · " + Defs.cost_text(hauling))
 	if not parts.waiting.is_empty():
@@ -324,6 +361,8 @@ func _remaining(cost: Dictionary, repair: bool, show_total := false) -> PackedSt
 		if not need.is_empty() and (not parts.main or parts.restore):
 			label = "Почини склад" if not parts.main else "Почини мини-склад"
 		lines.append(label + " · " + Defs.cost_text(parts.waiting))
+		if not need.is_empty() and parts.main and not parts.restore and not parts.trip.is_empty():
+			lines.append(parts.trip)
 	return lines
 
 
@@ -585,7 +624,7 @@ func _draw_cost_breakdown(cost: Dictionary, repair: bool, y: int) -> void:
 			var tone := MINT if last else GOLD if i == 3 else PAPER
 			_text(Vector2(first + dx * i, y), dx, text, 16 if compact else 18, tone if amount > 0 else MUTED, HORIZONTAL_ALIGNMENT_CENTER)
 		y += 26
-	if not parts.need.is_empty() and (not compact or (parts.main and not parts.restore)):
+	if not parts.need.is_empty() and (not compact or (parts.main and not parts.restore and parts.trip.is_empty())):
 		_text(Vector2(751, y + 3), 377, "На оплату идёт только запас замка", 17, MUTED)
 		return
 	var prompt := _delivery_hint(parts)
@@ -614,17 +653,13 @@ func _cargo(u: GameState.Soldier) -> Vector3i:
 	return Vector3i.ZERO if u == null else Vector3i(u.cart_wood, u.cart_stone, u.cart_iron)
 
 
-func _last_trip() -> bool:
-	return _st.is_night() or _st.phase_left <= Defs.BELL_BEFORE
-
-
 func _to_load(amount: int) -> String:
 	var left := Defs.DEPOT_CART_CAP - amount
 	if left <= 0:
 		return "На рейс хватает"
-	if _last_trip():
+	if _st.last_cart_trip():
 		return "До полной +%d" % left
-	return "До рейса ещё %d" % left
+	return "До рейса ещё %d" % _st.cart_shortfall(amount)
 
 
 ## Задание возчика и таймер его найма остаются у хоста. По остановке
@@ -650,11 +685,11 @@ func _route_status(s: GameState.Struct, u: GameState.Soldier, amount: int) -> St
 	if _cargo(u) != Vector3i.ZERO:
 		return "Возчик везёт груз в замок" if u.moving else "Телега с грузом стоит"
 	var near := Vector2(u.pos.x - s.pos.x, u.pos.z - s.pos.z).length() <= Defs.REACH
-	if near and (amount >= Defs.DEPOT_CART_CAP or (_last_trip() and amount > 0)):
+	if near and _st.cart_shortfall(amount) == 0:
 		return "Возчик у мини-склада"
 	if _st.is_night():
 		return "Ночью за грузом не выезжают"
-	if _last_trip():
+	if _st.last_cart_trip():
 		return "После колокола новых выездов нет"
 	if near:
 		return "Возчик ждёт полной загрузки"
@@ -664,18 +699,18 @@ func _route_status(s: GameState.Struct, u: GameState.Soldier, amount: int) -> St
 func depot_tip(s: GameState.Struct) -> PackedStringArray:
 	var u := _driver(s)
 	var cart := _cargo(u)
-	var amount := s.depot_wood + s.depot_stone + s.depot_iron
+	var amount := s.depot_total()
 	return PackedStringArray([
 		"На месте %d · дерево %d, камень %d, железо %d" % [amount, s.depot_wood, s.depot_stone, s.depot_iron],
 		"В телеге %d · дерево %d, камень %d, железо %d" % [cart.x + cart.y + cart.z, cart.x, cart.y, cart.z],
-		_load_rule() if _last_trip() else "Рейс от %d ед. · %s" % [Defs.DEPOT_CART_CAP, _to_load(amount)],
+		_load_rule() if _st.last_cart_trip() else "Рейс от %d ед. · %s" % [Defs.DEPOT_CART_CAP, _to_load(amount)],
 		_route_status(s, u, amount),
 		"[Tab]  План двора · Снабжение",
 	])
 
 
 func _load_rule() -> String:
-	if _last_trip():
+	if _st.last_cart_trip():
 		return "После колокола берут и меньше %d ед." % Defs.DEPOT_CART_CAP
 	return "Для рейса нужно %d ед. в сумме" % Defs.DEPOT_CART_CAP
 
@@ -702,7 +737,7 @@ func _draw_supply(depots: Array[GameState.Struct]) -> void:
 	_supply_row(218, "В замке", Vector3i(_st.stock.wood, _st.stock.stone, _st.stock.iron), PAPER)
 	var start := _page * ROUTES_PER_PAGE
 	for i in range(start, mini(start + ROUTES_PER_PAGE, depots.size())):
-		_draw_route(depots[i], 256 + (i - start) * 137)
+		_draw_route(depots[i], i + 1, 256 + (i - start) * 137)
 	_text(Vector2(751, 646), 377, "Груз пополнит запас замка при разгрузке.", 16, MUTED)
 
 
@@ -713,11 +748,11 @@ func _supply_row(y: int, title: String, amounts: Vector3i, tone: Color) -> void:
 		_text(Vector2(844 + 71 * i, y), 71, str(values[i]), 17, tone if values[i] > 0 else MUTED, HORIZONTAL_ALIGNMENT_CENTER)
 
 
-func _draw_route(s: GameState.Struct, y: int) -> void:
+func _draw_route(s: GameState.Struct, number: int, y: int) -> void:
 	var u := _driver(s)
-	var amount := s.depot_wood + s.depot_stone + s.depot_iron
+	var amount := s.depot_total()
 	var tint := MINT if amount >= Defs.DEPOT_CART_CAP else GOLD
-	var where := "%s %d м · %s %d м" % ["С" if s.pos.z < 0 else "Ю", absf(s.pos.z),
+	var where := "№%d   %s %d · %s %d м" % [number, "С" if s.pos.z < 0 else "Ю", absf(s.pos.z),
 		"З" if s.pos.x < 0 else "В", absf(s.pos.x)]
 	_text(Vector2(751, y), 190, where, 16, PAPER)
 	_text(Vector2(945, y), 183, _to_load(amount), 16, tint, HORIZONTAL_ALIGNMENT_RIGHT)

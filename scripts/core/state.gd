@@ -36,6 +36,9 @@ class Struct:
 	func alive() -> bool:
 		return built and (max_hp <= 0.0 or hp > 0.0)
 
+	func depot_total() -> int:
+		return depot_wood + depot_stone + depot_iron
+
 	func is_gate() -> bool:
 		return kind == "gate" or kind == "cdoor" or kind == "rgate"
 
@@ -1936,6 +1939,16 @@ func camp_near(at: Vector3, dist: float) -> bool:
 		if dx * dx + dz * dz < lim2:
 			return true
 	return false
+
+
+func last_cart_trip() -> bool:
+	return is_night() or phase_left <= Defs.BELL_BEFORE
+
+
+## Возчику у склада после колокола достаточно одной единицы любого сырья.
+func cart_shortfall(amount: int) -> int:
+	var required := 1 if last_cart_trip() else Defs.DEPOT_CART_CAP
+	return maxi(0, required - amount)
 
 
 func near_work_depot(p: Vector3) -> bool:
