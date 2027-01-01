@@ -991,7 +991,8 @@ func health_rect(cam: Camera3D) -> Rect2:
 	if cam.is_position_behind(center):
 		return Rect2()
 	var basis_cam := cam.get_camera_transform().basis
-	var half := (basis_cam.x * _bar_mesh.size.x - basis_cam.y * _bar_mesh.size.y) * 0.5
+	var span := (_bar.mesh as QuadMesh).size
+	var half := (basis_cam.x * span.x - basis_cam.y * span.y) * 0.5
 	var start := cam.unproject_position(center - half)
 	return Rect2(start, cam.unproject_position(center + half) - start).abs()
 

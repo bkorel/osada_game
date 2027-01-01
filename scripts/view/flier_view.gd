@@ -3,6 +3,8 @@ extends UnitView
 
 const _Wings := preload("res://scripts/view/flight_wings.gd")
 
+static var _bat_bar: QuadMesh
+
 var _state: GameState
 var _bat: bool
 var _rig: Skeleton3D
@@ -23,6 +25,10 @@ func setup(model_name: String, tint: Color, bar_color: Color, fallback_height: f
 	if _bat:
 		# Полоска у мыши над перепонкой, иначе висит на высоте взрослого вампира.
 		_bar.position.y = 1.0
+		if _bat_bar == null:
+			_bat_bar = QuadMesh.new()
+			_bat_bar.size = Vector2(0.84, 0.13)
+		_bar.mesh = _bat_bar
 		_rig = _Wings.bind(model, "vampire_bat", Vector2(0.08, 0.25), Vector2(0.27, 0.39))
 	else:
 		_rig = _Wings.bind(model, "griffin", _Wings.GRIFFIN_SHOULDER, _Wings.GRIFFIN_WRIST)
