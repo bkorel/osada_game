@@ -25,9 +25,13 @@ var _weights := PackedFloat32Array()
 var _tri := PackedInt32Array()
 
 
-static func build() -> Skeleton3D:
+static func prime() -> void:
 	if _shared == null:
 		_shared = CentipedeMesh.new()._make()
+
+
+static func build() -> Skeleton3D:
+	prime()
 	var rig := Skeleton3D.new()
 	var skin := Skin.new()
 	for i in BONES:

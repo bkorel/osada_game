@@ -518,7 +518,7 @@ func _build_view(local: Dictionary = {}) -> void:
 	for kind in Defs.ENEMIES:
 		if kind in ["cursed_swordsman", "cursed_archer"]:
 			_warm.append(Models.soldier_model(String(kind).trim_prefix("cursed_")))
-		elif kind not in ["archlich", "phoenix"]: # lich уже в списке
+		elif kind != "archlich": # lich уже в списке
 			_warm.append(kind)
 	_warm.append("skeleton_archer")
 	_warm.append("vurdalak_wolf")
@@ -658,7 +658,16 @@ func _process(dt: float) -> void:
 	_watch_frame()
 	_clock += dt
 	if not _warm.is_empty():
-		Models.scene(_warm[0])
+		# У сборных моделей основное время при первом появлении уходит на сетку.
+		match _warm[0]:
+			"broodmother":
+				Models.BroodView.prime()
+			"centipede":
+				CentipedeMesh.prime()
+			"phoenix":
+				_PhoenixView.prime()
+			_:
+				Models.scene(_warm[0])
 		_warm.remove_at(0)
 	if args.has("perf"):
 		_perf(dt)

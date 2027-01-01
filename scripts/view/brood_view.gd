@@ -9,6 +9,11 @@ const JADE := Color("38ddce")
 static var _parts := {}
 
 
+static func prime() -> void:
+	for key in ["bands", "nest", "eyes", "web"]:
+		_mesh(key)
+
+
 static func adorn(model: Node3D) -> void:
 	var rig := model.find_child("Skeleton3D", true, false) as Skeleton3D
 	if rig == null:

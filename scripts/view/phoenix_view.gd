@@ -30,6 +30,12 @@ var _claw := 0.0
 var _seq := -1
 
 
+static func prime() -> void:
+	for key in ["body", "head", "wing", "tip", "tail", "shell", "cap"]:
+		if not _parts.has(key):
+			_parts[key] = _bake(key)
+
+
 func _init(in_shell := false) -> void:
 	model = Node3D.new()
 	model.add_child(_bird)
