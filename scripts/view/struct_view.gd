@@ -99,7 +99,8 @@ var _wall_mark: MeshInstance3D
 var _mark_craters := -1
 var water_material: ShaderMaterial
 var _moat: Node3D
-var _stair: Node3D
+static var _stair_meshes := {}
+var _stair: MeshInstance3D
 var _stair_key := -2
 
 
@@ -904,48 +905,89 @@ func _sync_stair() -> void:
 		_stair = null
 	if not show:
 		return
-	_stair = Node3D.new()
+	# Одинаковая кладка на всех пяти лестницах. Крап материала задаётся
+	# в мировых координатах и различается даже при общей геометрии.
+	var high := s.tier >= 2
+	if not _stair_meshes.has(high):
+		_stair_meshes[high] = _stone_steps(Defs.WALL2_TOP if high else Defs.WALL_TOP)
+	var steps := MeshInstance3D.new()
+	steps.mesh = _stair_meshes[high]
+	steps.material_override = _masonry
+	var inward := st._wall_inward(s)
+	steps.rotation.y = atan2(inward.x, inward.z) - s.yaw
+	_stair = steps
 	add_child(_stair)
-	var stone := StandardMaterial3D.new()
-	stone.albedo_color = Color(0.42, 0.40, 0.36)
-	stone.roughness = 0.92
-	var n := 6
+
+
+static func _stone_steps(deck: float) -> ArrayMesh:
+	const COLORS := ["a39d92", "979186", "8d887e", "a8a297", "847f76", "9c968a"]
+	const RIM := 0.028
+	var tool := SurfaceTool.new()
+	tool.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var half := Defs.STAIR_HALF
 	var face := Defs.CELL * 0.5
-	var tread := Defs.STAIR_RUN / float(n)
-	var deck := Defs.WALL2_TOP if s.tier >= 2 else Defs.WALL_TOP
-	var wx := 0.0
-	var wz := 0.0
-	if absf(s.pos.x) > absf(s.pos.z):
-		wx = -signf(s.pos.x)
-	else:
-		wz = -1.0 if s.pos.z >= 0.0 else 1.0
-	var inward := _wall_local_xz(wx, wz)
-	var depth_z := absf(inward.y) >= absf(inward.x)
-	var sign_d := signf(inward.y if depth_z else inward.x)
-	var width := Defs.STAIR_HALF * 2.0
-	for i in n:
-		var t := 1.0 - float(i) / float(n)
-		var across := face + (float(i) + 0.5) * tread
-		var h := maxf(deck * t, 0.18)
-		var mi := MeshInstance3D.new()
-		var box := BoxMesh.new()
-		if depth_z:
-			box.size = Vector3(width, h, tread)
-			mi.position = Vector3(0.0, h * 0.5, sign_d * across)
-		else:
-			box.size = Vector3(tread, h, width)
-			mi.position = Vector3(sign_d * across, h * 0.5, 0.0)
-		mi.mesh = box
-		mi.material_override = stone
-		_stair.add_child(mi)
+	# По две ступени на ряд стены. Центр проступи лежит на плоскости
+	# подъёма героя, верхний край вровень с площадкой.
+	var count := roundi(deck / 0.37)
+	var rise := deck / (count - 0.5)
+	var run := Defs.STAIR_RUN / (count - 0.5)
+	for i in count:
+		var h := deck - rise * i
+		var base := maxf(h - rise, 0.0)
+		var z := face + run * (i + 0.5)
+		var back := maxf(face, z - run)
+		var left := -half
+		var brick := 0
+		while left < half - 0.001:
+			var size := half / 3.0 if i % 2 and brick == 0 else half * 2.0 / 3.0
+			var right := minf(left + size, half)
+			var color := Color(COLORS[(i * 5 + brick * 7 + i / 3) % COLORS.size()])
+			if i >= count - 2:
+				color = color.lerp(Color("66783f"), 0.28)
+			# Узкая полоса раствора закрывает стык без щелей насквозь.
+			var seam := 0.026 if right < half - 0.001 else 0.0
+			_stair_block(tool, left, right - seam, back, z, h, base, color, RIM)
+			if seam > 0.0:
+				_stair_block(tool, right - seam, right, back, z, h, base, Color("514e49"), RIM)
+			left = right
+			brick += 1
+		for side in [-1, 1]:
+			var x: float = half * side
+			var tint := Color(COLORS[(i * 5 + 1) % COLORS.size()]).srgb_to_linear()
+			var a := Vector3(x, h, face)
+			var b := Vector3(x, h, z - RIM)
+			var c := Vector3(x, h - RIM, z)
+			var d := Vector3(x, base, z)
+			var e := Vector3(x, base, face)
+			if side > 0:
+				_stair_face(tool, a, e, d, c, tint)
+				_stair_face(tool, a, c, b, b, tint)
+			else:
+				_stair_face(tool, a, c, d, e, tint)
+				_stair_face(tool, a, b, c, c, tint)
+	tool.index()
+	return tool.commit()
 
 
-## Мировое смещение во внутренние оси сегмента. Тот же поворот, что у жаровни, только внутрь двора.
-func _wall_local_xz(wx: float, wz: float) -> Vector2:
-	var yaw := s.yaw
-	var c := cos(yaw)
-	var sn := sin(yaw)
-	return Vector2(wx * c - wz * sn, wx * sn + wz * c)
+static func _stair_block(tool: SurfaceTool, x0: float, x1: float, back: float, z: float, h: float,
+		base: float, color: Color, rim: float) -> void:
+	var a := Vector3(x0, h, z - rim)
+	var b := Vector3(x1, h, z - rim)
+	var c := Vector3(x0, h - rim, z)
+	var d := Vector3(x1, h - rim, z)
+	_stair_face(tool, Vector3(x0, h, back), Vector3(x1, h, back), b, a, color.lightened(0.10).srgb_to_linear())
+	_stair_face(tool, a, b, d, c, color.lightened(0.19).srgb_to_linear())
+	_stair_face(tool, c, d, Vector3(x1, base, z), Vector3(x0, base, z), color.srgb_to_linear())
+
+
+static func _stair_face(tool: SurfaceTool, a: Vector3, b: Vector3, c: Vector3, d: Vector3, color: Color) -> void:
+	tool.set_color(color)
+	tool.set_normal((c - a).cross(b - a).normalized())
+	for p in [a, b, c]:
+		tool.add_vertex(p)
+	if c != d:
+		for p in [a, c, d]:
+			tool.add_vertex(p)
 
 
 func _cell_local(cell: int) -> Vector3:
