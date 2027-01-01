@@ -1410,7 +1410,7 @@ func sword_squads() -> Array[int]:
 
 ## Числа панели состава. Командир и мечник не делят train_cap:
 ## командиров столько, сколько отрядов у живой казармы, мечников — по заказу.
-## Лучники: своб, стена, оруд. Слово «вышка» есть только пока живая вышка построена.
+## Места службы общие для лучников и стрелков с длинным луком, независимо от чар.
 ## Маг на площадке в эту строку не входит. Производство казарм эта функция не двигает.
 func roster_caps() -> Dictionary:
 	var squads := _army_commanders()
@@ -1429,9 +1429,9 @@ func roster_caps() -> Dictionary:
 		if u.kind == "swordsman":
 			swords += 1
 			continue
-		if u.kind != "archer":
+		if u.kind not in ["archer", "longbow"]:
 			continue
-		# Пост забирает лучника из отряда ещё по дороге: ноги на земле — уже не «своб».
+		# Закреплённого за постом считаем там уже по дороге.
 		if on_post(u):
 			var post: Struct = structs[u.crew]
 			if post.weapon == "ballista" or post.weapon == "catapult":
@@ -1440,22 +1440,9 @@ func roster_caps() -> Dictionary:
 			if post.kind == "watchtower":
 				towers += 1
 				continue
-		# Площадка второго яруса: высота яруса у живого сегмента, не двор и не путь по земле.
-		# Полметра и шаг до центра — тот же смысл, что у стояния на площадке.
-		var placed := false
-		if not inside_walls(u.pos):
-			var lift := u.pos.y - ground(u.pos.x, u.pos.z)
-			if absf(lift - Defs.WALL2_TOP) <= 0.45:
-				var reach := 1.25
-				for s: Struct in structs:
-					if s.kind != "wall" or s.tier < 2 or not s.alive():
-						continue
-					var dx := s.pos.x - u.pos.x
-					var dz := s.pos.z - u.pos.z
-					if dx * dx + dz * dz <= reach * reach:
-						placed = true
-						break
-		if placed:
+		# Между площадками стрелок идёт по верху, в том числе по низким секциям.
+		var wall := _outer_wall_at(u.pos.x, u.pos.z)
+		if wall != null and absf(u.pos.y - ground(u.pos.x, u.pos.z) - _wall_deck(wall)) <= 0.45:
 			on_wall += 1
 		else:
 			free += 1
@@ -2711,10 +2698,10 @@ func magic_offer(h: Hero, key: String) -> Dictionary:
 	match key:
 		"fire":
 			title = "Огонь"
-			text = "Меч и арбалет дают огненный всплеск. Приём 3 зажигает стрелы лучников рядом."
+			text = "Меч и арбалет дают огненный всплеск. Приём 3 зажигает стрелы ближайших лучников и стрелков."
 		"ice":
 			title = "Лёд"
-			text = "Меч и арбалет замедляют врага. Приём 3 даёт лучникам рядом ледяные стрелы."
+			text = "Меч и арбалет замедляют врага. Приём 3 даёт ближайшим лучникам и стрелкам ледяные стрелы."
 		"meteor":
 			title = "Метеоритный удар"
 			text = "Один раз этой ночью ударь по врагам в радиусе %d м." % Defs.SPELL_RADIUS[key]

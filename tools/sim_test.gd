@@ -738,6 +738,8 @@ func _suite() -> bool:
 	ok = _run("release_notes", _release_notes) and ok
 	ok = _run("release_patch", _release_patch) and ok
 	ok = _run("roster_caps", _roster_caps) and ok
+	ok = _run("roster_bows", _roster_bows) and ok
+	ok = _run("roster_wall_walk", _roster_wall_walk) and ok
 	ok = _run("army_reserved", _army_reserved) and ok
 	ok = _run("army_extra_bow", _army_extra_bow) and ok
 	ok = _run("army_pool", _army_pool) and ok
@@ -15197,6 +15199,53 @@ func _army_reserved() -> bool:
 		return false
 	print("  мест докторов %d, место командира сохранено, работяг %d" % [places.size(), st.soldiers_alive(hut.id)])
 	return st.soldiers_alive(hut.id) == st.train_cap(hut)
+
+
+## Место службы не зависит от заряда. Лучник со стены тоже может получить чары.
+func _roster_bows() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	var yard := _bow_arm(st)
+	var wall := _struct_near(st, "wall", Vector3(8.0, 0.0, Defs.WALL))
+	wall.tier = 2
+	h.pos = wall.pos + Vector3.FORWARD * 4.0
+	h.enchant = "ice"
+	var near := sim._spawn_soldier(yard, "archer")
+	near.pos = h.pos + Vector3.RIGHT
+	var charged := sim._spawn_soldier(yard, "longbow")
+	charged.pos = h.pos + Vector3.LEFT
+	charged.set_volley("ice", h.id, Defs.VOLLEY_TIME)
+	var high := sim._spawn_soldier(yard, "longbow")
+	high.pos = Vector3(wall.pos.x, st.ground(wall.pos.x, wall.pos.z) + Defs.WALL2_TOP, wall.pos.z)
+	var dead := sim._spawn_soldier(yard, "longbow")
+	dead.alive = false
+	var caps := st.roster_caps()
+	var group := st.volley_targets(h)
+	print("  лучники обоих видов: земля %d, стена %d, подходят для чар %d" % [caps.archer_free, caps.archer_wall, group.near])
+	return caps.archer_free == 2 and caps.archer_wall == 1 and group.near == 2 \
+		and group.ids == PackedInt32Array([near.id, high.id])
+
+
+## При переходе между двумя площадками стрелок остаётся на стене и у края, и на низком пролёте.
+func _roster_wall_walk() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var u := sim._spawn_soldier(_bow_arm(st), "archer")
+	var start := _struct_near(st, "wall", Vector3(4.0, 0.0, -Defs.WALL))
+	var end := _struct_near(st, "wall", Vector3(12.0, 0.0, -Defs.WALL))
+	start.tier = 2
+	end.tier = 2
+	u.pos = start.pos + Vector3.UP * Defs.WALL2_TOP
+	var target := end.pos + Vector3.UP * Defs.WALL2_TOP
+	for step: float in [1.75, 2.25]:
+		if not sim._step_wall_top(u, target, step, 1.0):
+			return false
+		var caps := st.roster_caps()
+		print("  переход по стене ", u.pos, " · на стене ", caps.archer_wall)
+		if caps.archer_wall != 1 or caps.archer_free != 0:
+			return false
+	return true
 
 
 ## Панель состава: командир — число отрядов, мечники — место без командира.

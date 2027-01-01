@@ -432,13 +432,17 @@ func tip_at(h: GameState.Hero, at: Vector2, st: GameState = null) -> PackedStrin
 					var group := st.volley_targets(h)
 					effect += "  ·  Получат чары — %d из %d" % [group.ids.size(), group.near]
 				lines.append(effect)
-			lines.append("До %d ближайших лучников в %d м от вас, кроме расчётов.\nУ каждого усилен первый выстрел за %d с. Промах тратит заряд." % [
-				Defs.VOLLEY_LIMIT, Defs.AURA_RADIUS, Defs.VOLLEY_TIME])
+			lines.append(volley_tip())
 		lines.append(offer.text if offer.max else "[+]  " + offer.text)
 		if not offer.max and not offer.ok:
 			lines.append(offer.reason)
 		return lines
 	return []
+
+
+static func volley_tip() -> String:
+	return "Лучники и стрелки с длинным луком на земле и на стене.\nДо %d ближайших без чар в %d м от вас, кроме расчётов и дозора.\nУ каждого усилен первый выстрел за %d с. Промах тратит заряд." % [
+		Defs.VOLLEY_LIMIT, Defs.AURA_RADIUS, Defs.VOLLEY_TIME]
 
 
 func _auto_condition(look: String, slot: int) -> String:

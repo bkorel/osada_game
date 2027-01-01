@@ -144,7 +144,7 @@ class Roster:
 	extends Control
 	## Состав своих под миникартой: знак роли и короткая строка, не абзац.
 	## Для войска показываем заказ, у работяг остаётся предел хижины.
-	## Строка лучников длиннее, панель чуть шире миникарты; не влезла — вторая строка у той же иконки.
+	## Под квотами отдельных ролей — общая сводка по местам службы лучников и стрелков.
 	## Ярус в вид не копируется. Круг подготовки у постройки рисует она сама.
 	const GAP_BELOW_MAP := 10.0
 	const PANEL_TOP := 244.0
@@ -218,6 +218,10 @@ class Roster:
 		var h := PAD_Y * 2.0 + header
 		for row: Dictionary in _show:
 			h += _row_span(row.lines)
+		# У двух ролей свои квоты, а места службы считаются вместе.
+		var shared := not _archers.is_empty() and "longbow" in st.specialties
+		if shared:
+			h += _row_span(_archers)
 		# На низком экране под списком должны помещаться приёмы и мастерство.
 		_battle = st.is_night() and st.over == "" and _hover_time < HOVER_DELAY
 		_compact = _battle or PANEL_TOP + h + 220.0 > screen_height
@@ -228,6 +232,8 @@ class Roster:
 			h = 10.0 + header + ceilf(float(_show.size()) / columns) * COMPACT_ROW
 			if not _battle:
 				h += 20.0 * _archers.size()
+		elif shared:
+			_show.append({"kind": "archer", "lines": _archers, "training": false})
 		offset_left = -20.0 - width
 		offset_right = -20.0
 		offset_top = PANEL_TOP
@@ -342,9 +348,11 @@ class Roster:
 				training = (not ring.is_empty()) and String(ring.get("kind", "")) == kind and float(ring.get("frac", 0.0)) > 0.0
 			var format := "%d из %d" if order.is_empty() else "%d в строю · квота %d"
 			var lines := PackedStringArray([format % [n, cap]])
-			if kind == "archer":
+			# После потери казармы в строю могут остаться только стрелки.
+			if kind in ["archer", "longbow"] and _archers.is_empty():
 				_archers = _archer_lines(caps)
-				lines = _archers
+				if "longbow" not in st.specialties:
+					lines = _archers
 			out.append({"kind": kind, "n": n, "cap": cap, "training": training, "lines": lines})
 		return out
 
@@ -355,7 +363,10 @@ class Roster:
 
 	## Разделяем бойцов у стены и тех, кто закреплён за постом.
 	func _archer_lines(caps: Dictionary) -> PackedStringArray:
-		var lines := PackedStringArray(["Свободны %d · Стена %d" % [caps.archer_free, caps.archer_wall]])
+		var lines := PackedStringArray()
+		if "longbow" in st.specialties:
+			lines.append("Лучники и стрелки")
+		lines.append("На земле %d · На стене %d" % [caps.archer_free, caps.archer_wall])
 		var posts := "Орудия %d" % caps.archer_gun
 		if st.has_building("watchtower"):
 			posts += " · Вышки %d" % caps.archer_tower
@@ -1767,15 +1778,15 @@ func _refresh_enchant(h: GameState.Hero) -> void:
 		_enchant.text = "%s   ·   Стрел осталось %d   ·   %d с" % [name_text, count, ceili(left)]
 	_enchant.modulate = Color("ffab6c") if fire else Color("93deff")
 	var effect := "Огненный всплеск" if fire else "Замедление врагов"
-	_enchant.tooltip_text = effect + " при обычных попаданиях мечом и арбалетом.\nПриём 3 усиливает следующую стрелу ближайших лучников."
+	_enchant.tooltip_text = effect + " при обычных попаданиях мечом и арбалетом.\nПриём 3 · Зачарованный залп\n" + AbilityBar.volley_tip()
 
 
 func volley_notice(key: String, count: int, nearby: int) -> void:
 	var title := "Огонь" if key == "fire" else "Лёд"
 	if count == 0:
-		toast("%s  ·  В %d м от вас нет свободных лучников" % [title, Defs.AURA_RADIUS])
+		toast("%s  ·  В %d м от вас некому передать чары" % [title, Defs.AURA_RADIUS])
 	else:
-		toast("%s  ·  Лучники с чарами — %d из %d  ·  По одной стреле за %d с" % [title, count, nearby, Defs.VOLLEY_TIME])
+		toast("%s  ·  Получили чары — %d из %d  ·  По одной стреле за %d с" % [title, count, nearby, Defs.VOLLEY_TIME])
 
 
 func _draw_goal_flag() -> void:
@@ -2043,7 +2054,7 @@ func _process(dt: float) -> void:
 			if abilities.selected == 3 and h.enchant != "":
 				var title := "Огонь" if h.enchant == "fire" else "Лёд"
 				var group := st.volley_targets(h)
-				_help.text = "%s  ·  Свободных лучников в %d м от вас — %d  ·  Получат чары — %d  ·  По одной стреле за %d с\n%s" % [
+				_help.text = "%s  ·  Бойцов для залпа в %d м от вас — %d  ·  Получат чары — %d  ·  По одной стреле за %d с\n%s" % [
 					title, Defs.AURA_RADIUS, group.near, group.ids.size(), Defs.VOLLEY_TIME, _help.text]
 		elif h != null and h.mount >= 0:
 			_help.text = "ЛКМ / P — выстрел из орудия · E — отойти от орудия"
