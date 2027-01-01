@@ -739,6 +739,7 @@ func _suite() -> bool:
 	ok = _run("world_life_mix", _world_life_mix) and ok
 	ok = _run("forest_species", _forest_species) and ok
 	ok = _run("forest_fall", _forest_fall) and ok
+	ok = _run("terraces", _terraces) and ok
 	ok = _run("belt_heights", _belt_heights) and ok
 	ok = _run("torch_rounds", _torch_rounds) and ok
 	ok = _run("torch_access", _torch_access) and ok
@@ -29123,3 +29124,48 @@ func _relic_trial_sync() -> bool:
 	_trial_attack(sim, back, "flurry")
 	print("  Четыре личных испытания · снимок до %d байт · продолжение после смены номера" % size)
 	return size <= 1280 and back.relics.trial_flurry == 2 and back.relics.trial_shower == 1
+
+
+## Берега различаются, на кромке не стоят ресурсы. Оба обхода и подход к базам открыты.
+func _terraces() -> bool:
+	for seed_value: int in [7, 11, 23, 42]:
+		var map := WorldMap.new(seed_value)
+		var st := GameState.new(map)
+		var sim := Sim.new(st, seed_value)
+		var same := WorldMap.new(seed_value)
+		if same.heights != map.heights or same.cells != map.cells:
+			return false
+		var cuts := 0
+		var starts := 0
+		var peak := 0.0
+		for c in map.cells.size():
+			if map.cells[c] != WorldMap.ROCK:
+				continue
+			var p := WorldMap.cell_center(c)
+			if maxf(absf(p.x), absf(p.z)) > 178.0:
+				continue
+			if st.hero_can_enter(c) or sim._enemy_can_enter(c, false) or WorldMap.road_mask(p.x, p.z) > 0.05:
+				return false
+			if map.cells[c - 1] != WorldMap.ROCK:
+				starts += 1
+			for delta: int in [-1, 1]:
+				if map.cells[c + delta] != WorldMap.ROCK:
+					for offset: int in [-Defs.GRID, 0, Defs.GRID]:
+						if not st.hero_can_enter(c + delta + offset) or not sim._enemy_can_enter(c + delta + offset, false):
+							print("  занят обход у ", p)
+							return false
+			peak = maxf(peak, map.height(p.x, p.z - 1) - map.height(p.x, p.z + 1))
+			cuts += 1
+		for node: Dictionary in map.nodes:
+			var pos: Vector3 = node.pos
+			if map.cells[WorldMap.cell_of(pos.x, pos.z)] == WorldMap.ROCK:
+				return false
+		for b: Dictionary in Defs.BASES:
+			if sim._field[WorldMap.cell_of(b.gate.x, b.gate.z)] >= Sim.INF:
+				return false
+		var rz := WorldMap.river_z(0.0)
+		var banks := map.height(0.0, rz - 11.0) - map.height(0.0, rz + 11.0)
+		print("  карта ", seed_value, " уступов ", starts, ", преград ", cuts, ", обрыв до ", peak, ", перепад берегов ", banks)
+		if cuts < 30 or starts < 4 or peak < 4.0 or banks < 2.5:
+			return false
+	return true

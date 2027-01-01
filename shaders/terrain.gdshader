@@ -65,7 +65,19 @@ void fragment() {
 	vec2 g = abs(fract(cell) - 0.5);
 	float joint = smoothstep(0.38, 0.47, max(g.x, g.y));
 	c = mix(c, c * 0.62, joint * paved);
+	// У самой воды мокрый нанос темнее сухого, граница распадается на косы.
+	float wet = 0.0;
+	if (abs(wpos.z + 62.0) < 20.0 && wpos.y < 2.0) {
+		float center = -62.0 + 6.0 * sin(wpos.x * 0.045) + 3.0 * sin(wpos.x * 0.11 + 1.3);
+		float drift = 1.7 * (mid - 0.5) + 0.48 * (fine - 0.5);
+		float bar = 1.0 - smoothstep(6.0, 8.7, abs(wpos.z - center) + drift);
+		wet = bar * (1.0 - smoothstep(-0.74, -0.13, wpos.y + 0.24 * drift));
+		vec3 sand = mix(vec3(0.31, 0.21, 0.117), vec3(0.61, 0.46, 0.235), mid);
+		sand *= 0.74 + fine * 0.42 + gravel(wpos.xz + field_offset, mid) * 0.64;
+		c = mix(c, sand, bar * 0.75);
+		c *= 1.0 - 0.46 * wet;
+	}
 	ALBEDO = c;
-	ROUGHNESS = 0.95;
+	ROUGHNESS = 0.95 - 0.45 * wet;
 	SPECULAR = 0.12;
 }

@@ -16,6 +16,8 @@ var _roads := PackedVector2Array()
 var _plots := PackedByteArray()
 var _mat: ShaderMaterial
 var _tone := FastNoiseLite.new()
+const _CliffView := preload("res://scripts/view/cliff_view.gd")
+var _cliffs: Array[_CliffView] = []
 var water_material: ShaderMaterial
 var _grass: Array = []          # по кускам: {"mm": MultiMesh, "pos": PackedVector3Array}
 var _rng := RandomNumberGenerator.new()
@@ -54,6 +56,16 @@ func build_ground(craters: Array) -> void:
 		for cx in count:
 			_build_chunk(cx, cz)
 	_build_outer()
+	var earth := StandardMaterial3D.new()
+	earth.vertex_color_use_as_albedo = true
+	earth.vertex_color_is_srgb = true
+	earth.cull_mode = BaseMaterial3D.CULL_DISABLED
+	earth.roughness = 0.94
+	for at: Vector3 in map.cliffs:
+		var face := _CliffView.new()
+		add_child(face)
+		face.build(map, at, earth)
+		_cliffs.append(face)
 	_build_water()
 
 
@@ -481,6 +493,9 @@ func crater(x: float, z: float, radius: float, depth: float = 1.0) -> void:
 		for cx in range((x0 - 1) / CHUNK, (x1 + 1) / CHUNK + 1):
 			if _chunks.has(Vector2i(cx, cz)):
 				_build_chunk(cx, cz)
+	for face in _cliffs:
+		if face.touches(x, z, r):
+			face.rebuild()
 	var k0 := Vector2i(int(floor((x - r + Defs.HALF) / GRASS_CHUNK)), int(floor((z - r + Defs.HALF) / GRASS_CHUNK)))
 	var k1 := Vector2i(int(floor((x + r + Defs.HALF) / GRASS_CHUNK)), int(floor((z + r + Defs.HALF) / GRASS_CHUNK)))
 	for item in _grass:

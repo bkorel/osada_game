@@ -147,11 +147,108 @@ func _init(p_seed: int = 1) -> void:
 		_add("farm", Vector3(p.x, height(p.x, p.y), p.y), 0.0, PackedInt32Array(), {"blocks": false})
 
 	_build_thin_trees()
+	_terraces()
 	_belt_on = false
 	_belt_grid.clear()
 
 
 # ---------- рельеф ----------
+
+
+## Сначала сеем лес и ставим хутора. Затем ищем свободные кромки,
+## чтобы скалы не сдвигали добычу и лагеря на карте с прежним зерном.
+const SHELVES := [
+	Vector2i(-22, 76), Vector2i(46, 94), Vector2i(98, 40),
+	Vector2i(-100, 68), Vector2i(-92, -10), Vector2i(98, -32),
+	Vector2i(82, 120), Vector2i(-100, 156), Vector2i(-46, 150),
+	Vector2i(-144, 102), Vector2i(148, 118), Vector2i(152, -96),
+	Vector2i(-106, -108), Vector2i(74, -108), Vector2i(52, -146),
+	Vector2i(-102, -150), Vector2i(132, -148),
+]
+var cliffs := PackedVector3Array()
+var _rise := PackedFloat32Array()
+
+
+func _terraces() -> void:
+	_rise.resize(N * N)
+	var busy := PackedByteArray()
+	busy.resize(cells.size())
+	for n: Dictionary in nodes:
+		var p: Vector3 = n.pos
+		busy[cell_of(p.x, p.z)] = 1
+	# Ступени выходят на юг, пологие скаты остаются по бокам и с севера.
+	for spot: Vector2i in SHELVES:
+		for i in 18:
+			var shift := 0 if i == 0 else (i + 1) / 2 * (1 if i % 2 == 0 else -1)
+			var x := spot.x + (i % 3 - 1) * 2
+			var z := spot.y + shift * 2
+			if _cliff_free(x, z, busy):
+				_raise_cliff(x, z)
+				break
+	# Два высоких берега между переправами. У мостов, на броде и у уреза
+	# вода встречается со старым грунтом на прежней отметке.
+	for bank: Vector2i in [Vector2i(0, -1), Vector2i(-92, 1), Vector2i(114, -1)]:
+		for x in range(bank.x - 19, bank.x + 20):
+			var center := river_z(x)
+			var lift := 5.7 * (1.0 - smoothstep(5, 19, absf(x - bank.x)))
+			for z in range(floori(center) - 29, ceili(center) + 30):
+				var offset := (z - center) * bank.y
+				if offset > 6.6:
+					_rise[_vi(x, z)] += lift * smoothstep(6.6, 12.0, offset) * (1.0 - smoothstep(14.0, 29.0, offset))
+	for i in heights.size():
+		heights[i] += _rise[i]
+	for group: Array in [nodes, decor]:
+		for entry: Dictionary in group:
+			var p: Vector3 = entry.pos
+			if maxf(absf(p.x), absf(p.z)) >= Defs.HALF:
+				continue
+			if absf(p.z - river_z(p.x)) < 6.6:
+				continue
+			var x := floori(p.x)
+			var z := floori(p.z)
+			var k := _vi(x, z)
+			var offset := lerpf(lerpf(_rise[k], _rise[k + 1], p.x - x),
+				lerpf(_rise[k + N], _rise[k + N + 1], p.x - x), p.z - z)
+			if offset > 0.0:
+				entry.pos = p + Vector3.UP * offset
+
+
+static func _vi(x: int, z: int) -> int:
+	return (z + int(Defs.HALF)) * N + x + int(Defs.HALF)
+
+
+func _cliff_free(x: int, z: int, busy: PackedByteArray) -> bool:
+	for c: Vector3 in cliffs:
+		if absf(c.x - x) < 38.0 and absf(c.z - z) < 30.0:
+			return false
+	for dx in range(-15, 16, 2):
+		if road_mask(x + dx, z - 1) > 0.0 or on_base_lane(x + dx, z - 1, 6.0):
+			return false
+		if absf(z - 12.0 - river_z(x + dx)) < 27.0:
+			return false
+		var cell := cell_of(x + dx, z - 1)
+		if busy[cell] or busy[cell - Defs.GRID] or busy[cell + Defs.GRID]:
+			return false
+	for s: Dictionary in structs:
+		var p: Vector3 = s.pos
+		if absf(p.x - x) < 24.0 and p.z > z - 30 and p.z < z + 6:
+			return false
+	return true
+
+
+func _raise_cliff(x: int, z: int) -> void:
+	var lift := 5.3 + float(hash([x, z, seed_value]) % 20) * 0.1
+	cliffs.append(Vector3(x, lift, z))
+	for dx in range(-12, 12, 2):
+		cells[cell_of(x + dx + 1, z - 1)] = ROCK
+	for dx in range(-18, 19):
+		var crest := 1.0 - smoothstep(5.0, 18.0, absf(dx))
+		var rise := crest * (lift + _n1.get_noise_2d(x + 3.0 * dx, z) * 0.95)
+		for dz in range(-24, 1):
+			var lip := 0.46 + 0.22 * sin(dx * 0.88 + z) if dz == -1 else 1.0
+			if dz == 0:
+				lip = 0.0
+			_rise[_vi(x + dx, z + dz)] += rise * lip * smoothstep(-24, -5, dz)
 
 static func river_z(x: float) -> float:
 	return -62.0 + 6.0 * sin(x * 0.045) + 3.0 * sin(x * 0.11 + 1.3)
@@ -254,6 +351,9 @@ func _raw_height(x: float, z: float) -> float:
 	# Дорога идёт дальше по гребню. Зазор тот же, что у 87…97 м при половине 96 м.
 	var drop := smoothstep(Defs.HALF - 9.0, Defs.HALF + 1.0, z) * (1.0 - road)
 	h = lerpf(h, -16.0 + h * 0.4, drop)
+	# Восстановление после засыпки воронки должно вернуть и уступ.
+	if not _rise.is_empty() and absf(x) <= Defs.HALF and absf(z) <= Defs.HALF:
+		h += _rise[_vi(roundi(x), roundi(z))]
 	return h
 
 
