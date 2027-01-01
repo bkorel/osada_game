@@ -227,20 +227,38 @@ func _repair_text(cost: Dictionary) -> String:
 	return " и ".join(parts)
 
 
-func _incoming() -> Dictionary:
-	var total := Vector3i.ZERO
-	# Без склада возчики ждут у хижины. Остановка в пути сама по себе рейс не отменяет.
-	if _st.has_building("storehouse"):
-		for u: GameState.Soldier in _st.soldiers.values():
-			if u.alive and u.kind == "worker" and u.depot_id >= 0 and not u.hidden:
-				total += _cargo(u)
-	return {"wood": total.x, "stone": total.y, "iron": total.z}
+func _materials(amount: Vector3i) -> Dictionary:
+	return {"wood": amount.x, "stone": amount.y, "iron": amount.z}
+
+
+## При загрузке телеги запас на месте уже уменьшен. Укрытый возчик и возчик
+## без главного склада сохраняют груз, но до разгрузки ещё не доберутся.
+func _supplies() -> Dictionary:
+	var main := _st.has_building("storehouse")
+	var carts := Vector3i.ZERO
+	var ready := Vector3i.ZERO
+	var ruins := Vector3i.ZERO
+	for s in _known_depots():
+		var amount := Vector3i(s.depot_wood, s.depot_stone, s.depot_iron)
+		if s.alive():
+			ready += amount
+		else:
+			ruins += amount
+	for u: GameState.Soldier in _st.soldiers.values():
+		if u.alive and u.kind == "worker" and u.depot_id >= 0:
+			if main and not u.hidden:
+				carts += _cargo(u)
+			else:
+				ready += _cargo(u)
+	return {"main": main, "carts": _materials(carts), "ready": _materials(ready), "ruins": _materials(ruins)}
 
 
 ## Каждый источник покрывает только остаток цены. Для оплаты доступен лишь запас замка.
 func _cost_breakdown(cost: Dictionary) -> Dictionary:
 	var h: GameState.Hero = _st.heroes.get(_my_id)
-	var carts := _incoming()
+	var supplies := _supplies()
+	var waiting := {}
+	var restore := false
 	var stock := {}
 	var bag := {}
 	var hauling := {}
@@ -255,16 +273,31 @@ func _cost_breakdown(cost: Dictionary) -> Dictionary:
 		if carried > 0:
 			bag[res] = carried
 			left -= carried
-		var incoming := mini(left, int(carts.get(res, 0)))
+		var incoming := mini(left, int(supplies.carts.get(res, 0)))
 		if incoming > 0:
 			hauling[res] = incoming
 			left -= incoming
+		var ready := int(supplies.ready.get(res, 0))
+		var pending := mini(left, ready + int(supplies.ruins.get(res, 0)))
+		if pending > 0:
+			waiting[res] = pending
+			restore = restore or pending > ready
+			left -= pending
 		if left > 0:
 			need[res] = left
-	return {"stock": stock, "bag": bag, "hauling": hauling, "need": need}
+	return {"stock": stock, "bag": bag, "hauling": hauling, "waiting": waiting, "need": need,
+		"main": supplies.main, "restore": restore}
 
 
 func _delivery_hint(parts: Dictionary) -> String:
+	if not parts.waiting.is_empty():
+		if not parts.main:
+			return "Восстанови склад в замке"
+		if parts.restore:
+			return "Восстанови мини-склад"
+		if not parts.bag.is_empty():
+			return "Сдай добычу и проверь снабжение"
+		return "Проверь вывоз в разделе «Снабжение»"
 	if not parts.bag.is_empty():
 		return "Отнеси добычу в замок"
 	if not parts.hauling.is_empty():
@@ -286,6 +319,11 @@ func _remaining(cost: Dictionary, repair: bool, show_total := false) -> PackedSt
 		lines.append(action)
 	if not hauling.is_empty():
 		lines.append("Везут · " + Defs.cost_text(hauling))
+	if not parts.waiting.is_empty():
+		var label := "К вывозу"
+		if not need.is_empty() and (not parts.main or parts.restore):
+			label = "Почини склад" if not parts.main else "Почини мини-склад"
+		lines.append(label + " · " + Defs.cost_text(parts.waiting))
 	return lines
 
 
@@ -522,29 +560,38 @@ func _draw_details(s: GameState.Struct) -> void:
 
 func _draw_cost_breakdown(cost: Dictionary, repair: bool, y: int) -> void:
 	var parts := _cost_breakdown(cost)
-	var columns := [parts.stock, parts.bag, parts.hauling, parts.need]
+	var columns := [parts.stock, parts.bag, parts.hauling]
+	var titles := ["Склад", "Мешок", "Везут"]
+	if not parts.waiting.is_empty():
+		columns.append(parts.waiting)
+		titles.append("Вывоз")
+	columns.append(parts.need)
+	titles.append("Добыть")
+	var compact := columns.size() == 5
+	var dx := 58 if compact else 68
+	var first := 1128 - dx * columns.size()
 	for i in columns.size():
-		var title: String = ["Склад", "Мешок", "Везут", "Добыть"][i]
-		_text(Vector2(856 + 68 * i, y), 68, title, 17, MUTED, HORIZONTAL_ALIGNMENT_CENTER)
+		_text(Vector2(first + dx * i, y), dx, titles[i], 14 if compact else 17, MUTED, HORIZONTAL_ALIGNMENT_CENTER)
 	draw_line(Vector2(751, y + 8), Vector2(1128, y + 8), LINE)
 	y += 30
 	for res in Defs.RES:
 		if not cost.has(res):
 			continue
-		_text(Vector2(751, y), 105, Defs.RES_NAME[res], 18, PAPER)
+		_text(Vector2(751, y), first - 751, Defs.RES_NAME[res], 15 if compact else 18, PAPER)
 		for i in columns.size():
+			var last := i == columns.size() - 1
 			var amount := int(columns[i].get(res, 0))
-			var text := "до %d" % amount if repair and i == 3 and amount > 0 else str(amount)
-			var tone := MINT if i == 3 else PAPER
-			_text(Vector2(856 + 68 * i, y), 68, text, 18, tone if amount > 0 else MUTED, HORIZONTAL_ALIGNMENT_CENTER)
+			var text := "до %d" % amount if repair and last and amount > 0 else str(amount)
+			var tone := MINT if last else GOLD if i == 3 else PAPER
+			_text(Vector2(first + dx * i, y), dx, text, 16 if compact else 18, tone if amount > 0 else MUTED, HORIZONTAL_ALIGNMENT_CENTER)
 		y += 26
-	if not parts.need.is_empty():
+	if not parts.need.is_empty() and (not compact or (parts.main and not parts.restore)):
 		_text(Vector2(751, y + 3), 377, "На оплату идёт только запас замка", 17, MUTED)
 		return
 	var prompt := _delivery_hint(parts)
-	if not parts.bag.is_empty() and not parts.hauling.is_empty():
+	if not compact and not parts.bag.is_empty() and not parts.hauling.is_empty():
 		prompt = "Сдай добычу и дождись разгрузки"
-	_text(Vector2(751, y + 3), 377, prompt, 17, MINT)
+	_text(Vector2(751, y + 3), 377, prompt, 17, GOLD if compact else MINT)
 
 
 func _known_depots() -> Array[GameState.Struct]:
