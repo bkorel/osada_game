@@ -2,6 +2,8 @@ class_name Models
 ## Загрузка моделей из assets/models. Цвет лежит в вершинах, поэтому материалы
 ## glb заменяются общими материалами проекта: «matte», «metal» и светящиеся.
 
+const BroodView := preload("res://scripts/view/brood_view.gd")
+
 static var _scenes := {}
 static var _mats := {}
 static var _meshes := {}
@@ -25,6 +27,8 @@ static func soldier_model(kind: String, knives: bool = false) -> String:
 
 
 static func scene(model: String) -> PackedScene:
+	if model == "broodmother":
+		model = "spider"
 	if _scenes.has(model):
 		return _scenes[model]
 	var path := "res://assets/models/%s.glb" % model
@@ -45,6 +49,8 @@ static func make(model: String) -> Node3D:
 		return _placeholder()
 	var node: Node3D = packed.instantiate()
 	fix(node, model)
+	if model == "broodmother":
+		BroodView.adorn(node)
 	return node
 
 

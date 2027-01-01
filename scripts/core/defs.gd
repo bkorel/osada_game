@@ -678,6 +678,12 @@ const WAVE_TAIL := 4           # первых пеших волны на гер�
 # Виверны в воздухе, не пеший WAVE_SEP. Без зазора пачка сходится в точку, и болт
 # баллисты (пробивает троих) задевает всех сразу. Центры соседних на подходе, м.
 const WYVERN_GAP := 4.5
+const WEB_TIME := 6.0
+const WEB_CD := 9.0
+const WEB_GRACE := 3.0
+const WEB_RANGE := 7.0
+const WEB_RADIUS := 0.8
+
 const ENEMIES := {
 	"goblin": {"h": 1.3, "name": "Гоблин", "faction": "horde", "hp": 34.0, "speed": 5.4, "r": 0.4, "dmg": 6.0, "struct": 5.0, "cd": 0.85, "reach": 1.5, "hit": 0.43, "alen": 0.45, "pace": 2.0, "move": "ground", "role": "melee", "cost": 1.0, "wood_bonus": 1.6, "light": {"bone": "hand_l", "off": Vector3(0, 0.45, 0), "color": TORCH_COLOR, "range": 9.0, "atten": 1.3, "day": 0.5, "night": 2.4, "flick": TORCH_FLICK, "fire": {"kind": "flame", "at": [Vector3(0, 0.45, 0)]}}},
 	"orc": {"h": 2.1, "name": "Орк", "faction": "horde", "hp": 100.0, "speed": 3.5, "r": 0.55, "dmg": 14.0, "struct": 16.0, "cd": 1.2, "reach": 1.9, "hit": 0.5, "alen": 0.67, "pace": 1.7, "move": "ground", "role": "melee", "cost": 2.5},
@@ -726,6 +732,7 @@ const ENEMIES := {
 		"light": {"bone": "hand_r", "shadow": false, "local": true, "off": Vector3(-0.06, -0.11, 0.59), "color": Color(0.32, 1.0, 0.66), "range": 9.0, "atten": 1.3, "day": 0.35, "night": 2.6, "flick": {"hz": 2.2, "base": 0.9, "a": 0.1, "b": 0.0, "k": 2.0}}},
 	"cursed_swordsman": {"h": 1.95, "name": "Проклятый мечник", "hint": "Павший защитник. Теперь сражается за Некрополис.", "faction": "necropolis", "hp": 95.0, "speed": 3.6, "r": 0.46, "dmg": 14.0, "struct": 16.0, "cd": 1.15, "reach": 1.9, "hit": 0.45, "alen": 0.75, "pace": 1.7, "move": "ground", "role": "melee", "cost": 3.0, "raise": "never"},
 	"cursed_archer": {"h": 1.85, "name": "Проклятый лучник", "hint": "Павший защитник. Стреляет в бывших товарищей.", "faction": "necropolis", "hp": 55.0, "speed": 3.5, "r": 0.42, "dmg": 10.0, "struct": 4.0, "cd": 1.7, "reach": 1.4, "range": 19.0, "hit": 0.58, "alen": 0.8, "pace": 1.3, "move": "ground", "role": "shooter", "shot": "arrow", "cost": 2.5, "back": true, "raise": "never"},
+	"broodmother": {"h": 3.8, "name": "Паучиха", "faction": "beasts", "hp": 740.0, "speed": 3.7, "r": 1.45, "dmg": 26.0, "struct": 42.0, "cd": 1.1, "reach": 2.0, "hit": 0.58, "alen": 0.7, "pace": 5.0, "move": "climb", "role": "melee", "cost": 32.0, "big": true, "crystals": 2},
 }
 
 const FACTION_NAME := {"horde": "Орда", "beasts": "Чудовища", "humans": "Осаждающие", "necropolis": "Некрополис", "all": "Все силы врага"}

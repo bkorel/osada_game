@@ -5,6 +5,7 @@ extends RefCounted
 ## складывает в events всё, что должно увидеть представление или уйти по сети.
 
 const Archlich := preload("res://scripts/core/archlich.gd")
+const BroodWeb := preload("res://scripts/core/brood_web.gd")
 const DepotHaul := preload("res://scripts/core/depot_haul.gd")
 const INF := 1 << 28
 const WALLISH := ["wall", "cwall", "gate", "cdoor", "rwall", "rgate"]
@@ -1203,7 +1204,7 @@ func _eject(raised: GameState.Struct = null) -> void:
 		# Новая площадка могла занять и место ушедшего на пост бойца.
 		if yard and u.alive and u.home >= 0 and u.kind != "griffin" and st.struct_gap(u.slot, raised) <= Defs.HERO_RADIUS:
 			u.slot = _stand_at(st.structs[u.home], u.slot_i, _yard_squad(u))
-		if not u.alive or u.hidden or st.hero_fits(u.pos.x, u.pos.z):
+		if not u.alive or u.hidden or u.web_left > 0.0 or st.hero_fits(u.pos.x, u.pos.z):
 			continue
 		# Площадка башни — клетка самой башни. Вынос принял бы её за плен и посадил расчёт на землю.
 		if st.on_platform(u) or u.ladder >= 0 or (_shoots(u) and _feet_up(u) and _masonry_under(u.pos) != null):
@@ -1494,7 +1495,7 @@ func _free_watcher(near: Vector3) -> GameState.Soldier:
 ## После отзыва с вышки отряд уже дома, но сам дозорный ещё идёт через ворота.
 ## Путь к орудию начинается во дворе, снаружи он не сделает ни шага.
 func _can_serve(u: GameState.Soldier) -> bool:
-	if not u.alive or u.crew >= 0:
+	if u.web_left > 0.0 or not u.alive or u.crew >= 0:
 		return false
 	if u.ladder >= 0 or (_shoots(u) and (not st.inside_walls(u.pos) or _feet_up(u))):
 		return false
@@ -3483,6 +3484,8 @@ func _tick_heroes(dt: float) -> void:
 
 func _sword_hit(h: GameState.Hero) -> void:
 	var dir := h.swing_dir
+	if h.enchant == "fire":
+		BroodWeb.swing(self, h)
 	var dmg := (Defs.SWORD_DMG + (Defs.WILD_SWORD if h.relics.has("wolf_fang") else 0.0)) * _forge()
 	if h.gear == "blade":
 		dmg *= 1.0 + Defs.BLADE_BONUS
@@ -3612,6 +3615,7 @@ func _damage_soldier(u: GameState.Soldier, amount: float, by: String = "", tone:
 	if u.hp > 0.0:
 		return
 	u.alive = false
+	u.web_left = 0.0
 	HeroMagic.release(self, u)
 	if st.meal == "hearty":
 		u.max_hp = st.soldier_max_hp(u)
@@ -3868,6 +3872,8 @@ func _tick_enemy(e: GameState.Enemy, dt: float) -> void:
 		return
 	if e.slow > 0.0:
 		e.slow = maxf(e.slow - dt, 0.0)
+	if e.web_cd > 0.0:
+		e.web_cd = maxf(0.0, e.web_cd - dt)
 	_wall_bump = null
 	var x0 := e.pos.x
 	var z0 := e.pos.z
@@ -4031,7 +4037,13 @@ func _move_enemy(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
 		return
 	if _tail_step(e, d, dt):
 		return
-	_pick_aim(e, d)
+	if e.kind == "broodmother":
+		_clear_aim()
+		var prey := BroodWeb.hunt(self, e)
+		if prey != null:
+			_set_soldier_aim(prey)
+	else:
+		_pick_aim(e, d)
 	if e.camp >= 0:
 		_guard(e, d, dt)
 		return
@@ -7824,6 +7836,8 @@ func _tick_shots(dt: float) -> void:
 					if s.pierce <= 0:
 						done = true
 						break
+		if hero_shot and s.enchant == "fire" and not done:
+			BroodWeb.bolt(self, prev, s.pos, block_t)
 		if not done and block_t <= 1.0:
 			s.pos = prev.lerp(s.pos, block_t)
 			if hero_shot and s.target_struct >= 0:
@@ -8021,6 +8035,7 @@ func _splash_own_people(at: Vector3, radius: float, dmg: float) -> bool:
 ## Огненный шар бьёт только врагов в радиусе. Свои, стены и камень души не задевает:
 ## маг стоит во дворе и кидает через стену, взрыв не должен разменять своих.
 func _land_fireball(s: GameState.Shot) -> void:
+	BroodWeb.burst(self, s.to, s.radius)
 	var at := s.to
 	for e in st.enemies.values():
 		var foe: GameState.Enemy = e
@@ -9810,6 +9825,8 @@ func _griffin_fly(u: GameState.Soldier, dest: Vector3, want: float, speed: float
 ## Лучник в этом же замахе выпускает стрелу и за ворота не ходит.
 ## Доктор из этого замаха вынут: он лечит и держится за отрядом, к врагу не идёт.
 func _move_soldier(u: GameState.Soldier, dt: float) -> void:
+	if BroodWeb.held(self, u, dt):
+		return
 	var spec: Dictionary = Defs.SOLDIERS[u.kind]
 	if u.kind == "doctor":
 		_move_doctor(u, spec, dt)
@@ -10676,7 +10693,7 @@ func _musket_volley_ready(squad: int) -> bool:
 	var any := false
 	for other in st.soldiers.values():
 		var man: GameState.Soldier = other
-		if not man.alive or man.squad != squad or not _line_shot(man):
+		if not man.alive or man.web_left > 0.0 or man.squad != squad or not _line_shot(man):
 			continue
 		var near := _musket_near(man)
 		if near != null and not _musket_covered(man, near):
@@ -10692,7 +10709,7 @@ func _musket_volley_ready(squad: int) -> bool:
 func _musket_begin_volley(squad: int) -> void:
 	for other in st.soldiers.values():
 		var man: GameState.Soldier = other
-		if not man.alive or man.squad != squad or not _line_shot(man):
+		if not man.alive or man.web_left > 0.0 or man.squad != squad or not _line_shot(man):
 			continue
 		if man.cd > 0.0 or man.attack_t >= 0.0:
 			continue
@@ -11849,7 +11866,7 @@ func _bow_place(u: GameState.Soldier, anchor: Vector3, ordered: bool) -> Vector3
 	var mates: Array[GameState.Soldier] = []
 	for other in st.soldiers.values():
 		var mate: GameState.Soldier = other
-		if not _archer_splits(mate):
+		if not _archer_splits(mate) or (mate.web_left > 0.0 and mate.bow_post >= 0):
 			continue
 		if ordered:
 			if _at_bow_front(mate):
@@ -11869,6 +11886,10 @@ func _bow_place(u: GameState.Soldier, anchor: Vector3, ordered: bool) -> Vector3
 		plats = _decks_this_step[key]
 	else:
 		plats = _side_platforms(side, anchor)
+		# При смене приказа связанный стрелок остаётся на прежней площадке.
+		for held: GameState.Soldier in st.soldiers.values():
+			if held.web_left > 0.0 and held.bow_post >= 0:
+				plats.erase(st.structs[held.bow_post])
 		# Выживший продолжает прикрывать отряд с занятого поста. Иначе
 		# из-за потери соседа он мог обойти ворота и пропустить ответный залп.
 		var occupied := {}
@@ -12889,10 +12910,10 @@ func _waiting(band: Band) -> bool:
 	if leader == null:
 		return false
 	for u in band.followers:
-		if _xz(u.pos, leader.pos) > Defs.SORTIE_WAIT:
+		if u.web_left <= 0.0 and _xz(u.pos, leader.pos) > Defs.SORTIE_WAIT:
 			return true
 	for u in band.guns:
-		if _xz(u.pos, leader.pos) > Defs.SORTIE_WAIT:
+		if u.web_left <= 0.0 and _xz(u.pos, leader.pos) > Defs.SORTIE_WAIT:
 			return true
 	return false
 

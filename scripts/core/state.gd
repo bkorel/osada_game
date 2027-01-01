@@ -181,6 +181,7 @@ class Hero:
 
 
 class Enemy:
+	var web_cd := 0.0
 	var id := 0
 	var kind := ""
 	var wave_rank := 0
@@ -251,6 +252,8 @@ const _LADDER_BIT := 0x8000  # лестница и расчёт орудия в�
 ## Свой боец. Не враг: чужие циклы его не видят. Отряд и дом нужны следующим шагам
 ## (вылазка за командиром, лучники к отряду, расчёт на башне).
 class Soldier:
+	var web_left := 0.0
+	var web_grace := 0.0
 	var id := 0
 	var kind := ""                 # вид: ключ Defs.SOLDIERS
 	var kills := 0
@@ -2965,7 +2968,7 @@ func volley_targets(h: Hero) -> Dictionary:
 		return {"ids": ids, "near": 0}
 	var bows: Array[Soldier] = []
 	for u: Soldier in soldiers.values():
-		if u.kind in ["archer", "longbow"] and u.volley == "" and HeroTechniques.aura_ally(u, h.pos):
+		if u.kind in ["archer", "longbow"] and u.web_left <= 0.0 and u.volley == "" and HeroTechniques.aura_ally(u, h.pos):
 			bows.append(u)
 	bows.sort_custom(func(a: Soldier, b: Soldier) -> bool:
 		var da := a.pos.distance_squared_to(h.pos)
@@ -3121,7 +3124,7 @@ func watch_guard(tower: Struct) -> Enemy:
 
 ## Начало замаха одинаково для бойцов в симуляции и в сводке.
 func attack_ready(u: Soldier) -> bool:
-	return u.cd <= 0.0 and u.attack_t < 0.0
+	return u.web_left <= 0.0 and u.cd <= 0.0 and u.attack_t < 0.0
 
 
 func shot_hits(e: Enemy, kind: String) -> bool:
@@ -4114,6 +4117,8 @@ func apply(ev: Array) -> void:
 					shot.enchant = ""
 				for u: Soldier in soldiers.values():
 					u.set_volley()
+					u.web_left = 0.0
+					u.web_grace = 0.0
 			var dusk: bool = phase == "day" and ev[1] == "night"
 			phase = ev[1]
 			day = ev[2]
@@ -4309,6 +4314,7 @@ const SNAP_RANKED := 55
 
 var _snap_seq := 0
 var _volley_seq := -1
+var _web_seq := -1
 var _snap_seen := {}
 var _snap_got := {}                 # какие части текущего номера уже пришли
 var _snap_cur := -1
@@ -4495,7 +4501,10 @@ func _pack_soldiers() -> PackedByteArray:
 		if u.hidden and u.depot_id < 0:
 			continue
 		_write_count(buf, u.id)
-		buf.put_u8(maxi(kinds.find(u.kind), 0))
+		# Старший бит вида — дополнительный байт срока паутины, только у связанных.
+		buf.put_u8(maxi(kinds.find(u.kind), 0) | (128 if u.web_left > 0.0 else 0))
+		if u.web_left > 0.0:
+			buf.put_u8(ceili(u.web_left * 10.0))
 		buf.put_16(clampi(int(round(u.pos.x * 100.0)), -32767, 32767))
 		buf.put_16(clampi(int(round(u.pos.z * 100.0)), -32767, 32767))
 		buf.put_u8(int(fposmod(u.yaw, TAU) / TAU * 255.0))
@@ -4554,7 +4563,9 @@ func _unpack_soldiers(raw: PackedByteArray, seq: int = -1) -> void:
 	var seen := {}
 	while buf.get_available_bytes() >= 18:
 		var id := _read_count(buf)
-		var kind_i := buf.get_u8()
+		var code := buf.get_u8()
+		var kind_i := code & 127
+		var web := buf.get_u8() / 10.0 if code & 128 else 0.0
 		var x := buf.get_16() / 100.0
 		var z := buf.get_16() / 100.0
 		var yaw := buf.get_u8() / 255.0 * TAU
@@ -4575,6 +4586,8 @@ func _unpack_soldiers(raw: PackedByteArray, seq: int = -1) -> void:
 			soldiers[id] = u
 		seen[id] = true
 		u.kind = kind
+		if seq < 0 or seq > _web_seq:
+			u.web_left = web if is_night() else 0.0
 		u.xp = buf.get_u32() if flags & 64 else 0
 		u.kills = _read_count(buf) if flags & 64 else 0
 		u.nights = _read_count(buf, true) if flags & 64 else 0
@@ -4616,6 +4629,7 @@ func _unpack_soldiers(raw: PackedByteArray, seq: int = -1) -> void:
 			u.spell = "frost"
 		elif u.kind == "mage":
 			u.spell = ""
+	_web_seq = maxi(_web_seq, seq)
 	_volley_seq = maxi(_volley_seq, seq)
 	for id in soldiers.keys():
 		if not seen.has(id):
@@ -4891,6 +4905,7 @@ func unpack_full(data: Dictionary) -> void:
 	specialties.assign(data.get("specialties", []))
 	meal = data.get("meal", "")
 	# В полном снимке номер последнего пакета уже едет с отсчётом обхода.
+	_web_seq = _flank_seq
 	_volley_seq = _flank_seq
 	if data.has("soldiers"):
 		_unpack_soldiers(data["soldiers"])

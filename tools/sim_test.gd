@@ -263,6 +263,11 @@ func _opening() -> bool:
 
 func _suite() -> bool:
 	var ok := true
+	ok = _run("brood_model", _brood_model) and ok
+	ok = _run("brood_web", _brood_web) and ok
+	ok = _run("brood_fire", _brood_fire) and ok
+	ok = _run("brood_wall", _brood_wall) and ok
+	ok = _run("brood_route", _brood_route) and ok
 	# Залипание: в любую ночь каждый враг должен дойти до дела, а не стоять на месте.
 	for day in Defs.NIGHTS:
 		var night := day + 1
@@ -30969,3 +30974,189 @@ func _archlich_combat() -> bool:
 			return false
 		sim._damage_enemy(foe, foe.hp + 1.0, "sword")
 	return true
+
+
+func _brood_route() -> bool:
+	if not Defs.ENEMIES.has("broodmother"):
+		return false
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	st.apply(["phase", "night", 10, 0.0])
+	var e := sim.spawn_enemy("broodmother", sim._base_gate(sim._night_bases("beasts")[0]))
+	var high := 0.0
+	var hp := st.sanctuary.hp
+	for i in ceili(60.0 / Defs.TICK):
+		sim.tick(Defs.TICK)
+		sim.events.clear()
+		high = maxf(high, e.lift)
+		if st.sanctuary.hp < hp:
+			print("  От ворот Чудовищ до удара по Камню %.1f с, подъём %.1f" % [i * Defs.TICK, high])
+			sim._damage_enemy(e, e.hp, "sword")
+			_step_sim(sim)
+			return high > 2.0 and st.day == 11 and st.phase == "day"
+	print("  Паучиха остановилась ", e.pos, " фаза ", st.phase)
+	return false
+
+
+func _brood_web() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var home := _army_arm(st)
+	var leader := sim._spawn_soldier(home, "commander")
+	var u := sim._spawn_soldier(home, "swordsman")
+	var h := sim.add_hero(1)
+	st.apply(["phase", "night", 10, 0.0])
+	var e := _plant(sim, "broodmother", Vector3(0, 0, 40))
+	h.pos = e.pos
+	u.pos = e.pos + Vector3.BACK * 4.0
+	u.pos.y = st.ground(u.pos.x, u.pos.z)
+	var start := u.pos
+	var from := leader.pos
+	var live := GameState.new(st.map)
+	live.unpack_full(bytes_to_var(var_to_bytes(st.pack_full())))
+	for i in 60:
+		_step_sim(sim)
+		if u.pos != start or u.moving or u.web_left <= 0.0:
+			return false
+	print("  Укус ", u.max_hp - u.hp, ", командир прошёл ", leader.pos.distance_to(from))
+	if u.hp >= u.max_hp or h.hp < h.max_hp or leader.pos == from or u.squad != leader.squad:
+		return false
+	var late := GameState.new(st.map)
+	late.unpack_full(bytes_to_var(var_to_bytes(st.pack_full())))
+	var old := st.pack_dynamic()
+	for data in old:
+		live.unpack_dynamic(bytes_to_var(var_to_bytes(data)), -1)
+	for copy: GameState in [live, late]:
+		var other: GameState.Soldier = copy.soldiers[u.id]
+		if absf(other.web_left - u.web_left) > 0.101 or other.pos.distance_to(start) > 0.1:
+			print("  сеть ", other.web_left, " ", u.web_left, " позиция ", other.pos, start, copy.phase)
+			return false
+	if live.enemies[e.id].kind != e.kind:
+		return false
+	sim._damage_enemy(e, e.hp, "sword")
+	for i in ceili(Defs.WEB_TIME / Defs.TICK):
+		_step_sim(sim)
+		if u.web_left > 0.0 and u.pos != start:
+			return false
+	for copy: GameState in [live, late]:
+		for data in st.pack_dynamic():
+			copy.unpack_dynamic(data, -1)
+		copy.unpack_dynamic(old[0], -1)
+		if copy.soldiers[u.id].web_left > 0.0:
+			return false
+	print("  После освобождения прошёл ", u.pos.distance_to(start))
+	return u.web_left == 0.0 and u.pos != start and u.alive
+
+
+func _brood_fire() -> bool:
+	var p := _volley_world()
+	var sim: Sim = p.sim
+	var st: GameState = p.st
+	var h: GameState.Hero = p.hero
+	var bow: GameState.Soldier = p.bow
+	var e: GameState.Enemy = p.foe
+	var u := sim._spawn_soldier(_army_arm(st), "swordsman")
+	u.pos = e.pos + Vector3.RIGHT * 1.8
+	u.web_left = Defs.WEB_TIME
+	sim.command(h.id, ["ability", 3, e.pos])
+	sim._loose_archer(bow, Defs.SOLDIERS[bow.kind])
+	sim._tick_shots(3.0)
+	if u.web_left > 0.0 or u.hp != u.max_hp:
+		return false
+	print("  Огненный залп снял сеть, здоровье ", u.hp)
+	h.pos = Vector3(0, st.ground(0, 40), 40)
+	p.ranger.pos = h.pos
+	sim._tick_heroes(1.0)  # Закончился боевой клич, снова доступен обычный удар.
+	u.pos = h.pos + Vector3.BACK * 1.8
+	u.web_left = Defs.WEB_TIME
+	sim.command(p.ranger.id, ["atk", Vector3.BACK])
+	sim._tick_heroes(Defs.SWING_DELAY + Defs.TICK)
+	if u.web_left <= 0.0:
+		return false
+	sim.events.clear()
+	sim.command(h.id, ["atk", Vector3.BACK])
+	sim._tick_heroes(Defs.SWING_DELAY + Defs.TICK)
+	if u.web_left > 0.0 or not sim.events.any(func(ev: Array) -> bool: return ev[0] == "fx" and ev[1] == "magic" and ev[2] == u.pos and ev[3] == "silk_fire"):
+		return false
+	var mother := _plant(sim, "broodmother", h.pos + Vector3.BACK * 4.0)
+	sim._tick_enemy(mother, Defs.TICK)
+	if u.web_left > 0.0:
+		return false
+	u.pos = mother.pos + Vector3.LEFT * 1.8  # Вне линии болта, в круге всплеска.
+	u.web_left = Defs.WEB_TIME
+	sim.command(h.id, ["shoot", Vector3.BACK])
+	_fly_shots(sim, 0.4)
+	print("  После болта осталось ", u.web_left, ", здоровье ", u.hp)
+	if mother.hp >= mother.max_hp or u.web_left > 0.0 or u.hp < u.max_hp:
+		return false
+	# Враг ушёл. Болт проходит через нити и не ранит бойца.
+	sim._tick_heroes(2.0)
+	u.pos = h.pos + Vector3.RIGHT * 5.0
+	u.web_left = Defs.WEB_TIME
+	sim.command(h.id, ["shoot", Vector3.RIGHT])
+	_fly_shots(sim, 0.4)
+	return u.web_left == 0.0 and u.hp == u.max_hp
+
+
+func _brood_wall() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var wall := _struct_near(st, "wall", Vector3(12, 0, -Defs.WALL))
+	wall.tier = 2
+	var u := sim._spawn_soldier(_bow_arm(st), "archer")
+	st.apply(["phase", "night", 10, 0.0])
+	u.pos = wall.pos + Vector3.UP * Defs.WALL2_TOP
+	u.bow_post = wall.id
+	var e := _plant(sim, "broodmother", wall.pos + Vector3.FORWARD * 3.0)
+	sim._tick_enemy(e, Defs.TICK)
+	if u.web_left > 0.0:
+		return false
+	e.pos = wall.pos
+	e.lift = sim._wall_top(wall)
+	sim._tick_enemy(e, Defs.TICK)
+	var start := u.pos
+	for i in 20:
+		sim._tick_soldiers(Defs.TICK)
+		sim._eject()
+		if u.web_left <= 0.0 or u.pos != start or sim._can_serve(u):
+			return false
+	var other := sim._spawn_soldier(st.structs[u.home], "archer")
+	if sim._bow_place(other, wall.pos, false).is_equal_approx(start):
+		return false
+	var h := sim.add_hero(1)
+	h.pos = start + Vector3.LEFT
+	h.enchant = "fire"
+	sim.command(h.id, ["atk", Vector3.RIGHT])
+	sim._tick_heroes(Defs.SWING_DELAY + Defs.TICK)
+	if u.web_left > 0.0 or u.pos != start or u.hp != u.max_hp:
+		return false
+	u.web_left = Defs.WEB_TIME
+	wall.hp = 0.0
+	for i in 150:
+		sim._tick_soldiers(Defs.TICK)
+	print("  После пролома высота ", u.pos.y, ", сеть ", u.web_left)
+	if u.web_left > 0.0 or sim._feet_up(u):
+		return false
+	u.web_left = Defs.WEB_TIME
+	sim._damage_enemy(e, e.hp, "sword")
+	st.night_time = Defs.NIGHT_MIN
+	sim._tick_phase(Defs.TICK)
+	return st.phase == "day" and u.web_left == 0.0
+
+
+func _brood_model() -> bool:
+	var model := Models.make("broodmother")
+	var player := Models.animation_player(model)
+	var ok := player != null
+	for clip in ["idle", "walk", "attack", "death"]:
+		ok = ok and player.has_animation(clip)
+	var count := 0
+	for part: MeshInstance3D in model.find_children("*", "MeshInstance3D", true, false):
+		count += part.mesh.get_faces().size() / 3
+	var mounts := model.find_children("*", "BoneAttachment3D", true, false).size()
+	model.free()
+	var spider := Models.make("spider")
+	ok = ok and spider.scale.is_equal_approx(Vector3.ONE) and spider.find_children("*", "BoneAttachment3D", true, false).is_empty()
+	spider.free()
+	print("  Паучиха с украшениями: ", count, " треугольников, креплений ", mounts)
+	return ok and mounts == 10 and count > 6546 and count <= 15000

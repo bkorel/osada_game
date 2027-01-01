@@ -77,6 +77,7 @@ static func hit(sim: Sim, owner: int, key: String, e: GameState.Enemy, volley :=
 
 
 static func _burst(sim: Sim, owner: int, pos: Vector3, radius: float, damage: float, key: String) -> void:
+	Sim.BroodWeb.burst(sim, pos, radius)
 	for e: GameState.Enemy in sim.st.enemies.values():
 		if e.alive and sim._xz(e.pos, pos) <= radius:
 			sim._damage_enemy(e, damage, key, owner, "magic")

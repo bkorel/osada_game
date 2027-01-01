@@ -224,6 +224,8 @@ func start(p_mode: String, seed_value: int, lobby: bool = false) -> void:
 		for side in [-1, 1]:
 			var guard := sim.spawn_enemy("cursed_archer" if side < 0 else "cursed_swordsman", Vector3(side * 3, 0, -37))
 			guard.risen = true
+	if mode == "solo" and args.get("auto") in ["broodmother", "broodmother_fire"]:
+		_brood_scene(hero)
 	# «Ждать друга»: порт уже слушает, фазу дня не запускаем, пока друг не нажмёт «В бой».
 	if lobby:
 		_live = false
@@ -696,6 +698,18 @@ func _process(dt: float) -> void:
 		await save_shot(self, String(args["shot"]), "  врагов: %d" % st.enemies.size())
 
 
+## solo auto=broodmother night day=10 — обычное управление, огонь уже на мече.
+func _brood_scene(hero: GameState.Hero) -> void:
+	hero.pos = Vector3(2, st.ground(2, 40), 40)
+	hero.enchant = "fire"
+	sim.fill_barracks()
+	for guard: GameState.Soldier in st.soldiers.values():
+		if guard.kind == "commander":
+			guard.pos = Vector3(0, st.ground(0, 40), 40)
+			break
+	sim.spawn_enemy("broodmother", Vector3(-5, 0, 37))
+
+
 ## Сценарий без игрока — только для проверочных снимков (ключ auto=catapult|ballista|yard_cannon|chop|mine|fight|keys|horn|die).
 func _auto() -> void:
 	var h: GameState.Hero = st.heroes.get(my_id)
@@ -722,7 +736,10 @@ func _auto() -> void:
 			if _clock > 1.5 and _clock < 2.0:
 				sim.command(my_id, ["fire", _aim])
 		return
-	if what == "catapult" or what == "ballista":
+	if what == "broodmother_fire" and mode == "solo" and _clock >= 5.4 and not has_meta("web_burn"):
+		set_meta("web_burn", true)
+		sim.command(my_id, ["atk", Vector3.LEFT])
+	elif what == "catapult" or what == "ballista":
 		var tower_x := 4.0 if what == "catapult" else -4.0
 		if h.mount < 0 and _clock > 0.5:
 			h.pos = Vector3(tower_x, 0, 20.0)
@@ -2250,6 +2267,8 @@ func _sync_soldiers(dt: float) -> void:
 			view.place(u.pos, u.yaw)
 			_soldiers[id] = view
 		var shown := fog.known(u.pos.x, u.pos.z) and _unit_in_frame(view, u.pos)
+		if u.web_left > 0.0 or view.has_node("Silk"):
+			Models.BroodView.sync(view, u.alive and u.web_left > 0.0 and shown and fog.seen(u.pos.x, u.pos.z))
 		if not veteran_model and (veteran or view.has_meta("veteran_mark")):
 			_soldier_mark(view, st.over == "" and veteran and u.alive and shown and fog.seen(u.pos.x, u.pos.z))
 		if not u.alive:
@@ -3232,6 +3251,10 @@ func _enemy_lines(e: GameState.Enemy) -> PackedStringArray:
 		lines.append("По постройкам %d" % roundi(e.damage(info.struct)))
 	if e.kind in ["archlich", "cursed_swordsman", "cursed_archer"]:
 		lines.append_array(String(info.hint).split(". ", false))
+	if e.kind == "broodmother":
+		lines.append("Перелезает стены. Опутывает бойцов")
+		lines.append("на %d с. Нити можно сжечь огнём." % int(Defs.WEB_TIME))
+		return lines
 	var reduction := _hero_effects.visible_protection(e)
 	if e.kind == "shieldbearer":
 		if e.shield_down:
@@ -3264,6 +3287,10 @@ func _soldier_lines(u: GameState.Soldier) -> PackedStringArray:
 	else:
 		lines.append("%s · %s" % [info["name"], "Ветеран" if u.veteran() else "Новичок"])
 	lines.append("Здоровье %d / %d" % [maxi(int(ceil(u.hp)), 0), maxi(int(ceil(u.max_hp)), 1)])
+	if u.web_left > 0.0:
+		lines.append("В паутине · ещё %d с" % ceili(u.web_left))
+		lines.append("Взмахни огненным мечом у нитей")
+		lines.append("или порази врага рядом огнём.")
 	if u.volley != "":
 		var key := "Огонь" if u.volley == "fire" else "Лёд"
 		lines.append("%s на следующую стрелу  ·  %d с" % [key, ceili(u.volley_left)])

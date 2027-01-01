@@ -6,6 +6,7 @@ extends Node3D
 const FALL := 0.19
 const MAX_HITS := 24
 const MAX_SPELLS := 6
+const SILK_SPARKS := 24
 const EMBER := Color(1.0, 0.17, 0.035)
 const GOLD := Color(1.0, 0.73, 0.21)
 const FROST := Color(0.18, 0.65, 1.0)
@@ -45,7 +46,7 @@ func _ready() -> void:
 	_sparks.mesh = gem
 	_sparks.transform_format = MultiMesh.TRANSFORM_3D
 	_sparks.use_colors = true
-	_sparks.instance_count = MAX_HITS * 6 + MAX_SPELLS * 56
+	_sparks.instance_count = MAX_HITS * SILK_SPARKS + MAX_SPELLS * 56
 	_sparks.visible_instance_count = 0
 	var sparks := MultiMeshInstance3D.new()
 	sparks.multimesh = _sparks
@@ -74,10 +75,12 @@ func play(kind: String, at: Vector3, radius: float) -> void:
 	fx.radius = maxf(radius, 0.1)
 	fx.angle = fposmod(at.x * 2.7 + at.z * 1.3, TAU)
 	match kind:
-		"fire", "ice":
+		"fire", "ice", "silk_fire":
 			if _hits.size() >= MAX_HITS:
 				return
 			fx.life = 0.28 if kind == "fire" else 0.24
+			if kind == "silk_fire":
+				fx.life = 0.68
 			_hits.append(fx)
 		"meteor", "heal":
 			if _spells.size() >= MAX_SPELLS:
@@ -112,6 +115,8 @@ func _update(effects: Array[Effect], delta: float) -> void:
 				_meteor(fx)
 			"heal":
 				_heal(fx, fx.age / fx.life)
+			"silk_fire":
+				_burn_silk(fx, fx.age / fx.life)
 			_:
 				_hit(fx, fx.age / fx.life)
 
@@ -245,3 +250,15 @@ func _hit(fx: Effect, t: float) -> void:
 			axis = axis.lerp(Vector3.UP, spread)
 			color = GOLD.lerp(EMBER, 0.25 + 0.75 * t)
 		_spark(p, axis * (0.24 if ice else 0.16) * fade, 0.075 * fade, color, 0.86 * fade)
+
+
+## Нити вспыхивают вокруг бойца на его высоте, в том числе на гребне стены.
+func _burn_silk(fx: Effect, t: float) -> void:
+	var fade := 1.0 - smoothstep(0.28, 1.0, t)
+	for i in SILK_SPARKS:
+		var dir := _dir(fx.angle + TAU * i / SILK_SPARKS)
+		var lift := float((i * 7) % 11) * 0.13
+		var p := fx.at + dir * (fx.radius + 0.64 * t) + Vector3.UP * (0.17 + lift + t * (1.4 + lift))
+		var axis := (Vector3.UP + dir * 0.32) * (0.12 + 0.13 * (i % 2)) * fade
+		var color := GOLD.lerp(EMBER, minf(1.0, t + 0.3 * (i % 3)))
+		_spark(p, axis, 0.085 * fade, color, fade)
