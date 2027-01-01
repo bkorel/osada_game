@@ -27240,6 +27240,11 @@ func _sabotage_mixed(map: WorldMap) -> bool:
 	var room := Defs.WAVE_CAP - sim._draft.size()
 	var forecast := st.reinforcement_notes()
 	var base_wave := sim._draft.duplicate()
+	# Сопровождение оплачено в черновике, но появляется отдельными строками
+	# только при выпуске очереди. Проверяем всех волков наравне с остальными.
+	for i in sim._draft.count("centipede") * Defs.BURROW_PACK:
+		room -= 1
+		base_wave.append("wolf")
 	sim._start_night()
 	if room != 0 or st.wave_total != Defs.WAVE_CAP or forecast.size() != 4:
 		print("  вдвоём осталось мест %d, всего %d, доклад %s" % [room, st.wave_total, forecast])
