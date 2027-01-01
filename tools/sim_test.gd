@@ -301,6 +301,7 @@ func _suite() -> bool:
 	ok = _run("relic_choices", _relic_choices) and ok
 	ok = _run("relic_preview", _relic_preview) and ok
 	ok = _run("relic_gift_skills", _relic_gift_skills) and ok
+	ok = _run("relic_chosen_skill", _relic_chosen_skill) and ok
 	ok = _run("relic_combat", _relic_combat) and ok
 	ok = _run("relic_net", _relic_net) and ok
 	ok = _run("relic_gear", _relic_gear) and ok
@@ -27320,6 +27321,48 @@ func _tale_threads() -> bool:
 					widest = maxf(widest, length)
 	print("  Третья и четвёртая главы · вариантов %d, ширина до %.0f из 1194" % [count, widest])
 	return ok and widest <= 1194.0
+
+
+## Выбор и усиление доступны заранее. Подсказку снимает только нужный приём.
+func _relic_chosen_skill() -> bool:
+	var pack := _forge_arms_world()
+	var sim: Sim = pack.sim
+	var st: GameState = pack.st
+	var h := sim.add_hero(2, "hero_red")
+	h.pos = pack.forge.pos
+	var width := ChronicleBook.PAGE.x - ChronicleBook.LEFT - 62
+	for choice in [1, 0]:
+		var slot: int = choice + 2
+		var other := 2 if slot == 3 else 3
+		var title := HeroTechniques.title(h.look, slot)
+		var warning := "Дар пока не действует. Открой «%s»" % title
+		for strengthen in [false, true]:
+			st.day = 1
+			h.relics = {"shuttle": 1}
+			h.ability_levels.assign([1, 0, 0])
+			h.ability_points = 2 * Defs.ABILITY_COST
+			if not _relic_click(sim, h, 1, choice):
+				return false
+			var row: Dictionary = st.relic_entries(h)[1]
+			if not row.get("needs_unlock", false) or row.get("skill_hint", "") != warning or row.actions[0].ok:
+				print("  После выбора ", row.stage, " нет предупреждения о приёме «", title, "» или сбит срок усиления")
+				return false
+			st.day = 6
+			if strengthen and not _relic_click(sim, h, 1):
+				return false
+			sim.command(h.id, st.ability_offer(h, other).cmd)
+			row = st.relic_entries(h)[1]
+			if not row.needs_unlock or row.skill_hint != warning or row.actions.is_empty() != strengthen:
+				return false
+			if ThemeDB.fallback_font.get_string_size(row.skill_hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 17).x > width:
+				print("  Не помещается в дневнике: ", row.skill_hint)
+				return false
+			sim.command(h.id, st.ability_offer(h, slot).cmd)
+			var active: Dictionary = st.relic_entries(h)[1]
+			if active.needs_unlock or active.skill_hint != "«%s» открыт" % title or active.effect != row.effect:
+				return false
+			print("  ", row.stage, " · ", row.skill_hint, " → ", active.skill_hint)
+	return true
 
 
 ## Сравниваем обещание до выбора с действием, которое затем разрешит сервер.

@@ -457,7 +457,10 @@ func _draw() -> void:
 			draw_string(get_theme_default_font(), Vector2(x + w - 182, 347), "До заката %d с" % page.sunset,
 				HORIZONTAL_ALIGNMENT_CENTER, 180, 17, HONEY)
 	else:
-		_wrap(Vector2(x, 264), page.effect, 18, JADE, w, 3)
+		var locked: bool = page.get("needs_unlock", false)
+		_wrap(Vector2(x, 237 if locked else 264), page.effect, 18, JADE, w, 3)
+		if locked:
+			_line(Vector2(x, 312), page.skill_hint, 17, HONEY, w)
 	var visit: bool = page.get("tab") == "visit" and not page.actions.is_empty() and not st.is_night()
 	var guidance := String(page.hint)
 	if visit:

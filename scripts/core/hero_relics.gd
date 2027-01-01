@@ -18,6 +18,9 @@ const ITEMS := {
 	],
 }
 
+# Номер приёма, на который действует дар. «Наковальня» усиливает обычную серию мечом.
+const _GIFT_SKILLS := {"repel": 1, "heart": 1, "echo": 1, "barb": 1, "flurry": 1, "spring": 2, "shower": 3}
+
 
 static func _number(value: float) -> String:
 	return String.num(value, 2).replace(".", ",")
@@ -39,6 +42,16 @@ static func _passive(key: String) -> String:
 static func _gift_text(key: String, rank: int) -> String:
 	var gift: Dictionary = Defs.RELIC_GIFTS[key]
 	return gift.text % _number(gift.steps[rank])
+
+
+## Приём нужен только для эффекта. Выбрать и усилить дар можно заранее.
+static func _skill_hint(h: GameState.Hero, key: String, entry: Dictionary) -> void:
+	var slot: int = _GIFT_SKILLS.get(key, 0)
+	entry.needs_unlock = slot > 0 and HeroTechniques.power(h, slot) == 0.0
+	entry.skill_hint = "Приём не нужен"
+	if slot > 0:
+		var title := HeroTechniques.title(h.look, slot)
+		entry.skill_hint = ("Открой «%s»" if entry.needs_unlock else "«%s» открыт") % title
 
 
 static func _chosen(h: GameState.Hero, item: Dictionary) -> String:
@@ -110,7 +123,7 @@ static func _upgrade_wait(st: GameState, h: GameState.Hero, slot: int) -> String
 
 
 static func _forge(st: GameState, h: GameState.Hero, slot: int, item: Dictionary, row: Dictionary, reason: String) -> void:
-	row.stage = "I · Находка"
+	row.stage = "I · Находка  ·  Личный выбор без отмены"
 	var forge := st.forge_in_reach(h)
 	if forge == null:
 		for s in st.structs:
@@ -132,6 +145,7 @@ static func _forge(st: GameState, h: GameState.Hero, slot: int, item: Dictionary
 	row.progress = "Уровень %d · Опыт %d" % [h.level, h.xp]
 	for key: String in item.gifts:
 		var action := _action(key, 1, Defs.RELIC_GIFTS[key].title, _gift_text(key, 1), reason)
+		_skill_hint(h, key, action)
 		action.upgraded = _gift_text(key, 2)
 		row.actions.append(action)
 
@@ -140,8 +154,11 @@ static func _strengthen(st: GameState, h: GameState.Hero, slot: int, gift: Strin
 	var rank: int = h.relics[gift]
 	row.stage = ("II · " if rank == 1 else "III · ") + Defs.RELIC_GIFTS[gift].title
 	row.effect += ". " + _gift_text(gift, rank)
+	_skill_hint(h, gift, row)
+	if row.needs_unlock:
+		row.skill_hint = "Дар пока не действует. " + row.skill_hint
 	if rank == 2:
-		row.hint = "Дар раскрыт до конца партии"
+		row.hint = "Дар усилен до конца партии" if row.needs_unlock else "Дар раскрыт до конца партии"
 		return
 	if reason == "":
 		reason = _upgrade_wait(st, h, slot)

@@ -2624,26 +2624,9 @@ func mastery_offer(h: Hero, key: String) -> Dictionary:
 		"rank": rank, "title": branch.title, "bonus": h.mastery_bonus(key), "step": branch.step}
 
 
-# Номер приёма, на который действует дар. «Наковальня» усиливает обычную серию мечом.
-const _GIFT_SKILLS := {"repel": 1, "heart": 1, "echo": 1, "barb": 1, "flurry": 1, "spring": 2, "shower": 3}
-
-
 func relic_entries(h: Hero) -> Array:
 	var reason := _growth_reason(h) if h.pos.is_finite() else "Дождись появления героя"
-	var rows := HeroRelics.entries(self, h, reason)
-	for row: Dictionary in rows:
-		if not row.has("upgrade"):
-			continue
-		row.stage += "  ·  Личный выбор без отмены"
-		for action: Dictionary in row.actions:
-			var slot: int = _GIFT_SKILLS.get(action.cmd[1], 0)
-			# Открытие нужно для эффекта. Выбрать дар можно и заранее.
-			action.needs_unlock = slot > 0 and HeroTechniques.power(h, slot) == 0.0
-			action.skill_hint = "Приём не нужен"
-			if slot > 0:
-				var title := HeroTechniques.title(h.look, slot)
-				action.skill_hint = ("Открой «%s»" if action.needs_unlock else "«%s» открыт") % title
-	return rows
+	return HeroRelics.entries(self, h, reason)
 
 
 ## Сервер заново строит журнал отправителя. Клиент передаёт только ключ и ступень.
