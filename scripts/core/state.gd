@@ -25,6 +25,7 @@ class Struct:
 	var post := 0                  # порядок назначения расчёта; 0 — поста нет
 	var crew := -1                 # id бойца на этом посту; −1 — поста нет или он ещё не вышел
 	var post_kind := ""            # кого ждёт пустой пост: archer / mage; пусто — поста нет
+	var bridge_work := 0           # доски на месте пролома, пока мост непроходим
 	var train := 0.0               # секунды к следующему; клиенту приходит долей в снимке, не событием
 	var mode := 0                  # хижина: номер режима в hut_mode_names() (состав зависит от шахты)
 	var camp := -1                 # база фракции 0..3, чья это постройка; −1 — строение замка
@@ -202,6 +203,7 @@ class Enemy:
 	var guard_post := -1           # id казармы охраны, на клиенте только признак (0)
 	var wild_owner := ""           # облик героя, пробудившего зверя или защитившего рощу, только хост
 	var ambusher := false          # нападает на обоз, на клиенте общий признак охраны
+	var bridge_builder := false    # чинит мосты, к штурмовикам не относится
 	var guard_route := {}          # путь в обход домов, только хост
 	var lane := -1                 # индекс точки входа волны; на ход врага не влияет, отряд считает вес
 	var home := Vector3.ZERO
@@ -232,6 +234,10 @@ class Enemy:
 
 	func damage(base: float) -> float:
 		return base * (1.0 + wave_rank * Defs.RANK_DAMAGE / 100.0)
+
+	## Охрану лагерей расчёты не ищут. Скелетов на пути к мосту обстреливают как волну.
+	func field_target() -> bool:
+		return alive and (camp < 0 or bridge_builder)
 
 
 const _LADDER_BIT := 0x8000  # лестница и расчёт орудия взаимно исключаются
@@ -375,6 +381,7 @@ var _camp_support: Array[Struct] = []
 var _reinforcements: Array[String] = []
 var structs: Array[Struct] = []
 var farms: Array[Struct] = []
+var bridges: Array[Struct] = []
 var depots := Depots.new()
 var nodes: Array[ResNode] = []
 # Ягоды собирают только герои. Они не входят в сетку препятствий и задания работяг.
@@ -526,6 +533,8 @@ func _init(p_map: WorldMap) -> void:
 			_camp_support.append(s)
 		if s.kind == "farm":
 			farms.append(s)
+		elif s.kind == "bridge":
+			bridges.append(s)
 		if s.camp < 0 and s.kind != "hut" and Defs.STRUCT[s.kind].has("train"):
 			_army_yards.append(s)
 			for kind: String in Defs.STRUCT[s.kind]["train"]:
@@ -2076,7 +2085,7 @@ func camp_near(at: Vector3, dist: float) -> bool:
 	var lim2 := dist * dist
 	for o in enemies.values():
 		var e: Enemy = o
-		if not e.alive or e.camp < 0 or e.kind == "hauler" or e.watch_id >= 0 or e.guard_post >= 0 or e.ambusher:
+		if not e.alive or e.camp < 0 or e.kind == "hauler" or e.watch_id >= 0 or e.guard_post >= 0 or e.ambusher or e.bridge_builder:
 			continue
 		var dx := e.pos.x - at.x
 		var dz := e.pos.z - at.z
@@ -3115,7 +3124,7 @@ static func bow_reach(base: float, feet: float, target: float) -> float:
 
 
 func bow_target(foe: Enemy, origin: Vector3, reach: float, night: float) -> bool:
-	if not foe.alive or foe.camp >= 0 or not shot_hits(foe, "arrow"):
+	if not foe.field_target() or not shot_hits(foe, "arrow"):
 		return false
 	if Vector2(foe.pos.x - origin.x, foe.pos.z - origin.z).length() > bow_reach(reach, origin.y, foe.pos.y + foe.lift):
 		return false
@@ -3847,6 +3856,8 @@ func apply(ev: Array) -> void:
 				s.yard_shift = int(ev[16]) if ev.size() > 16 else 0
 				yards.place(self, s, s.yard_shift)
 				yards.invalidate()
+			if s.kind == "bridge":
+				s.bridge_work = int(ev[16]) if ev.size() > 16 else 0
 			# Клетки в событие не входят: и хост, и клиент достраивают их из яруса.
 			if s.kind == "hut" and s.tier >= 2:
 				_widen_hut(s)
@@ -4086,6 +4097,8 @@ func struct_event(s: Struct) -> Array:
 		ev.append(s.raid_day)
 	elif s.kind == "rwall":
 		ev.append(s.moat_fill)
+	elif s.kind == "bridge":
+		ev.append(s.bridge_work)
 	return ev
 
 
@@ -4237,7 +4250,8 @@ func pack_dynamic() -> Array:
 			buf.put_u8(int(fposmod(e.yaw, TAU) / TAU * 255.0))
 			buf.put_u8(int(clampf(e.hp / e.max_hp, 0.0, 1.0) * 255.0))
 			# биты флагов: 1 — жив, 2 — идёт, 4 — держит позу удара, 8 — летит мышью, 16 — волчья форма, 32 — щит опущен, 64 — охрана базы или засада, 128 — дозор на вышке
-			buf.put_u8((1 if e.alive else 0) | (2 if e.moving else 0) | (4 if e.pose else 0) | (8 if e.air else 0) | (16 if e.form else 0) | (32 if e.shield_down else 0) | (64 if e.guard_post >= 0 or e.ambusher else 0) | (128 if e.watch_id >= 0 else 0))
+			# У скелета нет опускаемого щита, бит 32 отличает строителя без роста пакета.
+			buf.put_u8((1 if e.alive else 0) | (2 if e.moving else 0) | (4 if e.pose else 0) | (8 if e.air else 0) | (16 if e.form else 0) | (32 if e.shield_down or e.bridge_builder else 0) | (64 if e.guard_post >= 0 or e.ambusher else 0) | (128 if e.watch_id >= 0 else 0))
 			buf.put_u8(e.act_seq & 0xff)
 			buf.put_u8(int(clampf(e.lift, 0.0, 25.0) * 10.0))
 			if e.wave_rank > 0:
@@ -4517,10 +4531,11 @@ func unpack_dynamic(data: Array, own_id: int) -> void:
 		e.pose = (flags & 4) != 0
 		e.air = (flags & 8) != 0
 		e.form = (flags & 16) != 0
-		e.shield_down = (flags & 32) != 0
+		e.bridge_builder = e.kind == "skeleton" and (flags & 32) != 0
+		e.shield_down = not e.bridge_builder and (flags & 32) != 0
 		# Стрелки остатка волны в тумане проверяют camp. Номер базы и путь клиенту не нужны.
 		e.guard_post = 0 if (flags & 64) != 0 else -1
-		e.camp = e.guard_post
+		e.camp = Defs.NECROPOLIS if e.bridge_builder else e.guard_post
 		e.watch_id = -1
 		# Вышка неподвижна, по клетке восстанавливаем оба номера без расширения снимка.
 		if (flags & 128) != 0:

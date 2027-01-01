@@ -360,6 +360,8 @@ func _suite() -> bool:
 	ok = _run("fire_nostack", _fire_nostack) and ok
 	ok = _run("fire_stone", _fire_stone) and ok
 	ok = _run("fire_douse", _fire_douse) and ok
+	ok = _run("bridge_builders", _bridge_builders) and ok
+	ok = _run("bridge_fire", _bridge_fire) and ok
 	ok = _run("fire_bridge", _fire_bridge) and ok
 	ok = _run("wood_slow", _wood_slow) and ok
 	ok = _run("tower_docks", _tower_docks) and ok
@@ -2634,6 +2636,159 @@ func _fire_douse() -> bool:
 		sim.events.clear()
 	print("  починка гасит: было %.2f с, стало %.2f с" % [was, gate.burn])
 	return lit and was > 0.0 and gate.burn <= 0.0
+
+
+func _bridge_workers(st: GameState) -> Array[GameState.Enemy]:
+	var result: Array[GameState.Enemy] = []
+	for e: GameState.Enemy in st.enemies.values():
+		if e.alive and e.bridge_builder:
+			result.append(e)
+	return result
+
+
+## Из ворот по суше, по очереди к обоим мостам. Проход открыт только после последнего удара.
+func _bridge_builders() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var base: int = sim._night_bases("necropolis")[0]
+	var gate := sim._base_gate(base)
+	var left := st.bridges[0]
+	var right := st.bridges[1]
+	var wood := int(st.stock.wood)
+	sim._open_grid()
+	for b in st.bridges:
+		sim._damage_struct(b, b.max_hp, b.pos)
+		if sim._friend_open_cell(WorldMap.cell_of(b.pos.x, b.pos.z)):
+			print("  Старый путь своих ещё ведёт через пролом")
+			return false
+	var first := -1.0
+	var last := -1.0
+	var feet := {}
+	var reports := {}
+	var path_us := 0
+	for i in int(115.0 / Defs.TICK):
+		var t := Time.get_ticks_usec()
+		sim.tick(Defs.TICK)
+		if sim._bridge_path_at == st.time:
+			path_us = maxi(path_us, Time.get_ticks_usec() - t)
+		sim.events.clear()
+		var workers := _bridge_workers(st)
+		if workers.size() > 2 or (workers.is_empty() and st.time > 12.0 and not right.alive()):
+			print("  Из ворот Некрополиса вышло %d" % workers.size())
+			return false
+		for e in workers:
+			var prev: Vector3 = feet.get(e.id, gate)
+			if e.kind != "skeleton" or e.camp != base or _xy(prev, e.pos) > (0.17 if feet.has(e.id) else 5.0):
+				return false
+			if st.map.cells[WorldMap.cell_of(e.pos.x, e.pos.z)] != WorldMap.OPEN:
+				return false
+			feet[e.id] = e.pos
+		for b in st.bridges:
+			var cell := WorldMap.cell_of(b.pos.x, b.pos.z)
+			if st.hero_can_enter(cell) != b.alive() or sim._enemy_can_enter(cell, false) != b.alive() or sim._friend_open_cell(cell) != b.alive():
+				return false
+			if b.bridge_work > 0 and not reports.has(b.id):
+				if workers.is_empty() or workers[0].act_seq + workers[-1].act_seq == 0:
+					return false
+				reports[b.id] = st.time
+		if not left.alive() and (right.alive() or right.bridge_work > 0):
+			return false
+		if first < 0.0 and left.alive():
+			first = st.time
+		if last < 0.0 and right.alive():
+			last = st.time
+		if right.alive() and workers.is_empty():
+			break
+	print("  Мосты: работа %s, готовы %.1f и %.1f с, дома %.1f с, тяжелейший тик с поиском %d мкс" % [reports, first, last, st.time, path_us])
+	if first <= 0.0 or last <= first or reports.size() != 2 or feet.size() != 2 or not _bridge_workers(st).is_empty():
+		return false
+	if int(st.stock.wood) != wood:
+		return false
+	sim._damage_struct(left, left.hp, left.pos)
+	_run_sim(sim, Defs.BRIDGE_MUSTER + 1.0)
+	st.phase = "night"
+	st.night_time = Defs.NIGHT_MIN
+	sim._tick_phase(Defs.TICK)
+	print("  Повторный выход %d, рассвет %s" % [_bridge_workers(st).size(), st.phase])
+	return _bridge_workers(st).size() == 2 and st.phase == "day" and not left.alive()
+
+
+## Погибших сменяет отряд из ворот. Игрок может закончить настил сам.
+func _bridge_fire() -> bool:
+	var st := GameState.new(WorldMap.new(41))
+	var sim := Sim.new(st, 41)
+	var b := st.bridges[1]
+	var h := sim.add_hero(1)
+	h.pos = b.pos + Vector3(1, 0, 8)
+	h.pos.y = st.ground(h.pos.x, h.pos.z)
+	sim._damage_struct(b, b.max_hp, b.pos)
+	for i in int(50.0 / Defs.TICK):
+		_step_sim(sim)
+		if b.bridge_work >= 3:
+			break
+	var pair := _bridge_workers(st)
+	if pair.size() != 2 or b.bridge_work < 3:
+		print("  На стройке %d, досок %d" % [pair.size(), b.bridge_work])
+		return false
+	var peer := GameState.new(WorldMap.new(41))
+	peer.unpack_full(st.pack_full())
+	for packet in st.pack_dynamic():
+		peer.unpack_dynamic(bytes_to_var(var_to_bytes(packet)), -1)
+	var remote := _bridge_workers(peer)
+	if peer.structs[b.id].bridge_work != b.bridge_work or remote.size() != 2 or remote[0].shield_down or remote[0].camp != pair[0].camp:
+		return false
+	var archer := GameState.Soldier.new()
+	archer.pos = h.pos
+	sim._crew_bow(archer, Defs.SOLDIERS.archer)
+	var targeted := archer.target == pair[0].id or archer.target == pair[1].id
+	if not targeted or not st.bow_target(pair[0], h.pos, 24.0, 0.0):
+		print("  Лучник не взял строителя на прицел")
+		return false
+	var shot := sim._shot("bolt", pair[0].pos + Vector3(0, 1, 2))
+	shot.dir = Vector3.FORWARD
+	shot.speed = 30.0
+	shot.dur = 0.3
+	shot.dmg = pair[0].hp
+	shot.pierce = 1
+	_fly_shots(sim, 0.4)
+	var before := b.bridge_work
+	_run_sim(sim, Defs.BRIDGE_HAMMER + 0.2)
+	if pair[0].alive or b.bridge_work <= before or not pair[1].alive:
+		print("  После болта %.0f/%.0f, досок %d → %d" % [pair[0].hp, pair[1].hp, before, b.bridge_work])
+		return false
+	# Второй замахнулся на последнюю доску, но до удара не дожил.
+	for i in int(25.0 / Defs.TICK):
+		_step_sim(sim)
+		if b.bridge_work == Defs.BRIDGE_PLANKS - 1 and not pair[1].hit_done:
+			break
+	if b.bridge_work != Defs.BRIDGE_PLANKS - 1 or pair[1].hit_done:
+		return false
+	sim._damage_enemy(pair[1], pair[1].hp, "arrow", h.id)
+	var stopped := b.bridge_work
+	_run_sim(sim, Defs.BRIDGE_MUSTER + 1.0)
+	var fresh := _bridge_workers(st)
+	if fresh.size() != 2 or _xy(fresh[0].pos, pair[0].pos) < 30.0 or b.bridge_work != stopped or b.alive():
+		return false
+	# Под огнём оба прежних места заняли воронки. Смена находит сухую кромку рядом.
+	for old in pair:
+		sim._emit(["crater", old.pos.x, old.pos.z, 1.0, Defs.CRATER_DEEP + 1.0])
+	for i in int(40.0 / Defs.TICK):
+		_step_sim(sim)
+		if fresh[0].act_seq + fresh[1].act_seq > 0:
+			break
+	if b.bridge_work != stopped or fresh[0].act_seq + fresh[1].act_seq == 0:
+		print("  Новая пара не обошла воронки на берегу")
+		return false
+	st.stock.wood = 80
+	sim.command(h.id, ["use"])
+	if b.hp != b.max_hp or b.bridge_work != 0 or st.stock.wood != 80 - int(Defs.BRIDGE_COST.wood):
+		print("  Ручная починка: %.0f, досок %d, лес %d" % [b.hp, b.bridge_work, st.stock.wood])
+		return false
+	peer.apply(st.struct_event(b))
+	sim._damage_struct(b, 10.0, b.pos)
+	_run_sim(sim, 33.0)
+	print("  Болт убил строителя, уцелевший работал. Пауза на %d досках, ручная починка, новый урон %.0f, осталось %d" % [stopped, b.max_hp - b.hp, _bridge_workers(st).size()])
+	return peer.structs[b.id].alive() and peer.structs[b.id].bridge_work == 0 and b.hp == b.max_hp - 10.0 and _bridge_workers(st).is_empty()
 
 
 ## Мост в радиусе не цель. Герой ближе 8 м и деревянных целей нет — стрела достаёт его, не подходя вплотную.

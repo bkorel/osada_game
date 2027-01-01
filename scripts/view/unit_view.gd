@@ -267,6 +267,35 @@ func set_bow_tint(tint: Color) -> void:
 		mi.set_instance_shader_parameter("xray", _silhouette())
 
 
+## Киянка на правой кисти идёт вместе с обычным замахом скелета.
+func add_mallet() -> void:
+	for rig: Skeleton3D in model.find_children("*", "Skeleton3D", true, false):
+		if rig.find_bone("hand_r") < 0:
+			continue
+		var hold := BoneAttachment3D.new()
+		hold.bone_name = "hand_r"
+		rig.add_child(hold)
+		var parts := MultiMesh.new()
+		parts.transform_format = MultiMesh.TRANSFORM_3D
+		parts.use_colors = true
+		parts.mesh = BoxMesh.new()
+		parts.instance_count = 4
+		parts.set_instance_transform(0, Transform3D(Basis.from_scale(Vector3(0.08, 0.63, 0.08)), Vector3(0, 0.11, 0)))
+		parts.set_instance_color(0, Color("b47b47").srgb_to_linear())
+		parts.set_instance_transform(1, Transform3D(Basis.from_scale(Vector3(0.21, 0.22, 0.45)), Vector3(0, 0.4, 0)))
+		parts.set_instance_color(1, Color("de9f59").srgb_to_linear())
+		for i in 2:
+			parts.set_instance_transform(i + 2, Transform3D(Basis.from_scale(Vector3(0.23, 0.24, 0.05)), Vector3(0, 0.4, i * 0.3 - 0.15)))
+			parts.set_instance_color(i + 2, Color("513c37").srgb_to_linear())
+		var mallet := MultiMeshInstance3D.new()
+		mallet.multimesh = parts
+		mallet.material_override = Models.material_for(null)
+		mallet.position.y = 0.09
+		mallet.rotation = Vector3(-0.22, 0, -0.53)
+		hold.add_child(mallet)
+		return
+
+
 ## Свет из записи Defs: висит на кости и мерцает. Тень включает Game, и только у ближайших.
 func add_light(spec: Dictionary) -> void:
 	_light = OmniLight3D.new()

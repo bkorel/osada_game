@@ -135,6 +135,10 @@ var _tail_hero := -1                    # герой снаружи в нача�
 var _tail_left := 0                     # сколько ещё пеших назначить в хвост
 var _tail_of := {}                      # id врага → id героя: идёт на хвост, не в пролом
 var _haul_stuck := {}  # id носильщика → точка, откуда мерили затык по дороге к залежи
+var _bridge_crew: Array[int] = []
+var _bridge_site := -1
+var _bridge_ready := -1.0
+var _bridge_path_at := -1.0
 var _haul_lap := {}    # id носильщика → бок обхода своего лагеря, чтобы у забора не качать
 var _siege_wait := {}  # id осадного → [точка, секунда], откуда мерили застой в толпе
 var _haul_bad := {}    # id залежи → секунда, до которой к ней не идём: прямая упёрлась
@@ -1102,10 +1106,7 @@ func _use(h: GameState.Hero, opt: Dictionary = {}) -> void:
 				_raise_depot(s)
 		"bridge":
 			if _pay(h.id, opt["cost"], true):
-				s.hp = s.max_hp
-				_dirty = true
-				_struct_changed(s)
-				_fx("built", s.pos, s.id)
+				_restore_bridge(s)
 		"heal":
 			if _pay(h.id, opt["cost"]):
 				var before := s.hp
@@ -1660,6 +1661,7 @@ func tick(dt: float) -> void:
 	_tick_burn(dt)
 	if not st.wild.is_empty():
 		WildQuests.tick(self)
+	_tick_bridges(dt)
 	if not st.escort.is_empty():
 		_escort.tick(self, dt)
 	_sync_castle_torches()
@@ -2373,6 +2375,173 @@ func spawn_enemy(kind: String, pos: Vector3, camp: int = -1) -> GameState.Enemy:
 	e.cd = rng.randf_range(0.0, 0.6)
 	st.add_enemy(e)
 	return e
+
+
+# ---------- ремонт мостов ----------
+
+## У героя и строителей одно завершение. Частичный настил не даёт прохода и
+## не меняет поле путей. После ручной починки отряд уже не ударит по этому мосту.
+func _restore_bridge(b: GameState.Struct) -> void:
+	b.bridge_work = 0
+	b.hp = b.max_hp
+	if b.id == _bridge_site:
+		_bridge_site = -1
+		_bridge_ready = -1.0
+		# Если ждёт второй пролом, сразу идём к нему, не строим два пути домой.
+		for other in st.bridges:
+			if not other.alive():
+				_bridge_site = other.id
+				break
+	_dirty = true
+	_open_gen = -1
+	_struct_changed(b)
+	_fx("built", b.pos, b.id)
+
+
+## После попаданий за этот тик. Прошлый замах погибшего доски не добавит.
+func _tick_bridges(dt: float) -> void:
+	for i in range(_bridge_crew.size() - 1, -1, -1):
+		var unit: GameState.Enemy = st.enemies.get(_bridge_crew[i])
+		if unit == null or not unit.alive:
+			_bridge_crew.remove_at(i)
+	if _bridge_site < 0:
+		for bridge in st.bridges:
+			if not bridge.alive():
+				_bridge_site = bridge.id
+				break
+		if _bridge_site < 0:
+			return
+	var b := st.structs[_bridge_site]
+	if _bridge_crew.is_empty():
+		if _bridge_ready < 0.0:
+			_bridge_ready = st.time + Defs.BRIDGE_MUSTER
+		elif st.time >= _bridge_ready:
+			_bridge_ready = -1.0
+			var gate := _base_gate(Defs.NECROPOLIS)
+			var saved := rng.state
+			for side in Defs.BRIDGE_SIDES:
+				var pos := gate + Vector3(side, 0, 0)
+				var fresh := spawn_enemy("skeleton", pos, Defs.NECROPOLIS)
+				fresh.bridge_builder = true
+				fresh.guard_route = {"side": side}
+				_bridge_crew.append(fresh.id)
+			rng.state = saved
+		return
+	for id in _bridge_crew:
+		var e: GameState.Enemy = st.enemies[id]
+		if e.target_struct != b.id or e.moving or _xz(e.pos, b.pos) > Defs.BRIDGE_REACH:
+			continue
+		if not e.guard_route.get("arrived", false) or not _bridge_dry(WorldMap.cell_of(e.pos.x, e.pos.z)):
+			continue
+		e.cd -= dt
+		if e.cd <= 0.0:
+			e.act_seq += 1
+			e.cd = Defs.BRIDGE_HAMMER
+			e.hit_done = false
+		var swing: Dictionary = Defs.ENEMIES.skeleton
+		if e.hit_done or Defs.BRIDGE_HAMMER - e.cd < float(swing.hit) * float(swing.alen):
+			continue
+		e.hit_done = true
+		_fx("bridge_work", e.pos + Vector3(0, 0.65, 1.0))
+		b.bridge_work += 1
+		if b.bridge_work >= Defs.BRIDGE_PLANKS:
+			_restore_bridge(b)
+			return
+		_struct_changed(b)
+
+
+func _bridge_dry(cell: int) -> bool:
+	return map.cells[cell] == WorldMap.OPEN and _enemy_can_enter(cell, false)
+
+
+## Один локальный поиск при выходе или если путь перерезала воронка.
+## Остаётся только нитка клеток, сам поиск не попадает в сохранение рассвета.
+func _bridge_route(e: GameState.Enemy) -> PackedInt32Array:
+	var goal := e.home
+	var side := int(e.guard_route.side)
+	if e.target_struct >= 0:
+		var b := st.structs[e.target_struct]
+		goal = b.pos + Vector3(side, 0, -Defs.BRIDGE_BANK)
+	var g := Defs.GRID
+	var start := WorldMap.cell_of(e.pos.x, e.pos.z)
+	var end := WorldMap.cell_of(goal.x, goal.z)
+	var a := Vector2i(start % g, start / g)
+	var z := Vector2i(end % g, end / g)
+	var grid := AStarGrid2D.new()
+	grid.region = Rect2i(a, Vector2i.ONE).expand(z).grow(8).intersection(Rect2i(0, 0, g, g))
+	grid.diagonal_mode = AStarGrid2D.DIAGONAL_MODE_ONLY_IF_NO_OBSTACLES
+	grid.update()
+	for row in range(grid.region.position.y, grid.region.end.y):
+		for col in range(grid.region.position.x, grid.region.end.x):
+			var cell := row * g + col
+			if cell != start and not _bridge_dry(cell):
+				grid.set_point_solid(Vector2i(col, row))
+	# Край у самого настила могло разворотить. Рядом ещё одна сухая клетка.
+	var route := PackedInt32Array()
+	for dest: int in [end, end + side]:
+		if not _bridge_dry(dest):
+			continue
+		for cell: Vector2i in grid.get_id_path(a, Vector2i(dest % g, dest / g)):
+			route.append(cell.y * g + cell.x)
+		if not route.is_empty():
+			break
+	return route
+
+
+## Те же бойцы идут ко второму пролому или возвращаются к воротам.
+func _bridge_step(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
+	e.moving = false
+	var job := e.guard_route
+	if e.target_struct != _bridge_site:
+		e.target_struct = _bridge_site
+		job.erase("route")
+		job.arrived = false
+		e.repath = 0.0
+		e.hit_done = true
+		e.cd = 0.0
+	if job.get("arrived", false):
+		var bank := st.structs[e.target_struct].pos
+		if _xz(e.pos, bank) <= Defs.BRIDGE_REACH and _bridge_dry(WorldMap.cell_of(e.pos.x, e.pos.z)):
+			_face(e, bank, dt)
+			return
+		job.arrived = false
+		job.erase("route")
+		e.cd = 0.0
+	if not job.has("route"):
+		if st.time < e.repath or _bridge_path_at == st.time:
+			return
+		_bridge_path_at = st.time
+		var path := _bridge_route(e)
+		if path.is_empty():
+			e.repath = st.time + Defs.BRIDGE_REPATH
+			return
+		job.route = path
+		e.next_cell = 0
+	var route: PackedInt32Array = job.route
+	var cell := route[e.next_cell]
+	if e.next_cell > 0:
+		var from := route[e.next_cell - 1]
+		var dx := cell % Defs.GRID - from % Defs.GRID
+		var dz := cell - from - dx
+		var diagonal := dx != 0 and dz != 0
+		if not _bridge_dry(cell) or (diagonal and (not _bridge_dry(from + dx) or not _bridge_dry(from + dz))):
+			job.erase("route")
+			return
+	var dest := WorldMap.cell_center(cell)
+	_face(e, dest, dt)
+	dest.y = e.pos.y
+	e.pos = st.crater_step(e.pos, e.pos.move_toward(dest, dt * float(d.speed) * _slow_mul(e)))
+	e.moving = true
+	var there := e.pos.is_equal_approx(dest)
+	e.pos.y = st.ground(e.pos.x, e.pos.z)
+	if there:
+		e.next_cell += 1
+		if e.next_cell == route.size():
+			e.moving = false
+			if e.target_struct < 0:
+				_forget_enemy(e)
+			else:
+				job.arrived = true
 
 
 ## Ближайшее к точке место, где враг может стоять и откуда есть путь к замку.
@@ -3536,6 +3705,9 @@ func _damage_struct(s: GameState.Struct, amount: float, at: Vector3, by: String 
 	var after := s.hp / s.max_hp
 	if s.hp <= 0.0:
 		s.burn = 0.0
+		if s.kind == "bridge":
+			# Пока поле путей пересобирается, своим уже нельзя шагать на воду.
+			_open_gen = -1
 	if s.kind != "farm" and (s.hp <= 0.0 or before >= 0.4 and after < 0.4):
 		_dirty = true
 	_struct_changed(s)
@@ -3591,6 +3763,9 @@ func _note_step(e: GameState.Enemy, x0: float, z0: float) -> void:
 
 ## Ход врага: куда идти и бить. Высоту после шага обновляет _tick_enemy.
 func _move_enemy(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
+	if e.bridge_builder:
+		_bridge_step(e, d, dt)
+		return
 	# Отступающий по пределу ночи не дерётся и не слушает роль: бежит к воротам.
 	if e.retreat:
 		_retreat_step(e, d, dt)
@@ -9572,7 +9747,7 @@ func _open_ring_foe(u: GameState.Soldier, foe: GameState.Enemy, spec: Dictionary
 	var best_d := 1.0e9
 	for other in st.enemies.values():
 		var o: GameState.Enemy = other
-		if o == foe or not o.alive or o.camp >= 0 or _sword_high(o):
+		if o == foe or not o.field_target() or _sword_high(o):
 			continue
 		if _xz(o.pos, anchor) > leash_r:
 			continue
@@ -9730,7 +9905,7 @@ func _greatsword_hit(u: GameState.Soldier, spec: Dictionary) -> void:
 	var front := Vector3(-sin(u.yaw), 0.0, -cos(u.yaw))
 	var damage := float(spec["dmg"]) * _arms_mul(u.kind)
 	for foe: GameState.Enemy in st.enemies.values():
-		if not foe.alive or foe.camp >= 0 or _sword_high(foe) or not _sword_reaches(u, foe):
+		if not foe.field_target() or _sword_high(foe) or not _sword_reaches(u, foe):
 			continue
 		var to := foe.pos - u.pos
 		to.y = 0.0
@@ -9784,7 +9959,7 @@ func _soldier_foe(u: GameState.Soldier, anchor: Vector3, aggro: float = -1.0, le
 		leash_r = Defs.YARD_LEASH
 	var current: GameState.Enemy = st.enemies.get(u.target) if u.target >= 0 else null
 	var held: GameState.Enemy = null
-	if current != null and current.alive and current.camp < 0 and not _sword_high(current) and _xz(current.pos, anchor) <= leash_r:
+	if current != null and current.field_target() and not _sword_high(current) and _xz(current.pos, anchor) <= leash_r:
 		if _sword_reaches(u, current):
 			return current
 		if u.kind != "greatsword" or _blade_clear(u, current):
@@ -9814,7 +9989,7 @@ func _soldier_foe(u: GameState.Soldier, anchor: Vector3, aggro: float = -1.0, le
 				continue
 			var list: Array = _hash.get(nz * g + nx, [])
 			for e: GameState.Enemy in list:
-				if not e.alive or e.camp >= 0 or _sword_high(e):
+				if not e.field_target() or _sword_high(e):
 					continue
 				if _xz(e.pos, anchor) >= aggro:
 					continue
@@ -9918,7 +10093,7 @@ func _archer_threat(u: GameState.Soldier) -> GameState.Enemy:
 				continue
 			var list: Array = _hash.get(nz * g + nx, [])
 			for e: GameState.Enemy in list:
-				if not e.alive or e.camp >= 0 or e.lift > 1.5:
+				if not e.field_target() or e.lift > 1.5:
 					continue
 				var dist := _xz(e.pos, u.pos)
 				if dist >= best_d:
@@ -10129,7 +10304,7 @@ func _musket_near(u: GameState.Soldier) -> GameState.Enemy:
 				continue
 			var list: Array = _hash.get(nz * g + nx, [])
 			for e: GameState.Enemy in list:
-				if not e.alive or e.camp >= 0 or e.lift > 1.5:
+				if not e.field_target() or e.lift > 1.5:
 					continue
 				var dist := _xz(e.pos, u.pos)
 				if dist >= best_d:
@@ -10148,7 +10323,7 @@ func _musket_aim(u: GameState.Soldier) -> GameState.Enemy:
 	var night := 1.0 if st.is_night() else 0.0
 	for e in st.enemies.values():
 		var foe: GameState.Enemy = e
-		if not foe.alive or foe.camp >= 0 or not _shot_hits(foe, "musket"):
+		if not foe.field_target() or not _shot_hits(foe, "musket"):
 			continue
 		var dist := _xz(u.pos, foe.pos)
 		if dist > reach or dist < 0.4:
@@ -10502,7 +10677,7 @@ func _watch_bow_target(tower: GameState.Struct) -> GameState.Enemy:
 
 
 func _watch_bow_fits(tower: GameState.Struct, e: GameState.Enemy, night: float) -> bool:
-	if e == null or not e.alive or e.camp >= 0:
+	if e == null or not e.field_target():
 		return false
 	if not st.on_watch_road(tower, e.pos.x, e.pos.z):
 		return false
@@ -10553,7 +10728,7 @@ func _crew_bow(u: GameState.Soldier, spec: Dictionary) -> void:
 	var best_d := 1.0e9
 	var night := 1.0 if st.is_night() else 0.0
 	for e: GameState.Enemy in st.enemies.values():
-		if not e.alive or e.camp >= 0:
+		if not e.field_target():
 			continue
 		if not st.sight_at(e.pos.x, e.pos.z, night):
 			continue
@@ -10628,7 +10803,7 @@ func _crew_mark_bolt(tower: GameState.Struct) -> Array:
 	var best_d := reach
 	var night := 1.0 if st.is_night() else 0.0
 	for e: GameState.Enemy in st.enemies.values():
-		if not e.alive or e.camp >= 0:
+		if not e.field_target():
 			continue
 		var dist := _xz(origin, e.pos)
 		if dist > reach or dist < 0.5:
@@ -10673,7 +10848,7 @@ func _crew_mark_stone(tower: GameState.Struct) -> Array:
 	var foes: Array[GameState.Enemy] = []
 	var night := 1.0 if st.is_night() else 0.0
 	for e: GameState.Enemy in st.enemies.values():
-		if not e.alive or e.camp >= 0:
+		if not e.field_target():
 			continue
 		if not st.sight_at(e.pos.x, e.pos.z, night):
 			continue
@@ -11177,7 +11352,7 @@ func _mage_foes(u: GameState.Soldier, spec: Dictionary, ground: bool) -> Array[G
 	var out: Array[GameState.Enemy] = []
 	for e in st.enemies.values():
 		var foe: GameState.Enemy = e
-		if not foe.alive or foe.camp >= 0:
+		if not foe.field_target():
 			continue
 		if ground and not _shot_hits(foe, "fireball"):
 			continue
@@ -12115,7 +12290,7 @@ func _request_fire(u: GameState.Soldier, source: int) -> void:
 	if band == null or not _band_out(band) or not band.arrived or band.intruder >= 0:
 		return
 	var e: GameState.Enemy = st.enemies.get(source)
-	if e == null or not e.alive or e.camp >= 0 or _xz(e.pos, band.leader.pos) < Defs.SORTIE_AGGRO:
+	if e == null or not e.field_target() or _xz(e.pos, band.leader.pos) < Defs.SORTIE_AGGRO:
 		return
 	# Повторные попадания не продлевают ожидание, даже если стрелков несколько.
 	if band.shooter >= 0 and band.reply_by > 0.0:
@@ -12163,7 +12338,7 @@ func _cover_band(band: Band, muster: Vector3) -> void:
 			return
 		# В схватке продолжаем защищать пост. После неё снова проверим ответ стрелков.
 		for foe: GameState.Enemy in st.enemies.values():
-			if foe.alive and foe.camp < 0 and not _sword_high(foe) and _xz(foe.pos, band.leader.pos) < Defs.SORTIE_AGGRO:
+			if foe.field_target() and not _sword_high(foe) and _xz(foe.pos, band.leader.pos) < Defs.SORTIE_AGGRO:
 				return
 		band.shelter = true
 	band.mode = "back"
@@ -12269,7 +12444,7 @@ func _touch_foe(u: GameState.Soldier, spec: Dictionary) -> GameState.Enemy:
 	# Пока прежний враг под мечом, доводим шаг до удара. Иначе между двумя
 	# врагами каждый шаг меняет ближайшего и вместе с ним место в первом ряду.
 	var current: GameState.Enemy = st.enemies.get(u.target) if u.target >= 0 else null
-	if current != null and current.alive and current.camp < 0 and not _sword_high(current) and _sword_reaches(u, current):
+	if current != null and current.field_target() and not _sword_high(current) and _sword_reaches(u, current):
 		return current
 	var best: GameState.Enemy = null
 	var best_d := 1.0e9
@@ -12288,7 +12463,7 @@ func _touch_foe(u: GameState.Soldier, spec: Dictionary) -> GameState.Enemy:
 				continue
 			var list: Array = _hash.get(nz * g + nx, [])
 			for e: GameState.Enemy in list:
-				if not e.alive or e.camp >= 0 or _sword_high(e):
+				if not e.field_target() or _sword_high(e):
 					continue
 				var dist := _xz(e.pos, u.pos)
 				var arm := float(spec["reach"]) + float(Defs.ENEMIES[e.kind]["r"]) + 0.15

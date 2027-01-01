@@ -1539,6 +1539,9 @@ func _on_fx(kind: String, pos: Vector3, a: Variant, b: Variant, following: Array
 		"rain":
 			if seen:
 				fx.burst(pos + Vector3.UP * 0.25, HeroEffects.FIRE, 6, 3.2, 0.07, 0.3, -9.0, 65.0, false, 1.2)
+		"bridge_work":
+			if seen and _point_in_frame(pos):
+				fx.burst(pos, Color("e8b477"), 7, 2.8, 0.09, 0.48, -9.0, 65.0, true)
 		"hit":
 			if known:
 				_impacts.append([pos, a, b])
@@ -1733,6 +1736,8 @@ func _make_enemy(e: GameState.Enemy, model_name: String) -> UnitView:
 	view.set_meta("seq", e.act_seq)
 	view.set_meta("model", model_name)
 	view.reel(e.id)
+	if e.bridge_builder:
+		view.add_mallet()
 	if d.has("light"):
 		var light: Dictionary = d["light"]
 		view.add_light(light)
@@ -2035,7 +2040,7 @@ func _sync_enemies(dt: float) -> void:
 			if seen and roster != null and _under_roster(view, float(spec["r"]), roster_rect):
 				roster.mark_enemy_overlap()
 				roster = null # Для всей сводки достаточно одного пересечения за кадр.
-			var show_bar: bool = spec.get("bar", false)
+			var show_bar: bool = e.bridge_builder or spec.get("bar", false)
 			view.set_hp(e.hp / e.max_hp, show_bar)
 			if e.wave_rank > 0 and seen and st.over == "":
 				if _wave_aura == null:
@@ -2985,6 +2990,9 @@ func _struct_lines(s: GameState.Struct) -> PackedStringArray:
 		return lines
 	if s.max_hp > 0.0:
 		lines.append("Здоровье %d / %d" % [maxi(int(ceil(s.hp)), 0), int(round(s.max_hp))])
+	if s.kind == "bridge" and not s.alive():
+		lines.append("Настил Некрополиса · %d из %d досок" % [s.bridge_work, Defs.BRIDGE_PLANKS])
+		lines.append("Убейте строителей, чтобы задержать ремонт.")
 	if s.kind == "depot":
 		lines.append_array(hud.plan.depot_tip(s))
 	if s.kind == "camp_workshop" and s.camp >= 0:
@@ -3037,11 +3045,16 @@ func _enemy_lines(e: GameState.Enemy) -> PackedStringArray:
 	lines.append("Дозорный · " + String(info["name"]) if e.watch_id >= 0 else String(info["name"]))
 	if e.wave_rank > 0:
 		lines.append(Defs.rank_note(e.wave_rank))
-	if e.watch_id >= 0 and e.max_hp == 1.0:
+	if (e.watch_id >= 0 or e.bridge_builder) and e.max_hp == 1.0:
 		# Клиент получает только долю здоровья.
 		lines.append("Здоровье %d%%" % ceili(e.hp * 100.0))
 	else:
 		lines.append("Здоровье %d / %d" % [maxi(int(ceil(e.hp)), 0), maxi(int(ceil(e.max_hp)), 1)])
+	if e.bridge_builder:
+		lines[0] = "Скелет-строитель"
+		lines.append("Ремонтирует мосты Некрополиса")
+		lines.append("Уцелевший закончит работу один.")
+		return lines
 	lines.append("Атака %d" % roundi(e.damage(info.dmg)))
 	if e.wave_rank > 0 and info.struct > 0.0:
 		lines.append("По постройкам %d" % roundi(e.damage(info.struct)))
@@ -3093,6 +3106,9 @@ func _soldier_lines(u: GameState.Soldier) -> PackedStringArray:
 
 
 func _struct_height(s: GameState.Struct) -> float:
+	# Луч к скелетам за настилом не должен упираться в воздух на высоте дома.
+	if s.kind == "bridge":
+		return 0.8
 	# Луч к врагу над разметкой не должен упираться в ещё не построенную стену.
 	if s.kind == "rwall" and not s.built and _structs[s.id].wall_mark_visible():
 		return StructView.WALL_MARK_LIFT

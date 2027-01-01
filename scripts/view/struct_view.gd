@@ -46,6 +46,7 @@ var _pieces: Array = []
 var _order := PackedInt32Array()
 var _rubble: Node3D
 var _static: Node3D
+var _bridge_deck: MultiMeshInstance3D
 var _marker: Node3D
 var _hinges: Array = []
 var _planks: Array = []
@@ -191,6 +192,7 @@ func refresh() -> void:
 						fx.puff(s.pos + Vector3(0, 0.5, 0), Color(0.5, 0.42, 0.3), 14, 3.0, 1.6)
 				_static = _add_model("bridge" if alive else "bridge_broken")
 				_alive = alive
+			_sync_bridge_deck()
 		"sanctuary":
 			_update_soul()
 	if s.slot and s.weapon != _weapon_kind:
@@ -228,6 +230,41 @@ func chapter_note() -> String:
 	if not is_instance_valid(_chapter_mark):
 		return ""
 	return Chronicle.RESULT[_chapter][-_route - 1]
+
+
+## У bridge_broken пролом от −3,2 до +3,2 м. С северного берега видны
+## заготовки, балки и столько досок, сколько успели уложить строители.
+func _sync_bridge_deck() -> void:
+	if s.bridge_work == 0:
+		if _bridge_deck != null:
+			_bridge_deck.hide()
+		return
+	const SUPPORTS := 6
+	if _bridge_deck == null:
+		var pile := MultiMesh.new()
+		pile.transform_format = MultiMesh.TRANSFORM_3D
+		pile.use_colors = true
+		pile.mesh = BoxMesh.new()
+		pile.instance_count = SUPPORTS + Defs.BRIDGE_PLANKS
+		for i in 3:
+			var beam := Basis.from_scale(Vector3(0.21, 0.23, 6.45))
+			pile.set_instance_transform(i, Transform3D(beam, Vector3((i - 1) * 1.55, 0.37, 0)))
+			pile.set_instance_color(i, Color("694328").srgb_to_linear())
+			var stock := Basis(Vector3.UP, 0.03 * (i - 1)).scaled_local(Vector3(3.7 - 0.12 * i, 0.18, 0.42))
+			pile.set_instance_transform(i + 3, Transform3D(stock, Vector3(0, 0.59 + i * 0.19, -7.38)))
+			pile.set_instance_color(i + 3, Color("b87c48").srgb_to_linear())
+		var pitch := 6.4 / Defs.BRIDGE_PLANKS
+		for i in Defs.BRIDGE_PLANKS:
+			var at := Vector3(0.04 * sin(i * 2.4), 0.59, -3.2 + (i + 0.5) * pitch)
+			var size := Vector3(4.25 + 0.08 * cos(i * 1.7), 0.14, pitch - 0.04)
+			pile.set_instance_transform(SUPPORTS + i, Transform3D(Basis.from_scale(size), at))
+			pile.set_instance_color(SUPPORTS + i, Color(["c3864b", "d29a5e", "b77943"][i % 3]).srgb_to_linear())
+		_bridge_deck = MultiMeshInstance3D.new()
+		_bridge_deck.multimesh = pile
+		_bridge_deck.material_override = Models.material_for(null)
+		add_child(_bridge_deck)
+	_bridge_deck.multimesh.visible_instance_count = SUPPORTS + s.bridge_work
+	_bridge_deck.show()
 
 
 ## Вымпелы на крыше кузницы: ур.1 — нижний, ур.2 — гребень. Штоки всегда видны у целой кузницы.
