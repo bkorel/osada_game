@@ -67,6 +67,7 @@ test "$(command -v gh)" = "$tmp/gh"
 publish() {
 	export VER="$1"
 	echo "const VERSION := \"$VER\"" > scripts/core/defs.gd
+	printf 'const NOTES_VERSION := "%s"\nconst NOTES_BODY := """За стенами замка\n\nВорота починены."""\n' "$VER" > scripts/game_update.gd
 	: > calls
 	: > writes
 	bash tools/publish_release.sh > log 2>&1
@@ -149,7 +150,9 @@ sed -n '1p' writes | grep -Fxq 'api --method PATCH repos/test/osada/releases/42 
 sed -n '2p' writes | grep -q '^release create build .*out/Osada-windows.patch out/Osada-macos.patch$'
 sed -n '3p' writes | grep -Fxq 'release delete 0.5.1 --yes --cleanup-tag'
 grep -Fxq "Собрано из $new." out/notes.txt
-grep -Fxq 'Игроку: Ворота починены.' out/notes.txt
+grep -Fxq 'Ворота починены.' out/notes.txt
+grep -Fxq 'За стенами замка' out/notes.txt
+! grep -q 'Игроку:' out/notes.txt
 test -s out/Osada-windows.patch
 test -s out/Osada-macos.patch
 echo "Без before перенесён только tag_name, оба патча приложены, остались три релиза"
@@ -161,7 +164,9 @@ publish 0.5.4 || { cat log calls; exit 1; }
 test "$(wc -l < writes)" -eq 2
 grep -q '^release download 0.5.3 ' calls
 grep -q '^release create build .*out/Osada-windows.patch out/Osada-macos.patch$' writes
-grep -Fxq 'Игроку: Ворота починены.' out/notes.txt
+grep -Fxq 'Ворота починены.' out/notes.txt
+grep -Fxq 'За стенами замка' out/notes.txt
+! grep -q 'Игроку:' out/notes.txt
 echo "Повтор после переноса сохраняет патчи и строки игрока без второго PATCH"
 
 echo "[$build,$archive,$oldest]" > releases.json

@@ -74,6 +74,15 @@ def notes(sha: str, players: list[str] | None = None) -> str:
 	return "\n".join(lines) + "\n"
 
 
+def edition_notes(sha: str, version: str, source: str) -> str:
+	"""Заметки в установщике, истории игры и на странице релиза совпадают."""
+	number = re.search(r'^const NOTES_VERSION := "([0-9.]+)"$', source, re.M)
+	body = re.search(r'^const NOTES_BODY := """(.*?)"""$', source, re.S | re.M)
+	if not number or number[1] != version or not body or not body[1].strip():
+		raise SystemExit("Подготовьте в scripts/game_update.gd описание версии " + version)
+	return notes(sha) + "\n" + body[1].strip() + "\n"
+
+
 def _marker(rel: dict) -> str:
 	# После неудачной сборки before может указывать на неё, а не на опубликованную игру.
 	match = re.match(r"^Собрано из ([0-9a-fA-F]{40})[.]", rel.get("body") or "")
@@ -311,6 +320,10 @@ def main(argv: list[str]) -> int:
 		for line in player_lines(text):
 			print(line)
 		return 0
+	if argv[0] == "edition":
+		with open(argv[3], encoding="utf-8") as f:
+			sys.stdout.write(edition_notes(argv[1], argv[2], f.read()))
+		return 0
 	if argv[0] == "notes":
 		players: list[str] = []
 		if len(argv) > 2:
@@ -495,6 +508,15 @@ def _self_test() -> int:
 	if "Windows:" in body or "macOS:" in body:
 		raise SystemExit("перечень файлов снова в описании")
 	print("заметки: маркер и строки игрока, без перечня файлов")
+	sample = 'const NOTES_VERSION := "0.8.0"\nconst NOTES_BODY := """Замок\n\nНовый ров."""\n'
+	if edition_notes(new, "0.8.0", sample) != notes(new) + "\nЗамок\n\nНовый ров.\n":
+		raise SystemExit("изменился текст заметок или маркер")
+	try:
+		edition_notes(new, "0.8.1", sample)
+	except SystemExit:
+		pass
+	else:
+		raise SystemExit("старая заметка прошла в новую версию")
 	print("ПРОВЕРКА ПЛАНА OK")
 	return 0
 

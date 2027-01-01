@@ -17,6 +17,7 @@ extends Node
 ## northgate (средний сегмент северной стены уже прорублен воротами),
 ## pitch (все сегменты наружной стены со вторым ярусом, казарма лучников улучшена: жаровни со смолой горят),
 ## nettest (клиент печатает полученное состояние и выходит).
+## menu versions (показать встроенные заметки без сети).
 ## menu (показать меню даже вместе с shot= и at=, снять кадр и выйти).
 ## victory (сразу сцена победы без партии; вместе с shot= и at= снимает кадр и выходит).
 ## victory ranger (следопытка), victory duo (оба героя). Без партии уровни и здоровье не показываем.
@@ -638,7 +639,9 @@ func _build_menu() -> void:
 	_status.add_theme_color_override("font_color", Color(1.0, 0.75, 0.45))
 	_menu_outline(_status, 4)
 	box.add_child(_status)
-	if _args.has("settings"):
+	if _args.has("versions"):
+		_open_versions(_menu, panel)
+	elif _args.has("settings"):
 		_open_settings(_menu, panel)
 
 
@@ -754,11 +757,11 @@ func _open_versions(host: Control, back_to: Control) -> void:
 	host.add_child(panel)
 	var box := VBoxContainer.new()
 	box.name = "VersionsBox"
-	box.custom_minimum_size = Vector2(440, 0)
+	box.custom_minimum_size = Vector2(570, 0)
 	box.add_theme_constant_override("separation", 14)
 	panel.add_child(box)
 	var title := Label.new()
-	title.text = "Версии"
+	title.text = "Что нового"
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	title.add_theme_font_size_override("font_size", 64)
 	title.add_theme_color_override("font_color", Color(0.96, 0.9, 0.76))
@@ -792,26 +795,12 @@ func _on_releases_ready() -> void:
 
 
 func _fill_version_slot(slot: Node) -> void:
-	var text := _version_list_text()
-	if text == "Список версий не скачался." or text == "Смотрю выкладки…":
-		slot.add_child(_note_label(text, 420, true))
-		return
-	slot.add_child(_notes_scroll(text, 420, 220))
-
-
-func _version_list_text() -> String:
-	if _update == null or not bool(_update.call("list_ok")):
-		if _update != null and bool(_update.call("list_pending")):
-			return "Смотрю выкладки…"
-		return "Список версий не скачался."
-	var got: Variant = _update.call("release_items")
-	if typeof(got) != TYPE_ARRAY:
-		return "Список версий не скачался."
-	var items: Array = got
-	var text: String = _GameUpdate.versions_text(items, Defs.VERSION)
-	if text == "":
-		return "Список версий не скачался."
-	return text
+	var items: Array = []
+	if _update != null and bool(_update.call("list_ok")):
+		var got: Variant = _update.call("release_items")
+		if got is Array:
+			items = got
+	slot.add_child(_notes_scroll(_GameUpdate.installed_history(items), 560, 315))
 
 
 ## Прокрутка фиксированной высоты: длинное описание не выталкивает кнопки.
@@ -820,7 +809,19 @@ func _notes_scroll(text: String, width: float, height: float) -> ScrollContainer
 	scroll.custom_minimum_size = Vector2(width, height)
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
-	scroll.add_child(_note_label(text, width - 20.0, false))
+	var paper := VBoxContainer.new()
+	paper.add_theme_constant_override("separation", 10)
+	scroll.add_child(paper)
+	for paragraph in text.split("\n\n", false):
+		var lines := paragraph.split("\n", false)
+		for i in lines.size():
+			var line := lines[i]
+			var title := line.begins_with("✓ ") or (line.length() < 39 and not line.ends_with("."))
+			var label := _note_label(line, width - 24.0, false)
+			if title:
+				label.add_theme_font_size_override("font_size", 22)
+				label.add_theme_color_override("font_color", Color("ffcd7a"))
+			paper.add_child(label)
 	return scroll
 
 

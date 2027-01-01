@@ -40,15 +40,8 @@ python3 tools/make_patch.py zip --from work/mac/Osada.app --out out/Osada-macos.
 cp dist/osada-Windows/Osada-Setup.exe out/Osada-Setup.exe
 cp dist/osada-macOS/Osada-macOS.dmg out/Osada-macOS.dmg
 
-# Описание: маркер коммита и строки «Игроку:» из коммитов после прошлой сборки.
-# Повтор того же коммита описание не переписывает — его уже записали в первый раз.
-: > out/players.txt
-prev=$(python3 tools/release_plan.py field out/plan.json previous_sha)
-if [ -n "$prev" ] && git cat-file -e "${prev}^{commit}" 2>/dev/null; then
-	git log --reverse --format=%B "${prev}..${GITHUB_SHA}" > out/commit-log.txt || true
-	python3 tools/release_plan.py player-lines out/commit-log.txt > out/players.txt
-fi
-python3 tools/release_plan.py notes "$GITHUB_SHA" out/players.txt > out/notes.txt
+# Тот же текст, что виден в меню игры, с маркером коммита для повторных сборок.
+python3 tools/release_plan.py edition "$GITHUB_SHA" "$VER" scripts/game_update.gd > out/notes.txt
 
 try_patch() {
 	local old="$1" new="$2" out="$3"

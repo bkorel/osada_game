@@ -823,6 +823,7 @@ func _suite() -> bool:
 	ok = _run("relic_landmark", _relic_landmark) and ok
 	ok = _run("version_gate", _version_gate) and ok
 	ok = _run("version_newer", _version_newer) and ok
+	ok = _run("installed_notes", _installed_notes) and ok
 	ok = _run("release_notes", _release_notes) and ok
 	ok = _run("release_patch", _release_patch) and ok
 	ok = _run("roster_caps", _roster_caps) and ok
@@ -32623,3 +32624,13 @@ func _oath_volley() -> bool:
 	sim._loose_archer(first, Defs.SOLDIERS[first.kind])
 	sim._tick_shots(3.0)
 	return p.foe.hp < hp and first.volley == ""
+
+
+func _installed_notes() -> bool:
+	var offline := _GameUpdate.installed_history([])
+	var online := _GameUpdate.installed_history([{"name": Defs.VERSION, "body": "Повтор"}, {"name": "0.1", "body": "Игроку: Поднять мост."}])
+	var ok := _GameUpdate.NOTES_VERSION == Defs.VERSION and not _GameUpdate.NOTES_BODY.strip_edges().is_empty()
+	ok = ok and offline == "✓ " + Defs.VERSION + "\n" + _GameUpdate.NOTES_BODY
+	ok = ok and online.begins_with(offline) and online.contains("Поднять мост.") and not online.contains("Повтор")
+	print("  Встроенное описание ", Defs.VERSION, " · ", offline.length(), " знаков")
+	return ok and not online.contains("Игроку:")
