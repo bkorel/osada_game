@@ -627,6 +627,7 @@ func _suite() -> bool:
 	ok = _run("griffin_rules", _griffin_rules) and ok
 	ok = _run("griffin_soft", _griffin_soft) and ok
 	ok = _run("griffin_nest", _griffin_nest) and ok
+	ok = _run("bow_ladder", _bow_ladder) and ok
 	ok = _run("wall2_posts", _wall2_posts) and ok
 	ok = _run("wall_walk", _wall_walk) and ok
 	ok = _run("wall_bite", _wall_bite) and ok
@@ -18291,6 +18292,101 @@ func _mage_spire() -> bool:
 
 
 # ---------- второй ярус: площадки и жаровни ----------
+
+## Полёт на семь метров за один тик нельзя спрятать интерполяцией. Проверяем
+## отдельно подъём, спуск, смену приказа, пролом и координаты у подключившегося.
+func _bow_ladder() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var wall := _struct_near(st, "wall", Vector3(12, 0, -Defs.WALL))
+	var bow := _bow_arm(st)
+	var mages := _mage_arm(st)
+	wall.tier = 2
+	var copy := GameState.new(WorldMap.new(7))
+	var peak := 0.0
+	var error := 0.0
+	var climbed := 0
+	for kind in ["archer", "longbow", "mage"]:
+		var u := sim._spawn_soldier(mages if kind == "mage" else bow, kind)
+		var spec: Dictionary = Defs.SOLDIERS[kind]
+		var high := wall.pos + Vector3.UP * (st.ground(wall.pos.x, wall.pos.z) + Defs.WALL2_TOP)
+		for mode in ["домой", "отзыв", "пролом"]:
+			wall.hp = wall.max_hp
+			u.pos = sim._wall_foot(high)
+			u.moving = false
+			var returning := false
+			var finished := false
+			var middle := false
+			for i in 270:
+				var was := u.pos
+				if not returning:
+					sim._approach_raised(u, high, float(spec.speed), Defs.TICK)
+				else:
+					sim._move_archer(u, spec, Defs.TICK)
+				peak = maxf(peak, u.pos.distance_to(was))
+				var height := u.pos.y - st.ground(u.pos.x, u.pos.z)
+				if not returning and height > 2.5 and height < 4.5:
+					middle = true
+					if mode != "домой":
+						returning = true
+						if mode == "пролом":
+							wall.hp = 0.0
+				if not returning and u.pos.distance_to(high) < 0.01:
+					returning = true
+					climbed += 1
+				if returning and height < 0.001 and st.inside_walls(u.pos):
+					finished = true
+					break
+				if i == 0 or i == 24:
+					copy.unpack_full(st.pack_full().duplicate(true))
+				elif i % 2 == 0:
+					for part: Array in st.pack_dynamic():
+						copy.unpack_dynamic(part, 0)
+				if i % 2 == 0:
+					var other: GameState.Soldier = copy.soldiers[u.id]
+					error = maxf(error, other.pos.distance_to(u.pos))
+					if other.ladder != u.ladder or other.crew != -1:
+						return false
+					if u.ladder >= 0 and (sim._can_serve(u) or u.ladder != wall.id):
+						return false
+					if u.ladder >= 0 and kind != "mage" and copy.roster_caps().archer_climbing != 1:
+						return false
+				if u.attack_t >= 0.0:
+					return false
+			if not middle or not finished or peak > 0.34 or u.ladder != -1:
+				print("  На лестнице ", kind, " ", mode, " шаг ", peak, " был посередине ", middle, " сошёл ", finished, " место ", u.pos)
+				return false
+		st.soldiers.erase(u.id)
+	# У готовой башни магов нет свободной земли у стены. На помост попадаем
+	# с соседнего участка, а после смены стороны спускаемся по той же лестнице.
+	var tight := st._outer_wall_at(8.0, -Defs.WALL)
+	tight.tier = 2
+	wall.hp = wall.max_hp
+	var entry := st.ladder_access(tight)
+	if entry == null or entry == tight:
+		print("  У башни нет обхода ", entry)
+		return false
+	var goal := Vector3(tight.pos.x, st.ground(tight.pos.x, tight.pos.z) + Defs.WALL2_TOP, tight.pos.z)
+	var foot := st.ladder_end(entry, false)
+	var guard := sim._spawn_soldier(bow, "archer")
+	guard.pos = foot
+	var there := false
+	for tick in 300:
+		var last := guard.pos
+		if not there:
+			sim._approach_raised(guard, goal, 4.6, Defs.TICK)
+			there = sim._at_raised(guard, goal)
+		else:
+			sim._leave_wall(guard, 4.6, Defs.TICK)
+		peak = maxf(peak, guard.pos.distance_to(last))
+		if there and guard.pos.distance_to(foot) < 0.01:
+			break
+	if not there or peak > 0.34 or guard.ladder >= 0 or guard.pos.distance_to(foot) > 0.01:
+		print("  Стеснённый пост ", there, " шаг ", peak, " закончил ", guard.pos, " вместо ", foot)
+		return false
+	print("  Лестницы: поднялись ", climbed, " наибольший шаг ", peak, " ошибка снимка ", error)
+	return climbed == 3 and error < 0.06
+
 
 func _wall2_yard(st: GameState, u: GameState.Soldier) -> bool:
 	if u == null or not u.alive or not st.inside_walls(u.pos):

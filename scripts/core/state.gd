@@ -216,6 +216,9 @@ class Enemy:
 	var haul_node := -1            # залежь, к которой идёт; −1 — несёт на склад или стоит
 
 
+const _LADDER_BIT := 0x8000  # лестница и расчёт орудия взаимно исключаются
+
+
 ## Свой боец. Не враг: чужие циклы его не видят. Отряд и дом нужны следующим шагам
 ## (вылазка за командиром, лучники к отряду, расчёт на башне).
 class Soldier:
@@ -262,6 +265,8 @@ class Soldier:
 	var aim_pos := Vector3.ZERO
 	var task_at := -999.0
 	var fix_acc := 0.0
+	var bow_post := -1             # занятое место стрелка на стене, только хост
+	var ladder := -1               # id участка, пока боец поднимается или спускается
 	var crew := -1                 # id башни, если лучник назначен расчётом; −1 — в отряде
 	var ball := 0.0                # секунд до огненного шара; хост, в снимок не входит
 	var frost := 0.0               # секунд до заморозки
@@ -685,6 +690,38 @@ func _wall_inward(s: Struct) -> Vector3:
 	if s.pos.z >= 0.0:
 		return Vector3(0.0, 0.0, -1.0)
 	return Vector3(0.0, 0.0, 1.0)
+
+
+## Нижняя и верхняя точки для гарнизона. На участке с каменными ступенями
+## идём по ним, на остальных оставляем середину свободной под жаровню.
+func ladder_end(s: Struct, top: bool) -> Vector3:
+	var inward := _wall_inward(s)
+	var p := s.pos
+	if is_stair_wall(s):
+		p += inward * (Defs.CELL * 0.5 + (0.0 if top else Defs.STAIR_RUN))
+	else:
+		p += Vector3(-inward.z, 0.0, inward.x) * Defs.LADDER_OFFSET
+		p += inward * (Defs.LADDER_LIP if top else Defs.LADDER_BASE)
+	p.y = ground(s.pos.x, s.pos.z) + _wall_deck(s) if top else ground(p.x, p.z)
+	return p
+
+
+## Если под стеной вплотную стоит дом, поднимаемся с соседнего целого
+## участка той же стены. Ворота и проломы не перепрыгиваем.
+func ladder_access(s: Struct) -> Struct:
+	var foot := ladder_end(s, false)
+	if hero_fits(foot.x, foot.z):
+		return s
+	var inward := _wall_inward(s)
+	var along := Vector3(-inward.z, 0.0, inward.x) * Defs.CELL * 2.0
+	for p: Vector3 in [s.pos + along, s.pos - along]:
+		var other := _outer_wall_at(p.x, p.z)
+		if other == null or other.tier < 2 or ring_side(s) != ring_side(other):
+			continue
+		foot = ladder_end(other, false)
+		if hero_fits(foot.x, foot.z):
+			return other
+	return null
 
 
 ## across — метры от центра стены во двор, along — вдоль сегмента.
@@ -1417,11 +1454,15 @@ func roster_caps() -> Dictionary:
 	var commanders := 0
 	var swords := 0
 	var free := 0
+	var climbing := 0
 	var on_wall := 0
 	var guns := 0
 	var towers := 0
 	for u: Soldier in soldiers.values():
 		if not u.alive:
+			continue
+		if u.ladder >= 0 and u.kind in ["archer", "longbow"]:
+			climbing += 1
 			continue
 		if u.kind == "commander":
 			commanders += 1
@@ -1455,6 +1496,7 @@ func roster_caps() -> Dictionary:
 		"swordsman_n": swords,
 		"swordsman_cap": _army_quota("swordsman") if squads > 0 else 0,
 		"archer_free": free,
+		"archer_climbing": climbing,
 		"archer_wall": on_wall,
 		"archer_gun": guns,
 		"archer_tower": towers,
@@ -3950,7 +3992,8 @@ func _pack_soldiers() -> PackedByteArray:
 		# Высота отдельно от x,z: на башне ноги не на земле, а клиент землю подставит сам.
 		var lift := u.pos.y - ground(u.pos.x, u.pos.z)
 		buf.put_u8(clampi(int(round(clampf(lift, 0.0, 25.5) * 10.0)), 0, 255))
-		buf.put_u16(0xffff if u.crew < 0 else u.crew & 0xffff)
+		var post := 0xffff if u.crew < 0 else u.crew
+		buf.put_u16((_LADDER_BIT | u.ladder) if u.ladder >= 0 else post)
 		if flags & 64:
 			buf.put_u32(u.xp)
 			buf.put_u16(u.kills)
@@ -4002,7 +4045,8 @@ func _unpack_soldiers(raw: PackedByteArray, seq: int = -1) -> void:
 		u.max_hp = soldier_max_hp(u)
 		u.home = home
 		u.squad = squad
-		u.crew = -1 if crew == 0xffff else crew
+		u.ladder = (crew & ~_LADDER_BIT) if crew != 0xffff and (crew & _LADDER_BIT) != 0 else -1
+		u.crew = -1 if crew == 0xffff or u.ladder >= 0 else crew
 		u.pos = Vector3(x, ground(x, z) + lift, z)
 		u.yaw = yaw
 		u.hp = hp / 100.0

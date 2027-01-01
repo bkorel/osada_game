@@ -59,6 +59,7 @@ var _outer_sites: Array[StructView] = []
 var _wall_combat_until := 0.0
 var _heroes := {}
 var _enemies := {}
+var _ladders := {}               # участки с действующими приставными лестницами
 var _soldiers := {}
 var _rising := {}             # id врага, для которого rise пришёл раньше фигуры
 var _shots := {}
@@ -1978,7 +1979,23 @@ func _sync_hero_effects(dt: float) -> void:
 	_hero_effects.sync(st, fog, dt, _enemies, cam.global_basis, _soldiers, _shots, aim)
 
 
+## За двумя бойцами, поднимающимися у одного участка, остаётся одна лестница.
+## Занятый пост сохраняет её до отзыва даже у подключившегося в середине ночи.
+func _wall_ladder(u: GameState.Soldier) -> GameState.Struct:
+	var wall: GameState.Struct
+	if u.ladder >= 0 and u.ladder < st.structs.size():
+		wall = st.structs[u.ladder]
+	elif u.crew < 0 and u.pos.y > Defs.WALL_TOP:
+		wall = st._outer_wall_at(u.pos.x, u.pos.z)
+		if wall != null:
+			wall = st.ladder_access(wall)
+	if wall == null or wall.kind != "wall" or wall.tier < 2 or not wall.alive() or st.is_stair_wall(wall):
+		return null
+	return wall
+
+
 func _sync_soldiers(dt: float) -> void:
+	var occupied := {}
 	for id in st.soldiers:
 		var u: GameState.Soldier = st.soldiers[id]
 		var got: Variant = _soldiers.get(id)
@@ -2029,6 +2046,8 @@ func _sync_soldiers(dt: float) -> void:
 			_soldier_mark(view, st.over == "" and veteran and u.alive and shown and fog.seen(u.pos.x, u.pos.z))
 		if not u.alive:
 			if not view.is_dead():
+				if u.kind in ["archer", "longbow", "mage"]:
+					view.ladder_pose(false, 0.0)
 				if u.kind == "worker":
 					_sync_cart(view, u, dt, false)
 				if not shown or (fresh and not replaced):
@@ -2052,6 +2071,17 @@ func _sync_soldiers(dt: float) -> void:
 			view.follow(u.pos, u.yaw, u.moving, dt)
 		else:
 			view.place(u.pos, u.yaw)
+		if u.kind in ["archer", "longbow", "mage"]:
+			var wall := _wall_ladder(u)
+			if wall != null:
+				occupied[wall.id] = true
+			var climbing := shown and u.ladder >= 0 and wall != null
+			var lift := 0.0
+			if climbing:
+				var foot := st.ladder_end(wall, false)
+				lift = (view.position.y - foot.y) * Defs.WALL2_TOP / (st.ladder_end(wall, true).y - foot.y)
+			# От верхней перекладины до центра площадки ноги уже идут по настилу.
+			view.ladder_pose(climbing and lift < Defs.WALL2_TOP - 0.04, lift)
 		view.set_hp(u.hp / u.max_hp if st.over == "" else 1.0)
 		if u.kind == "worker":
 			_sync_cart(view, u, dt, shown)
@@ -2075,6 +2105,13 @@ func _sync_soldiers(dt: float) -> void:
 				view.charge_spell("")
 			elif shown and u.kind == "mage" and u.spell != "":
 				view.charge_spell("frost" if u.spell == "frost" else "ball")
+	for id: int in _ladders:
+		if not occupied.has(id):
+			_structs[id].show_ladder(false)
+	for id: int in occupied:
+		if not _ladders.has(id):
+			_structs[id].show_ladder(true)
+	_ladders = occupied
 	for id in _soldiers.keys():
 		if st.soldiers.has(id):
 			continue

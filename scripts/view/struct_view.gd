@@ -75,6 +75,8 @@ var _burn_phase := 0.0
 var _pitch_root: Node3D
 var _pitch_light: OmniLight3D
 var _pitch_phase := 0.0
+static var _ladder_mesh: ArrayMesh
+var _ladder: MeshInstance3D
 var _watch_bow: Node3D
 var _watch_sign: Node3D
 var _watch_stock: Node3D
@@ -144,6 +146,8 @@ func _add_model(model: String) -> Node3D:
 func refresh() -> void:
 	# Улучшенная хижина сдвигает свой центр вместе с клетками. setup это не повторяет.
 	position = s.pos
+	if _ladder != null:
+		show_ladder(true)
 	# Ворота собираются здесь, а не в setup: сегмент может стать ими уже после старта.
 	if s.kind == "gate" and not _gate_ready:
 		_mount_gate()
@@ -1324,6 +1328,89 @@ func _douse_pitch() -> void:
 		_pitch_root.queue_free()
 	_pitch_root = null
 	_pitch_light = null
+
+
+## Лестницу приставляют по назначению бойца. При проломе убираем её сразу,
+## даже если обновление бойцов ещё не пришло.
+func show_ladder(show: bool) -> void:
+	if not show or s.kind != "wall" or s.tier < 2 or not s.alive() or st.is_stair_wall(s):
+		if _ladder != null:
+			_ladder.hide()
+			_ladder.queue_free()
+			_ladder = null
+		return
+	if _ladder != null:
+		return
+	if _ladder_mesh == null:
+		_ladder_mesh = _wooden_ladder()
+	var inward := st._wall_inward(s)
+	# Выход сбоку от внутренней жаровни, между двумя балками галереи.
+	var foot := st.ladder_end(s, false)
+	var lip := st.ladder_end(s, true)
+	var shift := foot - s.pos - inward * Defs.LADDER_BASE
+	_ladder = MeshInstance3D.new()
+	_ladder.mesh = _ladder_mesh
+	_ladder.rotation.y = atan2(inward.x, inward.z) - s.yaw
+	_ladder.position = shift.rotated(Vector3.UP, -s.yaw)
+	_ladder.scale.y = (lip.y - foot.y) / Defs.WALL2_TOP
+	add_child(_ladder)
+
+
+static func _wooden_ladder() -> ArrayMesh:
+	const HALF := 0.53
+	const RUNGS := Defs.LADDER_RUNGS
+	const WOOD := ["c48140", "d39151", "bd743b", "ca8347"]
+	var tool := SurfaceTool.new()
+	tool.begin(Mesh.PRIMITIVE_TRIANGLES)
+	tool.set_material(Models.material_for(null))
+	var heel := Vector3(0, 0, Defs.LADDER_BASE)
+	var lip := Vector3(0, Defs.WALL2_TOP, Defs.LADDER_LIP)
+	var climb := lip - heel
+	var tilt := Basis(Vector3.RIGHT, atan2(climb.z, climb.y))
+	var iron := Color("374457")
+	var steel := Color("8191a2")
+	for x: float in [-HALF, HALF]:
+		var base := heel + Vector3(x, 0, -0.06)
+		var rise := climb.length()
+		# Над полом тетивы служат поручнями. Обойма под верхней ступенью
+		# сидит на скобе, второй конец скобы уходит в кладку.
+		_ladder_bar(tool, base + tilt.y * (rise * 0.5 + 0.30), Vector3(0.17, rise + 0.66, 0.19), Color("965127"), tilt)
+		for h: float in [0.10, rise * 0.33, rise * 0.66, rise - 0.26, rise + 0.60]:
+			var band := base + tilt.y * h
+			_ladder_bar(tool, band, Vector3(0.212, 0.18, 0.23), iron, tilt)
+			_ladder_bar(tool, band + tilt.z * 0.119, Vector3(0.078, 0.078, 0.044), steel, tilt)
+		_ladder_bar(tool, Vector3(x, lip.y - 0.25, 0.89), Vector3(0.15, 0.13, 0.48), iron)
+		_ladder_bar(tool, Vector3(x, lip.y - 0.25, 0.80), Vector3(0.31, 0.42, 0.08), steel)
+	for i in RUNGS:
+		# Плоскость перекладины горизонтальна, её край доходит до траектории ног.
+		var at := heel.lerp(lip, float(i + 1) / RUNGS) + Vector3(0, -0.067, -0.035)
+		var wood := Color(WOOD[i % WOOD.size()])
+		_ladder_bar(tool, at, Vector3(0.134, HALF * 2, 0.18), wood, Basis(Vector3.FORWARD, PI * 0.5))
+	tool.index()
+	return tool.commit()
+
+
+## Брус со снятой фаской вдоль оси Y. Светлые рёбра читаются и со штатной камеры.
+static func _ladder_bar(tool: SurfaceTool, at: Vector3, size: Vector3, tint: Color, axes := Basis.IDENTITY) -> void:
+	var x := size.x * 0.5
+	var z := size.z * 0.5
+	var cut := minf(x, z) * 0.30
+	var section := [Vector2(-x + cut, -z), Vector2(x - cut, -z), Vector2(x, -z + cut), Vector2(x, z - cut),
+		Vector2(x - cut, z), Vector2(-x + cut, z), Vector2(-x, z - cut), Vector2(-x, -z + cut)]
+	var top := PackedVector3Array()
+	var bottom := PackedVector3Array()
+	for p: Vector2 in section:
+		var center := at + axes.x * p.x + axes.z * p.y
+		top.append(center + axes.y * size.y * 0.5)
+		bottom.append(center - axes.y * size.y * 0.5)
+	var color := tint.srgb_to_linear()
+	var rim := tint.lightened(0.18).srgb_to_linear()
+	for i in 8:
+		var j := (i + 1) % 8
+		_stair_face(tool, bottom[i], bottom[j], top[j], top[i], rim if i % 2 else color)
+	for i in [1, 3, 5]:
+		_stair_face(tool, top[0], top[i], top[i + 1], top[i + 2], color)
+		_stair_face(tool, bottom[0], bottom[i + 2], bottom[i + 1], bottom[i], color)
 
 
 ## Лёгкий самострел на площадке. Готовой модели нет — фигура из брусков, как колья площадки.

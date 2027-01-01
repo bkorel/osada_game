@@ -154,6 +154,7 @@ var _yards: Array[GameState.Struct] = []
 var _yards_ready := false
 var _fire_marks := {}            # цели поддержки обоих отрядов, только на хосте
 var _bands := {}                 # номер отряда -> Band
+var _decks_this_step := {}       # одному строю достаточно одного поиска доступных площадок за тик
 var _yard_paths := {}            # id лучника -> путь по двору, за стены не выходит
 var _wpath := {}                 # id работяги -> WPath
 var _pass_gen := 0               # растёт вместе с полем врагов: кэш проходимости после этого перечитывается
@@ -1125,7 +1126,7 @@ func _eject() -> void:
 		if not u.alive or u.hidden or st.hero_fits(u.pos.x, u.pos.z):
 			continue
 		# Площадка башни — клетка самой башни. Вынос принял бы её за плен и посадил расчёт на землю.
-		if st.on_platform(u):
+		if st.on_platform(u) or u.ladder >= 0 or (_shoots(u) and _feet_up(u) and _masonry_under(u.pos) != null):
 			continue
 		var spot := _eject_spot(u.pos)
 		if spot.y < -100.0:
@@ -1403,7 +1404,7 @@ func _free_watcher(near: Vector3) -> GameState.Soldier:
 func _can_serve(u: GameState.Soldier) -> bool:
 	if not u.alive or u.crew >= 0:
 		return false
-	if u.kind == "archer" and (not st.inside_walls(u.pos) or _feet_up(u)):
+	if u.ladder >= 0 or (_shoots(u) and (not st.inside_walls(u.pos) or _feet_up(u))):
 		return false
 	var band: Band = _bands.get(u.squad)
 	return band == null or band.mode == "yard"
@@ -7426,6 +7427,7 @@ func _tick_soldiers(dt: float) -> void:
 		else:
 			rest.append(u)
 	lead.append_array(rest)
+	_decks_this_step.clear()
 	for u in lead:
 		if u.kind == "worker":
 			_move_worker(u, dt)
@@ -7433,6 +7435,7 @@ func _tick_soldiers(dt: float) -> void:
 			_move_griffin(u, dt)
 		else:
 			_move_soldier(u, dt)
+	_decks_this_step.clear()
 	for id in gone:
 		_yard_paths.erase(id)
 		_wpath.erase(id)
@@ -9108,7 +9111,7 @@ func _move_soldier(u: GameState.Soldier, dt: float) -> void:
 		_move_musket(u, spec, dt)
 		return
 	# Враг у подножия не сгоняет с площадки: отход прижал бы ноги к земле прямо в кладке.
-	if _shoots(u) and not _feet_up(u) and _archer_threat(u) != null:
+	if _shoots(u) and u.ladder < 0 and not _feet_up(u) and _archer_threat(u) != null:
 		u.attack_t = -1.0
 		u.hit_done = false
 		u.target = -1
@@ -10601,14 +10604,15 @@ func _move_archer(u: GameState.Soldier, spec: Dictionary, dt: float) -> void:
 	# Пролом, ворота и чужая сторона — вниз к кромке, как раньше. Мечники сюда не заходят.
 	if _post_high(post):
 		if not _at_raised(u, post):
+			u.bow_post = -1
 			_approach_raised(u, post, float(spec["speed"]), dt)
 			return
 		u.pos = post
+		u.bow_post = st._outer_wall_at(post.x, post.z).id
 		u.moving = false
-	elif _feet_up(u):
-		# День / отряд дома: сначала вниз к кромке, потом к слоту. Не телепорт в слот и не шаг полем с высоты.
-		u.pos = _wall_foot(u.pos)
-		u.moving = true
+	elif u.ladder >= 0 or _feet_up(u):
+		u.bow_post = -1
+		_leave_wall(u, float(spec["speed"]), dt)
 		return
 	elif not from_pad:
 		pass
@@ -10664,54 +10668,106 @@ func _post_high(post: Vector3) -> bool:
 
 
 func _at_raised(u: GameState.Soldier, post: Vector3) -> bool:
-	return _feet_up(u) and _xz(u.pos, post) <= Defs.ARCHER_AT
+	return u.ladder < 0 and u.pos.distance_squared_to(post) < 0.000001
 
 
-## До внутренней кромки по двору, затем сразу на сегмент. С чужой площадки спрыгиваем во двор.
-## Снаружи поле двора не ведёт: оно кончается у стены, и стрелок остаётся у башни.
-## К площадке снаружи — через ворота, тем же обходом, что дорога домой.
-func _approach_raised(u: GameState.Soldier, post: Vector3, speed: float, dt: float) -> void:
-	var foot := _wall_foot(post)
-	if _feet_up(u) and _xz(u.pos, post) > Defs.ARCHER_AT:
-		if _step_wall_top(u, post, speed, dt):
-			return
-		u.pos = foot
-		u.moving = true
+## Пока ноги не на площадке, боец привязан к одному пролёту. Даже после
+## отзыва у самой земли его ещё нельзя отдать орудию или увести в бой.
+func _ladder_step(u: GameState.Soldier, wall: GameState.Struct, up: bool, dt: float) -> void:
+	var lip := st.ladder_end(wall, true)
+	var foot := st.ladder_end(wall, false)
+	var deck := Vector3(wall.pos.x, lip.y, wall.pos.z)
+	var goal := deck if up else foot
+	if up and u.pos.y < lip.y - 0.001:
+		goal = lip
+	elif not up and u.pos.y >= lip.y - 0.001 and u.pos.distance_squared_to(lip) > 0.000001:
+		goal = lip
+	var speed := Defs.LADDER_SPEED
+	if u.slow > 0.0:
+		speed *= maxf(u.slow_mul, 0.05)
+	_face_soldier(u, goal if st.is_stair_wall(wall) else u.pos - st._wall_inward(wall), dt)
+	u.pos = u.pos.move_toward(goal, speed * dt)
+	u.moving = true
+	var end := deck if up else foot
+	u.ladder = -1 if u.pos.distance_squared_to(end) <= 0.000001 else wall.id
+
+
+func _leave_wall(u: GameState.Soldier, speed: float, dt: float) -> void:
+	if u.ladder >= 0:
+		_ladder_step(u, st.structs[u.ladder], false, dt)
 		return
+	var wall := st.struct_at(WorldMap.cell_of(u.pos.x, u.pos.z))
+	if wall != null and wall.kind == "wall":
+		var access := st.ladder_access(wall)
+		if access == wall:
+			_ladder_step(u, wall, false, dt)
+			return
+		if access != null and wall.alive():
+			var landing := access.pos
+			landing.y = st.ground(landing.x, landing.z) + st._wall_deck(access)
+			if _step_wall_top(u, landing, speed, dt):
+				return
+	# При перестройке стены в ворота или утрате опоры отходим к свободной кромке.
+	var p := u.pos
+	if absf(p.x) > absf(p.z):
+		p.x = signf(p.x) * Defs.WALL
+	else:
+		p.z = signf(p.z) * Defs.WALL
+	u.pos = u.pos.move_toward(_wall_foot(p), Defs.LADDER_SPEED * dt)
+	u.moving = true
+
+
+## С чужой стены сначала спускаемся у прежнего поста. Снаружи, как и
+## раньше, заходим через ворота, а не пытаемся залезть со стороны поля.
+func _approach_raised(u: GameState.Soldier, post: Vector3, speed: float, dt: float) -> void:
+	var wall := st._outer_wall_at(post.x, post.z)
+	var access := st.ladder_access(wall) if wall != null else null
+	if u.ladder >= 0:
+		var current := st.structs[u.ladder]
+		_ladder_step(u, current, access == current, dt)
+		return
+	if _feet_up(u):
+		if not _step_wall_top(u, post, speed, dt):
+			_leave_wall(u, speed, dt)
+		return
+	if access == null:
+		u.moving = false
+		return
+	var foot := st.ladder_end(access, false)
 	if not st.inside_walls(u.pos):
 		_approach_from_out(u, foot, dt)
-		return
-	if _xz(u.pos, foot) <= 1.0:
-		u.pos = post
-		u.moving = false
-		return
-	var via := _yard_via(u, foot)
-	_step_inside(u, via, speed, dt)
+	elif u.pos.distance_squared_to(foot) < 0.000001:
+		_ladder_step(u, access, true, dt)
+	elif _xz(u.pos, foot) <= 0.3:
+		u.pos = u.pos.move_toward(foot, speed * dt)
+		u.moving = true
+	else:
+		_step_inside(u, _yard_via(u, foot), speed, dt)
 
 
-## Уже на площадке — к посту той же стороны по живой кладке. Пролом и башня не мост: тогда зовущий спускает к кромке.
+## Живую кладку проверяем до цели: у пролома развернуться к лестнице надо
+## заранее, иначе боец будет по кругу идти на край и возвращаться на стену.
 func _step_wall_top(u: GameState.Soldier, post: Vector3, speed: float, dt: float) -> bool:
-	var here := _masonry_under(u.pos)
-	var there := _masonry_under(post)
-	if here == null or there == null or here.kind != "wall" or there.kind != "wall":
+	var here := st._outer_wall_at(u.pos.x, u.pos.z)
+	var there := st._outer_wall_at(post.x, post.z)
+	if here == null or there == null or st.ring_side(here) != st.ring_side(there):
 		return false
-	if st.ring_side(here) != st.ring_side(there):
+	var dist := here.pos.distance_to(there.pos)
+	var axis := here.pos.direction_to(there.pos)
+	var offset := Defs.CELL * 2.0
+	while offset < dist:
+		var p := here.pos + axis * offset
+		if st._outer_wall_at(p.x, p.z) == null:
+			return false
+		offset += Defs.CELL * 2.0
+	var np := u.pos.move_toward(post, speed * dt)
+	var nxt := st._outer_wall_at(np.x, np.z)
+	if nxt == null:
 		return false
-	var along_x := st.ring_side(here) <= 1
-	var delta := (post.x - u.pos.x) if along_x else (post.z - u.pos.z)
-	# Последний шаг короче допуска: иначе зовущий примет «не идём» за сход во двор.
-	if absf(delta) <= Defs.ARCHER_AT:
-		u.pos = post
-		u.moving = false
-		return true
-	var axis := Vector3(signf(delta), 0.0, 0.0) if along_x else Vector3(0.0, 0.0, signf(delta))
-	var dist := minf(speed * dt, absf(delta))
-	var np := u.pos + axis * dist
-	var nxt := _masonry_under(np)
-	if nxt == null or nxt.kind != "wall" or st.ring_side(nxt) != st.ring_side(here):
-		return false
-	var deck := Defs.WALL2_TOP if nxt.tier >= 2 else Defs.WALL_TOP
-	u.pos = Vector3(np.x, st.ground(np.x, np.z) + deck, np.z)
+	# Между ярусами высоту набираем постепенно, даже на стыке двух клеток.
+	var deck := st.ground(np.x, np.z) + st._wall_deck(nxt)
+	np.y = move_toward(u.pos.y, deck, Defs.LADDER_SPEED * dt)
+	u.pos = np
 	u.moving = true
 	_face_soldier(u, post, dt)
 	return true
@@ -10982,7 +11038,7 @@ func _side_platforms(side: int, near: Vector3) -> Array[GameState.Struct]:
 	for s: GameState.Struct in st.structs:
 		if s.kind != "wall" or s.tier < 2 or not s.alive():
 			continue
-		if _side_of(s.pos) != side:
+		if _side_of(s.pos) != side or st.ladder_access(s) == null:
 			continue
 		list.append(s)
 	list.sort_custom(func(a: GameState.Struct, b: GameState.Struct) -> bool:
@@ -11028,7 +11084,27 @@ func _bow_place(u: GameState.Soldier, anchor: Vector3, ordered: bool) -> Vector3
 			index = i
 			break
 	var side := _side_of(anchor)
-	var plats := _side_platforms(side, anchor)
+	var key := Vector3(anchor.x, -1.0 if ordered else float(u.squad), anchor.z)
+	var plats: Array[GameState.Struct]
+	if _decks_this_step.has(key):
+		plats = _decks_this_step[key]
+	else:
+		plats = _side_platforms(side, anchor)
+		# Выживший продолжает прикрывать отряд с занятого поста. Иначе
+		# из-за потери соседа он мог обойти ворота и пропустить ответный залп.
+		var occupied := {}
+		for i in mini(mates.size(), plats.size()):
+			var held := mates[i].bow_post
+			if held < 0 or occupied.has(held):
+				continue
+			var j := plats.find(st.structs[held])
+			if j < 0:
+				continue
+			var spare := plats[i]
+			plats[i] = plats[j]
+			plats[j] = spare
+			occupied[held] = true
+		_decks_this_step[key] = plats
 	if index < plats.size():
 		var seg: GameState.Struct = plats[index]
 		return Vector3(seg.pos.x, st.ground(seg.pos.x, seg.pos.z) + Defs.WALL2_TOP, seg.pos.z)

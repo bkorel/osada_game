@@ -371,6 +371,8 @@ class Roster:
 		if st.has_building("watchtower"):
 			posts += " · Вышки %d" % caps.archer_tower
 		lines.append(posts)
+		if caps.archer_climbing > 0:
+			lines.append("На лестнице %d" % caps.archer_climbing)
 		return lines
 
 	## Живая постройка важнее руин: предел и таймер читаем у той, что стоит.

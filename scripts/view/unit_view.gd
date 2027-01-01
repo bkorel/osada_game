@@ -51,6 +51,7 @@ var _flash := 0.0
 var _flash_peak := 0.0
 const FLASH_TIME := 0.14
 var _reaction: HitReaction
+var _ladder: LadderPose
 var _marks := true             # полоска, силуэт и вспышка; в серой зоне у врага выключены
 var _goal := Vector3.ZERO
 var _goal_yaw := 0.0
@@ -995,6 +996,123 @@ func follow(pos: Vector3, yaw: float, moving: bool, dt: float) -> void:
 		_reaction.advance(dt, busy())
 
 
+## Лестница нужна только тем, кто сейчас на ней виден. Шаг привязан к высоте
+## фигуры после сглаживания, поэтому при спуске движение идёт точно в обратную сторону.
+func ladder_pose(active: bool, rise: float) -> void:
+	if not active or _dead or _offscreen:
+		if _ladder != null:
+			_ladder.active = false
+		return
+	if _ladder == null:
+		var rig := model.find_child("Skeleton3D", true, false) as Skeleton3D
+		if rig == null:
+			return
+		_ladder = LadderPose.new()
+		if not _ladder.bind_rig(rig, model.name == "longbow"):
+			_ladder.free()
+			_ladder = null
+			return
+		rig.add_child(_ladder)
+	_ladder.rise = rise
+	_ladder.active = true
+
+
+class LadderPose extends SkeletonModifier3D:
+	const STEP := Defs.WALL2_TOP / Defs.LADDER_RUNGS
+	const SLOPE := (Defs.LADDER_BASE - Defs.LADDER_LIP) / Defs.WALL2_TOP
+	var rise: float
+	var hips: int
+	var spine: int
+	var head: int
+	var bow: int
+	var arrow: int
+	var mage: bool
+	var sling: Transform3D
+	var legs: Array[int]
+	var arms: Array[int]
+
+	func bind_rig(rig: Skeleton3D, longbow: bool) -> bool:
+		hips = rig.find_bone("Hips")
+		head = rig.find_bone("head")
+		bow = rig.find_bone("Bow")
+		arrow = rig.find_bone("Arrow_2")
+		# У длинного лука плечо выше головы, отводим его вбок от капюшона.
+		sling.basis = Basis(Vector3.BACK, -0.28 if longbow else 0.0) * Basis(Vector3.UP, PI * 0.5)
+		sling.basis = Basis(Vector3.RIGHT, -0.11) * sling.basis
+		sling.origin = Vector3(-0.23, 0.80, 0.57 if longbow else 0.425)
+		mage = rig.find_bone("Spine02") >= 0
+		spine = rig.find_bone("Spine02" if mage else "Spine")
+		for foot: String in (["LeftFoot", "RightFoot"] if mage else ["Foot.L", "Foot.R"]):
+			legs.append(rig.find_bone(foot))
+		arms = [rig.find_bone("hand_l"), rig.find_bone("hand_r")]
+		# При смене модели с другой арматурой сохраняем обычную походку.
+		for tip: int in arms + legs:
+			if tip < 0 or rig.get_bone_parent(tip) < 0 or rig.get_bone_parent(rig.get_bone_parent(tip)) < 0:
+				return false
+		return hips >= 0 and spine >= 0 and head >= 0
+
+	func _process_modification_with_delta(_delta: float) -> void:
+		var rig := get_skeleton()
+		var step := rise / STEP
+		# У мага скелет развёрнут вокруг вертикали, руки в исходной Т-позе.
+		var back := -0.28 if mage else 0.33
+		rig.reset_bone_poses()
+		rig.set_bone_pose_position(hips, rig.get_bone_rest(hips).origin + Vector3(0, -0.055, back))
+		_turn(rig, spine, -0.23 if mage else -0.25, 0.0)
+		_turn(rig, head, 0.13, 0.0)
+		for side in 2:
+			var foot := fposmod(step + side - 0.12, 2.0)
+			var hand := fposmod(step + side + (1.0 if mage else 1.26), 2.0)
+			var y := (0.88 - foot + 2.0 * smoothstep(1.0, 2.0, foot)) * STEP
+			var z := (0.09 if mage else 0.135) - y * SLOPE + _swing(foot)
+			_bend(rig, legs[side], y + 0.12, z, false, side)
+			y = ((4.0 if mage else 3.74) - hand + 2.0 * smoothstep(1.0, 2.0, hand)) * STEP
+			z = (0.085 if mage else 0.045) - y * SLOPE + _swing(hand)
+			_bend(rig, arms[side], y - 0.055, z, true, side)
+		# Тетива и древко едут вместе с луком, пока обе руки заняты.
+		if bow >= 0:
+			if arrow >= 0:
+				rig.set_bone_pose_scale(arrow, Vector3.ONE * 0.001)
+			rig.set_bone_global_pose(bow, sling)
+
+	# Первую половину цикла держимся за перекладину, вторую проносим руку
+	# или ногу мимо соседней, чтобы не задевать её при перехвате.
+	func _swing(t: float) -> float:
+		return 0.12 * sin(PI * maxf(0.0, t - 1.0))
+
+	func _bend(rig: Skeleton3D, tip: int, y: float, z: float, arm: bool, side: int) -> void:
+		var joint := rig.get_bone_parent(tip)
+		var base := rig.get_bone_parent(joint)
+		var start := rig.get_bone_global_pose(base).origin
+		var dy := start.y - y
+		var dz := (-start.z if mage else start.z) - z
+		var a := rig.get_bone_rest(joint).origin.length()
+		var b := rig.get_bone_rest(tip).origin.length()
+		# Решаем треугольник в плоскости шага. За пределом досягаемости
+		# локоть или колено распрямляется, длина костей остаётся исходной.
+		var d := clampf(Vector2(dy, dz).length(), absf(a - b) + 0.01, a + b - 0.003)
+		var angle := atan2(dz, dy)
+		var bend := -1.0 if arm else 1.0
+		var first := angle + bend * acos(clampf((d * d + a * a - b * b) / (2.0 * d * a), -1.0, 1.0))
+		var last := angle - bend * acos(clampf((d * d + b * b - a * a) / (2.0 * d * b), -1.0, 1.0))
+		if arm:
+			var s := 1.0 if side == 0 else -1.0
+			_turn(rig, base, first, s * (1.14 if mage else 0.10))
+			_turn(rig, joint, last, s * (1.57 if mage else 0.11))
+			_turn(rig, tip, 2.05, s * (1.58 if mage else 0.0))
+		else:
+			_turn(rig, base, first - (0.15 if mage else 0.0), 0.0)
+			_turn(rig, joint, last + (0.16 if mage else 0.0), 0.0)
+			_turn(rig, tip, -0.10, 0.0)
+
+	func _turn(rig: Skeleton3D, bone: int, pitch: float, roll: float) -> void:
+		var pose := rig.get_bone_global_pose(bone)
+		var axis := -1.0 if mage else 1.0
+		var turn := Basis(Vector3.RIGHT, pitch * axis) * Basis(Vector3.BACK, roll * axis)
+		pose.basis = turn * rig.get_bone_global_rest(bone).basis
+		rig.set_bone_global_pose(bone, pose)
+
+
 ## В bar.gdshader базис фигуры заменён осями камеры, размер задаёт сама сетка.
 func health_rect(cam: Camera3D) -> Rect2:
 	if _bar == null or not _bar.is_visible_in_tree():
@@ -1236,6 +1354,8 @@ func die(bury: bool = true, ground_y: float = NAN, settled: bool = false) -> voi
 	if hero_tools != null:
 		hero_tools.reset_actions()
 	_dead = true
+	if _ladder != null:
+		_ladder.active = false
 	_clear_impact()
 	if _shooter != null:
 		_shooter.set_glint(-1.0)
