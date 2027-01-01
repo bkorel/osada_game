@@ -107,7 +107,7 @@ static func cue(st: GameState, kind: String, a: Variant, b: Variant) -> String:
 static func fire(weapon: String) -> String:
 	if weapon == "ballista":
 		return "ballista_shot"
-	if weapon in ["catapult", "yard_cannon", "field_cannon"]:
+	if weapon in ["catapult", "cannon", "yard_cannon", "field_cannon"]:
 		return "cat_shot"
 	return ""
 

@@ -346,6 +346,7 @@ func _suite() -> bool:
 	ok = _run("bark_pool", _bark_pool) and ok
 	ok = _run("voice_name", _voice_name) and ok
 	ok = _run("hit_cue", _hit_cue) and ok
+	ok = _run("cannon_pan", _cannon_pan) and ok
 	ok = _run("combat_pan", _combat_pan) and ok
 	ok = _run("combat_release_fx", _combat_release_fx) and ok
 	ok = _run("combat_magic_fx", _combat_magic_fx) and ok
@@ -28133,6 +28134,28 @@ func _escort_dusk() -> bool:
 	sim._tick_phase(0.1)
 	print("  обоз разбит, пропажа врагов учтена, после ночи день ", st.day)
 	return st.day == 6 and st.call("escort_entry", h).is_empty() and st.get("escort").is_empty() and st.get("rescued") == [0, 0, 0, 0] and st.stock.wood == wood
+
+
+func _cannon_pan() -> bool:
+	var sfx := Sfx.new()
+	sfx.st = GameState.new(WorldMap.new(7))
+	var h := Sim.new(sfx.st, 7).add_hero(1)
+	sfx.hear_id = h.id
+	sfx.camera_right = Vector3.RIGHT
+	sfx.seen = func(_x: float, z: float) -> bool: return z <= h.pos.z
+	sfx.on_fire("catapult", h.pos)
+	sfx.on_fire("field_cannon", h.pos + Vector3.LEFT * 6)
+	sfx.on_fx("cannon_fire", h.pos + Vector3.RIGHT * 5, Vector3.FORWARD, 1)
+	sfx.on_fx("cannon_fire", h.pos + Vector3.RIGHT * 6, Vector3.FORWARD, 2)
+	sfx.on_fire("yard_cannon", h.pos + Vector3(-4, 0, 1))
+	var q := sfx._combat_pending
+	var ok := q.size() == 4 and q.has("cat_shot") and q.has("cannon_left") and q.has("cannon_right") and q.has("cannon_center")
+	if ok:
+		ok = q.cannon_left.pan < 0.0 and q.cannon_right.pan > 0.0 and is_zero_approx(q.cannon_center.pan) \
+			and q.cannon_right.pitch < q.cannon_left.pitch and q.cannon_left.pitch < q.cat_shot.pitch
+	print("  Орудия · стороны и катапульта ", q.keys())
+	sfx.free()
+	return ok
 
 
 func _combat_pan() -> bool:

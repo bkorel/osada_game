@@ -306,14 +306,15 @@ func cue_length(name: String) -> float:
 
 
 ## Один клип на группу совпавших ударов или выстрелов, на громкости ближайшего.
-func _queue_combat(name: String, gain: float, pitch: float = 1.0, priority: Priority = Priority.EFFECT, pan: float = 0.0) -> bool:
+func _queue_combat(name: String, gain: float, pitch: float = 1.0, priority: Priority = Priority.EFFECT, pan: float = 0.0, group := "") -> bool:
 	if not has_cue(name):
 		return false
 	if gain > MIN_GAIN:
 		var now := Time.get_ticks_msec()
-		_flush_combat(name, now)
-		if _combat_pending.has(name):
-			var pending: Dictionary = _combat_pending[name]
+		var key := name if group.is_empty() else group
+		_flush_combat(key, now)
+		if _combat_pending.has(key):
+			var pending: Dictionary = _combat_pending[key]
 			# Сторона учитывает весь залп, даже если первый и самый громкий слева.
 			pending["weight"] += gain
 			pending["pan"] = lerpf(pending["pan"], pan, gain / float(pending["weight"]))
@@ -325,16 +326,17 @@ func _queue_combat(name: String, gain: float, pitch: float = 1.0, priority: Prio
 				pending["pitch"] = pitch
 				pending["priority"] = priority
 		else:
-			_combat_pending[name] = {"until": now + COMBAT_WINDOW_MS, "gain": gain,
+			_combat_pending[key] = {"clip": name, "until": now + COMBAT_WINDOW_MS, "gain": gain,
 				"pitch": pitch, "priority": priority, "pan": pan, "weight": gain}
 	return true
 
 
-func _flush_combat(name: String, now: int) -> void:
-	var pending: Dictionary = _combat_pending.get(name, {})
+func _flush_combat(key: String, now: int) -> void:
+	var pending: Dictionary = _combat_pending.get(key, {})
 	if pending.is_empty() or now < int(pending["until"]):
 		return
-	_combat_pending.erase(name)
+	_combat_pending.erase(key)
+	var name: String = pending.clip
 	play(name, float(pending["gain"]) * float(COMBAT_GAIN.get(name, 1.0)), pending["pitch"], pending["priority"], pending["pan"])
 
 
@@ -349,6 +351,9 @@ func on_fx(kind: String, pos: Vector3, a: Variant, b: Variant) -> void:
 	var replaced := _replaced_cue
 	_replaced_cue = ""
 	if not replaced.is_empty() and cue == replaced:
+		return
+	if kind == "cannon_fire":
+		on_fire("cannon", pos)
 		return
 	if kind == "ability":
 		_ability(pos, a, b)
@@ -533,6 +538,14 @@ func on_fire(weapon: String, at: Vector3) -> void:
 	var far := _hear_mul(at)
 	var name := SfxCombat.fire(weapon)
 	var pan := _pan_at(at)
+	if weapon in ["cannon", "field_cannon", "yard_cannon"]:
+		# Два встречных залпа не должны сливаться в центре. Внутри одного фланга
+		# оставляем общий звук батареи. В тумане сторона намеренно неизвестна.
+		var side := "left" if pan < -0.1 else ("right" if pan > 0.1 else "center")
+		var pitch := 0.87 if weapon == "field_cannon" else 0.72
+		var clip := name if has_cue(name) else "catapult"
+		_queue_combat(clip, far * 0.76, pitch, Priority.EFFECT, pan, "cannon_" + side)
+		return
 	if _queue_combat(name, far, 1.0, Priority.EFFECT, pan):
 		return
 	if weapon == "ballista":
