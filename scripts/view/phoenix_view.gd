@@ -53,6 +53,8 @@ func _init(in_shell := false) -> void:
 	_egg.visible = in_shell
 	_bird.visible = not in_shell
 	_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	# За зубцами остаются только подсказка и силуэт уже замеченного яйца.
+	_label.no_depth_test = true
 	_label.font_size = 38
 	_label.pixel_size = 0.012
 	_label.outline_size = 11
@@ -244,7 +246,11 @@ func animate(st: GameState, e: GameState.Enemy, fog: FogView, dt: float, hints: 
 	var hatch := 1.0 - smoothstep(0.0, 0.7, e.egg_time) if egg else 0.0
 	_egg.visible = egg
 	_bird.visible = not egg or hatch > 0.0
-	_label.visible = egg and hints
+	if _label.visible != (egg and hints):
+		_label.visible = egg and hints
+		var tint := Color(1.0, 0.48, 0.08, 0.68) if _label.visible else Color.TRANSPARENT
+		for piece: MeshInstance3D in _egg.get_children():
+			piece.set_instance_shader_parameter("xray", tint)
 	_bar.position.y = 2.66 if egg else 3.65
 	if egg:
 		_label.text = "Разбейте яйцо · %d с" % ceili(e.egg_time)
