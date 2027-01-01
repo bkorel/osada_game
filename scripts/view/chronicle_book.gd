@@ -365,7 +365,10 @@ func _camp_row(p: Vector2, width: float, base: int, text: String) -> void:
 		draw_circle(pin, 6.5, tint if j < report[1] else EDGE, j < report[1], -1.0 if j < report[1] else 1.6, true)
 		if j >= report[1] and j < report[1] + report[3]:
 			draw_line(pin + Vector2(-5, 5), pin + Vector2(5, -5), JADE, 2.5, true)
-	_wrap(p + Vector2(52, 50), text, 17, ASH if old else PAPER, width - 52, 2)
+	var forecast := String(report[5]) if report.size() > 5 else ""
+	_wrap(p + Vector2(52, 50), text, 17, ASH if old else PAPER, width - 52, 2 if forecast.is_empty() else 1)
+	if not forecast.is_empty():
+		_wrap(p + Vector2(52, 73), forecast, 16, ASH if old else HONEY, width - 52, 1)
 
 
 func _draw() -> void:
@@ -402,7 +405,7 @@ func _draw() -> void:
 	if page.get("tab") == "camps":
 		_line(Vector2(x, 52), "Подготовка лагерей", 27, PAPER)
 		var reports := st.camp_notes()
-		_wrap(Vector2(x, 96), "Запасы, носильщики и строители усиливают мастерские на рассвете. Снесённый дом теряет все ступени.", 18, ASH, w, 2)
+		_wrap(Vector2(x, 96), "Запасы, носильщики и строители усиливают мастерские. Снос сбрасывает ступени. После налёта лагерь может отложить стройку ради ремонта.", 18, ASH, w, 2)
 		if reports.is_empty():
 			_wrap(Vector2(x, 205), "Подойди днём к воротам лагеря, чтобы увидеть обе мастерские. Дозорные на вышках видят отряды, но не запасы.", 21, HONEY, w, 4)
 		var i := 0

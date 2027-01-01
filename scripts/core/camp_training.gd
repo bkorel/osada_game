@@ -120,8 +120,13 @@ func observe(sim: Sim) -> void:
 				peak += int(_best.get(shop.id, 0))
 			if seen and count > 0:
 				var rank := level(st, base)
-				var record := [st.day, rank, count * Defs.CAMP_RESERVES.size(), peak - rank, live]
-				if not st.camp_intel.has(base):
+				var forecast := st.camp_forecast(base)
+				var record := [st.day, rank, count * Defs.CAMP_RESERVES.size(), peak - rank, live, forecast]
+				var old: Array = st.camp_intel.get(base, [])
+				if forecast != "" and (old.size() < 6 or old[5] != forecast):
+					for id: int in st.heroes:
+						sim._say(id, "%s · %s" % [Defs.CAMP_SIDES[base], forecast])
+				elif old.is_empty():
 					sim._say(h.id, "%s · Лагерь разведан. J — дневник" % Defs.CAMP_SIDES[base])
-				if st.camp_intel.get(base) != record:
+				if old != record:
 					sim._emit(["camp_intel", base, record])

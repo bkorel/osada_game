@@ -697,6 +697,8 @@ func _suite() -> bool:
 	ok = _run("camp_supplies", _camp_supplies) and ok
 	ok = _run("camp_reserve", _camp_reserve) and ok
 	ok = _run("camp_notes", _camp_notes) and ok
+	ok = _run("camp_priority", _camp_priority) and ok
+	ok = _run("camp_priority_limits", _camp_priority_limits) and ok
 	ok = _run("camp_raid", _camp_raid) and ok
 	ok = _run("camp_alarm", _camp_alarm) and ok
 	ok = _run("camp_attacks", _camp_attacks) and ok
@@ -26615,6 +26617,105 @@ func _camp_reserve() -> bool:
 	_camp_morning(sim)
 	print("  после дневных заявок на рассвете восстановлена дальняя мастерская ", far.alive())
 	return far.alive() and st.base_stock[0] == {"wood": 0, "stone": 0, "iron": 0}
+
+
+## Одинаковые руины и запас на одну стройку. На юге дом снёс герой,
+## на западе такой же урон без участия героя не меняет очередь.
+func _camp_priority() -> bool:
+	var map := WorldMap.new(7)
+	for kind: String in ["camp_hauler", "camp_builder"]:
+		var sim := _camp_mature(map)
+		var st := sim.st
+		var h := sim.add_hero(1)
+		var mate := sim.add_hero(2)
+		h.pos = sim._base_gate(0)
+		mate.pos = sim._base_gate(1)
+		for i in 2:
+			var fence := _camp_of(st, i, "camp_palisade")
+			fence.built = false
+			fence.blocks = false
+			st.base_stock[i] = Defs.STRUCT[kind].cost.duplicate()
+		var mirror := GameState.new(map)
+		mirror.unpack_full(st.pack_full())
+		sim.events.clear()
+		var seed_before := sim.rng.state
+		for i in 2:
+			var house := _camp_of(st, i, kind)
+			sim._damage_struct(house, house.hp, house.pos, "sword", h.id if i == 0 else -1)
+		sim._camp_training.observe(sim)
+		sim._camp_training.observe(sim)
+		var seen := st.camp_intel.duplicate(true)
+		var late := GameState.new(map)
+		late.unpack_full(bytes_to_var(var_to_bytes(st.pack_full())))
+		var warned: Array[int] = []
+		for ev in sim.events:
+			mirror.apply(bytes_to_var(var_to_bytes(ev)))
+			if ev[0] == "say" and "частокол" in ev[2]:
+				warned.append(ev[1])
+		var home := _camp_of(st, 0, kind)
+		for client: GameState in [mirror, late]:
+			if st.struct_event(home) != client.struct_event(client.structs[home.id]):
+				return false
+		sim.events.clear()
+		_camp_morning(sim)
+		for ev in sim.events:
+			mirror.apply(bytes_to_var(var_to_bytes(ev)))
+		var other := _camp_of(st, 1, kind)
+		print("  ", kind, " после налёта ", home.alive(), ", без налёта ", other.alive(), ", разведка ", seen)
+		if not home.alive() or other.alive() or _camp_of(st, 0, "camp_palisade").alive() or not _camp_of(st, 1, "camp_palisade").alive():
+			return false
+		if warned != [1, 2] or st.struct_event(home) != mirror.struct_event(mirror.structs[home.id]):
+			return false
+		if st.base_stock[0].wood != 0 or st.base_stock[0].stone != 0 or sim.rng.state != seed_before:
+			return false
+		if seen != mirror.camp_intel or seen != late.camp_intel or seen[0].size() < 6 or seen[1][5] != "":
+			return false
+		var house_name := "барака носильщиков" if kind == "camp_hauler" else "дома строителя"
+		if not house_name in seen[0][5] or not "частокол" in seen[0][5]:
+			return false
+	return true
+
+
+## Цена ремонта защищена от дневной стройки. Разрушенная мастерская важнее,
+## но смена плана за пределами обзора не должна задним числом менять дневник.
+func _camp_priority_limits() -> bool:
+	var sim := _camp_mature(WorldMap.new(7))
+	var st := sim.st
+	var h := sim.add_hero(1)
+	h.pos = sim._base_gate(0)
+	var builder := _camp_of(st, 0, "camp_builder")
+	var shop := _camp_of(st, 0, "camp_workshop")
+	var empty := _camp_of(st, 0, "camp_hauler")
+	empty.built = false
+	empty.blocks = false
+	sim._damage_struct(builder, builder.hp, builder.pos, "sword", h.id)
+	st.base_stock[0] = Defs.STRUCT.camp_builder.cost.duplicate()
+	sim._camp_raise_base(0, Defs.TICK)
+	sim._camp_training.observe(sim)
+	var seen: Array = st.camp_intel[0]
+	if st.camp_raising(empty) or seen.size() < 6 or not "дома строителя" in seen[5]:
+		return false
+	h.pos = Vector3.ZERO
+	st.base_stock[0] = Defs.STRUCT.camp_workshop.cost.duplicate()
+	sim._damage_struct(shop, shop.hp, shop.pos)
+	sim._camp_training.observe(sim)
+	if st.camp_intel[0] != seen:
+		return false
+	h.pos = sim._base_gate(0)
+	sim._camp_training.observe(sim)
+	if st.camp_intel[0][5] != "":
+		return false
+	_camp_morning(sim)
+	if not shop.alive() or builder.alive():
+		return false
+	# Пропущенная льгота не переносится на второй рассвет.
+	var fence := _camp_of(st, 0, "camp_palisade")
+	fence.built = false
+	fence.blocks = false
+	st.base_stock[0] = Defs.STRUCT.camp_builder.cost.duplicate()
+	_camp_morning(sim)
+	print("  план обновлён после разведки, восстановлена мастерская, следующим утром частокол ", fence.alive())
+	return fence.alive() and not builder.alive()
 
 
 func _camp_notes() -> bool:

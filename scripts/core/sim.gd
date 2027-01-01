@@ -2339,27 +2339,11 @@ func _camp_build_all() -> void:
 				_post_watch(s)
 
 
-## Первый по счёту пустой или разрушенный слот базы, на который хватает склада.
-## Не хватает — слот пропускаем: дешёвый частокол не ждёт, пока копят на казарму.
-## Уже оплаченный недострой пропускаем: рассвет не платит за него второй раз.
+## Номер дня на рассвете уже сменился, учитываем налёты минувших суток.
 func _camp_build(base_i: int) -> void:
-	# Дальняя мастерская на карте идёт после частокола. Если на ремонт
-	# уже накопили, пустая секция забора не должна его опередить.
-	for shop in st.camp_workshops:
-		if shop.camp == base_i and shop.built and not shop.alive() and _camp_pay(base_i, Defs.STRUCT.camp_workshop.cost):
-			_camp_finish(shop)
-			return
-	for s: GameState.Struct in st.structs:
-		if s.camp != base_i or s.kind == "camp_watch" or (s.built and s.alive()):
-			continue
-		if _camp_raising(s):
-			continue
-		var info: Dictionary = Defs.STRUCT[s.kind]
-		var cost: Dictionary = info["cost"]
-		if not _camp_pay(base_i, cost):
-			continue
+	var s := st.camp_dawn_plan(base_i, st.day - 1)[0]
+	if s != null and _camp_pay(base_i, Defs.STRUCT[s.kind].cost):
 		_camp_finish(s)
-		return
 
 
 ## Первыми нужны носильщики. Затем дозор, иначе дома строителя каждый раз
@@ -2392,9 +2376,9 @@ func _camp_raise_base(base_i: int, dt: float) -> void:
 	for s: GameState.Struct in _camp_sites[base_i]:
 		if _camp_raising(s):
 			raising.append(s)
-		elif s.kind == "camp_workshop" and not s.alive():
-			missing = true
-			ruined = ruined or s.built
+		elif not s.alive():
+			missing = missing or s.kind == "camp_workshop"
+			ruined = ruined or st.camp_urgent(s, st.day)
 	if missing:
 		_camp_training.trade(self, base_i)
 	for site: GameState.Struct in raising:
@@ -2402,6 +2386,12 @@ func _camp_raise_base(base_i: int, dt: float) -> void:
 	var room := cap - raising.size()
 	if room <= 0:
 		return
+	# Если уже накопили на срочный ремонт, не тратим его цену на дневную стройку.
+	var reserve: Dictionary = {}
+	if ruined:
+		var first := st.camp_dawn_plan(base_i, st.day)[0]
+		if first != null and st.camp_urgent(first, st.day):
+			reserve = Defs.STRUCT[first.kind].cost
 	var started := 0
 	for s: GameState.Struct in _camp_sites[base_i]:
 		if started >= room:
@@ -2415,7 +2405,7 @@ func _camp_raise_base(base_i: int, dt: float) -> void:
 			continue
 		var info: Dictionary = Defs.STRUCT[s.kind]
 		var cost: Dictionary = info["cost"]
-		if not _camp_pay(base_i, cost, ruined):
+		if not _camp_pay(base_i, cost, reserve):
 			continue
 		s.built = false
 		s.blocks = false
@@ -2452,17 +2442,15 @@ func _camp_work(s: GameState.Struct, dt: float) -> void:
 		_struct_changed(s)
 
 
-func _camp_pay(base_i: int, cost: Dictionary, keep_shop: bool = false) -> bool:
+func _camp_pay(base_i: int, cost: Dictionary, reserve: Dictionary = {}) -> bool:
 	var bag: Dictionary = st.base_stock[base_i]
 	if not Defs.can_pay(bag, cost):
 		return false
 	var next: Dictionary = bag.duplicate()
 	for key in cost:
 		next[key] = int(next[key]) - int(cost[key])
-	if keep_shop:
-		var repair: Dictionary = Defs.STRUCT.camp_workshop.cost
-		if Defs.can_pay(bag, repair) and not Defs.can_pay(next, repair):
-			return false
+	if not reserve.is_empty() and not Defs.can_pay(next, reserve):
+		return false
 	_emit(["base_stock", base_i, next])
 	return true
 
@@ -2471,6 +2459,7 @@ func _camp_pay(base_i: int, cost: Dictionary, keep_shop: bool = false) -> bool:
 ## рождение фигур берёт rng, а набор волны должен остаться прежним.
 func _camp_finish(s: GameState.Struct) -> void:
 	s.built = true
+	s.raid_day = -1
 	s.blocks = s.breakable()
 	s.hp = s.max_hp
 	s.burn = 0.0
@@ -3418,6 +3407,8 @@ func _damage_struct(s: GameState.Struct, amount: float, at: Vector3, by: String 
 	if s.kind == "camp_workshop" and s.hp <= 0.0:
 		_camp_training.ruin(s)
 	if s.camp >= 0 and s.hp < hp and st.heroes.has(hero_id):
+		if s.hp <= 0.0 and st.camp_raid_target(s):
+			s.raid_day = st.day
 		_camp_guards.alarm(self, s.camp, hero_id)
 	# Недострой ещё не преграда. Слом возвращает пустую площадку: склад уже потрачен,
 	# база заложит дом заново. Руины готового дома идут прежним путём, ниже.

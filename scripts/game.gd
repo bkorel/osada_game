@@ -2883,6 +2883,9 @@ func _struct_lines(s: GameState.Struct) -> PackedStringArray:
 		lines.append_array(hud.plan.depot_tip(s))
 	if s.kind == "camp_workshop" and s.camp >= 0:
 		_shop_tip(lines, s)
+	if s.alive() and st.camp_raid_target(s):
+		lines.append("Снос может отложить стройку")
+		lines.append("Планы на рассвет · J — Лагеря")
 	if _struct_has_tier(info, s.kind):
 		lines.append("Ярус %d" % s.tier)
 	# Орудие на башне. Стена и ворота оружия не несут — строки атаки у них нет.

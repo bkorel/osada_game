@@ -27,6 +27,7 @@ class Struct:
 	var train := 0.0               # секунды к следующему; клиенту приходит долей в снимке, не событием
 	var mode := 0                  # хижина: номер режима в hut_mode_names() (состав зависит от шахты)
 	var camp := -1                 # база фракции 0..3, чья это постройка; −1 — строение замка
+	var raid_day := -1             # когда герой разрушил барак носильщиков или дом строителя
 	var depot_wood := 0
 	var depot_stone := 0
 	var depot_iron := 0
@@ -350,7 +351,8 @@ var stock := {}
 var base_stock: Array = []        # склады четырёх баз: дерево, камень, железо. Ночь не тратит
 var camp_workshops: Array[Struct] = []
 var yards := YardSites.new()
-var camp_intel := {}              # база → день наблюдения, ступень, предел, потери, живые мастерские
+var camp_intel := {}              # база → день наблюдения, ступень, предел, потери, живые мастерские, план ремонта
+var _camp_plots: Array[Array] = [] # площадки каждой базы в порядке карты
 var _camp_support: Array[Struct] = []
 var _reinforcements: Array[String] = []
 var structs: Array[Struct] = []
@@ -463,6 +465,7 @@ func _init(p_map: WorldMap) -> void:
 	base_stock = []
 	for _base in Defs.BASES.size():
 		base_stock.append({"wood": 0, "stone": 0, "iron": 0})
+		_camp_plots.append([])
 	block.resize(Defs.GRID * Defs.GRID)
 	bridge_at.resize(Defs.GRID * Defs.GRID)
 	for i in map.structs.size():
@@ -489,6 +492,8 @@ func _init(p_map: WorldMap) -> void:
 			# Расширение хижины не должно менять исходные клетки карты.
 			s.cells = s.cells.duplicate()
 			yards.houses.append(s)
+		if s.camp >= 0:
+			_camp_plots[s.camp].append(s)
 		if s.kind == "camp_workshop":
 			camp_workshops.append(s)
 		elif Defs.CAMP_BONUS.has(s.kind):
@@ -2257,6 +2262,57 @@ func reinforcement_notes() -> Array[String]:
 	return _reinforcements.duplicate()
 
 
+## Недострой можно заложить в тот же день. После последней ночи стройки нет.
+func camp_raid_target(s: Struct) -> bool:
+	return day < Defs.NIGHTS and s.camp >= 0 and s.built and s.kind in ["camp_hauler", "camp_builder"]
+
+
+func camp_urgent(s: Struct, raid_day: int) -> bool:
+	return s.built and not s.alive() and (s.kind == "camp_workshop" or s.raid_day == raid_day)
+
+
+## На рассвете хватает времени на одну постройку. Мастерскую, как прежде,
+## восстанавливаем первой. После налёта на снабжение даём разрушенному дому
+## один рассвет вне очереди. Второй элемент — что отложили ради ремонта.
+func camp_dawn_plan(base: int, raid_day: int) -> Array[Struct]:
+	var next: Struct
+	var repair: Struct
+	for s: Struct in _camp_plots[base]:
+		if s.kind == "camp_watch" or s.alive() or camp_raising(s):
+			continue
+		if not Defs.can_pay(base_stock[base], Defs.STRUCT[s.kind].cost):
+			continue
+		if next == null:
+			next = s
+		if camp_urgent(s, raid_day):
+			if s.kind == "camp_workshop":
+				return [s, null]
+			if repair == null:
+				repair = s
+	if repair != null and repair != next:
+		return [repair, next]
+	return [next, null]
+
+
+## Разведка запоминает план при текущих запасах. Не пересчитываем его в тумане.
+func camp_forecast(base: int) -> String:
+	if day >= Defs.NIGHTS:
+		return ""
+	var plan := camp_dawn_plan(base, day)
+	var first := plan[0]
+	if first == null or first.raid_day != day:
+		return ""
+	var house := "барака носильщиков" if first.kind == "camp_hauler" else "дома строителя"
+	var text := "Утро %d · Ремонт %s." % [day + 1, house]
+	var later := plan[1]
+	if later != null:
+		var name := String(Defs.STRUCT[later.kind].name).trim_suffix(" лагеря").to_lower()
+		if later.kind == first.kind:
+			name = "второй " + name
+		text += " Подождёт %s." % name
+	return text
+
+
 ## Общее для обоих героев последнее дневное наблюдение, независимо от состава ночи.
 func camp_notes() -> Array[String]:
 	var lines: Array[String] = []
@@ -3619,6 +3675,8 @@ func apply(ev: Array) -> void:
 			# Вид меняется, когда стену прорубают воротами. Модель портала — вместе с ним,
 			# иначе клиент оставит каменный сегмент или чужие створки.
 			s.kind = String(ev[10])
+			if s.camp >= 0:
+				s.raid_day = int(ev[16]) if ev.size() > 16 else -1
 			s.model = String(ev[11])
 			if ev.size() > 12:
 				s.mode = int(ev[12])
@@ -3856,6 +3914,8 @@ func struct_event(s: Struct) -> Array:
 		ev.append(s.pos)
 	elif s.kind in YardSites.KINDS:
 		ev.append(s.yard_shift)
+	elif s.raid_day >= 0:
+		ev.append(s.raid_day)
 	return ev
 
 
