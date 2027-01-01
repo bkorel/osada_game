@@ -17,6 +17,7 @@ var _data := PackedByteArray()
 var _img: Image
 var _tex: ImageTexture
 var _wait := 0.0
+var _crater_marks: Dictionary[Vector3, bool] = {}
 
 const WATCH_LABELS := ["А", "Б"]
 const FIRE := Color("ffce63")
@@ -119,19 +120,61 @@ func _paint_buildings() -> void:
 			_data[cell * 3 + 2] = int(c.b * 255)
 
 
+## На миникарте клетка занимает чуть больше пикселя. Сначала ставим
+## знаки в самых глубоких местах, чтобы склон не закрыл центр ямы.
+func _paint_craters() -> void:
+	_crater_marks.clear()
+	var pits: Array[Vector2] = []
+	for cell: int in st.map.crater_cost:
+		if not fog.known_cell(cell):
+			continue
+		var blocked := st.map.crater_blocks(cell)
+		if not blocked and (not st.hero_can_enter(cell) or st.node_blocks(cell)):
+			continue
+		var c := Color("4c2c22") if blocked else Color("be7837")
+		_data[cell * 3] = c.r8
+		_data[cell * 3 + 1] = c.g8
+		_data[cell * 3 + 2] = c.b8
+		var p := WorldMap.cell_center(cell)
+		# Сортируем по убыванию глубины, при равной глубине — по номеру клетки.
+		pits.append(Vector2(-st.map.dug_at(p.x, p.z), cell))
+	pits.sort()
+	for pit in pits:
+		var cell := int(pit.y)
+		_mark_crater(WorldMap.cell_center(cell), st.map.crater_blocks(cell))
+
+
+func _mark_crater(p: Vector3, blocked: bool) -> void:
+	# 16 м на карте в 216 точек — 9 пикселей, чуть больше диаметра знака.
+	for other in _crater_marks:
+		if p.distance_squared_to(other) < 16.0 * 16.0:
+			return
+	_crater_marks[p] = blocked
+
+
+func _draw_craters() -> void:
+	for p in _crater_marks:
+		var at := _to_map(p)
+		var blocked: bool = _crater_marks[p]
+		var ink := Color("ff947c") if blocked else Color("ffcb62")
+		if not fog.seen(p.x, p.z):
+			ink = ink.darkened(0.38)
+		if blocked:
+			draw_circle(at, 4.2, OUTLINE, true, -1.0, true)
+			draw_line(at - Vector2(2, 2), at + Vector2(2, 2), ink, 1.6, true)
+			draw_line(at - Vector2(2, -2), at + Vector2(2, -2), ink, 1.6, true)
+		else:
+			draw_rect(Rect2(at - Vector2(3.5, 2), Vector2(7, 4)), OUTLINE)
+			draw_rect(Rect2(at - Vector2(2.5, 1), Vector2(5, 2)), ink)
+
+
 func _process(dt: float) -> void:
 	_wait -= dt
 	if _wait <= 0.0 and fog != null:
 		_wait = 0.4
 		_paint_buildings()
 		var g := Defs.GRID
-		# Учитываем только непроходимые клетки. После засыпки
-		# мелкая яма всё ещё может повышать цену пути.
-		for cell: int in st.map.crater_cost:
-			if st.map.crater_blocks(cell):
-				_data[cell * 3] = 76
-				_data[cell * 3 + 1] = 44
-				_data[cell * 3 + 2] = 34
+		_paint_craters()
 		fog.shade_minimap(_data)
 		_img.set_data(g, g, false, Image.FORMAT_RGB8, _data)
 		_tex.update(_img)
@@ -320,6 +363,7 @@ func _draw() -> void:
 		return
 	draw_rect(Rect2(Vector2(-3, -3), size + Vector2(6, 6)), Color(0.07, 0.06, 0.05, 0.9))
 	draw_texture_rect(_tex, Rect2(Vector2.ZERO, size), false)
+	_draw_craters()
 	_draw_ranges()
 	var t := Time.get_ticks_msec() * 0.001
 	var pulse := 1.0 + 0.12 * sin(t * 5.0)
