@@ -3110,6 +3110,9 @@ func _sword_hit(h: GameState.Hero) -> void:
 			continue
 		if HeroTechniques.sword_hit(self, h, e, dmg, first_hit):
 			first_hit = false
+	# Весь взмах наносит одинаковый урон, даже если он завершает испытание.
+	if not first_hit and h.combo == Defs.COMBO_DAMAGE.size():
+		HeroRelics.advance(self, h, "anvil")
 	# Постройки вражеских баз ломаются мечом по тем же правилам дуги, что и враги.
 	for s: GameState.Struct in st.structs:
 		# Недострой ещё не breakable: в сумму прочности мира он не входит,
@@ -7148,7 +7151,10 @@ func _tick_shots(dt: float) -> void:
 				if st.shot_hits_enemy(s, prev, e, block_t):
 					s.hit[e.id] = true
 					var watch := s.kind == "bolt" and s.launch >= 0 and st.structs[s.launch].kind == "watchtower"
+					var before := e.hp
 					_garrison_hit(e, s.dmg, s.kind, s.soldier_id, s.owner, "foe", watch)
+					if hero_shot and s.trial != "" and e.hp < before:
+						HeroRelics.arrow_hit(self, st.heroes[s.owner], s)
 					if s.enchant != "":
 						HeroMagic.hit(self, s.owner, s.enchant, e)
 					s.pierce -= 1

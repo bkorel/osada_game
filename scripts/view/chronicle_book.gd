@@ -317,8 +317,8 @@ func _relic(p: Vector2, slot: int, scale_by: float, ink: Color) -> void:
 			draw_arc(Vector2(4, 7), 4, -0.6, 3.4, 12, light, 1.2, true)
 	draw_set_transform(_origin())
 	if scale_by > 1.0:
-		for i in 3:
-			var at := p + Vector2((i - 1) * 15, 33)
+		for i in 4:
+			var at := p + Vector2((i - 1.5) * 14, 33)
 			draw_circle(at, 4.2, JADE if i < rank else EDGE, i < rank, 1.3 if i >= rank else -1.0, true)
 
 
@@ -465,7 +465,11 @@ func _draw() -> void:
 	if page.has("upgrade"):
 		_gifts(page, x, w)
 		return
-	_wrap(Vector2(x, 152), page.lore, 21, PAPER, w, 4)
+	var trial := page.has("trial")
+	if trial:
+		_wrap(Vector2(x, 139), page.lore, 17, PAPER, w, 2)
+	else:
+		_wrap(Vector2(x, 152), page.lore, 21, PAPER, w, 4)
 	var road_choice := page.has("paths")
 	if road_choice:
 		_roads(page.paths, Rect2(x + w - 182, 232, 180, 97))
@@ -473,18 +477,17 @@ func _draw() -> void:
 		if page.has("sunset"):
 			draw_string(get_theme_default_font(), Vector2(x + w - 182, 347), "До заката %d с" % page.sunset,
 				HORIZONTAL_ALIGNMENT_CENTER, 180, 17, HONEY)
-	elif page.has("passive"):
-		_relic_effect(Vector2(x, 194), w, page.passive, false)
-		_relic_effect(Vector2(x, 249), w, page.effect, page.needs_unlock)
-		if page.needs_unlock:
-			_wrap(Vector2(x, 320), "%s  ·  «+» за %d очк." % [page.skill_hint, page.unlock_cost], 17, HONEY, w, 1)
+	elif trial:
+		_relic_effect(Vector2(x, 171), w, page.passive, false)
+		_relic_effect(Vector2(x, 225), w, page.effect, page.needs_unlock)
+		_trial(page, x, w)
 	else:
 		_wrap(Vector2(x, 264), page.effect, 18, JADE, w, 3)
 	var visit: bool = page.get("tab") == "visit" and not page.actions.is_empty() and not st.is_night()
 	var guidance := String(page.hint)
 	if visit:
 		guidance += "\nЩелчок вдали ставит метку. На месте ты забираешь груз."
-	var hint_y := 347 if road_choice or page.has("passive") else 340
+	var hint_y := 372 if trial else (347 if road_choice else 340)
 	_wrap(Vector2(x, hint_y), guidance, 17, HONEY, w - 196 if page.has("sunset") else w, 2)
 	for i in page.actions.size():
 		var action: Dictionary = page.actions[i]
@@ -492,6 +495,8 @@ func _draw() -> void:
 		var r := Rect2(x + span * i, 389, span - 12, 88)
 		if road_choice:
 			r = r.grow_side(SIDE_TOP, 26)
+		elif trial:
+			r = Rect2(x, 405, w, 87)
 		_action_frame(r, action, i, visit)
 		if road_choice:
 			draw_rect(Rect2(r.position + Vector2(4, 6), Vector2(4, r.size.y - 12)), HONEY if i == 0 else JADE)
@@ -512,6 +517,23 @@ func _action_frame(r: Rect2, action: Dictionary, i: int, visit: bool = false) ->
 	draw_rect(r, HONEY if marked else JADE if action.ok else Color("#58646a"), false, 1.5)
 	var prefix := "◆  " if marked else ""
 	_line(r.position + Vector2(14, 30), prefix + String(action.title), 18, HONEY if marked else PAPER, r.size.x - 24)
+
+
+func _trial(page: Dictionary, x: float, w: float) -> void:
+	var t: Dictionary = page.trial
+	var ready: bool = t.count >= t.goal
+	var tint := JADE if ready else HONEY
+	_wrap(Vector2(x, 297), "Испытание  ·  " + t.task, 17, PAPER, w - 75, 1)
+	draw_string(get_theme_default_font(), Vector2(x + w - 75, 297), "%d / %d" % [t.count, t.goal],
+		HORIZONTAL_ALIGNMENT_RIGHT, 75, 17, tint)
+	draw_rect(Rect2(x, 305, w, 4), EDGE)
+	draw_rect(Rect2(x, 305, w * t.count / t.goal, 4), tint)
+	var reward: String = "На IV ступени  ·  " + t.reward
+	if ready:
+		reward = "Испытание пройдено  ·  " + ("Получена IV ступень" if t.earned else "IV ступень откроется вместе с III")
+	_wrap(Vector2(x, 329), reward, 16, JADE, w, 1)
+	if page.needs_unlock:
+		_wrap(Vector2(x, 350), "%s  ·  «+» за %d очк." % [page.skill_hint, page.unlock_cost], 17, HONEY, w, 1)
 
 
 ## Строка сохраняет место при открытии приёма. Замок и галочка дублируют цвет.

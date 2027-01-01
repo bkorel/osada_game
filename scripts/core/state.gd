@@ -112,7 +112,7 @@ class Hero:
 	var mastery_points := 0
 	var mastery: Array[int] = [0, 0, 0]
 	var gear := ""
-	var relics := {}               # ключ находки → 1, ключ её дара → 1 или 2
+	var relics := {}               # находка → 1, дар → 1–3, trial_дар → личный счётчик
 	var enchant := ""
 	var spell := ""
 	var spell_spent := false
@@ -320,6 +320,7 @@ class Shot:
 	var owner := -1
 	var enchant := ""              # чары на момент выпуска болта героя или навесной стрелы
 	var soldier_id := -1           # кто выпустил снаряд; клиенту нужен только у зачарованной стрелы
+	var trial := ""                # испытание при выпуске стрелы, только у хоста
 	var launch := -1               # строение, с площадки которого вылетел; свои клетки его не гасят
 	var target_struct := -1
 	var hit := {}
@@ -2795,7 +2796,7 @@ func relic_event(h: Hero, cmd: Array) -> Array:
 			if action.ok and action.cmd == cmd:
 				var next := h.relics.duplicate()
 				next[cmd[1]] = cmd[2]
-				return ["relic", h.id, h.look, next]
+				return HeroRelics.event(h, cmd[1], next)
 	return []
 
 

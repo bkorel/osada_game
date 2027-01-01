@@ -187,7 +187,7 @@ static func cast(sim: Sim, h: GameState.Hero, cmd: Array) -> void:
 			1:
 				_fan(sim, h, dir)
 			2:
-				_arrow(sim, h, dir, Defs.BACKSTEP_DAMAGE * power(h, 2), {})
+				_arrow(sim, h, dir, Defs.BACKSTEP_DAMAGE * power(h, 2), {}, "spring" if target != origin else "")
 			3:
 				h.rain_pos = target
 				h.rain_left = Defs.RAIN_TIME
@@ -244,7 +244,10 @@ static func sword_hit(sim: Sim, h: GameState.Hero, e: GameState.Enemy, damage: f
 		amount += h.relic_bonus("anvil")
 		if first_hit:
 			sim._fx("combo_hit", e.pos, h.id, e.id)
-			h.ability_cd[0] = maxf(h.ability_cd[0] - h.relic_bonus("echo"), 0.0)
+			var before := h.ability_cd[0]
+			h.ability_cd[0] = maxf(before - h.relic_bonus("echo"), 0.0)
+			if before > h.ability_cd[0]:
+				HeroRelics.advance(sim, h, "echo")
 	sim._damage_enemy(e, amount, "sword", h.id)
 	if h.enchant != "":
 		HeroMagic.hit(sim, h.id, h.enchant, e)
@@ -269,6 +272,7 @@ static func _spin(sim: Sim, h: GameState.Hero) -> void:
 	var damage := Defs.SPIN_DAMAGE * power(h, 1) * sim._forge()
 	var radius := h.spin_radius()
 	var push := Defs.SPIN_PUSH + h.relic_bonus("repel")
+	var pushed := 0
 	var hit := false
 	for e: GameState.Enemy in sim.st.enemies.values():
 		if not e.alive or sim._xz(e.pos, h.pos) > radius + float(Defs.ENEMIES[e.kind]["r"]):
@@ -276,11 +280,16 @@ static func _spin(sim: Sim, h: GameState.Hero) -> void:
 		if _reachable(sim, h.pos, e):
 			hit = true
 			sim._damage_enemy(e, damage, "sword", h.id)
+			var start := e.pos
 			_push(sim, e, sim._flat(e.pos - h.pos), push)
+			if e.pos != start:
+				pushed += 1
+	HeroRelics.advance(sim, h, "repel", pushed)
 	if hit and h.relics.has("heart") and h.hp < h.max_hp:
 		var before := h.hp
 		h.hp = minf(h.hp + h.relic_bonus("heart"), h.max_hp)
 		sim._float_heal(sim._num_key("h", h.id), h.hp - before, h.pos + Vector3.UP * 1.2)
+		HeroRelics.advance(sim, h, "heart")
 
 
 ## Проверяем капсулу фактически пройденного отрезка, а не круг вокруг конца рывка.
@@ -330,13 +339,14 @@ static func _fan(sim: Sim, h: GameState.Hero, dir: Vector3) -> void:
 	var hit := {}
 	# Крайние стрелы добавляем с тем же шагом. Старые летят по прежним направлениям.
 	var count := h.fan_count()
+	var trial := "flurry" if h.relics.has("flurry") else "barb"
 	var spread := deg_to_rad(h.fan_angle())
 	for i in count:
 		var angle := spread * (float(i) / (count - 1) - 0.5)
-		_arrow(sim, h, dir.rotated(Vector3.UP, angle), damage, hit)
+		_arrow(sim, h, dir.rotated(Vector3.UP, angle), damage, hit, trial)
 
 
-static func _arrow(sim: Sim, h: GameState.Hero, dir: Vector3, damage: float, hit: Dictionary) -> void:
+static func _arrow(sim: Sim, h: GameState.Hero, dir: Vector3, damage: float, hit: Dictionary, trial: String = "") -> void:
 	# Начинаем над героем: стену вплотную перед ним тоже проверит штатный ход снаряда.
 	var origin := h.pos + Vector3.UP * 1.3
 	var shot := sim._shot("arrow", origin)
@@ -346,13 +356,19 @@ static func _arrow(sim: Sim, h: GameState.Hero, dir: Vector3, damage: float, hit
 	shot.dur = Defs.BOLT_RANGE / (shot.speed * maxf(Vector2(shot.dir.x, shot.dir.z).length(), 0.05))
 	shot.dmg = damage * sim._forge()
 	shot.hit = hit
+	if h.relics.has(trial):
+		shot.trial = trial
 
 
 ## Навесной залп проверяет, кто остался в круге в момент падения. Стены и своих не задевает.
 static func _rain(sim: Sim, h: GameState.Hero) -> void:
 	var damage := Defs.RAIN_DAMAGE * power(h, 3) * sim._forge()
 	var radius := h.rain_radius()
+	var hits := 0
 	sim._fx("rain", h.rain_pos, h.id, h.rain_waves)
 	for e: GameState.Enemy in sim.st.enemies.values():
 		if e.alive and sim._xz(e.pos, h.rain_pos) <= radius + float(Defs.ENEMIES[e.kind]["r"]):
 			sim._damage_enemy(e, damage, "arrow", h.id)
+			hits += 1
+	if hits >= Defs.RELIC_GROUP_HITS:
+		HeroRelics.advance(sim, h, "shower")

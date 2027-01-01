@@ -68,6 +68,43 @@ static func stage(h: GameState.Hero, slot: int) -> int:
 	return 1 + int(h.relics.get(_chosen(h, item), 0))
 
 
+## Усиление до III и испытание можно завершить в любом порядке.
+## На IV ступень переходим сразу, без второй команды или повторного выбора.
+static func event(h: GameState.Hero, key: String, next: Dictionary) -> Array:
+	if next[key] == 2 and next.get("trial_" + key, 0) >= Defs.RELIC_GIFTS[key].goal:
+		next[key] = 3
+	return ["relic", h.id, h.look, next]
+
+
+static func advance(sim: Sim, h: GameState.Hero, key: String, amount: int = 1) -> void:
+	if amount <= 0 or h.relics.get(key, 0) not in [1, 2]:
+		return
+	var gift: Dictionary = Defs.RELIC_GIFTS[key]
+	var counter := "trial_" + key
+	var done: int = h.relics.get(counter, 0)
+	if done >= gift.goal:
+		return
+	var next := h.relics.duplicate()
+	next[counter] = mini(done + amount, gift.goal)
+	sim._emit(event(h, key, next))
+	if next[counter] == gift.goal:
+		var result := "IV ступень" if next[key] == 3 else "Испытание пройдено. Усиль дар в дневнике"
+		sim._say(h.id, "%s · %s" % [gift.title, result])
+
+
+## От обычной стрелы и орудия отметка не приходит. У веера общий список целей,
+## строения в нём имеют отрицательные ключи. Считаем залп ровно на втором враге.
+static func arrow_hit(sim: Sim, h: GameState.Hero, shot: GameState.Shot) -> void:
+	if shot.trial == "flurry":
+		var hits := 0
+		for id: int in shot.hit:
+			if id > 0:
+				hits += 1
+		if hits != Defs.RELIC_GROUP_HITS:
+			return
+	advance(sim, h, shot.trial)
+
+
 static func _action(key: String, rank: int, title: String, text: String, reason: String) -> Dictionary:
 	return {"title": title, "text": text + " · Бесплатно", "ok": reason == "", "cmd": ["relic", key, rank]}
 
@@ -152,7 +189,10 @@ static func _forge(st: GameState, h: GameState.Hero, slot: int, item: Dictionary
 
 static func _strengthen(st: GameState, h: GameState.Hero, slot: int, gift: String, row: Dictionary, reason: String) -> void:
 	var rank: int = h.relics[gift]
-	row.stage = ("II · " if rank == 1 else "III · ") + Defs.RELIC_GIFTS[gift].title
+	var info: Dictionary = Defs.RELIC_GIFTS[gift]
+	row.stage = ["", "II · ", "III · ", "IV · "][rank] + info.title
+	row.trial = {"task": info.task, "goal": info.goal, "count": h.relics.get("trial_" + gift, 0),
+		"reward": _gift_text(gift, 3), "earned": rank == 3}
 	# Находка работает и тогда, когда дар ещё ждёт открытия приёма.
 	row.passive = row.effect
 	row.effect = _gift_text(gift, rank)
@@ -160,12 +200,17 @@ static func _strengthen(st: GameState, h: GameState.Hero, slot: int, gift: Strin
 	if row.needs_unlock:
 		row.skill_hint = "Дар пока не действует. " + row.skill_hint
 		row.unlock_cost = st.ability_offer(h, _GIFT_SKILLS[gift]).cost
+	if rank == 3:
+		row.hint = "Дар действует до конца партии"
+		return
 	if rank == 2:
-		row.hint = "Дар усилен до конца партии"
+		row.hint = "Заверши личное испытание, и дар усилится автоматически"
 		return
 	if reason == "":
 		reason = _upgrade_wait(st, h, slot)
 		if reason != "":
 			reason += ". Сейчас день %d, уровень %d (%d опыта)" % [st.day, h.level, h.xp]
 	row.hint = reason if reason != "" else "Можно усилить дар прямо здесь"
-	row.actions.append(_action(gift, 2, "Усилить дар", _gift_text(gift, 2), reason))
+	var ready: bool = row.trial.count >= row.trial.goal
+	var title := "Усилить сразу до IV ступени" if ready else "Усилить до III ступени"
+	row.actions.append(_action(gift, 2, title, _gift_text(gift, 3 if ready else 2), reason))

@@ -308,6 +308,8 @@ func _suite() -> bool:
 	ok = _run("relic_gift_skills", _relic_gift_skills) and ok
 	ok = _run("relic_chosen_skill", _relic_chosen_skill) and ok
 	ok = _run("relic_effects", _relic_effects) and ok
+	ok = _run("relic_trials", _relic_trials) and ok
+	ok = _run("relic_trial_sync", _relic_trial_sync) and ok
 	ok = _run("relic_combat", _relic_combat) and ok
 	ok = _run("relic_net", _relic_net) and ok
 	ok = _run("relic_gear", _relic_gear) and ok
@@ -28804,3 +28806,181 @@ func _long_snap() -> bool:
 			return false
 	print("  день ", st.day, ", стаж и убийства до 1000001, чары и номера всех бойцов сохранены")
 	return true
+
+
+## Условия проверяются боем. Для каждого нового взмаха или залпа ставим свежие цели.
+func _trial_attack(sim: Sim, h: GameState.Hero, key: String, miss: bool = false, solo: bool = false) -> void:
+	var st := sim.st
+	st.enemies.clear()
+	st.shots.clear()
+	h.pos = Vector3(1, st.ground(1, 41), 41)
+	h.hp = 50
+	HeroTechniques.cancel(h)
+	h.ability_cd.fill(0)
+	var aim := h.pos + Vector3.BACK * 4.0
+	if not miss:
+		_plant(sim, "orc", h.pos + Vector3.BACK * 1.5)
+		if not solo and key in ["flurry", "shower"]:
+			_plant(sim, "orc", aim + Vector3.RIGHT * 2.4)
+		if not solo and key == "shower":
+			# Крайняя цель попадает только в новый радиус IV ступени.
+			var edge := Defs.RAIN_RADIUS + float(Defs.ENEMIES.orc.r) + 1.6
+			_plant(sim, "orc", aim + Vector3.LEFT * edge)
+	match key:
+		"anvil", "echo":
+			h.ability_cd[0] = 3.0
+			h.combo = Defs.COMBO_DAMAGE.size()
+			h.swing_dir = Vector3.BACK
+			sim._sword_hit(h)
+		"repel", "heart":
+			sim.command(h.id, ["ability", 1, aim])
+			HeroTechniques.tick(sim, h, Defs.SWING_DELAY + 0.01)
+		"shower":
+			sim.command(h.id, ["ability", 3, aim])
+			HeroTechniques.tick(sim, h, Defs.RAIN_INTERVAL + 0.01)
+		_:
+			sim.command(h.id, ["ability", 2 if key == "spring" else 1, aim])
+			for tick in 12:
+				sim._tick_shots(Defs.TICK)
+
+
+## В четвёртой ступени измеряем следующий удар или залп, включая перезарядку.
+func _trial_effect(sim: Sim, h: GameState.Hero, key: String) -> bool:
+	var targets := sim.st.enemies.values()
+	var e: GameState.Enemy = targets[0]
+	var bonus: float = Defs.RELIC_GIFTS[key].steps[3]
+	match key:
+		"repel":
+			return is_equal_approx(_xy(h.pos, e.pos), 1.5 + Defs.SPIN_PUSH + bonus)
+		"heart":
+			return h.hp == 50.0 + bonus
+		"anvil":
+			return is_equal_approx(e.max_hp - e.hp, Defs.SWORD_DMG * sim._forge() * Defs.COMBO_DAMAGE[-1] + bonus)
+		"echo":
+			return is_equal_approx(h.ability_cd[0], 3.0 - bonus)
+		"barb":
+			return is_equal_approx(e.max_hp - e.hp, (Defs.FAN_DAMAGE + bonus) * sim._forge())
+		"flurry":
+			return is_equal_approx(h.ability_cd[0], Defs.RANGER_CD[0] - bonus)
+		"spring":
+			return is_equal_approx(h.ability_cd[1], Defs.RANGER_CD[1] - bonus)
+		"shower":
+			return targets[2].hp < targets[2].max_hp
+	return false
+
+
+## Оба порядка — пройти испытание до обычного усиления или уже после него.
+func _relic_trials() -> bool:
+	var pack := _forge_arms_world()
+	var st: GameState = pack.st
+	var sim: Sim = pack.sim
+	var client := GameState.new(WorldMap.new(7))
+	for h: GameState.Hero in [pack.hero, sim.add_hero(2, "hero_red")]:
+		h.ability_levels.assign([1, 1, 1])
+		for slot in 2:
+			var item: Dictionary = HeroRelics.ITEMS[h.look][slot]
+			for choice in 2:
+				var key: String = item.gifts[choice]
+				h.pos = pack.forge.pos
+				h.relics = {item.key: 1}
+				st.day = 1
+				if not _relic_click(sim, h, slot, choice):
+					return false
+				var row: Dictionary = st.relic_entries(h)[slot]
+				if not row.has("trial") or row.trial.count != 0:
+					print("  нет личного испытания ", key)
+					return false
+				var goal: int = row.trial.goal
+				var old := st.pack_dynamic()
+				client.unpack_full(bytes_to_var(var_to_bytes(st.pack_full())))
+				var other: GameState.Hero = st.heroes[1 if h.id == 2 else 2]
+				var unchanged := other.relics.duplicate()
+				sim.events.clear()
+				sim.command(h.id, ["relic", key, 3])
+				_trial_attack(sim, h, key, true)
+				if h.relics[key] != 1 or st.relic_entries(h)[slot].trial.count != 0:
+					return false
+				for i in goal:
+					if i == 1 and choice == 1:
+						st.day = 6
+						if not _relic_click(sim, h, slot) or h.relics[key] != 2:
+							return false
+					_trial_attack(sim, h, key)
+					row = st.relic_entries(h)[slot]
+					if row.trial.count != i + 1:
+						print("  ", key, " шаг ", i + 1, " получено ", row.trial)
+						return false
+				if choice == 0:
+					if h.relics[key] != 1 or row.actions[0].ok:
+						return false
+					st.day = 6
+					if not _relic_click(sim, h, slot):
+						return false
+				var full: Dictionary = st.relic_entries(h)[slot]
+				if HeroRelics.stage(h, slot) != 4 or not full.actions.is_empty() or other.relics != unchanged:
+					return false
+				if h.relic_bonus(key) <= Defs.RELIC_GIFTS[key].steps[2] or full.effect != row.trial.reward:
+					return false
+				var events: Array = bytes_to_var(var_to_bytes(sim.events))
+				events.reverse()
+				for ev: Array in events:
+					if ev[0] == "relic":
+						client.apply(ev)
+						client.apply(ev)
+				for packet in old:
+					client.unpack_dynamic(packet, h.id)
+				if client.heroes[h.id].relics != h.relics:
+					return false
+				client.unpack_full(bytes_to_var(var_to_bytes(st.pack_full())))
+				if st.relic_entries(h)[slot].trial != client.relic_entries(client.heroes[h.id])[slot].trial:
+					return false
+				sim.events.clear()
+				_trial_attack(sim, h, key)
+				if not _trial_effect(sim, h, key):
+					print("  эффект IV не сработал ", key)
+					return false
+				for ev: Array in sim.events:
+					if ev[0] == "relic":
+						return false
+				print("  ", full.stage, " · ", full.trial.count, "/", goal, " · ", full.effect)
+	return true
+
+
+## Два героя, по два испытания в разгаре боя. Снимок самодостаточен и при потере событий.
+func _relic_trial_sync() -> bool:
+	var pack := _forge_arms_world()
+	var st: GameState = pack.st
+	var sim: Sim = pack.sim
+	var knight: GameState.Hero = pack.hero
+	var ranger := sim.add_hero(9, "hero_red")
+	knight.relics = {"oak": 1, "heart": 2, "bell": 1, "anvil": 2}
+	ranger.relics = {"feather": 1, "flurry": 2, "shuttle": 1, "shower": 2}
+	ranger.ability_levels.assign([1, 1, 1])
+	for key: String in ["flurry", "shower"]:
+		_trial_attack(sim, ranger, key, false, true)
+		if ranger.relics.has("trial_" + key):
+			return false
+		_trial_attack(sim, ranger, key)
+	for key: String in ["heart", "anvil"]:
+		_trial_attack(sim, knight, key)
+	st.shots.clear()
+	var client := GameState.new(WorldMap.new(7))
+	var size := 0
+	for packet in st.pack_dynamic():
+		var data := var_to_bytes(packet)
+		size = maxi(size, data.size())
+		client.unpack_dynamic(bytes_to_var(data), -1)
+	for h: GameState.Hero in [knight, ranger]:
+		if h.relics != client.heroes[h.id].relics:
+			return false
+		for row: Dictionary in st.relic_entries(h):
+			if row.trial.count != 1:
+				return false
+	sim.remove_hero(9)
+	var back := sim.add_hero(77, "hero_red")
+	client.unpack_full(bytes_to_var(var_to_bytes(st.pack_full())))
+	if back.relics != ranger.relics or client.heroes[77].relics != ranger.relics:
+		return false
+	_trial_attack(sim, back, "flurry")
+	print("  Четыре личных испытания · снимок до %d байт · продолжение после смены номера" % size)
+	return size <= 1280 and back.relics.trial_flurry == 2 and back.relics.trial_shower == 1
