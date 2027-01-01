@@ -2,6 +2,11 @@ extends RefCounted
 ## Окраска вражеских стрелков. Одна сетка на вид, блик у каждого свой.
 
 const SHADER := preload("res://shaders/shooter_trim.gdshader")
+const KINDS := {
+	"crossbowman": "crossbowman",
+	"fire_archer": "fire_archer",
+	"restyle_necro/skel_archer_meshy": "skel_archer",
+}
 static var _meshes := {}
 static var _writers := {}
 
@@ -13,6 +18,24 @@ var _glint := 0.0
 func _init(body: MeshInstance3D, kind: String) -> void:
 	_body = body
 	_hit = Defs.ENEMIES[kind]["hit"]
+	_apply(body, kind)
+
+
+## Чтение вершин с видеокарты останавливает кадр. Подготовим общие сетки
+## при сборке карты, до первого выхода стрелков из лагеря.
+static func prepare() -> void:
+	for model: String in KINDS:
+		var kind: String = KINDS[model]
+		if _meshes.has(kind) or not Models.has(model):
+			continue
+		var figure := Models.make(model)
+		var parts := figure.find_children("*", "MeshInstance3D", true, false)
+		if not parts.is_empty():
+			_apply(parts[0] as MeshInstance3D, kind)
+		figure.free()
+
+
+static func _apply(body: MeshInstance3D, kind: String) -> void:
 	if body.skin == null or not body.mesh is ArrayMesh:
 		return
 	if not _meshes.has(kind):

@@ -133,10 +133,8 @@ func setup(model_name: String, _tint: Color, bar_color: Color, fallback_height: 
 	for item in model.find_children("*", "MeshInstance3D", true, false):
 		_meshes.append(item)
 	if known and not _meshes.is_empty():
-		if model_name == "restyle_necro/skel_archer_meshy":
-			_shooter = _ShooterTrim.new(_meshes[0], "skel_archer")
-		elif model_name == "crossbowman" or model_name == "fire_archer":
-			_shooter = _ShooterTrim.new(_meshes[0], model_name)
+		if _ShooterTrim.KINDS.has(model_name):
+			_shooter = _ShooterTrim.new(_meshes[0], _ShooterTrim.KINDS[model_name])
 		var box := AABB()
 		var first := true
 		for mi: MeshInstance3D in _meshes:

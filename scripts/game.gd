@@ -8,6 +8,7 @@ signal finished
 ## Лобби выбора собрало вид партии: меню убирает экран фигур.
 signal entered
 
+const _ShooterTrim := preload("res://scripts/view/shooter_trim.gd")
 const BerryView := preload("res://scripts/view/berry_view.gd")
 const _FlierView := preload("res://scripts/view/flier_view.gd")
 const _DragonView := preload("res://scripts/view/dragon_view.gd")
@@ -274,6 +275,7 @@ func _prepare_terrain() -> void:
 
 
 func _build_view() -> void:
+	_ShooterTrim.prepare()
 	env = Environment.new()
 	sky_mat = ProceduralSkyMaterial.new()
 	var sky := Sky.new()
