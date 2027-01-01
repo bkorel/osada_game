@@ -20,6 +20,7 @@ const _PhoenixView := preload("res://scripts/view/phoenix_view.gd")
 const CartView := preload("res://scripts/view/cart_view.gd")
 const EscortView := preload("res://scripts/view/escort_view.gd")
 const WildView := preload("res://scripts/view/wild_view.gd")
+const PowderView := preload("res://scripts/view/powder_view.gd")
 const TrophyView := preload("res://scripts/view/trophy_view.gd")
 const DepotPlacement := preload("res://scripts/view/depot_placement.gd")
 const _SoloSave := preload("res://scripts/core/solo_save.gd")
@@ -43,6 +44,7 @@ var nature: NatureView
 var _berry_view: BerryView
 var _escort_view: EscortView
 var _wild_view: WildView
+var _powder_view: PowderView
 var _trophy_view: TrophyView
 var critters: CrittersView
 var castle_torches: CastleTorchesView
@@ -1076,6 +1078,8 @@ func _input_frame(dt: float) -> void:
 			speed = Defs.HERO_SPEED * maxf(h.slow_mul, 0.05)
 		# Хост принимает уже посчитанный шаг. Ров режет и клиента, и хоста одной функцией.
 		speed *= st.moat_mul(h.pos.x, h.pos.z, false)
+		if st.powder.get("carrier", 0) == h.id:
+			speed *= Defs.POWDER_TOW
 		var move := dir * speed
 		var dodging := _dodge > 0.0
 		if dodging:
@@ -1372,6 +1376,11 @@ func _slide(pos: Vector3, step: Vector3, dodging := false) -> Vector3:
 
 
 func _sync_trophy(dt: float) -> void:
+	if _powder_view == null and st.powder.get("status") in ["supply", "towed", "dropped"]:
+		_powder_view = PowderView.new()
+		add_child(_powder_view)
+	if _powder_view != null:
+		_powder_view.sync_wagon(st, fog, dt)
 	if _trophy_view == null:
 		if st.trophy.is_empty() or st.cannon_unlocked:
 			return
@@ -1418,6 +1427,22 @@ func _on_event(ev: Array, following: Array) -> void:
 				var u: GameState.Soldier = st.soldiers.get(id)
 				if u != null and u.alive and not u.hidden and u.crew < 0 and fog.seen(u.pos.x, u.pos.z):
 					_magic.play(ev[5], u.pos + Vector3.UP * 0.65, 0.5)
+		"powder":
+			if not _shown:
+				return
+			match ev[1].status:
+				"burned":
+					hud.toast("Боезапас взорван · залп батареи сорван")
+				"towed":
+					if ev[1].carrier == my_id:
+						hud.toast("Уведите боезапас во двор до следующего заката · шаг медленнее")
+					else:
+						hud.toast("Напарник везёт боезапас · прикройте его")
+				"dropped":
+					hud.toast("Боезапас остался на дороге · [E] Подхватить")
+				"delivered":
+					hud.toast("Боезапас во дворе · порох %d/%d · перезарядка пушек −%d%%" % [
+						ev[2], Defs.POWDER_MAX, roundi(ev[2] * Defs.POWDER_RELOAD * 100.0)])
 		"trophy":
 			if not _shown:
 				return
@@ -3521,6 +3546,8 @@ func _quest_clearing() -> Vector3:
 	var h: GameState.Hero = st.heroes.get(my_id)
 	if h == null or not h.alive or h.mount >= 0 or st.over != "":
 		return Vector3.INF
+	if st.powder.get("carrier") == h.id or PowderWagon.can_take(st, h):
+		return h.pos
 	if not st.trophy.is_empty() and not st.cannon_unlocked and not st.is_night():
 		var cart: Vector3 = st.trophy.pos
 		if Vector2(h.pos.x - cart.x, h.pos.z - cart.z).length() <= Defs.TROPHY_REACH:
@@ -3698,6 +3725,8 @@ func _hide_world_hints() -> void:
 		if node is Label3D:
 			node.hide()
 	# Камень может пасть и днём, пока обоз ещё в пути.
+	if is_instance_valid(_powder_view):
+		_powder_view.hide()
 	if is_instance_valid(_trophy_view):
 		_trophy_view.hide()
 	if is_instance_valid(_escort_view._mark):

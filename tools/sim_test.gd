@@ -379,6 +379,9 @@ func _suite() -> bool:
 	ok = _run("fire_bridge", _fire_bridge) and ok
 	ok = _run("wood_slow", _wood_slow) and ok
 	ok = _run("tower_docks", _tower_docks) and ok
+	ok = _run("powder", _powder) and ok
+	ok = _run("powder_burst", _powder_burst) and ok
+	ok = _run("powder_chase", _powder_chase) and ok
 	ok = _run("battery_wave", _battery_wave) and ok
 	ok = _run("lord_nights", _lord_nights) and ok
 	ok = _run("wave_fill", _wave_fill) and ok
@@ -31583,3 +31586,177 @@ func _centipede_road() -> bool:
 			return not st.inside_walls(site.entry) and st.inside_walls(site.exit)
 	print("  Проходка не началась, голова %s, ударов %d" % [boss.pos, boss.act_seq])
 	return false
+
+
+func _powder() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	st.day = 8
+	sim._start_night()
+	var guards := 0
+	var when := -1.0
+	var lane := -1
+	for row: Dictionary in sim._queue:
+		if row.kind == "cannon":
+			when = row.t
+			lane = row.lane
+		if row.get("powder_guard", false):
+			guards += 1
+			if row.kind != "knight" or row.t != when or row.lane != lane:
+				return false
+	if guards != 2 or st.wave_total > Defs.wave_cap(st.day):
+		print("  Рыцарей в охране боезапаса ", guards)
+		return false
+	st.night_time = when
+	sim._tick_spawns(Defs.TICK)
+	if st.powder.get("rounds") != 2 or sim._powder_guards.size() != guards:
+		return false
+	var origin: Vector3 = st.powder.pos
+	for i in 70:
+		_step_sim(sim)
+	print("  Охрана ", guards, " · телега прошла %.1f м" % origin.distance_to(st.powder.pos))
+	return origin.distance_to(st.powder.pos) > 1.0
+
+
+## Выстрел героя, а не гарнизона. Заряженная и уже выстрелившая пушки
+## обе пропускают по одному залпу, выпущенное ядро в полёте не исчезает.
+func _powder_burst() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	st.phase = "night"
+	var guns := sim.spawn_battery(Vector3(-49, 0, 7), 2, 0)
+	var gun := guns[0]
+	var other := guns[1]
+	var d: Dictionary = Defs.ENEMIES.cannon
+	for e in guns:
+		e.cd = 0.0
+		e.cannon_aim = sim._cannon_seek(e, d)
+		if e.cannon_aim == Vector3.ZERO:
+			print("  Не нашли цель ", e.pos)
+			return false
+		e.yaw = atan2(e.pos.x - e.cannon_aim.x, e.pos.z - e.cannon_aim.z)
+		sim._cannon_step(e, d, Defs.TICK)
+		if e.attack_t < 0.0:
+			return false
+	sim._move_enemy(other, d, float(d.alen) * float(d.hit) + Defs.TICK)
+	PowderWagon.tick(sim)
+	if st.powder.rounds != 1 or st.shots.size() != 1:
+		return false
+	var p: Vector3 = st.powder.pos
+	var victim := sim.spawn_enemy("knight", p + Vector3.BACK * 2.0)
+	h.pos = p + Vector3.LEFT * 8.0
+	h.pos.y = st.ground(h.pos.x, h.pos.z)
+	var friendly := sim._shot("arrow", h.pos)
+	st.aim_crossbow(h, friendly, Vector3.RIGHT)
+	for i in 12:
+		sim._tick_shots(Defs.TICK)
+	if st.powder.status != "supply":
+		return false
+	var peer := GameState.new(WorldMap.new(7))
+	peer.unpack_full(bytes_to_var(var_to_bytes(st.pack_full())))
+	sim.events.clear()
+	var count := st.craters.size()
+	sim.command(h.id, ["shoot", Vector3.RIGHT])
+	for i in 20:
+		sim._tick_shots(Defs.TICK)
+		if st.powder.status == "burned":
+			break
+	if st.powder.status != "burned" or st.craters.size() != count + 1 or victim.hp >= victim.max_hp:
+		print("  Выстрел · ", st.powder, " · воронок ", st.craters.size(), " · охрана ", victim.hp)
+		return false
+	if gun.attack_t >= 0.0 or not _near(gun.cd, d.cd + d.alen) or not sim._powder_skip.has(other.id):
+		return false
+	for ev: Array in sim.events:
+		if ev[0] in ["powder", "crater"]:
+			peer.apply(bytes_to_var(var_to_bytes(ev)))
+	if st.powder != peer.powder or peer.craters != st.craters:
+		return false
+	var start := other.act_seq
+	for i in 11 * 30:
+		sim._move_enemy(other, d, Defs.TICK)
+		if other.act_seq > start:
+			print("  Срыв залпа · до следующего замаха %.1f с" % (i * Defs.TICK))
+			return absf(i * Defs.TICK - ((d.alen + d.cd) * 2.0 - d.alen * d.hit)) < 0.2
+	return false
+
+
+func _powder_chase() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	var friend := sim.add_hero(2, "hero_red")
+	var peer := GameState.new(WorldMap.new(7))
+	var base := st.weapon_reload("yard_cannon")
+	var sling := st.weapon_reload("catapult")
+	CannonTrophy.drop(sim, Vector3(-49, 0, 9))
+	var trophy := st.trophy.duplicate(true)
+	for turn in Defs.POWDER_MAX + 1:
+		st.phase = "night"
+		PowderWagon.reset(sim, false)
+		var guns := sim.spawn_battery(Vector3(2.1, 0, 39.2), 2)
+		var at: Vector3 = st.powder.pos
+		friend.pos = at + Vector3.BACK * 8.0
+		sim.command(friend.id, ["powder", st.powder.rev])
+		if st.powder.carrier != 0:
+			return false
+		friend.pos = at
+		if turn == 0:
+			h.pos = at
+			var guard := sim.spawn_enemy("knight", at + Vector3.BACK * 7.0)
+			sim._powder_guards.append(guard.id)
+			var cmd: Array = st.options_for(h).use.cmd
+			sim.command(h.id, cmd)
+			sim.command(friend.id, cmd)
+			if st.powder.carrier != h.id or sim._powder_skip.size() != guns.size():
+				return false
+			peer.unpack_full(bytes_to_var(var_to_bytes(st.pack_full())))
+			sim.events.clear()
+			var before := guard.pos
+			for i in 16:
+				h.pos.z -= 0.15
+				sim._move_enemy(guard, Defs.ENEMIES.knight, Defs.TICK)
+				PowderWagon.tick(sim)
+			var snapshot := st.pack_dynamic()
+			for packet in snapshot:
+				peer.unpack_dynamic(bytes_to_var(var_to_bytes(packet)), friend.id)
+			if before.z - guard.pos.z < 2.0 or st.powder.pos == at or peer.powder != st.powder:
+				print("  Погоня ", before, " → ", guard.pos, " · ", st.powder, " · ", peer.powder)
+				return false
+			sim._damage_hero(h, h.hp * 2.0)
+			if st.powder.status != "dropped":
+				return false
+			friend.pos = st.powder.pos
+			sim.command(friend.id, cmd)
+			if st.powder.carrier != 0:
+				return false
+			sim.command(friend.id, ["use"])
+			PowderWagon.reset(sim, true)
+			st.phase = "day"
+			for ev: Array in sim.events:
+				if ev[0] == "powder":
+					peer.apply(bytes_to_var(var_to_bytes(ev)))
+			for packet in snapshot:
+				peer.unpack_dynamic(packet, friend.id)
+			if peer.powder != st.powder:
+				return false
+		else:
+			sim.command(friend.id, ["use"])
+		if st.powder.carrier != friend.id:
+			return false
+		for i in 128:
+			friend.pos.z -= 0.25
+			PowderWagon.tick(sim)
+			if st.powder.status == "delivered":
+				break
+		var level := mini(turn + 1, Defs.POWDER_MAX)
+		if st.powder_level != level or st.trophy != trophy or st.cannon_unlocked:
+			print("  Доставка ", turn, " · ", st.powder, " · ", st.powder_level)
+			return false
+		if st.weapon_reload("catapult") != sling or not _near(st.weapon_reload("yard_cannon"), base * (1.0 - level * Defs.POWDER_RELOAD)):
+			return false
+		peer.unpack_full(bytes_to_var(var_to_bytes(st.pack_full())))
+		if peer.powder_level != level or peer.weapon_reload("yard_cannon") != st.weapon_reload("yard_cannon"):
+			return false
+		print("  Доставка %d · порох %d · перезарядка %.2f с" % [turn + 1, level, st.weapon_reload("yard_cannon")])
+	return true

@@ -657,6 +657,20 @@ const CANNON_MUZZLE_HEIGHT := 1.55
 const CANNON_MUZZLE_FRONT := 2.2
 const CANNON_TURN := 1.65        # радиан в секунду при наводке
 const CANNON_SEEK := 0.35        # интервал поиска новой линии огня на марше
+# Полная телега — залп всей батареи. Рыцари входят в бюджет ночи.
+const POWDER_GUARDS := 2
+const POWDER_TRAIL := 4.8
+const POWDER_ESCORT := 2.4
+const POWDER_CHASE := 1.85
+const POWDER_TOW := 0.65
+const POWDER_BODY := 1.05
+const POWDER_RADIUS := 3.2
+const POWDER_DAMAGE := 36.0
+const POWDER_CRATER := 2.8
+const POWDER_DEPTH := 0.85
+const POWDER_MAX := 3
+const POWDER_RELOAD := 0.10
+
 const BATTERY_MIN := 2
 const BATTERY_MAX := 3
 const BATTERY_GAP := 4.2
@@ -987,19 +1001,19 @@ const NIGHT_PLAN := [
 	{"faction": "all", "budget": 120.0, "mix": {"orc": 2, "wolf": 3, "spider": 1, "knight": 2, "crossbowman": 2, "torchbearer": 1, "skeleton": 5, "skel_archer": 2, "zombie": 2}, "sure": {"necromancer": 1, "shieldbearer": 4}, "dirs": 3},
 	{"faction": "horde", "budget": 88.0, "mix": {"goblin": 4, "orc": 3, "troll": 1, "shaman": 1}, "sure": {"banner_orc": 1}, "dirs": 2},
 	{"faction": "beasts", "budget": 104.0, "mix": {"wolf": 4, "spider": 3, "wyvern": 1}, "dirs": 3},
-	{"faction": "humans", "budget": 124.0, "mix": {"knight": 3, "crossbowman": 3, "sapper": 2, "ram": 1, "torchbearer": 2, "fire_archer": 2}, "sure": {"cannon": 2, "shieldbearer": 5}, "dirs": 2},
+	{"faction": "humans", "budget": 124.0, "mix": {"knight": 3, "crossbowman": 3, "sapper": 2, "ram": 1, "torchbearer": 2, "fire_archer": 2}, "sure": {"cannon": 2, "knight": POWDER_GUARDS, "shieldbearer": 5}, "dirs": 2},
 	{"faction": "necropolis", "budget": 148.0, "mix": {"skel_archer": 3, "zombie": 3, "vampire": 2, "ghoul": 3}, "sure": {"necromancer": 2}, "dirs": 3},
 	{"faction": "all", "budget": 200.0, "mix": {"orc": 2, "troll": 2, "ogre": 8, "shaman": 1, "spider": 2, "wyvern": 2, "knight": 2, "sapper": 1, "torchbearer": 1, "fire_archer": 1, "skel_archer": 2, "zombie": 2, "vampire": 1, "ghoul": 2}, "sure": {"broodmother": 1, "necromancer": 1}, "dirs": 4},
 	{"faction": "horde", "budget": 180.0, "mix": {"orc": 1, "troll": 3, "ogre": 4, "shaman": 1, "cyclops": 1}, "sure": {"phoenix": 1, "banner_orc": 2}, "dirs": 3},
 	{"faction": "beasts", "budget": 210.0, "mix": {"spider": 2, "wyvern": 5, "dragon": 1}, "sure": {"centipede": 1}, "dirs": 4},
 	{"faction": "humans", "budget": 250.0, "mix": {"knight": 2, "crossbowman": 1, "sapper": 1, "ram": 4, "trebuchet": 1, "siege_tower": 1, "torchbearer": 1, "fire_archer": 1, "zeppelin": 1, "dark_mage": 1}, "sure": {"elephant": 1, "shieldbearer": 6}, "dirs": 3},
 	{"faction": "necropolis", "budget": 300.0, "mix": {"zombie": 4, "vampire": 2, "ghoul": 3, "lich": 2, "ice_dragon": 1}, "sure": {"archlich": 1, "necromancer": 3}, "dirs": 4},
-	{"faction": "all", "budget": 430.0, "mix": {"troll": 2, "ogre": 8, "shaman": 1, "wyvern": 3, "knight": 1, "ram": 3, "torchbearer": 1, "fire_archer": 1, "zombie": 2, "vampire": 2, "ghoul": 2, "lich": 1, "ice_dragon": 0.35}, "sure": {"archlich": 1, "broodmother": 1, "cannon": 2, "necromancer": 1}, "dirs": 4},
+	{"faction": "all", "budget": 430.0, "mix": {"troll": 2, "ogre": 8, "shaman": 1, "wyvern": 3, "knight": 1, "ram": 3, "torchbearer": 1, "fire_archer": 1, "zombie": 2, "vampire": 2, "ghoul": 2, "lich": 1, "ice_dragon": 0.35}, "sure": {"archlich": 1, "broodmother": 1, "cannon": 2, "knight": POWDER_GUARDS, "necromancer": 1}, "dirs": 4},
 	{"faction": "horde", "budget": 360.0, "mix": {"troll": 2, "ogre": 6, "shaman": 1, "cyclops": 1}, "sure": {"phoenix": 1, "banner_orc": 2}, "dirs": 4},
 	{"faction": "beasts", "budget": 430.0, "mix": {"spider": 1, "wyvern": 5, "dragon": 1}, "sure": {"centipede": 1, "broodmother": 1}, "dirs": 4},
-	{"faction": "humans", "budget": 500.0, "mix": {"knight": 2, "ram": 10, "sapper": 1, "torchbearer": 1, "fire_archer": 1, "zeppelin": 1, "dark_mage": 1}, "sure": {"elephant": 1, "cannon": 3, "shieldbearer": 7}, "dirs": 4},
+	{"faction": "humans", "budget": 500.0, "mix": {"knight": 2, "ram": 10, "sapper": 1, "torchbearer": 1, "fire_archer": 1, "zeppelin": 1, "dark_mage": 1}, "sure": {"elephant": 1, "cannon": 3, "knight": POWDER_GUARDS, "shieldbearer": 7}, "dirs": 4},
 	{"faction": "necropolis", "budget": 540.0, "mix": {"zombie": 3, "vampire": 3, "ghoul": 4, "lich": 2, "ice_dragon": 1}, "sure": {"archlich": 1, "necromancer": 3}, "dirs": 4},
-	{"faction": "all", "budget": 760.0, "mix": {"ogre": 16, "troll": 2, "shaman": 1, "wyvern": 3, "ram": 4, "torchbearer": 1, "fire_archer": 1, "zombie": 2, "vampire": 2, "ghoul": 2, "lich": 1, "ice_dragon": 0.35}, "sure": {"archlich": 1, "phoenix": 1, "centipede": 1, "broodmother": 1, "cannon": 3, "elephant": 1, "necromancer": 1}, "dirs": 4},
+	{"faction": "all", "budget": 760.0, "mix": {"ogre": 16, "troll": 2, "shaman": 1, "wyvern": 3, "ram": 4, "torchbearer": 1, "fire_archer": 1, "zombie": 2, "vampire": 2, "ghoul": 2, "lich": 1, "ice_dragon": 0.35}, "sure": {"archlich": 1, "phoenix": 1, "centipede": 1, "broodmother": 1, "cannon": 3, "knight": POWDER_GUARDS, "elephant": 1, "necromancer": 1}, "dirs": 4},
 ]
 
 const WAVE_CAP := 110

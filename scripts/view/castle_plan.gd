@@ -736,6 +736,8 @@ func _draw_details(s: GameState.Struct) -> void:
 		detail = "Урон %d · %d–%d м · %.1f с\nE — за пушку, C — назначить лучника" % [
 			_st.weapon_damage("yard_cannon"), Defs.WEAPONS.yard_cannon.min,
 			_st.weapon_range("yard_cannon"), _st.weapon_reload("yard_cannon")]
+		if _st.powder_level > 0:
+			detail = detail.get_slice("\n", 0) + "\nПорох %d/%d · E — за пушку · C — лучник" % [_st.powder_level, Defs.POWDER_MAX]
 	elif s.slot:
 		detail = Defs.WEAPONS[s.weapon].name if s.weapon != "" else "Место под орудие"
 	draw_multiline_string(ThemeDB.fallback_font, Vector2(751, 163), detail.left(1).to_upper() + detail.substr(1), HORIZONTAL_ALIGNMENT_LEFT, 375, 18, 2, MUTED)

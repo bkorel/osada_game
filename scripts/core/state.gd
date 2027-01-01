@@ -427,6 +427,9 @@ var wild_groves := []           # исходные центры и радиус�
 var _wild_path := {}           # клетка → сосед к замку на проверенной тропе
 var _wild_checked := 0          # последняя проверенная смена проходимости воронок
 var wild := {}                  # облик → дело → личная запись
+var powder := {}                # обоз батареи либо телега, которую отняли герои
+var powder_level := 0           # остаётся и до получения станка
+var _powder_seq := -1
 var trophy := {}                # станок, оставшийся после гибели вражеской пушки
 var chronicle := {"routes": [0, 0, 0, 0], "visits": [0, 0, 0, 0], "order": []}
 var escort: Dictionary = {}
@@ -3358,6 +3361,16 @@ func hero_arrow(h: Hero, shot: Shot, dir: Vector3) -> Vector3:
 		best_t = along
 		reach = span
 		best = foe
+	# Со стены болт должен снижаться к обозу так же, как к рыцарю.
+	if powder.get("status") == "supply":
+		var cargo: Vector3 = powder.pos + Vector3.UP * Defs.POWDER_BODY
+		var span := bow_reach(Defs.BOLT_RANGE, h.pos.y, cargo.y)
+		var along := (cargo - origin).dot(flat)
+		if along > 0.4 and along < best_t and along <= span and seg_flat(origin, origin + flat * span, cargo) <= Defs.POWDER_BODY \
+				and sight_at(cargo.x, cargo.z, 1.0 if is_night() else 0.0):
+			var line := (flat * along + Vector3.UP * (cargo.y - origin.y)).normalized()
+			shot.dur = span / (Defs.BOLT_SPEED * maxf(line.dot(flat), 0.05))
+			return line
 	shot.dur = reach / Defs.BOLT_SPEED
 	if best == null:
 		return dir
@@ -3399,6 +3412,16 @@ func aim_crossbow(h: Hero, s: Shot, dir: Vector3) -> void:
 	s.speed = Defs.BOLT_SPEED
 
 
+## Если до телеги встретился боец или стена, первым попадание получит он.
+func powder_hit(a: Vector3, b: Vector3, block_t: float) -> float:
+	if powder.get("status") == "supply":
+		var cargo: Vector3 = powder.pos + Vector3.UP * Defs.POWDER_BODY
+		var t := seg_t(a, b, cargo)
+		if t < block_t and a.lerp(b, t).distance_to(cargo) <= Defs.POWDER_BODY:
+			return t
+	return block_t
+
+
 ## Прогноз только по видимым противникам на их нынешних местах.
 ## Короткие отрезки важны: цель вплотную к стене болт может задеть на предыдущем шаге.
 func crossbow_block(h: Hero, dir: Vector3) -> Vector3:
@@ -3422,6 +3445,8 @@ func crossbow_block(h: Hero, dir: Vector3) -> Vector3:
 		s.pos += step
 		s.t += Defs.TICK
 		var block_t := shot_line(prev, s.pos, s.launch, s)
+		if powder_hit(prev, s.pos, block_t) < block_t and sight_at(powder.pos.x, powder.pos.z, night):
+			return Vector3.INF
 		for e in possible:
 			if shot_hits_enemy(s, prev, e, block_t) and sight_at(e.pos.x, e.pos.z, night):
 				return Vector3.INF
@@ -3576,6 +3601,8 @@ func boulder_risk(at: Vector3) -> bool:
 ## Базовое время для героя и подсказки. У расчёта остаётся свой множитель.
 func weapon_reload(kind: String) -> float:
 	var base := float(Defs.WEAPONS[kind]["cd"])
+	if kind == "yard_cannon":
+		base *= 1.0 - powder_level * Defs.POWDER_RELOAD
 	return base * Defs.ARTILLERY_CD if workshop_path == "artillery" else base
 
 
@@ -3727,6 +3754,9 @@ func options_for(h: Hero) -> Dictionary:
 	if h.mount >= 0:
 		out["use"] = {"what": "dismount", "s": structs[h.mount], "text": "Отойти от орудия"}
 		return out
+	if PowderWagon.can_take(self, h):
+		var title := "Перехватить боезапас" if powder.status == "supply" else "Подхватить боезапас"
+		return {"use": {"what": "powder", "text": title + " · увести во двор", "cmd": ["powder", powder.rev]}}
 	var best_use := 1e9
 	var best_rep := 1e9
 	var best_train := 1e9
@@ -4169,6 +4199,10 @@ func apply(ev: Array) -> void:
 			if ev[1] > wild_revision:
 				wild_revision = ev[1]
 				wild_sites = ev[2].duplicate(true)
+		"powder":
+			if int(ev[1].rev) > int(powder.get("rev", 0)):
+				powder = ev[1].duplicate()
+				powder_level = ev[2]
 		"trophy":
 			if int(ev[1].rev) > int(trophy.get("rev", 0)):
 				trophy = ev[1].duplicate(true)
@@ -4464,12 +4498,16 @@ func pack_dynamic() -> Array:
 		var trains := _pack_trains() if part == 0 else PackedByteArray()
 		var packet := [_snap_seq, part, parts, time, phase_left, wave_left, _encode_heroes(hs) if part == 0 else [], buf.data_array, ss if part == 0 else [], troops, trains]
 		# Отсчёт нужен даже при потере первой части. Поле 11 оставляем за обедом.
-		if flank_dir >= 0:
+		var wagon: bool = part == 0 and powder.get("status", "") in ["supply", "towed"]
+		if flank_dir >= 0 or wagon:
 			packet.append(_hearty_active())
 			packet.append(flank_dir)
 			packet.append(flank_left)
 		elif part == 0 and _hearty_active():
 			packet.append(true)
+		if wagon:
+			packet.append(powder.rev)
+			packet.append(powder.pos)
 		out.append(packet)
 	return out
 
@@ -4697,6 +4735,9 @@ func unpack_dynamic(data: Array, own_id: int) -> void:
 		elif flank_dir >= 0:
 			_set_flank(-1, 0.0, seq)
 	if data[1] == 0:
+		if data.size() > 15 and seq > _powder_seq and data[14] == powder.get("rev", -1):
+			_powder_seq = seq
+			powder.pos = data[15]
 		var rows: Variant = _decode_heroes(data[6])
 		if rows is Array:
 			_unpack_heroes(rows, own_id)
@@ -4881,7 +4922,7 @@ func pack_full() -> Dictionary:
 		if String(bags[id].kind) != "":
 			row.append(bags[id].kind)
 		bs.append(row)
-	return {"seed": map.seed_value, "wild_sites": wild_layout().duplicate(true), "wild_revision": wild_revision, "wild": wild.duplicate(true), "trophy": trophy.duplicate(true), "cannon_unlocked": cannon_unlocked, "chronicle": chronicle.duplicate(true), "escort": escort.duplicate(true), "rescued": rescued.duplicate(), "escort_cargo": escort_cargo.duplicate(), "structs": ss, "workshop": workshop_upgrades.duplicate(), "berries": berries, "depot_known": depots.known.duplicate(), "nodes": ns, "plants": plants, "craters": craters, "orders": crater_orders.duplicate(), "stock": stock, "bases": base_stock.duplicate(true), "phase": ["phase", phase, day, phase_left], "wave": ["wave", wave_faction, wave_dirs, wave_total], "wave_left": wave_left, "horn_by": horn_by, "bow_side": bow_side, "bow_status": bow_status, "flank": flank_event(flank_dir, flank_left), "over": over, "fall_report": fall_report.duplicate(true), "bags": bs, "heroes": hero_rows, "soldiers": _pack_soldiers(), "trains": _pack_trains(), "army_orders": _army_orders.duplicate(), "specialties": specialties.duplicate(), "meal": meal, "forge_arms": forge_arms_event(), "castle_paths": castle_paths_event(), "torches": ["torches", torch_lit.duplicate()], "night_report": night_report.duplicate(true), "reinforcements": _reinforcements.duplicate(), "camp_intel": camp_intel.duplicate(true), "burrows": burrows.duplicate(true)}
+	return {"seed": map.seed_value, "wild_sites": wild_layout().duplicate(true), "wild_revision": wild_revision, "wild": wild.duplicate(true), "trophy": trophy.duplicate(true), "cannon_unlocked": cannon_unlocked, "chronicle": chronicle.duplicate(true), "escort": escort.duplicate(true), "rescued": rescued.duplicate(), "escort_cargo": escort_cargo.duplicate(), "structs": ss, "workshop": workshop_upgrades.duplicate(), "berries": berries, "depot_known": depots.known.duplicate(), "nodes": ns, "plants": plants, "craters": craters, "orders": crater_orders.duplicate(), "stock": stock, "bases": base_stock.duplicate(true), "phase": ["phase", phase, day, phase_left], "wave": ["wave", wave_faction, wave_dirs, wave_total], "wave_left": wave_left, "horn_by": horn_by, "bow_side": bow_side, "bow_status": bow_status, "flank": flank_event(flank_dir, flank_left), "over": over, "fall_report": fall_report.duplicate(true), "bags": bs, "heroes": hero_rows, "soldiers": _pack_soldiers(), "trains": _pack_trains(), "army_orders": _army_orders.duplicate(), "specialties": specialties.duplicate(), "meal": meal, "forge_arms": forge_arms_event(), "castle_paths": castle_paths_event(), "torches": ["torches", torch_lit.duplicate()], "night_report": night_report.duplicate(true), "reinforcements": _reinforcements.duplicate(), "camp_intel": camp_intel.duplicate(true), "burrows": burrows.duplicate(true), "powder": powder.duplicate(), "powder_level": powder_level}
 
 
 func unpack_full(data: Dictionary) -> void:
@@ -4932,6 +4973,9 @@ func unpack_full(data: Dictionary) -> void:
 	wild_sites = data.get("wild_sites", []).duplicate(true)
 	wild_revision = data.get("wild_revision", 0)
 	wild = data.get("wild", {}).duplicate(true)
+	powder = data.get("powder", {}).duplicate()
+	powder_level = data.get("powder_level", 0)
+	_powder_seq = -1
 	trophy = data.get("trophy", {}).duplicate(true)
 	cannon_unlocked = data.get("cannon_unlocked", false)
 	chronicle = data.get("chronicle", {"routes": [0, 0, 0, 0], "visits": [0, 0, 0, 0], "order": []}).duplicate(true)

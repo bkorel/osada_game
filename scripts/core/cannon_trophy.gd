@@ -120,6 +120,8 @@ static func entry(st: GameState, h: GameState.Hero) -> Dictionary:
 	var reason := ""
 	if st.is_night() or st.over != "":
 		reason = "Дождитесь дня."
+	elif st.powder.get("carrier", 0) == h.id:
+		reason = "Сначала доставьте боезапас во двор."
 	elif not h.alive or h.mount >= 0 or not _fits(st, h.pos):
 		reason = "Нужен живой герой на земле."
 	elif task.carrier == 0:
@@ -193,6 +195,25 @@ static func dusk(sim: Sim) -> void:
 	_write(sim, task)
 
 
+## Одинаковый путь колёс для станка и боезапаса.
+static func follow(st: GameState, trail: PackedVector3Array, leader: Vector3, slack: float) -> PackedVector3Array:
+	if _distance(trail[-1], leader) > 0.05:
+		trail.append(leader)
+	for i in range(trail.size() - 1, 0, -1):
+		var step := _distance(trail[i], trail[i - 1])
+		if step <= slack:
+			slack -= step
+			continue
+		var at := trail[i].lerp(trail[i - 1], slack / step)
+		if not _fits(st, at):
+			return PackedVector3Array()
+		at.y = st.ground(at.x, at.z)
+		trail = trail.slice(i - 1)
+		trail[0] = at
+		break
+	return trail
+
+
 ## Колёса повторяют последние шаги героя, чтобы оглобли не срезали угол
 ## через стену. Позиция в движении передаётся вместе с ведущим героем.
 static func _tow(sim: Sim, h: GameState.Hero) -> void:
@@ -203,23 +224,11 @@ static func _tow(sim: Sim, h: GameState.Hero) -> void:
 			or _distance(trail[-1], h.pos) > Defs.WILD_STEP_LIMIT or not _clear(st, trail[-1], h.pos):
 		leave(sim, id)
 		return
-	if _distance(trail[-1], h.pos) > 0.05:
-		trail.append(h.pos)
-	var slack := Defs.TROPHY_SHAFT
-	for i in range(trail.size() - 1, 0, -1):
-		var step := _distance(trail[i], trail[i - 1])
-		if step <= slack:
-			slack -= step
-			continue
-		var at := trail[i].lerp(trail[i - 1], slack / step)
-		if not _fits(st, at):
-			leave(sim, id)
-			return
-		at.y = st.ground(at.x, at.z)
-		st.trophy.pos = at
-		trail = trail.slice(i - 1)
-		trail[0] = at
-		break
+	trail = follow(st, trail, h.pos, Defs.TROPHY_SHAFT)
+	if trail.is_empty():
+		leave(sim, id)
+		return
+	st.trophy.pos = trail[0]
 	sim._trophy_trail = trail
 	if st.inside_walls(st.trophy.pos) and st.inside_walls(h.pos):
 		var task := st.trophy.duplicate(true)

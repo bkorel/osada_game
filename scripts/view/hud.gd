@@ -2268,6 +2268,9 @@ func _update_prompts(h: GameState.Hero, got: Dictionary) -> void:
 		var weapon := st.structs[h.mount].weapon
 		if weapon == "yard_cannon":
 			lines.append(["", "Пушка  ·  Урон %d  ·  Дальность %d–%d м" % [st.weapon_damage(weapon), Defs.WEAPONS.yard_cannon.min, st.weapon_range(weapon)], true])
+			if st.powder_level > 0:
+				lines.append(["", "Порох %d/%d · перезарядка %.1f с (−%d%%)" % [
+					st.powder_level, Defs.POWDER_MAX, st.weapon_reload(weapon), roundi(st.powder_level * Defs.POWDER_RELOAD * 100.0)], true])
 		elif weapon != "":
 			lines.append(["", "%s  ·  Урон %s  ·  Дальность %s м" % [Defs.WEAPONS[weapon].name, str(st.weapon_damage(weapon)), str(st.weapon_range(weapon))], true])
 		lines.append(["ЛКМ / P", "Стрелять в метку прицела. Метку ведёт мышь, без мыши — WASD", true])

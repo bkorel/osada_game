@@ -72,6 +72,11 @@ var _camp_training := CampTraining.new()
 var _escort := Escort.new()
 var _wild_search := {}          # продолжение обхода отрезанной поляны
 var _wild_steps := {}           # дробные метры носильщика, в дневник идут целые
+var _powder_guns := []           # номера орудий, телега у головы колонны
+var _powder_guards := []
+var _powder_reload := {}        # орудие → время возврата ядра
+var _powder_skip := {}          # ещё не вышло на рубеж к моменту взрыва
+var _powder_trail := PackedVector3Array()
 var _trophy_trail := PackedVector3Array()  # последние полтора метра хода героя с тележкой
 var _trophy_check := 0.0
 var map: WorldMap
@@ -441,6 +446,7 @@ func remove_hero(id: int) -> void:
 	# Первый приём доступен ещё до первого очка опыта.
 	WildQuests.leave(self, h)
 	CannonTrophy.leave(self, h.id)
+	PowderWagon.leave(self, h.id)
 	_away_heroes[h.look] = {"hero": h, "left_at": st.time, "day": st.day}
 	HeroMagic.cancel_volley(self, id)
 	st.heroes.erase(id)
@@ -755,6 +761,9 @@ func command(id: int, cmd: Array) -> void:
 	match cmd[0]:
 		"wild":
 			WildQuests.accept(self, h, cmd)
+		"powder":
+			if cmd.size() == 2 and cmd[1] is int and cmd[1] == st.powder.get("rev", -1):
+				PowderWagon.take(self, h)
 		"trophy":
 			CannonTrophy.accept(self, h, cmd)
 		"chronicle":
@@ -780,6 +789,9 @@ func command(id: int, cmd: Array) -> void:
 			HeroTechniques.cast(self, h, cmd)
 			if h.look == "hero_meshy" and h.ability_slot == 2 and h.pos != origin:
 				CampGuards.charge(self, h, origin)
+				if st.powder.get("status") == "supply":
+					var near := origin.lerp(h.pos, _seg_t(origin, h.pos, st.powder.pos))
+					PowderWagon.area(self, h, near, Defs.SHIELD_RADIUS)
 		"move":
 			if HeroTechniques.stale_move(h, cmd[1]):
 				return
@@ -1063,6 +1075,8 @@ func _use(h: GameState.Hero, opt: Dictionary = {}) -> void:
 		"burrow":
 			if st.burrow_near(h) == int(opt.owner):
 				Burrows.close(self, opt.owner)
+		"powder":
+			PowderWagon.take(self, h)
 		"mount":
 			s.user = h.id
 			h.mount = s.id
@@ -1691,6 +1705,8 @@ func tick(dt: float) -> void:
 		WildQuests.tick(self)
 	if not st.trophy.is_empty() and not st.cannon_unlocked:
 		CannonTrophy.tick(self)
+	if not st.powder.is_empty():
+		PowderWagon.tick(self)
 	_tick_bridges(dt)
 	if not st.wild_sites.is_empty() and (st._wild_checked != map.deep_revision or not _wild_search.is_empty()):
 		WildSites.refresh(self)
@@ -1785,6 +1801,7 @@ func continue_siege() -> bool:
 
 
 func _dawn() -> void:
+	PowderWagon.reset(self, true)
 	_douse_castle_torches()
 	_emit(["night_report", _tally.finish(st)])
 	_emit(["phase", "day", st.day + 1, Defs.DAY_LEN])
@@ -2159,7 +2176,7 @@ func _reserve_flank(dirs: Array, returned: int) -> void:
 	for item: Dictionary in _queue.slice(returned):
 		var info: Dictionary = Defs.ENEMIES[item["kind"]]
 		# Взвод выходит с одного рубежа, не оставляем одно орудие в резерве.
-		if item["kind"] == "cannon":
+		if item["kind"] == "cannon" or item.get("powder_guard", false):
 			continue
 		# У каждой основной колонны оставляем её первого факелоносца.
 		if info.get("per_dir", false) and not lit.has(item["lane"]):
@@ -2283,6 +2300,11 @@ func _prepare_wave(plan: Dictionary, dirs: Array) -> void:
 ## Сами орудия уже оплачены из бюджета и учтены в очереди. Поставим их
 ## рядом у ворот Осаждающих. Если те оставлены для обхода, берём открытые.
 func _form_battery(dirs: Array) -> void:
+	var guards := []
+	for row: Dictionary in _queue.duplicate():
+		if row.get("powder_guard", false):
+			guards.append(row)
+			_queue.erase(row)
 	var guns := []
 	var first := -1
 	for i in _queue.size():
@@ -2307,10 +2329,20 @@ func _form_battery(dirs: Array) -> void:
 		row.lane = lane
 		row.t = when
 		row.pos = slots[i] if i < slots.size() else origin
+		row.powder_count = guns.size()
 		_queue.insert(first + i, row)
+	var axis := _battery_axis(origin)
+	var rear: Vector3 = slots[0] if not slots.is_empty() else origin
+	for i in guards.size():
+		var guard: Dictionary = guards[i]
+		guard.lane = lane
+		guard.t = when
+		guard.pos = rear - axis * Defs.POWDER_TRAIL + PowderWagon.side(axis, i)
+		_queue.insert(first + guns.size() + i, guard)
 
 
 func _start_night() -> void:
+	PowderWagon.reset(self, false)
 	CannonTrophy.dusk(self)
 	_escort.dusk(self)
 	_tally = NightTally.new()
@@ -2365,9 +2397,13 @@ func _start_night() -> void:
 	var span := minf(50.0, units.size() * 0.9)
 	if st.day > Defs.NIGHTS:
 		span = maxf(span, minf(Defs.RANK_SPAN, units.size() * Defs.RANK_STEP))
+	var escorts := Defs.POWDER_GUARDS if plan.get("sure", {}).has("cannon") else 0
 	for i in units.size():
 		var from: Vector3 = _base_gate(int(dirs[slot_of[i]]))
 		_queue.append({"t": 3.0 + span * i / maxf(units.size(), 1.0), "kind": units[i], "pos": from + Vector3(rng.randf_range(-5, 5), 0, rng.randf_range(-5, 5)), "lane": dirs[slot_of[i]]})
+		if escorts > 0 and units[i] == "knight":
+			_queue[-1].powder_guard = true
+			escorts -= 1
 	# Обход меняет ворота, но не источник бойцов. После заката снос уже не изменит очередь.
 	var notes := st.camp_report(dirs, main_count, _observe_workshops(dirs), true)
 	_queue_light_groups(dirs)
@@ -2435,7 +2471,11 @@ func _tick_spawns(_dt: float) -> void:
 		born.lane = lane
 		if born.kind == "cannon":
 			born.battery_axis = _battery_axis(_base_gate(lane))
-		if item.has("burrow_owner"):
+			if item.has("powder_count"):
+				PowderWagon.add_gun(self, born, item.powder_count)
+		if item.get("powder_guard", false):
+			_powder_guards.append(born.id)
+		elif item.has("burrow_owner"):
 			born.burrow_owner = item.burrow_owner
 			born.burrow_flank = item.burrow_flank
 		else:
@@ -2518,10 +2558,12 @@ func spawn_battery(pos: Vector3, count: int = Defs.BATTERY_MIN, lane: int = -1) 
 	var group: Array[GameState.Enemy] = []
 	if lane < 0:
 		lane = _lane_of(pos)
-	for spot in battery_points(pos, count):
+	var slots := battery_points(pos, count)
+	for spot in slots:
 		var gun := spawn_enemy("cannon", spot)
 		gun.lane = lane
 		gun.battery_axis = _battery_axis(pos)
+		PowderWagon.add_gun(self, gun, slots.size())
 		group.append(gun)
 	return group
 
@@ -3414,8 +3456,10 @@ func _tick_heroes(dt: float) -> void:
 		if h.alive and h.mount < 0:
 			if spin and h.spin_left == 0.0:
 				CampGuards.area(self, h, false)
+				PowderWagon.area(self, h, h.pos, h.spin_radius())
 			for i in range(waves, h.rain_waves):
 				CampGuards.area(self, h, true)
+				PowderWagon.area(self, h, h.rain_pos, h.rain_radius(), true)
 		h.attack_cd = maxf(h.attack_cd - dt, 0.0)
 		h.shoot_cd = maxf(h.shoot_cd - dt, 0.0)
 		h.dodge_cd = maxf(h.dodge_cd - dt, 0.0)
@@ -3511,6 +3555,8 @@ func _sword_hit(h: GameState.Hero) -> void:
 	var dir := h.swing_dir
 	if h.enchant == "fire":
 		BroodWeb.swing(self, h)
+	if st.powder.get("status") == "supply":
+		PowderWagon.sword(self, h, dir)
 	var dmg := (Defs.SWORD_DMG + (Defs.WILD_SWORD if h.relics.has("wolf_fang") else 0.0)) * _forge()
 	if h.gear == "blade":
 		dmg *= 1.0 + Defs.BLADE_BONUS
@@ -3608,6 +3654,7 @@ func _damage_hero(h: GameState.Hero, amount: float, by: String = "", tone: Strin
 		return
 	h.alive = false
 	CannonTrophy.leave(self, h.id)
+	PowderWagon.leave(self, h.id)
 	HeroMagic.cancel_volley(self, h.id)
 	HeroTechniques.cancel(h)
 	h.hp = 0.0
@@ -4035,6 +4082,8 @@ func _move_enemy(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
 		return
 	if e.ambusher:
 		_escort.attack(self, e, d, dt)
+		return
+	if e.id in _powder_guards and PowderWagon.guard(self, e, d, dt):
 		return
 	if e.trophy_guard:
 		_pick_aim(e, d)
@@ -4761,7 +4810,9 @@ func _strike(e: GameState.Enemy, d: Dictionary) -> void:
 	if e.kind == "cannon":
 		var muzzle := _cannon_muzzle(e)
 		e.cannon_fired = fire_enemy_ball(e, muzzle, e.cannon_aim, e.damage(float(d["struct"]))) != null
-		if not e.cannon_fired:
+		if e.cannon_fired:
+			PowderWagon.fired(self, e)
+		else:
 			e.target_struct = -1
 		return
 	if e.kind == "phoenix":
@@ -6592,7 +6643,10 @@ func _cannon_step(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
 		if e.cd <= 0.0 and is_zero_approx(angle_difference(e.yaw, yaw)):
 			var id := enemy_ball_target(_cannon_muzzle(e), e.cannon_aim)
 			if id >= 0:
-				_begin(e, -1, id)
+				if _powder_skip.erase(e.id):
+					e.cd = float(d.cd) + float(d.alen)
+				else:
+					_begin(e, -1, id)
 			else:
 				e.repath = 0.0
 		return
@@ -6712,7 +6766,7 @@ func _steer(e: GameState.Enemy, d: Dictionary, target: Vector3, dt: float, mul: 
 	var wave := _wave_foot(d)
 	# У стены и во дворе — только тело и боковой шаг: иначе WAVE_SEP держит
 	# второго вне удара, а темп с хвостом оставляет обоих без движения на 25 с.
-	var form := wave and e.guard_post < 0 and not e.ambusher and _wave_form_ok(e)
+	var form := wave and e.id not in _powder_guards and e.guard_post < 0 and not e.ambusher and _wave_form_ok(e)
 	# Крупные держат широкий зазор там же, где пеший строй, — на подходе.
 	var big_form := bool(d.get("big", false)) and _wave_form_ok(e)
 	var push := Vector3.ZERO
@@ -7831,8 +7885,9 @@ func _tick_shots(dt: float) -> void:
 		var probe := s if hero_shot else null
 		var block_t := st.cannon_line(prev, s.pos, s.launch, probe) if s.kind == "yard_ball" else _shot_line(prev, s.pos, s.launch, probe)
 		var done := false
+		var wagon_t := st.powder_hit(prev, s.pos, block_t) if hero_shot else block_t
 		if s.kind == "yard_ball":
-			var victim := st.cannon_victim(st.structs[s.launch], prev, s.pos, block_t)
+			var victim := st.cannon_victim(st.structs[s.launch], prev, s.pos, wagon_t)
 			if victim != null:
 				_garrison_hit(victim, s.dmg, s.kind, s.soldier_id, s.owner)
 				done = true
@@ -7869,7 +7924,7 @@ func _tick_shots(dt: float) -> void:
 			for e: GameState.Enemy in st.enemies.values():
 				if not e.alive or s.hit.has(e.id):
 					continue
-				if st.shot_hits_enemy(s, prev, e, block_t):
+				if st.shot_hits_enemy(s, prev, e, wagon_t):
 					s.hit[e.id] = true
 					var watch := s.kind == "bolt" and s.launch >= 0 and st.structs[s.launch].kind == "watchtower"
 					var before := e.hp
@@ -7883,7 +7938,10 @@ func _tick_shots(dt: float) -> void:
 						done = true
 						break
 		if hero_shot and s.enchant == "fire" and not done:
-			BroodWeb.bolt(self, prev, s.pos, block_t)
+			BroodWeb.bolt(self, prev, s.pos, minf(block_t, wagon_t))
+		if not done and wagon_t < block_t:
+			PowderWagon.burst(self, s.owner)
+			done = true
 		if not done and block_t <= 1.0:
 			s.pos = prev.lerp(s.pos, block_t)
 			if hero_shot and s.target_struct >= 0:
@@ -8118,6 +8176,8 @@ func _land(s: GameState.Shot) -> void:
 		if not on_struct and not st.inside_walls(at):
 			_emit(["crater", at.x, at.z, 1.7, 0.45])
 		return
+	if st.heroes.has(s.owner) and st.powder.get("status") == "supply" and _xz(at, st.powder.pos) <= s.radius + Defs.POWDER_BODY:
+		PowderWagon.burst(self, s.owner)
 	for e: GameState.Enemy in st.enemies.values():
 		if not e.alive or not _shot_hits(e, s.kind):
 			continue

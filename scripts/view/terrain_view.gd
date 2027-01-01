@@ -208,7 +208,7 @@ func _build_chunk(cx: int, cz: int) -> void:
 			var j := gz * WorldMap.N + gx
 			var road := _roads[j]
 			var slope := 1.0 - n.y
-			var wear := (1.0 - _scorch[j]) * (1.0 - smoothstep(0.08, 0.2, slope))
+			var wear := (1.0 - minf(1.0, _scorch[j])) * (1.0 - smoothstep(0.08, 0.2, slope))
 			wear *= smoothstep(6.5, 10.0, absf(z - WorldMap.river_z(x)))
 			uv.append(Vector2(road.x, road.y * wear))
 			colors.append(_color(x, z, h, slope, _scorch[j], road.x))
@@ -266,7 +266,9 @@ func _color(x: float, z: float, h: float, slope: float, scorch: float, road_dist
 	if box > 24.0 and box < 28.5 and absf(x) < 2.4 and z > 0.0:
 		c = Color("#8d877a")
 		alpha = 0.0
-	c = c.lerp(Color("#33291f"), scorch * 0.85)
+	c = c.lerp(Color("#33291f"), minf(1.0, scorch) * 0.85)
+	if scorch > 1.0:
+		c = c.lerp(Color("#181a21"), scorch - 1.0)
 	var lin := c.srgb_to_linear()
 	lin.a = alpha
 	return lin
@@ -522,6 +524,7 @@ func _blade_mesh(nearby: bool) -> Mesh:
 
 func crater(x: float, z: float, radius: float, depth: float = 1.0) -> void:
 	var r := radius * 1.5
+	var charred := 2.0 if is_equal_approx(radius, Defs.POWDER_CRATER) and is_equal_approx(depth, Defs.POWDER_DEPTH) else 1.0
 	if _bed != null and absf(z - WATER_Z) <= WATER_HALF.y + r:
 		_update_depth(floori(x - r), ceili(x + r))
 		_bed.update(_depth)
@@ -539,7 +542,7 @@ func crater(x: float, z: float, radius: float, depth: float = 1.0) -> void:
 			if d < 1.0:
 				var i := iz * WorldMap.N + ix
 				if depth >= 0.0:
-					_scorch[i] = maxf(_scorch[i], 1.0 - d * d)
+					_scorch[i] = maxf(_scorch[i], (1.0 - d * d) * charred)
 				else:
 					_scorch[i] = maxf(0.0, _scorch[i] - 0.4 * (1.0 - d * d))
 	for cz in range((z0 - 1) / CHUNK, (z1 + 1) / CHUNK + 1):
