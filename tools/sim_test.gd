@@ -381,6 +381,7 @@ func _suite() -> bool:
 	ok = _run("shot_parapet", _shot_parapet) and ok
 	ok = _run("sight_crossbow", _sight_crossbow) and ok
 	ok = _run("tale_deadline", _tale_deadline) and ok
+	ok = _run("tale_memory", _tale_memory) and ok
 	ok = _run("chronicle", _chronicle) and ok
 	ok = _run("epilogue_memory", _epilogue_memory) and ok
 	ok = _run("tale_threads", _tale_threads) and ok
@@ -25848,6 +25849,60 @@ func _tale_deadline() -> bool:
 			return false
 	print("  четыре крайних срока совпадают с летописью")
 	return true
+
+
+## После закрытия главы летопись помнит, что именно не успели, даже у позднего клиента.
+func _tale_memory() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var client := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	var width := ChronicleBook.PAGE.x - ChronicleBook.LEFT - 62
+	var widest := 0.0
+	var ok := true
+	for n in Chronicle.TITLES.size():
+		var last := (n + 1) * Defs.CHAPTER_DAYS
+		var records := {}
+		for route: int in [0, 1, 2, -1, -2]:
+			st.over = ""
+			st.chronicle.routes.fill(0)
+			st.apply(["phase", "day", last, Defs.DAY_LEN])
+			if route != 0:
+				var first := st.story_entry(h)
+				h.pos = first.target
+				sim.command(h.id, first.actions[absi(route) - 1].cmd)
+				if Chronicle.memory(st, n) != "Дело ещё открыто.":
+					return false
+				if route < 0:
+					var next := st.story_entry(h)
+					h.pos = next.target
+					sim.command(h.id, next.actions[0].cmd)
+			st.apply(["phase", "night", last, 0.0])
+			var closed := st.story_entry(h)
+			if last < Defs.NIGHTS:
+				st.apply(["phase", "day", last + 1, Defs.DAY_LEN])
+			else:
+				st.over = "victory"
+			client.unpack_full(bytes_to_var(var_to_bytes(st.pack_full())))
+			var record := Chronicle.memory(st, n)
+			var expected: String = Chronicle.LOST[n]
+			if route != 0:
+				expected = Chronicle.UNFINISHED[n][route - 1] if route > 0 else Chronicle.RESULT[n][-route - 1]
+			if closed.lore != record or record != expected or Chronicle.memory(client, n) != record:
+				print("  Глава %d, путь %d: ждали «%s», в летописи «%s»" % [n + 1, route, expected, record])
+				ok = false
+			if route > 0:
+				st.over = "victory"
+				var ending := " ".join(st.epilogue())
+				if ending.count(record) != 1:
+					print("  Финал не совпадает с летописью: ", ending)
+					ok = false
+			records[record] = true
+			widest = maxf(widest, ThemeDB.fallback_font.get_string_size(record, HORIZONTAL_ALIGNMENT_LEFT, -1, 18).x)
+		print("  Глава %d, разных записей %d из 5" % [n + 1, records.size()])
+		ok = records.size() == 5 and ok
+	print("  Самая длинная строка летописи %.0f из %.0f пикселей" % [widest, width])
+	return ok and widest <= width
 
 
 ## Уязвимый участок снова цел. Следующая пересборка не должна ждать новой стройки.

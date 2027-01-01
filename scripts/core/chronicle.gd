@@ -103,7 +103,10 @@ static func memory(st: GameState, n: int) -> String:
 	if route < 0:
 		return RESULT[n][-route - 1]
 	var final_night := st.is_night() and st.day == (n + 1) * Defs.CHAPTER_DAYS
-	return LOST[n] if final_night or chapter(st.day) > n or st.over != "" else "Дело ещё открыто."
+	if not final_night and chapter(st.day) <= n and st.over == "":
+		return "Дело ещё открыто."
+	# На странице летописи под главой всего одна строка. Сохраняем попытку героя.
+	return UNFINISHED[n][route - 1] if route > 0 else LOST[n]
 
 
 static func _echo(st: GameState, n: int, h: GameState.Hero) -> String:
@@ -172,7 +175,7 @@ static func entry(st: GameState, h: GameState.Hero, visit: bool) -> Dictionary:
 	if st.day == upto and st.is_night():
 		row.stage = "Упущено"
 		row.lore = memory(st, n)
-		row.effect = UNFINISHED[n][step] if route > 0 else "В эту ночь жители не смогут помочь."
+		row.effect = LOST[n] if route > 0 else "В эту ночь жители не смогут помочь."
 		return row
 	var near := false
 	for i in labels.size():
@@ -258,7 +261,7 @@ static func _homecoming(st: GameState) -> String:
 		-2:
 			return "«В окнах хутора темно, — выдохнул гонец. — Успели до набега!»" + (" Плотники довезли доски." if delivered else " Обоз плотников не дошёл.")
 		1, 2:
-			return UNFINISHED[0][st.chronicle.routes[0] - 1] + " " + memory(st, 0)
+			return memory(st, 0) + " " + LOST[0]
 		_:
 			return "На столбе дозора пальцы ещё находят имя Лады. " + memory(st, 0)
 
@@ -271,7 +274,7 @@ static func _seal(st: GameState) -> String:
 		-2:
 			return "Ложный след увёл погонщиков к карьеру. Под двойным дном — список павших." + (" Каменотёсы довезли плиты." if delivered else " Плит не дождались.")
 		1, 2:
-			return UNFINISHED[1][st.chronicle.routes[1] - 1] + " " + memory(st, 1)
+			return memory(st, 1) + " " + LOST[1]
 		_:
 			return memory(st, 1) + " Чьё клеймо на сургуче, так и не узнали."
 
