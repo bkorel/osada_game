@@ -368,6 +368,13 @@ func _draw() -> void:
 	var t := Time.get_ticks_msec() * 0.001
 	var pulse := 1.0 + 0.12 * sin(t * 5.0)
 	_draw_gates(pulse)
+	if not st.is_night():
+		for tag: Dictionary in st.bell_tags.values():
+			if tag.rest or tag.day != st.day:
+				continue
+			var p: Vector3 = tag.pos if tag.carrier == 0 else st.bell_point()
+			if p.is_finite() and fog.known(p.x, p.z):
+				draw_arc(_to_map(p), 5.0 * pulse, 0, TAU, 16, Color("ffca52"), 2.0, true)
 	for s in st.structs:
 		if s.kind == "watchtower" and s.built and fog.known(s.pos.x, s.pos.z):
 			if s.alive():

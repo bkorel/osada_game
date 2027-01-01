@@ -22,6 +22,7 @@ const EscortView := preload("res://scripts/view/escort_view.gd")
 const MasonView := preload("res://scripts/view/mason_view.gd")
 const WildView := preload("res://scripts/view/wild_view.gd")
 const PowderView := preload("res://scripts/view/powder_view.gd")
+const BellView := preload("res://scripts/view/lost_bell_view.gd")
 const TrophyView := preload("res://scripts/view/trophy_view.gd")
 const DepotPlacement := preload("res://scripts/view/depot_placement.gd")
 const _SoloSave := preload("res://scripts/core/solo_save.gd")
@@ -47,6 +48,7 @@ var _escort_view: EscortView
 var _mason_view: MasonView
 var _wild_view: WildView
 var _powder_view: PowderView
+var _bell_view: BellView
 var _trophy_view: TrophyView
 var critters: CrittersView
 var castle_torches: CastleTorchesView
@@ -675,6 +677,11 @@ func _process(dt: float) -> void:
 	_mason_view.sync(st, fog)
 	_wild_view.sync(st, st.heroes.get(my_id), fog, dt)
 	_sync_trophy(dt)
+	if _bell_view == null and (not st.bell_tags.is_empty() or not st.bell_names.is_empty()):
+		_bell_view = BellView.new()
+		add_child(_bell_view)
+	if _bell_view != null:
+		_bell_view.sync(st, fog, _clock, st.heroes.get(my_id))
 	_berry_view.sync(st.berries, fog)
 	if st.over == "":
 		_sync_hero_effects(dt)
@@ -786,6 +793,34 @@ func _auto() -> void:
 					sim.command(my_id, ["breech", st.structs.size() - 1])
 		elif args.has("plan"):
 			hud.plan.show()
+		return
+	if what in ["lost_bell", "bell_tree"] and mode == "solo" and args.has("shot"):
+		var memorial := what == "bell_tree"
+		if not has_meta("bell_demo"):
+			set_meta("bell_demo", true)
+			h.pos = Vector3(0, st.ground(0, 40), 40)
+			for yard: GameState.Struct in st.structs:
+				if yard.kind == "barracks_sword" or (memorial and yard.kind == "infirmary"):
+					yard.built = true
+					yard.hp = yard.max_hp
+					yard.blocks = true
+					sim._struct_changed(yard)
+			if memorial:
+				h.pos = st.bell_point() + Vector3.RIGHT * 4
+			for i in 2:
+				var u := sim._spawn_soldier(st.sword_barracks(), "swordsman")
+				u.pos = h.pos + Vector3(1.5 + i * 4, 0, 0) if not memorial else h.pos + Vector3.BACK * i
+				sim._earn_xp(u, Defs.VETERAN_XP)
+				sim._damage_soldier(u, u.hp)
+		if memorial and _clock > 1.0 and h.pos.distance_to(st.bell_point()) > 2.2:
+			h.pos = h.pos.move_toward(st.bell_point(), 0.08)
+		if memorial or _clock > 2.0:
+			var action := st.bell_action(h)
+			if action.has("cmd"):
+				_cmd(action.cmd)
+		if memorial and _clock > 2.5 and st.day == 1 and not st.is_night():
+			sim._start_night()
+			st.night_time = Defs.NIGHT_MAX
 		return
 	if what == "yard_cannon" and mode == "solo" and args.has("shot"):
 		if not st.cannon_unlocked:
@@ -1393,18 +1428,22 @@ func _unhandled_input(event: InputEvent) -> void:
 				if _look:
 					_cam_yaw_goal -= PI / 4.0
 					_yaw_back = 10.0
-			KEY_B:
-				var h: GameState.Hero = st.heroes.get(my_id)
-				if h != null:
-					var gun := st.breech_target(h)
-					if gun != null and gun.id != st.breech:
-						_cmd(["breech", gun.id])
 			KEY_C:
 				if _look:
 					_cam_yaw_goal += PI / 4.0
 					_yaw_back = 10.0
 				else:
 					_cmd(["crew"])
+			KEY_B:
+				var h: GameState.Hero = st.heroes.get(my_id)
+				if h != null:
+					var action := st.bell_action(h)
+					if action.has("cmd"):
+						_cmd(action.cmd)
+					else:
+						var gun := st.breech_target(h)
+						if gun != null and gun.id != st.breech:
+							_cmd(["breech", gun.id])
 			KEY_E:
 				var h: GameState.Hero = st.heroes.get(my_id)
 				if h == null or st.over != "":
@@ -1887,6 +1926,10 @@ func _on_fx(kind: String, pos: Vector3, a: Variant, b: Variant, following: Array
 			fx.shake = maxf(fx.shake, 0.1)
 		"horn":
 			hud.toast("Рог протрубил — ночь близко")
+		"bell_rest":
+			if sfx != null:
+				sfx.play("bell")
+			hud.toast("%s · Лич его не поднимет. На рассвете имя появится на дереве" % a)
 		"bell":
 			hud.bell()
 		"stick":
@@ -3452,6 +3495,9 @@ func _soldier_lines(u: GameState.Soldier) -> PackedStringArray:
 		lines.append("Возчик")
 		lines.append("Дерево %d   ·   Камень %d   ·   Железо %d" % [u.cart_wood, u.cart_stone, u.cart_iron])
 	else:
+		var who := LostBell.veteran_name(u)
+		if who != "":
+			lines.append(who)
 		lines.append("%s · %s" % [info["name"], "Ветеран" if u.veteran() else "Новичок"])
 	lines.append("Здоровье %d / %d" % [maxi(int(ceil(u.hp)), 0), maxi(int(ceil(u.max_hp)), 1)])
 	if u.web_left > 0.0:
@@ -3824,6 +3870,8 @@ func _hide_world_hints() -> void:
 	# Камень может пасть и днём, пока обоз ещё в пути.
 	if is_instance_valid(_powder_view):
 		_powder_view.hide()
+	if is_instance_valid(_bell_view):
+		_bell_view.hide()
 	if is_instance_valid(_trophy_view):
 		_trophy_view.hide()
 	if is_instance_valid(_escort_view._mark):

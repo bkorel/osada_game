@@ -77,6 +77,8 @@ var _powder_guards := []
 var _powder_reload := {}        # орудие → время возврата ядра
 var _powder_skip := {}          # ещё не вышло на рубеж к моменту взрыва
 var _powder_trail := PackedVector3Array()
+var _bell_guards := []
+var _bell_steps := {}
 var _trophy_trail := PackedVector3Array()  # последние полтора метра хода героя с тележкой
 var _trophy_check := 0.0
 var map: WorldMap
@@ -447,6 +449,7 @@ func remove_hero(id: int) -> void:
 		_struct_changed(st.structs[h.mount])
 	# Первый приём доступен ещё до первого очка опыта.
 	WildQuests.leave(self, h)
+	LostBell.leave(self, h.id)
 	CannonTrophy.leave(self, h.id)
 	PowderWagon.leave(self, h.id)
 	_away_heroes[h.look] = {"hero": h, "left_at": st.time, "day": st.day}
@@ -772,6 +775,8 @@ func command(id: int, cmd: Array) -> void:
 			var gun := st.breech_target(h)
 			if gun != null and cmd.size() == 2 and cmd[1] is int and gun.id == cmd[1] and gun.id != st.breech:
 				_emit(["breech", gun.id])
+		"bell_take", "bell_ring":
+			LostBell.accept(self, h, cmd)
 		"trophy":
 			CannonTrophy.accept(self, h, cmd)
 		"chronicle":
@@ -1711,6 +1716,8 @@ func tick(dt: float) -> void:
 		CannonTrophy.tick(self)
 	if not st.powder.is_empty():
 		PowderWagon.tick(self)
+	if not _bell_steps.is_empty():
+		LostBell.tick(self)
 	_tick_bridges(dt)
 	if not st.wild_sites.is_empty() and (st._wild_checked != map.deep_revision or not _wild_search.is_empty()):
 		WildSites.refresh(self)
@@ -1827,6 +1834,7 @@ func _dawn() -> void:
 	for h: GameState.Hero in st.heroes.values():
 		if h.alive:
 			h.hp = h.max_hp
+	LostBell.dawn(self)
 	_fx("dawn", Vector3.ZERO)
 
 
@@ -2350,6 +2358,7 @@ func _form_battery(dirs: Array) -> void:
 
 func _start_night() -> void:
 	PowderWagon.reset(self, false)
+	LostBell.dusk(self)
 	CannonTrophy.dusk(self)
 	_escort.dusk(self)
 	_tally = NightTally.new()
@@ -3660,6 +3669,7 @@ func _damage_hero(h: GameState.Hero, amount: float, by: String = "", tone: Strin
 	if h.hp > 0.0:
 		return
 	h.alive = false
+	LostBell.leave(self, h.id)
 	CannonTrophy.leave(self, h.id)
 	PowderWagon.leave(self, h.id)
 	HeroMagic.cancel_volley(self, h.id)
@@ -3713,6 +3723,7 @@ func _damage_soldier(u: GameState.Soldier, amount: float, by: String = "", tone:
 	u.carry_res = ""
 	u.cd = 0.6
 	u.died = st.time
+	LostBell.fallen(self, u)
 	_griffin.erase(u.id)
 	_release_crew(u)
 	_fx("soldier_down", u.pos, u.id)
@@ -3812,7 +3823,7 @@ func _damage_enemy(e: GameState.Enemy, amount: float, how: String, hero_id: int 
 			_breech_pending = true
 		if e.kind == "cannon" and how != "siege":
 			CannonTrophy.drop(self, e.pos)
-		if e.trophy_guard:
+		if e.trophy_guard and e.id not in _bell_guards:
 			CannonTrophy.killed(self, e)
 		if e.kind == "phoenix":
 			e.spent = true
@@ -7685,6 +7696,8 @@ func _raise_near(e: GameState.Enemy, spec: Dictionary) -> void:
 	if _risen_living(false) >= int(spec["cap"]):
 		return
 	var radius := float(spec["range"])
+	if e.kind == "archlich" and LostBell.raise_tag(self, e, radius):
+		return
 	var best_d := radius
 	var best_id := -1
 	var best_foe := false
@@ -7744,8 +7757,10 @@ func _raise_near(e: GameState.Enemy, spec: Dictionary) -> void:
 		if man == null:
 			return
 		man.spent = true
+		if st.bell_tags.has(best_id):
+			_emit(["bell_tag", best_id, {}])
 		if e.kind == "archlich":
-			kind = "cursed_archer" if man.kind in ["archer", "longbow", "musketeer", "mage"] else "cursed_swordsman"
+			kind = LostBell.cursed(man.kind)
 	if kind == "":
 		return
 	_eat.append({"foe": best_foe, "id": best_id})

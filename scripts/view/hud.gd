@@ -2254,7 +2254,8 @@ func _update_prompts(h: GameState.Hero, got: Dictionary) -> void:
 				lines.append(["", up.reason, false])
 	elif offers_gear(opts):
 		lines.append(["E", "Кузница   ·   Снаряжение, зачарования и оружие войска", true])
-	var gun := st.breech_target(h)
+	var bell := st.bell_action(h)
+	var gun := st.breech_target(h) if not bell.has("cmd") else null
 	if gun != null and gun.id == st.breech and h.mount < 0:
 		lines.append(["", st.gun_label(gun) + " · B у другой пушки для переноса", true])
 	elif gun != null and gun.id != st.breech:
@@ -2309,6 +2310,13 @@ func _update_prompts(h: GameState.Hero, got: Dictionary) -> void:
 	if minimap.road_post != null:
 		lines.append(["", "Самострел с лучником до %d м   ·   %s дорога   ·   Обзор %d м (пунктир)" % [
 				Defs.WATCH_BOW_RANGE, _watch_road_name(minimap.road_post.pos), Defs.WATCH_BOW_SIGHT], true])
+	if not bell.is_empty():
+		lines.append(["B" if bell.has("cmd") else "", bell.text, true])
+	elif st.phase == "day" and lines.is_empty():
+		for tag: Dictionary in st.bell_tags.values():
+			if not tag.rest and tag.carrier == 0 and tag.day == st.day:
+				lines.append(["", "Золотые кольца · [B] взять жетон и отнести к лазарету до заката, пока Лич не поднял павших", true])
+				break
 	# Когда уже есть действие рядом или только что сработал приём, не
 	# перекрываем его подсказкой дальней вышки. Стройка под ногами выше.
 	if lines.is_empty() and _toast_t <= 0.0:

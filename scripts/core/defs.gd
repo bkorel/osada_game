@@ -187,6 +187,11 @@ const WILD_REGEN := 2.0
 
 # Один трофей на двоих. Между героем и осью остаётся длина оглобель.
 const TROPHY_GUARDS := ["knight", "crossbowman", "knight"]
+const BELL_CAP := 2
+const BELL_GUARDS := 2
+const BELL_REACH := 2.5
+const BELL_GAP := 4.0
+const BELL_OFFSET := 4.0
 const TROPHY_REACH := 2.5
 const TROPHY_SHAFT := 1.6
 const TROPHY_RADIUS := 4.5

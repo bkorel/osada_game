@@ -206,7 +206,7 @@ class Enemy:
 	var camp := -1                 # стоянка или база фракции, -1 — участник штурма
 	var guard_post := -1           # id казармы охраны, на клиенте только признак (0)
 	var wild_owner := ""           # облик героя, пробудившего зверя или защитившего рощу, только хост
-	var trophy_guard := false      # охрана станка Осаждающих, на клиенте общий признак охраны
+	var trophy_guard := false      # охрана станка или жетона, на клиенте общий признак охраны
 	var ambusher := false          # нападает на обоз, на клиенте общий признак охраны
 	var burrow_owner := -1         # номер ведущей сколопендры, только хост
 	var burrow_site := {}          # намеченное место рытья, только хост
@@ -434,6 +434,8 @@ var wild := {}                  # облик → дело → личная за�
 var powder := {}                # обоз батареи либо телега, которую отняли герои
 var powder_level := 0           # остаётся и до получения станка
 var _powder_seq := -1
+var bell_tags := {}
+var bell_names := PackedStringArray()
 var trophy := {}                # станок, оставшийся после гибели вражеской пушки
 var chronicle := {"routes": [0, 0, 0, 0], "visits": [0, 0, 0, 0], "order": []}
 var escort: Dictionary = {}
@@ -451,6 +453,14 @@ func encounter_entry(h: Hero) -> Dictionary:
 
 func escort_entry(h: Hero) -> Dictionary:
 	return Escort.entry(self, h)
+
+
+func bell_action(h: Hero) -> Dictionary:
+	return LostBell.action(self, h)
+
+
+func bell_point() -> Vector3:
+	return LostBell.point(self)
 
 
 func trophy_entry(h: Hero) -> Dictionary:
@@ -4268,6 +4278,12 @@ func apply(ev: Array) -> void:
 			if int(ev[1].rev) > int(powder.get("rev", 0)):
 				powder = ev[1].duplicate()
 				powder_level = ev[2]
+		"bell_tag":
+			if ev[2].is_empty():
+				if bell_tags.erase(ev[1]) and ev.size() > 3 and ev[3] != "":
+					bell_names.append(ev[3])
+			else:
+				bell_tags[ev[1]] = ev[2].duplicate()
 		"trophy":
 			if int(ev[1].rev) > int(trophy.get("rev", 0)):
 				trophy = ev[1].duplicate(true)
@@ -4987,7 +5003,7 @@ func pack_full() -> Dictionary:
 		if String(bags[id].kind) != "":
 			row.append(bags[id].kind)
 		bs.append(row)
-	return {"seed": map.seed_value, "wild_sites": wild_layout().duplicate(true), "wild_revision": wild_revision, "wild": wild.duplicate(true), "trophy": trophy.duplicate(true), "cannon_unlocked": cannon_unlocked, "chronicle": chronicle.duplicate(true), "escort": escort.duplicate(true), "rescued": rescued.duplicate(), "escort_cargo": escort_cargo.duplicate(), "structs": ss, "workshop": workshop_upgrades.duplicate(), "berries": berries, "depot_known": depots.known.duplicate(), "nodes": ns, "plants": plants, "craters": craters, "orders": crater_orders.duplicate(), "stock": stock, "bases": base_stock.duplicate(true), "phase": ["phase", phase, day, phase_left], "wave": ["wave", wave_faction, wave_dirs, wave_total], "wave_left": wave_left, "horn_by": horn_by, "bow_side": bow_side, "bow_status": bow_status, "flank": flank_event(flank_dir, flank_left), "over": over, "fall_report": fall_report.duplicate(true), "bags": bs, "heroes": hero_rows, "soldiers": _pack_soldiers(), "trains": _pack_trains(), "army_orders": _army_orders.duplicate(), "specialties": specialties.duplicate(), "meal": meal, "forge_arms": forge_arms_event(), "castle_paths": castle_paths_event(), "torches": ["torches", torch_lit.duplicate()], "night_report": night_report.duplicate(true), "reinforcements": _reinforcements.duplicate(), "camp_intel": camp_intel.duplicate(true), "burrows": burrows.duplicate(true), "powder": powder.duplicate(), "powder_level": powder_level, "mason": mason_layout().duplicate(true), "breech": breech}
+	return {"seed": map.seed_value, "wild_sites": wild_layout().duplicate(true), "wild_revision": wild_revision, "wild": wild.duplicate(true), "trophy": trophy.duplicate(true), "cannon_unlocked": cannon_unlocked, "chronicle": chronicle.duplicate(true), "escort": escort.duplicate(true), "rescued": rescued.duplicate(), "escort_cargo": escort_cargo.duplicate(), "structs": ss, "workshop": workshop_upgrades.duplicate(), "berries": berries, "depot_known": depots.known.duplicate(), "nodes": ns, "plants": plants, "craters": craters, "orders": crater_orders.duplicate(), "stock": stock, "bases": base_stock.duplicate(true), "phase": ["phase", phase, day, phase_left], "wave": ["wave", wave_faction, wave_dirs, wave_total], "wave_left": wave_left, "horn_by": horn_by, "bow_side": bow_side, "bow_status": bow_status, "flank": flank_event(flank_dir, flank_left), "over": over, "fall_report": fall_report.duplicate(true), "bags": bs, "heroes": hero_rows, "soldiers": _pack_soldiers(), "trains": _pack_trains(), "army_orders": _army_orders.duplicate(), "specialties": specialties.duplicate(), "meal": meal, "forge_arms": forge_arms_event(), "castle_paths": castle_paths_event(), "torches": ["torches", torch_lit.duplicate()], "night_report": night_report.duplicate(true), "reinforcements": _reinforcements.duplicate(), "camp_intel": camp_intel.duplicate(true), "burrows": burrows.duplicate(true), "powder": powder.duplicate(), "powder_level": powder_level, "mason": mason_layout().duplicate(true), "breech": breech, "bell_tags": bell_tags.duplicate(true), "bell_names": bell_names.duplicate()}
 
 
 func unpack_full(data: Dictionary) -> void:
@@ -5042,6 +5058,8 @@ func unpack_full(data: Dictionary) -> void:
 	powder = data.get("powder", {}).duplicate()
 	powder_level = data.get("powder_level", 0)
 	_powder_seq = -1
+	bell_tags = data.get("bell_tags", {}).duplicate(true)
+	bell_names = data.get("bell_names", PackedStringArray()).duplicate()
 	trophy = data.get("trophy", {}).duplicate(true)
 	breech = data.get("breech", -2)
 	cannon_unlocked = data.get("cannon_unlocked", false)

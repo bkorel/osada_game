@@ -717,6 +717,9 @@ func _suite() -> bool:
 	ok = _run("crater_refill", _crater_refill) and ok
 	ok = _run("necro_nights", _necro_nights) and ok
 	ok = _run("archlich_strike", _archlich_strike) and ok
+	ok = _run("lost_bell", _lost_bell) and ok
+	ok = _run("bell_necro", _bell_necro) and ok
+	ok = _run("bell_pair", _bell_pair) and ok
 	ok = _run("archlich_raise", _archlich_raise) and ok
 	ok = _run("archlich_client", _archlich_client) and ok
 	ok = _run("archlich_combat", _archlich_combat) and ok
@@ -32074,3 +32077,148 @@ func _tusk_field() -> bool:
 		client.unpack_dynamic(bytes_to_var(var_to_bytes(part)), -1)
 	print("  Полевая · план, укрепления, герой, расчёт, картечь на клиенте ", client.shots.size())
 	return client.shots.size() == st.shots.size() and client.block == st.block
+
+
+func _lost_bell() -> bool:
+	const SAVE := preload("res://scripts/core/solo_save.gd")
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	var yard := _army_arm(st)
+	var inf := _of_kind(st, "infirmary")
+	inf.built = true
+	inf.blocks = true
+	inf.hp = inf.max_hp
+	st.phase = "night"
+	var ids := []
+	for role: String in ["swordsman", "archer", "commander"]:
+		var u := sim._spawn_soldier(yard, role)
+		u.pos = Vector3(-7, 0, -13) if ids.is_empty() else Vector3(0, 0, 46)
+		if role != "commander":
+			sim._earn_xp(u, Defs.VETERAN_XP)
+			ids.append(u.id)
+		sim._damage_soldier(u, u.hp)
+	st.time += Defs.CORPSE_TIME + 1.0
+	sim._dawn()
+	if st.bell_tags.keys() != ids or sim._bell_guards.size() != 1:
+		return false
+	var saved: Dictionary = SAVE.Snapshot.new().capture(sim)
+	var copy: Sim = SAVE.Snapshot.new().restore(bytes_to_var(var_to_bytes(saved)))
+	if copy == null or copy.st.bell_tags != st.bell_tags:
+		return false
+	var peer := GameState.new(WorldMap.new(7))
+	peer.unpack_full(bytes_to_var(var_to_bytes(st.pack_full())))
+	sim.events.clear()
+	var other := sim.add_hero(2)
+	h.pos = st.bell_tags[ids[0]].pos
+	other.pos = h.pos
+	var take := ["bell_take", ids[0], st.day]
+	sim.command(h.id, take)
+	sim.command(other.id, take)
+	sim.command(h.id, ["bell_ring", ids[0], st.day])
+	for ev: Array in sim.events:
+		peer.apply(ev)
+	if peer.bell_tags != st.bell_tags or peer.bell_tags[ids[0]].carrier != h.id:
+		return false
+	var at := st.bell_point()
+	h.pos = at
+	sim.command(h.id, ["bell_ring", ids[0], st.day])
+	if st.bell_tags[ids[0]].rest:
+		return false
+	h.pos = st.bell_tags[ids[0]].pos
+	sim.remove_hero(h.id)
+	sim.command(other.id, take)
+	for i in 100:
+		other.pos = other.pos.move_toward(at, 1.0)
+		sim.tick(Defs.TICK)
+		if other.pos == at:
+			break
+	sim.command(other.id, ["bell_ring", ids[0], st.day])
+	if not st.bell_tags[ids[0]].rest or not st.bell_names.is_empty():
+		return false
+	other.pos = st.bell_tags[ids[1]].pos
+	sim.command(other.id, ["bell_take", ids[1], st.day])
+	if st.bell_tags[ids[1]].carrier != other.id or st.soldiers.has(ids[1]):
+		return false
+	sim._start_night()
+	if not sim._bell_guards.is_empty() or st.bell_tags[ids[1]].carrier != 0:
+		return false
+	var e := _plant(sim, "archlich", at)
+	sim._raise_near(e, Defs.ENEMIES.archlich.raise)
+	if not sim._born.is_empty():
+		return false
+	e.pos = Vector3(0, 0, 41)
+	sim._raise_near(e, Defs.ENEMIES.archlich.raise)
+	sim._raise_near(e, Defs.ENEMIES.archlich.raise)
+	if sim._born.size() != 1 or sim._born[0][0] != "cursed_archer":
+		return false
+	sim._dawn()
+	for ev: Array in sim.events:
+		peer.apply(ev)
+	print("  На дереве ", st.bell_names, ", поднят ", sim._born[0][0])
+	return st.bell_names.size() == 1 and st.bell_tags.is_empty() and peer.bell_names == st.bell_names and peer.bell_tags.is_empty()
+
+
+func _bell_necro() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var u := sim._spawn_soldier(_army_arm(st), "swordsman")
+	sim._earn_xp(u, Defs.VETERAN_XP)
+	u.pos = Vector3(0, 0, 42)
+	sim._damage_soldier(u, u.hp)
+	if not st.bell_tags.has(u.id):
+		return false
+	var n := _plant(sim, "necromancer", u.pos)
+	sim._raise_near(n, Defs.ENEMIES.necromancer.raise)
+	return u.spent and st.bell_tags.is_empty() and sim._born.size() == 1
+
+
+func _bell_pair() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	var other := sim.add_hero(2)
+	var yard := _army_arm(st)
+	var inf := _of_kind(st, "infirmary")
+	inf.built = true
+	inf.blocks = true
+	inf.hp = inf.max_hp
+	var at := st.bell_point()
+	h.pos = at + Vector3.RIGHT * 4
+	other.pos = h.pos
+	for i in 3:
+		var u := sim._spawn_soldier(yard, "swordsman")
+		sim._earn_xp(u, Defs.VETERAN_XP)
+		u.pos = h.pos
+		sim._damage_soldier(u, u.hp)
+	var ids := st.bell_tags.keys()
+	if ids.size() != 3:
+		return false
+	for bad: Array in [["bell_take"], ["bell_take", str(ids[2]), st.day], ["bell_take", ids[2], st.day - 1]]:
+		sim.command(h.id, bad)
+	if st.bell_tags[ids[2]].carrier != 0:
+		return false
+	for i in [2, 1, 0]:
+		sim.command(h.id, ["bell_take", ids[i], st.day])
+	if st.bell_tags[ids[0]].carrier != 0 or st.bell_tags[ids[1]].carrier != h.id or st.bell_tags[ids[2]].carrier != h.id:
+		return false
+	sim.command(other.id, ["bell_take", ids[0], st.day])
+	sim._damage_hero(other, other.hp)
+	if st.bell_tags[ids[0]].carrier != 0:
+		return false
+	h.pos = at
+	inf.hp = 0.0
+	var ring := ["bell_ring", ids[1], st.day]
+	sim.command(h.id, ring)
+	if st.bell_tags[ids[1]].rest:
+		return false
+	inf.hp = inf.max_hp
+	sim.command(h.id, ring)
+	sim.command(h.id, ring)
+	if not st.bell_tags[ids[1]].rest or st.bell_tags[ids[2]].rest:
+		return false
+	sim.command(h.id, ["bell_ring", ids[2], st.day])
+	var n := _plant(sim, "necromancer", at)
+	sim._raise_near(n, Defs.ENEMIES.necromancer.raise)
+	sim._raise_near(n, Defs.ENEMIES.necromancer.raise)
+	return sim._born.size() == 1 and st.bell_tags.size() == 2 and st.bell_tags[ids[2]].rest
