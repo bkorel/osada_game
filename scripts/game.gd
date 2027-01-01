@@ -3039,6 +3039,51 @@ func _shop_tip(lines: PackedStringArray, s: GameState.Struct) -> void:
 	lines.append("%s   ·   J — дневник" % effect)
 
 
+## Клиент не получает номер цели замаха. Сравниваем дальность с ближайшим
+## видимым противником, не выдавая его за выбранную стрелком цель.
+func _bow_lines(lines: PackedStringArray, origin: Vector3, base: float, hostile: bool, guard := false) -> void:
+	var nearest := INF
+	var target := Vector3.INF
+	var name_at := ""
+	if hostile:
+		for h: GameState.Hero in st.heroes.values():
+			if not h.alive or not fog.seen(h.pos.x, h.pos.z):
+				continue
+			var gap := Vector2(h.pos.x - origin.x, h.pos.z - origin.z).length()
+			if gap < nearest:
+				target = h.pos
+				name_at = "Следопытка" if h.look == "hero_red" else "Рыцарь"
+				nearest = gap
+		if not guard:
+			for u: GameState.Soldier in st.soldiers.values():
+				if not u.alive or u.hidden or not fog.seen(u.pos.x, u.pos.z):
+					continue
+				var gap := Vector2(u.pos.x - origin.x, u.pos.z - origin.z).length()
+				if gap < nearest:
+					target = u.pos
+					name_at = Defs.SOLDIERS[u.kind].name
+					nearest = gap
+	else:
+		for e: GameState.Enemy in st.enemies.values():
+			if not e.field_target() or not st.shot_hits(e, "arrow") or not fog.seen(e.pos.x, e.pos.z):
+				continue
+			var gap := Vector2(e.pos.x - origin.x, e.pos.z - origin.z).length()
+			if gap < nearest:
+				target = e.pos + Vector3.UP * e.lift
+				name_at = Defs.ENEMIES[e.kind].name
+				nearest = gap
+	if target.is_finite() and nearest <= base * (1.0 + Defs.BOW_HEIGHT_CAP):
+		var reach := GameState.bow_reach(base, origin.y, target.y)
+		lines.append("%s в %s м" % [name_at, _metres(nearest)])
+		lines.append("Дальность %s м  ·  с высоты +%s м" % [_metres(reach), _metres(reach - base)])
+	else:
+		lines.append("Дальность %s м  ·  сверху до +%s м" % [_metres(base), _metres(base * Defs.BOW_HEIGHT_CAP)])
+
+
+func _metres(value: float) -> String:
+	return String.num(value, 1).replace(".", ",")
+
+
 func _enemy_lines(e: GameState.Enemy) -> PackedStringArray:
 	var info: Dictionary = Defs.ENEMIES[e.kind]
 	var lines := PackedStringArray()
@@ -3056,6 +3101,9 @@ func _enemy_lines(e: GameState.Enemy) -> PackedStringArray:
 		lines.append("Уцелевший закончит работу один.")
 		return lines
 	lines.append("Атака %d" % roundi(e.damage(info.dmg)))
+	if e.watch_id >= 0 or info.get("role", "") in ["shooter", "incendiary"]:
+		var reach := Defs.CAMP_WATCH_RANGE if e.watch_id >= 0 else float(info["range"])
+		_bow_lines(lines, e.pos + Vector3.UP * e.lift, reach, true, e.watch_id >= 0)
 	if e.wave_rank > 0 and info.struct > 0.0:
 		lines.append("По постройкам %d" % roundi(e.damage(info.struct)))
 	var reduction := _hero_effects.visible_protection(e)
@@ -3099,6 +3147,10 @@ func _soldier_lines(u: GameState.Soldier) -> PackedStringArray:
 		dmg = float(info["shot"])
 	if dmg > 0.0:
 		lines.append("Атака %d" % int(round(dmg)))
+	if u.kind in ["archer", "longbow"]:
+		var post: GameState.Struct = st.structs[u.crew] if st.on_post(u) else null
+		if post == null or (not st.watch_bow(post) and (post.weapon == "" or post.user >= 0)):
+			_bow_lines(lines, u.pos, float(info["range"]), false)
 	lines.append("Убийства %d" % u.kills)
 	lines.append("Опыт %d" % u.xp)
 	lines.append("Пережито ночей %d" % u.nights)
