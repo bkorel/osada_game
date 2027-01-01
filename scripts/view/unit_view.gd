@@ -1074,6 +1074,13 @@ class LadderPose extends SkeletonModifier3D:
 				walk_scale[i] = rig.get_bone_pose_scale(i)
 				walk_rot[i] = rig.get_bone_pose_rotation(i)
 		var step := rise / STEP
+		# До полного хвата работают также повороты костей походки.
+		# Подводим ладони и подошвы к дереву только по мере переноса веса.
+		var pressure := smoothstep(0.20, 1.0, grip_weight)
+		var reach := smoothstep(2.5 * STEP, 3.5 * STEP, rise) * pressure
+		var ankle := 0.12 + (0.0 if mage else 0.033 * pressure)
+		var toe := (0.09 if mage else 0.135) + 0.075 * pressure
+		var wrist := (0.085 + 0.12 * reach) if mage else 0.045
 		# У мага скелет развёрнут вокруг вертикали, руки в исходной Т-позе.
 		var back := -0.28 if mage else 0.33
 		rig.reset_bone_poses()
@@ -1084,12 +1091,14 @@ class LadderPose extends SkeletonModifier3D:
 			var foot := fposmod(step + side - 0.12, 2.0)
 			var hand := fposmod(step + side + (1.0 if mage else 1.26), 2.0)
 			var y := (0.88 - foot + 2.0 * smoothstep(1.0, 2.0, foot)) * STEP
-			var z := (0.09 if mage else 0.135) - y * SLOPE + _swing(foot)
-			_bend(rig, legs[side], y + 0.12, z, false, side)
+			var z := toe - y * SLOPE + _swing(foot)
+			_bend(rig, legs[side], y + ankle, z, false, side)
 			y = ((4.0 if mage else 3.74) - hand + 2.0 * smoothstep(1.0, 2.0, hand)) * STEP
-			z = (0.085 if mage else 0.045) - y * SLOPE + _swing(hand)
-			# Выше настила держимся за концы поручней.
-			var grip := minf(y - 0.055, Defs.WALL2_TOP + 0.48 - rise)
+			# При выходе на настил отпускаем верхнюю перекладину.
+			var top := Defs.WALL2_TOP - rise
+			y = minf(y, top + 0.48 * (1.0 - reach))
+			z = wrist - y * SLOPE + _swing(hand)
+			var grip := y - 0.055 + 0.05 * reach
 			_bend(rig, arms[side], grip, z, true, side)
 		# Тетива и древко едут вместе с луком, пока обе руки заняты.
 		if bow >= 0:
