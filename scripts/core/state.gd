@@ -4071,7 +4071,7 @@ func pack_dynamic() -> Array:
 		var buf := StreamPeerBuffer.new()
 		for i in range(part * SNAP_ENEMIES, mini((part + 1) * SNAP_ENEMIES, list.size())):
 			var e: Enemy = list[i]
-			buf.put_u16(e.id & 0xffff)
+			_write_count(buf, e.id)
 			buf.put_u8(kinds.find(e.kind))
 			buf.put_16(clampi(int(round(e.pos.x * 100.0)), -32767, 32767))
 			buf.put_16(clampi(int(round(e.pos.z * 100.0)), -32767, 32767))
@@ -4131,6 +4131,35 @@ func _unpack_trains(raw: PackedByteArray) -> void:
 		s.train = frac * float(info["every"])
 
 
+## Обычные записи не растут. Последнее значение служит признаком длинного
+## числа. Стаж и день прежде терялись с 256, общий номер — с 65536.
+static func _write_count(buf: StreamPeerBuffer, value: int, short_byte := false) -> void:
+	var limit := 255 if short_byte else 65535
+	if short_byte:
+		buf.put_u8(mini(value, limit))
+	else:
+		buf.put_u16(mini(value, limit))
+	if value < limit:
+		return
+	while value >= 128:
+		buf.put_u8((value & 127) | 128)
+		value >>= 7
+	buf.put_u8(value)
+
+
+static func _read_count(buf: StreamPeerBuffer, short_byte := false) -> int:
+	var value := buf.get_u8() if short_byte else buf.get_u16()
+	if value < (255 if short_byte else 65535):
+		return value
+	value = 0
+	for shift in range(0, 63, 7):
+		var bits := buf.get_u8()
+		value |= (bits & 127) << shift
+		if bits < 128:
+			break
+	return value
+
+
 ## id, вид, x, z, поворот, здоровье×100, флаги, номер атаки, дом, отряд, высота над землёй, башня поста.
 func _pack_soldiers() -> PackedByteArray:
 	var kinds: Array = Defs.SOLDIERS.keys()
@@ -4138,7 +4167,7 @@ func _pack_soldiers() -> PackedByteArray:
 	for u: Soldier in soldiers.values():
 		if u.hidden and u.depot_id < 0:
 			continue
-		buf.put_u16(u.id & 0xffff)
+		_write_count(buf, u.id)
 		buf.put_u8(maxi(kinds.find(u.kind), 0))
 		buf.put_16(clampi(int(round(u.pos.x * 100.0)), -32767, 32767))
 		buf.put_16(clampi(int(round(u.pos.z * 100.0)), -32767, 32767))
@@ -4177,15 +4206,15 @@ func _pack_soldiers() -> PackedByteArray:
 		buf.put_u16((_LADDER_BIT | u.ladder) if u.ladder >= 0 else post)
 		if flags & 64:
 			buf.put_u32(u.xp)
-			buf.put_u16(u.kills)
-			buf.put_u8(u.nights)
+			_write_count(buf, u.kills)
+			_write_count(buf, u.nights, true)
 		if u.depot_id >= 0:
 			buf.put_u16(u.depot_id)
 			buf.put_u8(u.cart_wood)
 			buf.put_u8(u.cart_stone)
 			buf.put_u8(u.cart_iron)
 		elif u.volley != "":
-			buf.put_u8(day)
+			_write_count(buf, day, true)
 			buf.put_u32(u.volley_owner)
 			buf.put_u8(ceili(u.volley_left * 10.0))
 	return buf.data_array
@@ -4197,7 +4226,7 @@ func _unpack_soldiers(raw: PackedByteArray, seq: int = -1) -> void:
 	buf.data_array = raw
 	var seen := {}
 	while buf.get_available_bytes() >= 18:
-		var id := buf.get_u16()
+		var id := _read_count(buf)
 		var kind_i := buf.get_u8()
 		var x := buf.get_16() / 100.0
 		var z := buf.get_16() / 100.0
@@ -4220,8 +4249,8 @@ func _unpack_soldiers(raw: PackedByteArray, seq: int = -1) -> void:
 		seen[id] = true
 		u.kind = kind
 		u.xp = buf.get_u32() if flags & 64 else 0
-		u.kills = buf.get_u16() if flags & 64 else 0
-		u.nights = buf.get_u8() if flags & 64 else 0
+		u.kills = _read_count(buf) if flags & 64 else 0
+		u.nights = _read_count(buf, true) if flags & 64 else 0
 		u.alive = (flags & 1) != 0
 		u.max_hp = soldier_max_hp(u)
 		u.home = home
@@ -4246,7 +4275,7 @@ func _unpack_soldiers(raw: PackedByteArray, seq: int = -1) -> void:
 		if kind in ["archer", "longbow"]:
 			var fresh := seq < 0 or seq > _volley_seq
 			if flags & 48:
-				var issued := buf.get_u8()
+				var issued := _read_count(buf, true)
 				var owner := buf.get_u32()
 				var left := buf.get_u8() / 10.0
 				if fresh and issued == day:
@@ -4297,7 +4326,7 @@ func unpack_dynamic(data: Array, own_id: int) -> void:
 	var buf := StreamPeerBuffer.new()
 	buf.data_array = data[7]
 	while buf.get_available_bytes() >= 12:
-		var id := buf.get_u16()
+		var id := _read_count(buf)
 		var kind: String = kinds[buf.get_u8()]
 		var x := buf.get_16() / 100.0
 		var z := buf.get_16() / 100.0

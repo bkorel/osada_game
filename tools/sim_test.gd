@@ -267,6 +267,7 @@ func _suite() -> bool:
 	for day in Defs.NIGHTS:
 		var night := day + 1
 		ok = _run("night_flow(%d)" % night, _night_flow.bind(night)) and ok
+	ok = _run("long_snap", _long_snap) and ok
 	ok = _run("late_nights", _late_nights) and ok
 	ok = _run("solo_dawn", _solo_dawn) and ok
 	ok = _run("continue_victory", _continue_victory) and ok
@@ -28767,4 +28768,39 @@ func _mastery_endless() -> bool:
 		bar.free()
 		if not ok:
 			return false
+	return true
+
+
+## Длинная осада. Две записи подряд должны сохраниться и при переходе границы старого счётчика.
+func _long_snap() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	sim.add_hero(1)
+	var yard := _bow_arm(st)
+	st.enemies.clear()
+	st.day = 350
+	st.phase = "night"
+	for n: int in [254, 255, 256, 65534, 65535, 65536, 1000001]:
+		sim._next_id = n * 4
+		var man := sim._spawn_soldier(yard, "archer")
+		man.nights = n
+		man.kills = n
+		man.set_volley("ice", 1, 2.1)
+		sim.spawn_enemy("orc", Vector3(-2, 0, 47))
+	var late := GameState.new(st.map)
+	late.unpack_full(st.pack_full())
+	for packet in st.pack_dynamic():
+		late.unpack_dynamic(packet, 1)
+	for id: int in st.soldiers:
+		var man: GameState.Soldier = late.soldiers.get(id)
+		var orig: GameState.Soldier = st.soldiers[id]
+		if man == null or man.nights != orig.nights or man.kills != orig.kills or man.volley != orig.volley:
+			print("  стаж и чары не совпали у ", id)
+			return false
+	if late.enemies.size() != st.enemies.size():
+		return false
+	for id: int in st.enemies:
+		if not late.enemies.has(id):
+			return false
+	print("  день ", st.day, ", стаж и убийства до 1000001, чары и номера всех бойцов сохранены")
 	return true
