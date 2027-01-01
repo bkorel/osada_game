@@ -3245,7 +3245,29 @@ func _draw_hover_ring(at: Vector3, radius: float) -> void:
 	mesh.surface_end()
 
 
+## В лесу сохраняем плотные кроны. Просвет появляется только у своей
+## приметы, в бою на поляне и при переноске камня между алтарями.
+func _quest_clearing() -> Vector3:
+	var h: GameState.Hero = st.heroes.get(my_id)
+	if h == null or not h.alive or h.mount >= 0 or st.over != "" or st.wild_sites.is_empty():
+		return Vector3.INF
+	var book: Dictionary = st.wild.get(h.look, {})
+	for q in st.wild_sites.size():
+		var task: Dictionary = book.get(q, {})
+		if task.get("done", false):
+			continue
+		if task.get("carrying", false) or not task.get("foes", []).is_empty():
+			return h.pos
+		if st.is_night():
+			continue
+		var p := WildQuests.point(st, q, task)
+		if p.is_finite() and Vector2(p.x - h.pos.x, p.z - h.pos.z).length() <= Defs.WILD_REACH:
+			return h.pos
+	return Vector3.INF
+
+
 func _update_fog(dt: float) -> void:
+	nature.clearing(_quest_clearing(), dt)
 	fog.mat.set_shader_parameter("night", _night)
 	if not fog.due(dt):
 		return

@@ -13,6 +13,10 @@ var _groups := {}       # модель -> {"mm": MultiMesh, "xf": Array}
 var _ref := {}          # id ресурсной точки -> [модель, индекс]
 var _fallback := {}
 var _cut_meshes := {}   # одна копия без корней на породу, стоящие деревья не меняем
+var _canopy: Array[MultiMeshInstance3D] = []
+var _opening: ShaderMaterial
+var _radius := 0.0
+var _focus := Vector3.ZERO
 var _crowns := {}       # внешние точки кроны для встречи с землёй
 var _lights: Array = []
 var _veins := {}        # id залежи кристаллов -> запись [свет, яркость, фаза]
@@ -93,6 +97,10 @@ func build(p_state: GameState, p_fx: Fx) -> void:
 		var mmi := MultiMeshInstance3D.new()
 		mmi.multimesh = mm
 		_set_crown(mmi, model)
+		if model in WorldMap.BROADLEAVES or model in WorldMap.CONIFERS or model.begins_with("tree_thin_"):
+			_canopy.append(mmi)
+			if model in WorldMap.CONIFERS:
+				mmi.set_instance_shader_parameter("needles", true)
 		add_child(mmi)
 		_groups[model] = {"mm": mm, "xf": stored, "raw": items}
 		if LIFE_MODELS.has(model):
@@ -338,6 +346,31 @@ func _spawn_flies(pos: Vector3) -> void:
 
 ## Масштаб изгиба и его размах в метрах модели. Длинные пряди ивы гнём
 ## плавнее, а под яблоками оставляем листву на месте и меняем только цвет.
+## Вне задания остаётся штатный непрозрачный материал без discard.
+## Материал просвета свой у каждого окна игры. Свет и туман не меняются.
+func clearing(point: Vector3, dt: float) -> void:
+	var active := point.is_finite()
+	if not active and _radius == 0.0:
+		return
+	if _opening == null:
+		_opening = Models._leaf_material().duplicate()
+		var window := Shader.new()
+		window.code = "#define CLEARING\n" + _opening.shader.code
+		_opening.shader = window
+		_opening.set_shader_parameter("leaves", Models._leaf_material().get_shader_parameter("leaves"))
+	if _radius == 0.0:
+		for group in _canopy:
+			group.material_override = _opening
+	if active:
+		_focus = point + Vector3.UP * 0.9
+	_radius = move_toward(_radius, 5.2 if active else 0.0, dt * 16.0)
+	if _radius == 0.0:
+		for group in _canopy:
+			group.material_override = null
+		return
+	_opening.set_shader_parameter("clearing", Vector4(_focus.x, _focus.y, _focus.z, _radius))
+
+
 func _set_crown(body: GeometryInstance3D, model: String) -> void:
 	var tuft := Vector2.ONE
 	if model == "tree_apple":

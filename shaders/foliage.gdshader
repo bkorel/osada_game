@@ -4,6 +4,10 @@ uniform sampler2D leaves : repeat_enable, filter_linear_mipmap;
 instance uniform float cut_height = 0.0;
 instance uniform vec2 cut_root = vec2(0.0);
 instance uniform vec2 tuft = vec2(1.0);
+#ifdef CLEARING
+uniform vec4 clearing;
+instance uniform bool needles = false;
+#endif
 varying vec3 branch;
 varying vec3 local_normal;
 
@@ -14,6 +18,11 @@ void vertex() {
 	vec3 p = VERTEX + vec3(0.0, cut_height, 0.0);
 	branch = p / 3.6;
 	local_normal = NORMAL;
+#ifdef CLEARING
+	if (needles) {
+		COLOR.a = 0.0;
+	}
+#endif
 	if (COLOR.a > 0.0) {
 		// От места ствола зависит весь облик дерева, в том числе при падении.
 		vec2 root = cut_height > 0.0 ? cut_root : MODEL_MATRIX[3].xz;
@@ -40,6 +49,23 @@ void vertex() {
 }
 
 void fragment() {
+#ifdef CLEARING
+	// Вырезаем только нависшую часть между камерой и бойцами. Внизу
+	// сохраняются стволы и молодая поросль. Край привязан к ветвям.
+	vec3 center = (VIEW_MATRIX * vec4(clearing.xyz, 1.0)).xyz;
+	vec3 axis = normalize(center);
+	vec3 diff = VERTEX - center;
+	float along = dot(diff, axis);
+	if (along < -0.35) {
+		float span = length(diff - axis * along);
+		vec3 world = (INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz;
+		if (world.y > clearing.y + 0.85 && span < clearing.w + 0.8) {
+			float cut = span + 0.32 * sin(world.x * 2.4 + world.z) + 0.27 * sin(world.y * 4.3);
+			float noise = fract(52.982 * fract(dot(FRAGCOORD.xy, vec2(0.06711, 0.005838))));
+			if (cut < clearing.w - 1.1 * noise) { discard; }
+		}
+	}
+#endif
 	// У дерева нет развёртки. Три проекции в осях модели сохраняют размер
 	// листа на боках и на макушке, вдалеке рисунок усредняется по mip-уровням.
 	vec3 w = local_normal * local_normal;
