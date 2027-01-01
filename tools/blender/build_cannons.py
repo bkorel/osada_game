@@ -166,16 +166,18 @@ def cannon(show):
 			preview("cannon_"+name, [rig.mesh], yaw=52, pitch=24, action=name, frame=frame, rig=rig)
 
 
-def crest(s):
-	"""Щит с зубчатой башней гарнизона на внешней стороне щеки."""
+def crest(s, top=False):
+	"""Щит с зубчатой башней. С высоты камеры виднее знак на казённике."""
 	outline = [(-.39, .29), (0, .38), (.39, .29), (.34, -.21), (0, -.5), (-.34, -.21)]
 	half = [(0, .21), (.05, .21), (.05, .15), (.12, .15), (.12, .21), (.21, .21),
 		(.21, .1), (.17, .055), (.17, -.09), (.21, -.14), (.21, -.18), (.055, -.18), (.055, -.06), (0, -.02)]
 	parts = []
 	for shape, scale, x, color in [(outline, 1, .81, P.gold), (outline, .88, .84, P.cloth_blue),
 			(half + [(-a, b) for a, b in reversed(half[1:-1])], 1, .87, GILT)]:
-		ob = prism([(a*scale, b*scale) for a, b in shape], .032, (s*x-.016, 0, 1.12),
-			color, rot=SIDE, mat=METAL() if color != P.cloth_blue else None)
+		span = scale * (1.26 if top else 1.0)
+		at = (0, -.93, 1.89 + x - .81) if top else (s*x-.016, 0, 1.12)
+		ob = prism([(a*span, b*span) for a, b in shape], .032, at, color,
+			rot=(0, 0, 0) if top else SIDE, mat=METAL() if color != P.cloth_blue else None)
 		if color == P.cloth_blue:
 			paint_grad(ob, "#132760", "#3879e6")
 		parts.append(ob)
@@ -203,7 +205,8 @@ def yard_cannon(show):
 			stud((s*.964, 0, 1.5), (0, 90*s, 0), .096, DARK), crest(s)])
 		for y in (-.78, .78):
 			turn.append(box((.405, .14, .21), (s*.65, y, .5), P.gold, .015, 1, mat=METAL()))
-	arm = join([barrel(1.5, True), cyl(.15, 1.28, (0, 0, 1.5), P.brass, rot=AXLE, mat=METAL())], "arm")
+	arm = join([barrel(1.5, True), box((.46, .39, .22), (0, -.9, 1.79), DARK, .04),
+		crest(1, top=True), cyl(.15, 1.28, (0, 0, 1.5), P.brass, rot=AXLE, mat=METAL())], "arm")
 	parent(join(base, "base"), root)
 	turret = parent(pivot(join(turn, "turret"), (0, 0, .23)), root)
 	parent(pivot(arm, (0, 0, 1.5)), turret)
@@ -211,6 +214,7 @@ def yard_cannon(show):
 	export("yard_cannon", root)
 	if show:
 		preview("yard_cannon", yaw=55, pitch=22)
+		preview("yard_cannon_top", yaw=25, pitch=56)
 
 
 args = sys.argv[sys.argv.index("--")+1:]
