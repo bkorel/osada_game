@@ -326,10 +326,12 @@ func _trip_hint(supplies: Dictionary, waiting: Dictionary) -> String:
 			var left := _st.cart_shortfall(s.depot_total())
 			if left == 0:
 				return "У склада берут и неполный груз"
-			routes.append("№%d ещё %d" % [number, left])
+			routes.append("%s ещё %d" % [_route_name(s, number), left])
 	if routes.size() > 2:
 		return "Неполных рейсов %d · см. снабжение" % routes.size()
-	return "До рейса " + " · ".join(routes) if not routes.is_empty() else ""
+	if routes.is_empty():
+		return ""
+	return "До рейса · " + " · ".join(routes) + (" ед. любого груза" if routes.size() == 1 else "")
 
 
 func _delivery_hint(parts: Dictionary) -> String:
@@ -642,14 +644,15 @@ func _draw_cost_breakdown(cost: Dictionary, repair: bool, y: int) -> void:
 	var prompt := _delivery_hint(parts)
 	if not compact and not parts.bag.is_empty() and not parts.hauling.is_empty():
 		prompt = "Сдай добычу и дождись разгрузки"
-	_text(Vector2(751, y + 3), 377, prompt, 17, GOLD if compact else MINT)
+	var px := 16 if ThemeDB.fallback_font.get_string_size(prompt, HORIZONTAL_ALIGNMENT_LEFT, -1, 17).x > 377 else 17
+	_text(Vector2(751, y + 3), 377, prompt, px, GOLD if compact else MINT)
 
 
 func _known_depots() -> Array[GameState.Struct]:
 	var result: Array[GameState.Struct] = []
 	for i in range(_st.map.structs.size(), _st.structs.size()):
 		var s := _st.structs[i]
-		if s.kind == "depot" and _fog.known(s.pos.x, s.pos.z):
+		if s.kind == "depot" and s.camp < 0 and _fog.known(s.pos.x, s.pos.z):
 			result.append(s)
 	return result
 
@@ -724,7 +727,7 @@ func depot_tip(s: GameState.Struct) -> PackedStringArray:
 func _load_rule() -> String:
 	if _st.last_cart_trip():
 		return "После колокола берут и меньше %d ед." % Defs.DEPOT_CART_CAP
-	return "Для рейса нужно %d ед. в сумме" % Defs.DEPOT_CART_CAP
+	return "На рейс — %d ед. Груз можно смешивать." % Defs.DEPOT_CART_CAP
 
 
 func _supply_button(rect: Rect2, title: String, active := false) -> void:
@@ -760,14 +763,21 @@ func _supply_row(y: int, title: String, amounts: Vector3i, tone: Color) -> void:
 		_text(Vector2(844 + 71 * i, y), 71, str(values[i]), 17, tone if values[i] > 0 else MUTED, HORIZONTAL_ALIGNMENT_CENTER)
 
 
+## На плане север вверху. Считаем от замка, независимо от поворота камеры героя.
+func _route_name(s: GameState.Struct, number: int) -> String:
+	const DIRECTIONS := ["С", "СВ", "В", "ЮВ", "Ю", "ЮЗ", "З", "СЗ"]
+	var sector := roundi(atan2(s.pos.x, -s.pos.z) / (PI / 4.0))
+	return "%s №%d" % [DIRECTIONS[posmod(sector, 8)], number]
+
+
 func _draw_route(s: GameState.Struct, number: int, y: int) -> void:
 	var u := _driver(s)
 	var amount := s.depot_total()
 	var tint := MINT if amount >= Defs.DEPOT_CART_CAP else GOLD
-	var where := "№%d   %s %d · %s %d м" % [number, "С" if s.pos.z < 0 else "Ю", absf(s.pos.z),
+	var where := "%s   %s %d · %s %d м" % [_route_name(s, number), "С" if s.pos.z < 0 else "Ю", absf(s.pos.z),
 		"З" if s.pos.x < 0 else "В", absf(s.pos.x)]
-	_text(Vector2(751, y), 190, where, 16, PAPER)
-	_text(Vector2(945, y), 183, _to_load(amount), 16, tint, HORIZONTAL_ALIGNMENT_RIGHT)
+	_text(Vector2(751, y), 222, where, 16, PAPER)
+	_text(Vector2(978, y), 150, _to_load(amount), 16, tint, HORIZONTAL_ALIGNMENT_RIGHT)
 	draw_rect(Rect2(751, y + 9, 377, 4), LINE)
 	draw_rect(Rect2(751, y + 9, 377 * minf(1.0, float(amount) / Defs.DEPOT_CART_CAP), 4), tint)
 	_supply_row(y + 36, "На месте", Vector3i(s.depot_wood, s.depot_stone, s.depot_iron), PAPER)
