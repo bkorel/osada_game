@@ -265,6 +265,7 @@ class Soldier:
 	var aim_pos := Vector3.ZERO
 	var task_at := -999.0
 	var fix_acc := 0.0
+	var bow_origin := Vector3.INF  # откуда мерили дальность в начале замаха, только хост
 	var bow_post := -1             # занятое место стрелка на стене, только хост
 	var ladder := -1               # id участка, пока боец поднимается или спускается
 	var crew := -1                 # id башни, если лучник назначен расчётом; −1 — в отряде
@@ -367,6 +368,7 @@ var crater_orders: Array = []     # [x, z] воронок, которые гер
 var torch_mounts: Array[TorchMount] = []
 var torch_lit := PackedByteArray()
 var over := ""
+var bow_status := Vector2i.ZERO     # готовы начать выстрел, разные цели в зоне огня
 var bow_side := -1                 # сторона стены по ring_side, −1 — следовать за отрядами
 var wave_left := 0
 var wave_total := 0
@@ -2877,6 +2879,25 @@ func watch_guard(tower: Struct) -> Enemy:
 	return null
 
 
+## Начало замаха одинаково для бойцов в симуляции и в сводке.
+func attack_ready(u: Soldier) -> bool:
+	return u.cd <= 0.0 and u.attack_t < 0.0
+
+
+func shot_hits(e: Enemy, kind: String) -> bool:
+	if flies(e):
+		return Defs.shot_air(kind) or e.lift <= Defs.SWORD_LIFT
+	return e.lift <= Defs.SHOT_LIFT
+
+
+func bow_target(foe: Enemy, origin: Vector3, reach: float, night: float) -> bool:
+	if not foe.alive or foe.camp >= 0 or not shot_hits(foe, "arrow"):
+		return false
+	if Vector2(foe.pos.x - origin.x, foe.pos.z - origin.z).length() > reach:
+		return false
+	return sight_at(foe.pos.x, foe.pos.z, night)
+
+
 func flies(e: Enemy) -> bool:
 	if e.air:
 		return true
@@ -3644,6 +3665,8 @@ func apply(ev: Array) -> void:
 			var hero: Hero = heroes.get(ev[1])
 			if hero != null and hero.look == ev[2]:
 				hero.read_relics(ev[3])
+		"bow_status":
+			bow_status = ev[1]
 		"bow_order":
 			bow_side = ev[1]
 		"horn_vote":
@@ -4265,7 +4288,7 @@ func pack_full() -> Dictionary:
 		if String(bags[id].kind) != "":
 			row.append(bags[id].kind)
 		bs.append(row)
-	return {"seed": map.seed_value, "chronicle": chronicle.duplicate(true), "escort": escort.duplicate(true), "rescued": rescued.duplicate(), "structs": ss, "workshop": workshop_upgrades.duplicate(), "berries": berries, "depot_known": depots.known.duplicate(), "nodes": ns, "plants": plants, "craters": craters, "orders": crater_orders.duplicate(), "stock": stock, "bases": base_stock.duplicate(true), "phase": ["phase", phase, day, phase_left], "wave": ["wave", wave_faction, wave_dirs, wave_total], "wave_left": wave_left, "horn_by": horn_by, "bow_side": bow_side, "flank": flank_event(flank_dir, flank_left), "over": over, "fall_report": fall_report.duplicate(true), "bags": bs, "heroes": hero_rows, "soldiers": _pack_soldiers(), "trains": _pack_trains(), "army_orders": _army_orders.duplicate(), "specialties": specialties.duplicate(), "meal": meal, "forge_arms": forge_arms_event(), "castle_paths": castle_paths_event(), "torches": ["torches", torch_lit.duplicate()], "night_report": night_report.duplicate(true), "reinforcements": _reinforcements.duplicate(), "camp_intel": camp_intel.duplicate(true)}
+	return {"seed": map.seed_value, "chronicle": chronicle.duplicate(true), "escort": escort.duplicate(true), "rescued": rescued.duplicate(), "structs": ss, "workshop": workshop_upgrades.duplicate(), "berries": berries, "depot_known": depots.known.duplicate(), "nodes": ns, "plants": plants, "craters": craters, "orders": crater_orders.duplicate(), "stock": stock, "bases": base_stock.duplicate(true), "phase": ["phase", phase, day, phase_left], "wave": ["wave", wave_faction, wave_dirs, wave_total], "wave_left": wave_left, "horn_by": horn_by, "bow_side": bow_side, "bow_status": bow_status, "flank": flank_event(flank_dir, flank_left), "over": over, "fall_report": fall_report.duplicate(true), "bags": bs, "heroes": hero_rows, "soldiers": _pack_soldiers(), "trains": _pack_trains(), "army_orders": _army_orders.duplicate(), "specialties": specialties.duplicate(), "meal": meal, "forge_arms": forge_arms_event(), "castle_paths": castle_paths_event(), "torches": ["torches", torch_lit.duplicate()], "night_report": night_report.duplicate(true), "reinforcements": _reinforcements.duplicate(), "camp_intel": camp_intel.duplicate(true)}
 
 
 func unpack_full(data: Dictionary) -> void:
@@ -4306,6 +4329,7 @@ func unpack_full(data: Dictionary) -> void:
 	_reinforcements.assign(data.get("reinforcements", []))
 	camp_intel = data.get("camp_intel", {}).duplicate(true)
 	bow_side = data.get("bow_side", -1)
+	bow_status = data.get("bow_status", Vector2i.ZERO)
 	apply(data["wave"])
 	night_report = data.get("night_report", {}).duplicate(true)
 	chronicle = data.get("chronicle", {"routes": [0, 0, 0, 0], "visits": [0, 0, 0, 0], "order": []}).duplicate(true)

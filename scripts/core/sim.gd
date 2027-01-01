@@ -152,6 +152,8 @@ var _torch_jobs_at := -1.0
 var _torch_hit := false  # враг ударил героя/солдата внутри стен — факелы бросают
 var _yards: Array[GameState.Struct] = []
 var _yards_ready := false
+var _bows_ready := 0
+var _bow_targets := {}           # один враг в радиусе нескольких стрелков считается один раз
 var _fire_marks := {}            # цели поддержки обоих отрядов, только на хосте
 var _bands := {}                 # номер отряда -> Band
 var _decks_this_step := {}       # одному строю достаточно одного поиска доступных площадок за тик
@@ -7008,11 +7010,7 @@ func _flies(e: GameState.Enemy) -> bool:
 ## Летуна в воздухе достаёт только снаряд с air. Севший — до SWORD_LIFT, как меч.
 ## Кто не летун, держит прежний потолок SHOT_LIFT.
 func _shot_hits(e: GameState.Enemy, kind: String) -> bool:
-	if _flies(e) and Defs.shot_air(kind):
-		return true
-	if _flies(e):
-		return e.lift <= Defs.SWORD_LIFT
-	return e.lift <= Defs.SHOT_LIFT
+	return st.shot_hits(e, kind)
 
 
 ## Ближайший живой летун под точкой прицела, в том же допуске, что и попадание болта.
@@ -7393,7 +7391,10 @@ func _land(s: GameState.Shot) -> void:
 ## Командир шагает раньше мечников: те держатся за его новым местом.
 func _tick_soldiers(dt: float) -> void:
 	_tick_barracks(dt)
+	_bows_ready = 0
+	_bow_targets.clear()
 	if st.soldiers.is_empty():
+		_update_bow_status()
 		return
 	var mend := st.phase == "day" and st.has_building("infirmary")
 	_prepare_bands()
@@ -7435,6 +7436,7 @@ func _tick_soldiers(dt: float) -> void:
 			_move_griffin(u, dt)
 		else:
 			_move_soldier(u, dt)
+	_update_bow_status()
 	_decks_this_step.clear()
 	for id in gone:
 		_yard_paths.erase(id)
@@ -9118,6 +9120,12 @@ func _move_soldier(u: GameState.Soldier, dt: float) -> void:
 		_archer_retreat(u, spec, dt)
 		return
 	if u.attack_t >= 0.0:
+		# Пока тетива натянута, стрелок не ищет новую цель, но зона огня остаётся.
+		if u.kind in ["archer", "longbow"] and u.bow_origin != Vector3.INF:
+			var night := 1.0 if st.is_night() else 0.0
+			for e: GameState.Enemy in st.enemies.values():
+				if not _bow_targets.has(e.id) and st.bow_target(e, u.bow_origin, float(spec["range"]), night):
+					_bow_targets[e.id] = true
 		u.attack_t += dt
 		u.moving = false
 		var alen := float(spec["alen"])
@@ -9481,7 +9489,7 @@ func _ring_clear(p: Vector3, foe: GameState.Enemy, who: GameState.Soldier) -> bo
 
 
 func _begin_soldier(u: GameState.Soldier) -> void:
-	if u.cd > 0.0 or u.attack_t >= 0.0:
+	if not st.attack_ready(u):
 		return
 	# Последний шаг на место в схватке мог повернуть бойца боком к противнику.
 	if u.kind in ["greatsword", "guardian"]:
@@ -10624,8 +10632,11 @@ func _move_archer(u: GameState.Soldier, spec: Dictionary, dt: float) -> void:
 	if u.kind == "mage":
 		_move_mage(u, spec, dt, post)
 		return
-	var foe := _archer_aim(u, anchor, from_pad)
-	if foe != null and _xz(u.pos, post) <= Defs.ARCHER_AT:
+	var in_place := _xz(u.pos, post) <= Defs.ARCHER_AT
+	if in_place and st.attack_ready(u):
+		_bows_ready += 1
+	var foe := _archer_aim(u, anchor, from_pad, in_place)
+	if foe != null and in_place:
 		_face_soldier(u, foe.pos, dt)
 		u.moving = false
 		u.target = foe.id
@@ -11000,25 +11011,30 @@ func _loose_frost(u: GameState.Soldier, spec: Dictionary) -> void:
 
 
 ## Снаружи — ближайшие к месту встречи. Враг уже во дворе важнее. С площадки мерим от неё.
-func _archer_aim(u: GameState.Soldier, anchor: Vector3, from_pad: bool) -> GameState.Enemy:
+func _archer_aim(u: GameState.Soldier, anchor: Vector3, from_pad: bool, count_targets := false) -> GameState.Enemy:
+	var marked: GameState.Enemy = null
 	var reach := float(Defs.SOLDIERS[u.kind]["range"])
 	var origin := anchor if from_pad and u.kind != "longbow" else u.pos
+	if count_targets:
+		u.bow_origin = origin
 	var best: GameState.Enemy = null
 	var best_priority := -1
 	var best_d := 1.0e9
 	var night := 1.0 if st.is_night() else 0.0
 	for e in st.enemies.values():
 		var foe: GameState.Enemy = e
-		if not foe.alive or foe.camp >= 0:
+		if not st.bow_target(foe, origin, reach, night):
 			continue
-		if not _shot_hits(foe, "arrow"):
-			continue
-		if _xz(foe.pos, origin) > reach:
-			continue
-		if not st.sight_at(foe.pos.x, foe.pos.z, night):
+		# Считаем в том же проходе, с теми же проверками высоты, дальности и тумана.
+		if count_targets:
+			_bow_targets[foe.id] = true
+		if marked != null:
 			continue
 		if _fire_marks.has(foe.id) and _xz(foe.pos, u.pos) <= reach:
-			return foe
+			if not count_targets:
+				return foe
+			marked = foe
+			continue
 		# Запрос отряда выше специализации. Среди равных важнее прорвавшиеся во двор.
 		var priority := int(st.inside_walls(foe.pos))
 		if u.kind == "longbow" and (foe.kind == "banner_orc" or Defs.ENEMIES[foe.kind]["role"] in Defs.LONGBOW_PRIORITY):
@@ -11029,7 +11045,13 @@ func _archer_aim(u: GameState.Soldier, anchor: Vector3, from_pad: bool) -> GameS
 		best = foe
 		best_priority = priority
 		best_d = dist
-	return best
+	return marked if marked != null else best
+
+
+func _update_bow_status() -> void:
+	var status := Vector2i(_bows_ready, _bow_targets.size())
+	if status != st.bow_status:
+		_emit(["bow_status", status])
 
 
 ## Живые сегменты второго яруса этой стороны, ближние к месту встречи — первыми.

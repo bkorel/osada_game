@@ -232,6 +232,8 @@ class Roster:
 			h = 10.0 + header + ceilf(float(_show.size()) / columns) * COMPACT_ROW
 			if not _battle:
 				h += 20.0 * _archers.size()
+			elif not _archers.is_empty():
+				h += COMPACT_ROW
 		elif shared:
 			_show.append({"kind": "archer", "lines": _archers, "training": false})
 		offset_left = -20.0 - width
@@ -306,7 +308,10 @@ class Roster:
 				_draw_mark(Vector2(x + width - 10, mid), 1.0 + 0.16 * sin(_t * 5.0))
 			if i % columns == columns - 1 or i == _show.size() - 1:
 				y += COMPACT_ROW
-		if not _battle and not _archers.is_empty():
+		if _battle and not _archers.is_empty():
+			_icon_archer(Vector2(17, y + COMPACT_ROW * 0.5))
+			draw_string(font, Vector2(33, y + 17), _bow_status(), HORIZONTAL_ALIGNMENT_LEFT, size.x - 38, 14, INK)
+		elif not _archers.is_empty():
 			_icon_archer(Vector2(17, y + 10 * _archers.size()))
 			for line in _archers:
 				draw_string(font, Vector2(33, y + 15), line, HORIZONTAL_ALIGNMENT_LEFT, size.x - 38, 14, INK)
@@ -361,6 +366,9 @@ class Roster:
 			return ROW
 		return ROW + EXTRA_LINE * float(lines.size() - 1)
 
+	func _bow_status() -> String:
+		return "Готовы %d · Целей %d" % [st.bow_status.x, st.bow_status.y]
+
 	## Разделяем бойцов у стены и тех, кто закреплён за постом.
 	func _archer_lines(caps: Dictionary) -> PackedStringArray:
 		var lines := PackedStringArray()
@@ -373,6 +381,7 @@ class Roster:
 		lines.append(posts)
 		if caps.archer_climbing > 0:
 			lines.append("На лестнице %d" % caps.archer_climbing)
+		lines.append(_bow_status())
 		return lines
 
 	## Живая постройка важнее руин: предел и таймер читаем у той, что стоит.

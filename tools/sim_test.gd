@@ -439,6 +439,7 @@ func _suite() -> bool:
 	ok = _run("army_ring_yard", _army_ring_yard) and ok
 	ok = _run("army_busy", _army_busy) and ok
 	ok = _run("bow_order", _bow_order) and ok
+	ok = _run("bow_status", _bow_status) and ok
 	ok = _run("hud_battle", _hud_battle) and ok
 	ok = _run("army_march_switch", _army_march_switch) and ok
 	ok = _run("army_post_switch", _army_post_switch) and ok
@@ -7654,6 +7655,65 @@ func _army_ring_yard() -> bool:
 	var gap := float(got["gap"])
 	print("  толпа, площадка: в ударе %d, между %.2f м" % [near, gap])
 	return gap >= 0.9 and near >= 3
+
+
+## Два лука видят одних и тех же врагов. Во время замаха зона огня сохраняется.
+func _bow_status() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var bow := _bow_arm(st)
+	var a := sim._spawn_soldier(bow, "archer")
+	var b := sim._spawn_soldier(bow, "longbow")
+	st.specialties.append("longbow")
+	st.enemies.clear()
+	st.phase = "night"
+	sim._tick_soldiers(Defs.TICK)
+	if st.get("bow_status") != Vector2i(2, 0):
+		print("  два лука на месте без цели: ", st.get("bow_status"))
+		return false
+	var copy := GameState.new(WorldMap.new(7))
+	copy.unpack_full(st.pack_full())
+	if copy.get("bow_status") != Vector2i(2, 0):
+		return false
+	var first := sim.spawn_enemy("orc", Vector3.ZERO)
+	var other := sim.spawn_enemy("orc", Vector3(1, 0, 0))
+	var guard := sim.spawn_enemy("orc", Vector3(0, 0, 1))
+	guard.camp = 1
+	sim.spawn_enemy("orc", Vector3(72, 0, 72))
+	sim._tick_soldiers(Defs.TICK)
+	for ev: Array in sim.events:
+		if ev[0] == "bow_status":
+			copy.apply(ev)
+	if st.get("bow_status") != Vector2i(2, 2) or copy.get("bow_status") != st.get("bow_status") or a.attack_t < 0.0 or b.attack_t < 0.0:
+		print("  цели, снимок и атаки: ", st.get("bow_status"), " ", copy.get("bow_status"), " ", a.attack_t, " ", b.attack_t)
+		return false
+	sim._tick_soldiers(Defs.TICK)
+	if st.get("bow_status") != Vector2i(0, 2):
+		return false
+	sim._fire_marks[first.id] = true
+	sim._bow_targets.clear()
+	if sim._archer_aim(a, a.pos, false, true) != first or sim._bow_targets.size() != 2:
+		return false
+	a.attack_t = -1.0
+	b.attack_t = -1.0
+	b.cd = 2.0
+	other.alive = false
+	sim._tick_soldiers(Defs.TICK)
+	if st.get("bow_status") != Vector2i(1, 1) or a.target != first.id:
+		return false
+	var wall := _struct_near(st, "wall", Vector3(12, 0, -Defs.WALL))
+	wall.tier = 2
+	a.attack_t = -1.0
+	b.alive = false
+	a.ladder = wall.id
+	a.pos = st.ladder_end(wall, false).lerp(st.ladder_end(wall, true), 0.5)
+	sim._tick_soldiers(Defs.TICK)
+	if st.get("bow_status") != Vector2i.ZERO:
+		return false
+	st.soldiers.clear()
+	sim._tick_soldiers(Defs.TICK)
+	print("  готовность и цели двух луков, снимок, события, замах, восстановление, лестница")
+	return st.get("bow_status") == Vector2i.ZERO
 
 
 ## Без командира и без мечников. Приказ действует на свободных, расчёт остаётся у орудия.
