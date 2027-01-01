@@ -3812,6 +3812,45 @@ func _tick_enemy(e: GameState.Enemy, dt: float) -> void:
 	if d["move"] == "climb":
 		_climb_lift(e, dt)
 	_note_step(e, x0, z0)
+	if e.kind == "elephant" and not e.retreat and e.camp < 0:
+		_elephant_gun(e, dt)
+
+
+## Ствол закреплён вдоль спины. После шага проверяем луч по новому повороту
+## корпуса, не меняя путь, скорость и замах бивней. Ближнюю стену перед
+## головой нельзя пропустить лишь потому, что дуло уже выступило за неё.
+func _elephant_gun(e: GameState.Enemy, dt: float) -> void:
+	e.howdah_cd = maxf(0.0, e.howdah_cd - dt)
+	if e.howdah_cd > 0.0:
+		return
+	var gun: Dictionary = Defs.ENEMIES[e.kind].howdah
+	e.howdah_cd = gun.seek
+	var forward := Vector3.FORWARD.rotated(Vector3.UP, e.yaw)
+	var offset: Vector3 = gun.muzzle
+	var muzzle := e.pos + offset.rotated(Vector3.UP, e.yaw)
+	var step := Defs.CELL * 0.25
+	var limit := float(gun.reach) - offset.z
+	for i in range(1, int(limit / step) + 1):
+		var aim := e.pos + forward * (step * i)
+		var s := st.struct_at(WorldMap.cell_of(aim.x, aim.z))
+		if s == null or not s.blocks or not s.alive():
+			continue
+		var top := st.shot_top(s)
+		if top <= s.pos.y:
+			continue
+		if s.camp >= 0 or not s.breakable() or step * i <= -offset.z:
+			return
+		# В точности на стыке клеток проверка полёта заканчивается ещё
+		# в предыдущей клетке. Целимся чуть глубже, пока это та же преграда.
+		var inside := aim + forward * (step * 0.5)
+		if st.struct_at(WorldMap.cell_of(inside.x, inside.z)) == s:
+			aim = inside
+		aim.y = clampf(muzzle.y, lerpf(s.pos.y, top, 0.25), lerpf(s.pos.y, top, 0.8))
+		if muzzle.distance_to(aim) <= float(gun.reach):
+			var shot: GameState.Shot = fire_enemy_ball(e, muzzle, aim, e.damage(gun.damage))
+			if shot != null:
+				e.howdah_cd = gun.reload
+		return
 
 
 ## Куда реально сдвинулся за этот тик. Нулевой шаг — упёрся, упреждение не ведём.
@@ -4101,8 +4140,8 @@ func _pick_aim(e: GameState.Enemy, d: Dictionary) -> void:
 		aggro = float(d["range"])
 	elif role == "siege":
 		aggro = Defs.AGGRO_SIEGE
-	elif role == "healer":
-		# Посох бьёт, только если цель уже вплотную: сам шаман за ней не идёт.
+	elif role == "healer" or e.kind == "elephant":
+		# Посох и бивни бьют вплотную. Не уводим шамана и слона с пути за героем.
 		aggro = float(d["reach"]) + Defs.HERO_RADIUS
 	var best_d: float = INF if role == "shooter" else aggro
 	var ranged: bool = role == "shooter" or d["move"] == "fly"
@@ -6671,7 +6710,7 @@ func _steer(e: GameState.Enemy, d: Dictionary, target: Vector3, dt: float, mul: 
 
 ## Пеший боец волны: держит зазор, темп и обход. Машины, летуны, тыл и лазающие — нет.
 func _wave_foot(d: Dictionary) -> bool:
-	if String(d["move"]) != "ground" or bool(d.get("machine", false)) or d.has("rear"):
+	if String(d["move"]) != "ground" or bool(d.get("machine", false)) or d.has("rear") or d.has("howdah"):
 		return false
 	var role := String(d["role"])
 	return role == "melee" or role == "shooter" or role == "incendiary"

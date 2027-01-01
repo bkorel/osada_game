@@ -46,6 +46,7 @@ var _magic: MagicEffects
 var _numbers: CombatNumbers
 var _impacts: Array[Array] = []
 var _blade_contacts := {}
+var _howdah_fire := {}
 var sfx: Sfx
 var ambient: Ambient
 var fog: FogView
@@ -1519,6 +1520,10 @@ func _on_fx(kind: String, pos: Vector3, a: Variant, b: Variant, following: Array
 		return
 	var known := fog.known(pos.x, pos.z)
 	var seen := fog.seen(pos.x, pos.z)
+	# Событие может опередить первый снимок слона. Дожидаемся появления
+	# его фигуры, не запуская заново walk или удар бивнями.
+	if kind == "cannon_fire" and seen:
+		_howdah_fire[int(b)] = _clock
 	match kind:
 		"cannon_fire":
 			if seen:
@@ -2038,6 +2043,8 @@ func _sync_enemies(dt: float) -> void:
 			# В серой зоне фигура есть, но полоска и силуэт поверх тумана не рисуются. Факел остаётся.
 			var seen := fog.seen(e.pos.x, e.pos.z)
 			view.set_marks(seen and st.over == "")
+			if e.kind == "elephant" and seen and _howdah_fire.erase(eid):
+				view.howdah_recoil()
 			view.sword_light(blade and seen and st.sword_reaches(wielder, e, hud.gather_dir))
 			if e.kind == "shieldbearer":
 				view.shield_down = e.shield_down
@@ -2078,6 +2085,9 @@ func _sync_enemies(dt: float) -> void:
 	if _wave_aura != null:
 		_wave_aura.finish()
 	_blade_contacts.clear()
+	for id in _howdah_fire.keys():
+		if st.enemies.has(id) or _clock - float(_howdah_fire[id]) > 0.2:
+			_howdah_fire.erase(id)
 	for id in _enemies.keys():
 		if st.enemies.has(id):
 			continue
@@ -3113,6 +3123,11 @@ func _enemy_lines(e: GameState.Enemy) -> PackedStringArray:
 		lines[0] = "Скелет-строитель"
 		lines.append("Ремонтирует мосты Некрополиса")
 		lines.append("Уцелевший закончит работу один.")
+		return lines
+	if e.kind == "elephant":
+		lines.append("Бивни %d · по постройкам %d" % [roundi(e.damage(info.dmg)), roundi(e.damage(info.struct))])
+		lines.append("Пушка на ходу · урон %d" % roundi(e.damage(info.howdah.damage)))
+		lines.append("Стреляет прямо перед собой на %d м." % roundi(info.howdah.reach))
 		return lines
 	lines.append("Атака %d" % roundi(e.damage(info.dmg)))
 	if e.watch_id >= 0 or info.get("role", "") in ["shooter", "incendiary"]:

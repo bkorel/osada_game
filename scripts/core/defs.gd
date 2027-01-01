@@ -704,6 +704,11 @@ const ENEMIES := {
 	"shieldbearer": {"h": 2.0, "name": "Щитоносец", "hint": "Щит защищает от орудий расчёта до первого ближнего боя.", "faction": "humans", "hp": 130.0, "speed": 3.1, "r": 0.5, "dmg": 16.0, "struct": 13.0, "cd": 1.15, "reach": 1.9, "hit": 0.45, "alen": 0.67, "pace": 1.16, "move": "ground", "role": "melee", "cost": 4.0},
 	"banner_orc": {"h": 2.1, "name": "Орк-знаменосец", "hint": "Защищает себя и наземных бойцов Орды рядом от орудий расчёта.", "faction": "horde", "hp": 100.0, "speed": 3.5, "r": 0.55, "dmg": 14.0, "struct": 16.0, "cd": 1.2, "reach": 1.9, "hit": 0.5, "alen": 0.67, "pace": 1.7, "move": "ground", "role": "melee", "cost": 5.0},
 	"cannon": {"h": 2.5, "name": "Пушка", "hint": "Бьёт прямой наводкой по первой преграде. Ближайший свободный отряд выходит к батарее.", "faction": "humans", "hp": 210.0, "speed": 2.7, "r": 1.4, "dmg": 0.0, "struct": 110.0, "cd": 4.0, "reach": 2.5, "hit": 0.55, "alen": 1.4, "pace": 1.0, "move": "ground", "role": "siege", "range": 34.0, "shot": "enemy_ball", "cost": 12.0, "machine": true, "bar": true},
+	# Пушка не занимает клип атаки. Цикл walk за 1,6 с выносит слона вперёд на 2 м.
+	"elephant": {"h": 7.0, "name": "Боевой слон", "hint": "Бьёт бивнями. Пушка в будке стреляет по постройкам прямо на ходу.",
+		"faction": "humans", "hp": 1350.0, "speed": 1.75, "pace": 1.25, "r": 1.75, "dmg": 55.0, "struct": 110.0,
+		"cd": 2.1, "reach": 4.0, "hit": 0.55, "alen": 1.6, "move": "ground", "role": "melee", "cost": 38.0,
+		"big": true, "bar": true, "crystals": 3, "howdah": {"muzzle": Vector3(0, 5.5, -3.65), "reach": 34.0, "damage": 85.0, "reload": 4.2, "seek": 0.18}},
 }
 
 const FACTION_NAME := {"horde": "Орда", "beasts": "Чудовища", "humans": "Осаждающие", "necropolis": "Некрополис", "all": "Все силы врага"}

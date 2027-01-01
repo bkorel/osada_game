@@ -397,6 +397,7 @@ func _suite() -> bool:
 	ok = _run("battery_ball", _battery_ball) and ok
 	ok = _run("battery_siege", _battery_siege) and ok
 	ok = _run("battery_sortie", _battery_sortie) and ok
+	ok = _run("elephant_march", _elephant_march) and ok
 	ok = _run("siege_reach", _siege_reach) and ok
 	ok = _run("own_boulder_wall", _own_boulder_wall) and ok
 	ok = _run("own_boulder_yard", _own_boulder_yard) and ok
@@ -30334,3 +30335,70 @@ func _battery_sortie() -> bool:
 	var back := (sim._bands[1].goal as Vector3).distance_to(st.sanctuary.pos) < Defs.STONE_ALERT
 	print("  До осады ждут %s, ближайший идёт %s, второй на месте %s, назад к Камню %s" % [approach, sortie, held, back])
 	return approach and sortie and held and back and intruder.alive
+
+
+## У пушки свой отсчёт перезарядки. На кадре выстрела тот же шаг,
+## счётчик атак остаётся за бивнями. Клиент видит выстрел отдельным событием.
+func _elephant_march() -> bool:
+	if not Defs.ENEMIES.has("elephant"):
+		return false
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var e := _plant(sim, "elephant", Vector3(1, 0, 47))
+	e.wave_rank = 2
+	e.yaw = 0.0
+	var spec: Dictionary = Defs.ENEMIES[e.kind]
+	var gun: Dictionary = spec.howdah
+	var from := e.pos
+	sim.events.clear()
+	sim._tick_enemy(e, Defs.TICK)
+	if st.shots.size() != 1:
+		print("  слон не выстрелил на марше ", e.pos, " ", e.yaw)
+		return false
+	var shot: GameState.Shot = st.shots.values()[0]
+	var delta := e.pos - from
+	var march := e.moving and absf(Vector2(delta.x, delta.z).length() - float(spec.speed) * Defs.TICK) < 0.001
+	march = march and e.act_seq == 0 and e.attack_t < 0.0 and shot.kind == "enemy_ball" and shot.foe
+	var forward := Vector3.FORWARD.rotated(Vector3.UP, e.yaw)
+	march = march and Vector3(shot.dir.x, 0, shot.dir.z).normalized().dot(forward) > 0.9999
+	march = march and shot.from.is_equal_approx(e.pos + Vector3(gun.muzzle).rotated(Vector3.UP, e.yaw))
+	var wall := st.structs[shot.target_struct]
+	var hp := wall.hp
+	var target := wall.kind in ["wall", "gate"] and wall.pos.z > 0
+	var fx := false
+	for ev: Array in sim.events:
+		if ev[0] == "fx" and ev[1] == "cannon_fire":
+			fx = ev[2] == shot.from and ev[3] == shot.dir and ev[4] == e.id
+	var client := GameState.new(WorldMap.new(7))
+	for packet: Array in st.pack_dynamic():
+		client.unpack_dynamic(bytes_to_var(var_to_bytes(packet)), -1)
+	var other: GameState.Enemy = client.enemies[e.id]
+	var ball: GameState.Shot = client.shots[shot.id]
+	var synced := other.kind == e.kind and other.wave_rank == e.wave_rank and other.moving and other.act_seq == 0 and ball.kind == shot.kind and ball.foe
+	sim._tick_enemy(e, Defs.TICK)
+	march = march and e.moving and st.shots.size() == 1
+	for i in 40:
+		sim._tick_shots(Defs.TICK)
+	var hit := st.shots.is_empty() and _near(hp - wall.hp, e.damage(gun.damage))
+	for yaw: float in [PI, PI * 0.5, -PI * 0.5]:
+		e.yaw = yaw
+		sim.call("_elephant_gun", e, float(gun.reload))
+		target = target and st.shots.is_empty()
+	e.pos = Vector3(1, 0, 9.6)
+	e.yaw = 0.0
+	sim.call("_elephant_gun", e, float(gun.reload))
+	target = target and st.shots.size() == 1 and st.shots.values()[0].target_struct == st.sanctuary.id
+	st.shots.clear()
+	e.pos = Vector3(1, 0, 27.6)
+	e.cd = 0.0
+	sim._begin(e, -1, wall.id)
+	sim.call("_elephant_gun", e, float(gun.reload))
+	var before := wall.hp
+	var tusks := e.act_seq == 1 and e.attack_t == 0.0 and st.shots.is_empty()
+	for i in 26:
+		sim._tick_enemy(e, Defs.TICK)
+	tusks = tusks and wall.hp == before
+	sim._tick_enemy(e, Defs.TICK)
+	tusks = tusks and _near(before - wall.hp, e.damage(spec.struct)) and _near(spec.alen, 1.6) and _near(spec.hit, 0.55)
+	print("  слон: шаг ", march, ", строго вперёд в стену и Камень ", target, ", урон ", hit, ", бивни ", tusks, ", клиент ", synced, ", отдача ", fx)
+	return march and target and hit and tusks and synced and fx

@@ -54,6 +54,7 @@ var _flash_peak := 0.0
 var _in_reach := false
 const FLASH_TIME := 0.14
 var _reaction: HitReaction
+var _howdah: HowdahRecoil
 var _ladder: LadderPose
 var _marks := true             # полоска, силуэт и вспышка; в серой зоне у врага выключены
 var _goal := Vector3.ZERO
@@ -1582,6 +1583,38 @@ func _clear_impact() -> void:
 		_show_flash()
 	if _reaction != null:
 		_reaction.active = false
+
+
+## Ствол выдвинут вдоль +Y кости barrel. Модификатор накладывает откат
+## на свежую позу будки, не вмешиваясь в клипы ног, бивней и падения.
+class HowdahRecoil extends SkeletonModifier3D:
+	var barrel := -1
+	var age := 0.0
+
+	func _process_modification_with_delta(delta: float) -> void:
+		var rig := get_skeleton()
+		age += delta
+		if age >= 0.46:
+			active = false
+			return
+		var kick := smoothstep(0.0, 0.075, age) * (1.0 - smoothstep(0.09, 0.46, age))
+		var back := rig.get_bone_pose_rotation(barrel) * Vector3.DOWN
+		rig.set_bone_pose_position(barrel, rig.get_bone_pose_position(barrel) + back * (0.58 * kick))
+
+
+func howdah_recoil() -> void:
+	if _howdah == null:
+		var rig := model.find_child("Skeleton3D", true, false) as Skeleton3D
+		if rig == null:
+			return
+		var bone := rig.find_bone("barrel")
+		if bone < 0:
+			return
+		_howdah = HowdahRecoil.new()
+		_howdah.barrel = bone
+		rig.add_child(_howdah)
+	_howdah.age = 0.0
+	_howdah.active = true
 
 
 func enable_reaction(rig: Skeleton3D, knight: bool) -> void:
