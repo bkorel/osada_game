@@ -66,6 +66,7 @@ var st: GameState
 var _camp_guards := CampGuards.new()
 var _camp_training := CampTraining.new()
 var _escort := Escort.new()
+var _wild_search := {}          # продолжение обхода отрезанной поляны
 var _wild_steps := {}           # дробные метры носильщика, в дневник идут целые
 var map: WorldMap
 var rng := RandomNumberGenerator.new()
@@ -1662,6 +1663,8 @@ func tick(dt: float) -> void:
 	if not st.wild.is_empty():
 		WildQuests.tick(self)
 	_tick_bridges(dt)
+	if not st.wild_sites.is_empty() and (st._wild_checked != map.deep_revision or not _wild_search.is_empty()):
+		WildSites.refresh(self)
 	if not st.escort.is_empty():
 		_escort.tick(self, dt)
 	_sync_castle_torches()

@@ -158,6 +158,7 @@ const CORPSE_TIME := 30.0      # труп лежит и может встать,
 # Герой
 const HERO_HP := 120.0
 # Лесные дела. Клетки ищем в существующих дальних рощах, без новых преград.
+const WILD_ROUTE_CELLS := 192  # верхняя граница поиска подхода за тик
 const WILD_REACH := 2.5
 const WILD_TREE_RANGE := 10.0
 const WILD_CLEARING := 5.5     # предпочитаем просветы между кронами

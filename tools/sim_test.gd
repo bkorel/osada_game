@@ -308,6 +308,11 @@ func _suite() -> bool:
 	ok = _run("wild_grove", _wild_grove) and ok
 	ok = _run("wild_altar", _wild_altar) and ok
 	ok = _run("wild_rejoin", _wild_rejoin) and ok
+	ok = _run("wild_measure", _wild_measure) and ok
+	ok = _run("wild_crater", _wild_crater) and ok
+	ok = _run("wild_cutoff", _wild_cutoff) and ok
+	ok = _run("wild_island", _wild_island) and ok
+	ok = _run("wild_route_save", _wild_route_save) and ok
 	ok = _run("relic_sites", _relic_sites) and ok
 	ok = _run("relic_choices", _relic_choices) and ok
 	ok = _run("relic_preview", _relic_preview) and ok
@@ -29900,3 +29905,295 @@ func _wild_rejoin() -> bool:
 	print("  Вместе в роще, после повторного входа ", mine.relics, " и ", client.heroes[b.id].relics)
 	return mine.hp == mine.max_hp and mine.max_hp == Defs.HERO_HP + 24 and mine.relics.size() == 1 \
 			and mine.relics != b.relics and _wild_book(client, mine)[1].done and _wild_book(client, mine)[0].target == next
+
+
+func _wild_pit(sim: Sim, p: Vector3, depth: float = Defs.CRATER_DEEP + 1.0) -> void:
+	sim._emit(["crater", p.x, p.z, Defs.CELL * 0.45, depth])
+
+
+func _wild_finish_move(sim: Sim) -> void:
+	for i in 120:
+		sim.tick(Defs.TICK)
+		var job: Variant = sim.get("_wild_search")
+		if job == null or job.is_empty():
+			return
+
+
+## Герой проходит найденный путь. У двух троп убираем общий хвост
+## к замку: камень несём между алтарями, а не через двор.
+func _wild_follow(sim: Sim, h: GameState.Hero, goal: Vector3) -> bool:
+	var st := sim.st
+	var paths: Dictionary = st.get("_wild_path")
+	var steps := []
+	for p: Vector3 in [h.pos, goal]:
+		var route := []
+		var c := WorldMap.cell_of(p.x, p.z)
+		while paths.has(c) and route.size() <= paths.size():
+			route.append(c)
+			if c == paths[c]:
+				break
+			c = paths[c]
+		if route.is_empty() or route.size() > paths.size():
+			return false
+		steps.append(route)
+	var way: Array = steps[0]
+	var back: Array = steps[1]
+	while way.size() > 1 and back.size() > 1 and way[-2] == back[-2]:
+		way.pop_back()
+		back.pop_back()
+	back.reverse()
+	way.append_array(back)
+	for c: int in way:
+		var p := WorldMap.cell_center(c)
+		for i in 30:
+			p.y = h.pos.y
+			if _xy(h.pos, p) < 0.01:
+				break
+			var step := h.pos.move_toward(p, Defs.HERO_SPEED * Defs.TICK) - h.pos
+			var next := st.hero_try_step(h.pos, step)
+			if next == h.pos:
+				return false
+			sim.command(h.id, ["move", next, 0.0, true, p])
+			sim.tick(Defs.TICK)
+	return _xy(h.pos, goal) < 0.05
+
+
+func _wild_route_save() -> bool:
+	const Save := preload("res://scripts/core/solo_save.gd")
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	var first: Vector3 = st.wild_entries(h)[0].target
+	_wild_pit(sim, first)
+	sim.tick(Defs.TICK)
+	var job: Variant = sim.get("_wild_search")
+	if job == null or job.is_empty():
+		return false
+	var known := PackedByteArray()
+	known.resize(Defs.GRID * Defs.GRID)
+	var local := {"known": known, "auto": 0, "ranged": false, "target": -1}
+	var path := "user://test-wild-%d-%d" % [OS.get_process_id(), Time.get_ticks_usec()]
+	var save := Save.new()
+	st.day = 2
+	st.phase_left = Defs.DAY_LEN
+	if not save.write(sim, "solo", local, path):
+		return false
+	var data := save.read(path)
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+	if data.is_empty():
+		return false
+	var copy: Sim = data.sim
+	if copy.st.day != 2 or copy.st.phase_left != Defs.DAY_LEN or copy.st.wild_sites != st.wild_sites:
+		return false
+	sim.events.clear()
+	for i in 120:
+		sim.tick(Defs.TICK)
+		copy.tick(Defs.TICK)
+		if st.wild_sites != copy.st.wild_sites or sim.events != copy.events:
+			return false
+		if sim.get("_wild_search").is_empty():
+			var after: Vector3 = copy.st.wild_entries(copy.st.heroes[1])[0].target
+			print("  Продолжили поиск после загрузки рассвета, шагов ", i + 1, ", след ", after)
+			return _xy(first, after) == Defs.CELL and copy.get("_wild_search").is_empty()
+	return false
+
+
+func _wild_crater() -> bool:
+	const Save := preload("res://scripts/core/solo_save.gd")
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var a := sim.add_hero(1)
+	var b := sim.add_hero(2)
+	a.pos = st.wild_entries(a)[0].target
+	b.pos = st.wild_entries(b)[1].target
+	if not _wild_click(sim, a, 0) or not _wild_click(sim, b, 1):
+		return false
+	var hunt: Vector3 = st.wild_entries(a)[0].target
+	var defense: Dictionary = st.wild_entries(b)[1]
+	var initial := st.wild_sites.duplicate(true)
+	var client := GameState.new(WorldMap.new(7))
+	client.unpack_full(bytes_to_var(var_to_bytes(st.pack_full())))
+	sim.events.clear()
+	_wild_pit(sim, hunt, 0.5)
+	_wild_finish_move(sim)
+	if st.wild_sites != initial:
+		return false
+	_wild_pit(sim, hunt)
+	_wild_pit(sim, defense.target)
+	_wild_finish_move(sim)
+	var changed: Vector3 = st.wild_entries(a)[0].target
+	var new_grove: Vector3 = st.wild_entries(a)[1].target
+	var battle: Dictionary = st.wild_entries(b)[1]
+	print("  След ", hunt, " → ", changed, ", роща ", defense.target, " → ", new_grove)
+	if _xy(changed, hunt) == 0.0 or _xy(new_grove, defense.target) == 0.0 or st.wild_entries(a)[0].step != 1:
+		return false
+	if battle.foes != defense.foes or _xy(battle.target, defense.target) > 0.01 or WildSites.spawns(st, new_grove, 1).is_empty():
+		return false
+	for id in battle.foes:
+		if st.enemies[id].home != defense.target:
+			return false
+	initial[0][1] = st.wild_sites[0][1]
+	initial[1][0] = st.wild_sites[1][0]
+	if initial != st.wild_sites or not _relic_paths(st, [changed, new_grove]):
+		return false
+	var older: Array = bytes_to_var(var_to_bytes(sim.events))
+	for ev in older:
+		client.apply(ev)
+	if client.wild_sites != st.wild_sites or _xy(client.wild_entries(client.heroes[b.id])[1].target, defense.target) > 0.01:
+		return false
+	sim.events.clear()
+	for id in battle.foes:
+		sim._damage_enemy(st.enemies[id], 1000.0, "sword", b.id)
+	_wild_finish_move(sim)
+	var earned := b.relics.duplicate()
+	_wild_pit(sim, new_grove)
+	_wild_finish_move(sim)
+	if earned.is_empty() or not st.wild_entries(b)[1].done or b.relics != earned or _xy(st.wild_entries(a)[1].target, new_grove) == 0.0:
+		return false
+	for ev in sim.events:
+		client.apply(bytes_to_var(var_to_bytes(ev)))
+	for ev in older:
+		if ev[0] != "crater":
+			client.apply(ev)
+	if client.wild_sites != st.wild_sites or not client.wild_entries(client.heroes[b.id])[1].done:
+		return false
+	client.unpack_full(bytes_to_var(var_to_bytes(st.pack_full())))
+	if client.wild_sites != st.wild_sites or _xy(client.wild_entries(client.heroes[a.id])[0].target, changed) > 0.01:
+		return false
+	sim.remove_hero(b.id)
+	st.day = 2
+	st.phase_left = Defs.DAY_LEN
+	var save := Save.Snapshot.new().capture(sim)
+	var copy := Save.Snapshot.new().restore(bytes_to_var(var_to_bytes(save)))
+	if copy == null or copy.st.wild_sites != st.wild_sites or copy.st.wild != st.wild:
+		return false
+	var hero: GameState.Hero = copy.st.heroes[1]
+	hero.pos = changed
+	if not _wild_click(copy, hero, 0) or copy.st.wild_entries(hero)[0].step != 2:
+		return false
+	print("  Чужой бой, награда, события, поздний вход и сохранение тропы")
+	return true
+
+
+func _wild_cutoff() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var a := sim.add_hero(1)
+	var b := sim.add_hero(2)
+	for h: GameState.Hero in [a, b]:
+		h.pos = st.wild_entries(h)[2].target
+		if not _wild_click(sim, h, 2):
+			return false
+	var target: Vector3 = st.wild_entries(a)[2].target
+	var initial := st.wild_sites.duplicate(true)
+	sim.remove_hero(b.id)
+	# Алтарь и соседние клетки целы. За кольцом до цели больше 4,2 м
+	# даже для более дальнего взаимодействия из проверки старых реликвий.
+	for dz in range(-2, 3):
+		for dx in range(-2, 3):
+			if maxi(absi(dx), absi(dz)) == 2:
+				_wild_pit(sim, target + Vector3(dx, 0, dz) * Defs.CELL)
+	_wild_finish_move(sim)
+	var goal: Vector3 = st.wild_entries(a)[2].target
+	print("  Целый алтарь за ямами ", target, " → ", goal)
+	if not st.hero_fits(target.x, target.z) or _xy(goal, target) == 0.0 or not st.wild_entries(a)[2].carrying:
+		return false
+	initial[2][1] = st.wild_sites[2][1]
+	if st.wild_sites != initial or not _relic_paths(st, [goal]) or _relic_paths(st, [target]):
+		return false
+	if not _wild_follow(sim, a, goal):
+		return false
+	var first: Vector3 = st.wild[b.look][2].drop
+	var client := GameState.new(WorldMap.new(7))
+	client.unpack_full(bytes_to_var(var_to_bytes(st.pack_full())))
+	sim.events.clear()
+	_wild_pit(sim, first)
+	_wild_finish_move(sim)
+	for ev in sim.events:
+		client.apply(bytes_to_var(var_to_bytes(ev)))
+	var drop: Vector3 = client.wild[b.look][2].drop
+	if _xy(first, drop) == 0.0 or client.wild != st.wild or st.wild_entries(a)[2].target != goal:
+		return false
+	b = sim.add_hero(5, b.look)
+	b.pos = drop
+	print("  Камень после выхода ", first, " → ", drop)
+	if not _wild_click(sim, b, 2) or not st.wild_entries(b)[2].carrying or not st.wild_entries(a)[2].carrying:
+		return false
+	return _wild_click(sim, a, 2) and st.wild_entries(a)[2].done
+
+
+func _wild_island() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var a := sim.add_hero(1)
+	var origin: Vector3 = st.wild_entries(a)[0].target
+	var initial := st.wild_sites.duplicate(true)
+	var site: Dictionary = {}
+	for grove: Dictionary in WorldMap.BELT_FORESTS + WorldMap.FORESTS:
+		if grove.at.distance_to(Vector2(origin.x, origin.z)) <= grove.r:
+			site = grove
+			break
+	if site.is_empty():
+		return false
+	# Внутри острова есть много свободных клеток. Ни одна не является
+	# заменой, пока из всей рощи нет выхода к замку.
+	var center := WorldMap.cell_center(WorldMap.cell_of(site.at.x, site.at.y))
+	var radius := ceili(float(site.r) / Defs.CELL) + 1
+	for depth in [5.0, -8.0]:
+		for dx in range(-radius, radius + 1):
+			for dz in range(-radius, radius + 1):
+				if maxi(absi(dx), absi(dz)) == radius:
+					_wild_pit(sim, center + Vector3(dx, 0, dz) * Defs.CELL, depth)
+		_wild_finish_move(sim)
+		var job: Variant = sim.get("_wild_search")
+		if st.wild_sites != initial or (job != null and not job.is_empty()):
+			return false
+	# Под землёй оказалась вся роща. Только после засыпки есть замена.
+	sim._emit(["crater", site.at.x, site.at.y, site.r * 2.4, Defs.CRATER_DEEP * 2.5])
+	_wild_finish_move(sim)
+	if st.wild_sites != initial:
+		return false
+	sim._emit(["crater", site.at.x, site.at.y, site.r * 2.4, -Defs.CRATER_DEEP * 4.0])
+	_wild_pit(sim, origin)
+	_wild_finish_move(sim)
+	var after: Vector3 = st.wild_entries(a)[0].target
+	print("  После засыпки снова есть место в прежней роще ", origin, " → ", after)
+	return _xy(origin, after) > 0.0 and site.at.distance_to(Vector2(after.x, after.z)) <= site.r and _relic_paths(st, [after])
+
+
+func _wild_measure() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var a := sim.add_hero(1)
+	var first: Vector3 = st.wild_entries(a)[0].target
+	var end := WorldMap.cell_center(st.wild_sites[2][1])
+	for mode in ["в стороне", "на первом следе", "кольцо", "второй раз в стороне", "остров"]:
+		if mode == "остров":
+			var around := Vector3(-105, 0, 101)
+			for dz in range(-12, 13):
+				for dx in range(-12, 13):
+					if maxi(absi(dx), absi(dz)) == 12:
+						_wild_pit(sim, around + Vector3(dx, 0, dz) * Defs.CELL)
+		elif mode == "на первом следе":
+			_wild_pit(sim, first)
+		elif mode == "кольцо":
+			for dz in range(-2, 3):
+				for dx in range(-2, 3):
+					if maxi(absi(dx), absi(dz)) == 2:
+						_wild_pit(sim, end + Vector3(dx, 0, dz) * Defs.CELL)
+		else:
+			_wild_pit(sim, Vector3(89, 0, 101 if mode == "в стороне" else 103))
+		var total := 0
+		var peak := 0
+		var count := 0
+		while count < 600:
+			var started := Time.get_ticks_usec()
+			WildSites.refresh(sim)
+			var spent := Time.get_ticks_usec() - started
+			total += spent
+			peak = maxi(peak, spent)
+			count += 1
+			if sim._wild_search.is_empty():
+				break
+		print("  Зерно 7, ", mode, ": ", total, " мкс, верх ", peak, " тиков ", count)
+	return true

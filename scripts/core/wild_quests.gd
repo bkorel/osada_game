@@ -44,6 +44,10 @@ static func _at(st: GameState, q: int, step: int) -> Vector3:
 static func point(st: GameState, q: int, data: Dictionary) -> Vector3:
 	if data.get("done", false) or st.wild_sites[q].is_empty():
 		return Vector3.INF
+	# Напарник может прийти уже на новую поляну. Текущий бой остаётся
+	# там, где его начали, с теми же нападающими и здоровьем побега.
+	if data.has("arena"):
+		return data.arena
 	if q == ALTAR:
 		if data.get("carrying", false):
 			return _at(st, q, 1)
@@ -109,6 +113,8 @@ static func _entry(st: GameState, h: GameState.Hero, q: int, data: Dictionary) -
 		reason = "Дождись дня."
 	elif Vector2(h.pos.x - target.x, h.pos.z - target.z).length() > Defs.WILD_REACH:
 		reason = "Подойди ближе. Ищи лесной знак."
+	elif st.map.crater_blocks(WorldMap.cell_of(target.x, target.z)):
+		reason = "Тропу преградила воронка."
 	elif carrying and data.walk < Defs.WILD_WALK:
 		reason = "Донеси камень пешком."
 	elif q != ALTAR and step == st.wild_sites[q].size() - 1 and WildSites.spawns(st, target, q).is_empty():
@@ -164,6 +170,7 @@ static func accept(sim: Sim, h: GameState.Hero, cmd: Array) -> void:
 		if spawn.is_empty():
 			return
 		data.foes = []
+		data.arena = row.target
 		data.hit = false
 		data.hp = Defs.WILD_HEART_HP
 		# Охрана леса не участвует в волне и не сдвигает выбор штурма.
@@ -183,6 +190,7 @@ static func _complete(sim: Sim, h: GameState.Hero, q: int, data: Dictionary) -> 
 	data.done = true
 	data.carrying = false
 	data.foes = []
+	data.erase("arena")
 	_write(sim, h.look, q, data)
 	var before := h.max_hp
 	var gifts := h.relics.duplicate()
@@ -260,8 +268,11 @@ static func _drop(sim: Sim, h: GameState.Hero, data: Dictionary) -> void:
 	var leg: Dictionary = sim._wild_steps.get(h.look, {})
 	var at: Vector3 = leg.get("last", h.pos)
 	copy.carrying = false
-	if at.is_finite() and sim.st.hero_fits(at.x, at.z):
+	if at.is_finite() and (sim.st.hero_fits(at.x, at.z) or sim.map.crater_blocks(WorldMap.cell_of(at.x, at.z))):
 		copy.drop = at
+		# Путь к обронённому камню ещё не проверяли. Яма могла появиться
+		# под ногами до гибели носильщика или преградить дорогу позже.
+		sim.st._wild_checked = -1
 	else:
 		copy.walk = 0
 	sim._wild_steps.erase(h.look)
