@@ -388,6 +388,7 @@ func _suite() -> bool:
 	ok = _run("tower_docks", _tower_docks) and ok
 	ok = _run("powder", _powder) and ok
 	ok = _run("powder_burst", _powder_burst) and ok
+	ok = _run("powder_patrol", _powder_patrol) and ok
 	ok = _run("powder_chase", _powder_chase) and ok
 	ok = _run("battery_wave", _battery_wave) and ok
 	ok = _run("lord_nights", _lord_nights) and ok
@@ -31877,6 +31878,28 @@ func _powder_burst() -> bool:
 			print("  Срыв залпа · до следующего замаха %.1f с" % (i * Defs.TICK))
 			return absf(i * Defs.TICK - ((d.alen + d.cd) * 2.0 - d.alen * d.hit)) < 0.2
 	return false
+
+
+func _powder_patrol() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var center := Vector3(0, 0, 48)
+	st.phase = "night"
+	st.powder = {"status": "supply", "pos": center, "axis": Vector3.FORWARD}
+	sim._powder_guns.append(1)
+	var guard := sim.spawn_enemy("knight", center + PowderWagon.side(Vector3.FORWARD, 0))
+	sim._powder_guards.append(guard.id)
+	var lo := center.z
+	var hi := center.z
+	for tick in 240:
+		st.night_time = tick * Defs.TICK
+		PowderWagon.guard(sim, guard, Defs.ENEMIES.knight, Defs.TICK)
+		lo = minf(lo, guard.pos.z)
+		hi = maxf(hi, guard.pos.z)
+		if sim._xz(center, guard.pos) > 3.5:
+			return false
+	print("  Обход телеги · от ", lo, " до ", hi)
+	return lo < center.z - 1.0 and hi > center.z + 1.0
 
 
 func _powder_chase() -> bool:

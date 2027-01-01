@@ -171,7 +171,14 @@ static func guard(sim: Sim, e: GameState.Enemy, d: Dictionary, dt: float) -> boo
 		sim._face(e, sim._aim.pos, dt)
 		sim._begin(e, sim._hid, -1, sim._sid)
 		return true
-	var at: Vector3 = task.pos + side(task.axis, sim._powder_guards.find(e.id))
+	var flank := sim._powder_guards.find(e.id)
+	var at: Vector3 = task.pos + side(task.axis, flank)
+	# Пока орудия ведут огонь, один рыцарь проверяет передок, другой тыл.
+	# На переходе не отстаём от телеги и не заходим в непроходимую клетку.
+	var phase := sim.st.night_time * TAU / Defs.POWDER_CIRCUIT
+	var post: Vector3 = at + task.axis * (cos(phase) * Defs.POWDER_PATROL * (1.0 if flank == 0 else -1.0))
+	if CannonTrophy._clear(sim.st, at, post):
+		at = post
 	sim._steer(e, d, at, dt, 1.0)
 	return true
 
