@@ -5110,9 +5110,12 @@ func _wyvern_dir(e: GameState.Enemy, target: Vector3, dir: Vector3, dist_target:
 		scale = clampf((dist_target - strike) / gap, 0.0, 1.0)
 	# Ошибка в 1.2 м — уже полный бок. Иначе схождение в одну точку съедает зазор издалека.
 	var corr := clampf((slot * gap * scale - lat) / 1.2, -2.0, 2.0)
+	# Край строя видит цель сбоку. Общая поперечная ось может вести
+	# прямо от Камня. Ограничиваем только встречную часть поправки.
 	var v := dir + side * corr
-	if v.length_squared() < 0.0001:
-		return dir
+	var forward := v.dot(dir)
+	if forward < Defs.WYVERN_ADVANCE:
+		v += dir * (Defs.WYVERN_ADVANCE - forward)
 	return v.normalized()
 
 

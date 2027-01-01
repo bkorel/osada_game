@@ -355,6 +355,7 @@ func _suite() -> bool:
 	ok = _run("spider_crests(2)", _spider_crests.bind(2)) and ok
 	ok = _run("bat_one_hit", _bat_one_hit) and ok
 	ok = _run("bat_swarm", _bat_swarm) and ok
+	ok = _run("wyvern_closing", _wyvern_closing) and ok
 	ok = _run("wyvern_gap", _wyvern_gap) and ok
 	ok = _run("phoenix_nest", _phoenix_nest) and ok
 	ok = _run("phoenix_egg", _phoenix_egg) and ok
@@ -2006,6 +2007,19 @@ func _phoenix_raid() -> bool:
 
 ## Три виверны из одной точки. На подходе центры дальше 4 м и не ближе зазора из Defs.
 ## Пока летят прямо в камень, зазор нулевой — проверка падает. У камня удар остаётся.
+func _wyvern_closing() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var goal := st.sanctuary.pos
+	for i in 9:
+		sim.spawn_enemy("wyvern", goal + Vector3(4, 0, -2))
+	var outer := sim.spawn_enemy("wyvern", goal + Vector3(0, 0, 16))
+	var near := outer.pos.direction_to(goal)
+	var dir := sim._wyvern_dir(outer, goal, near, 16.0, 4.5)
+	print("  Виверна на краю строя · сближение ", dir.dot(near))
+	return dir.dot(near) > 0.0 and dir.is_normalized()
+
+
 func _wyvern_gap() -> bool:
 	var st := GameState.new(WorldMap.new(7))
 	var sim := Sim.new(st, 7)
