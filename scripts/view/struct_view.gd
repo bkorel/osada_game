@@ -920,7 +920,7 @@ func _sync_stair() -> void:
 
 
 static func _stone_steps(deck: float) -> ArrayMesh:
-	const COLORS := ["a39d92", "979186", "8d887e", "a8a297", "847f76", "9c968a"]
+	const COLORS := ["82796a", "776f64", "736e62", "877f72", "6d695f", "797569"]
 	const RIM := 0.028
 	var tool := SurfaceTool.new()
 	tool.begin(Mesh.PRIMITIVE_TRIANGLES)
@@ -936,24 +936,35 @@ static func _stone_steps(deck: float) -> ArrayMesh:
 		var base := maxf(h - rise, 0.0)
 		var z := face + run * (i + 0.5)
 		var back := maxf(face, z - run)
+		# Тёмные торцы отделяют марш от стены. Длинные камни у края
+		# чередуются с короткими, чтобы не тянуть сквозной шов по всей лестнице.
+		var end_step := i == 0 or i == count - 1
+		var span := half - (0.42 if i % 2 else 0.29)
+		var joints := [-span, -span * 0.5, span * 0.5, span, half] if i % 2 else [-span, 0.0, span, half]
+		var edge := Color("595754") if i % 2 else Color("666360")
+		var moss := 0.20 if i >= count - 2 else 0.0
 		var left := -half
-		var brick := 0
-		while left < half - 0.001:
-			var size := half / 3.0 if i % 2 and brick == 0 else half * 2.0 / 3.0
-			var right := minf(left + size, half)
-			var color := Color(COLORS[(i * 5 + brick * 7 + i / 3) % COLORS.size()])
-			if i >= count - 2:
-				color = color.lerp(Color("66783f"), 0.28)
-			# Узкая полоса раствора закрывает стык без щелей насквозь.
-			var seam := 0.026 if right < half - 0.001 else 0.0
-			_stair_block(tool, left, right - seam, back, z, h, base, color, RIM)
+		var color: Color
+		for brick in joints.size():
+			var right: float = joints[brick]
+			var border := brick == 0 or brick == joints.size() - 1
+			var index := (i * 5 + brick * 7 + i / 3) % COLORS.size()
+			color = edge if border else Color(COLORS[index])
+			color = color.lerp(Color("66783f"), moss)
+			# Середина стёрта до светлого камня, у входа и выхода — весь порог.
+			var wear := 0.14 if border else 0.39
+			if end_step:
+				wear = 0.68
+				color = color.darkened(0.11)
+			var seam := 0.026 if brick < joints.size() - 1 else 0.0
+			_stair_block(tool, left, right - seam, back, z, h, base, color, RIM, wear)
 			if seam > 0.0:
-				_stair_block(tool, right - seam, right, back, z, h, base, Color("514e49"), RIM)
+				_stair_block(tool, right - seam, right, back, z, h, base, Color("393832"), RIM, 0.0)
 			left = right
-			brick += 1
+		# Боковой срез продолжает крайний камень с обеих сторон.
+		var tint := color.srgb_to_linear()
 		for side in [-1, 1]:
 			var x: float = half * side
-			var tint := Color(COLORS[(i * 5 + 1) % COLORS.size()]).srgb_to_linear()
 			var a := Vector3(x, h, face)
 			var b := Vector3(x, h, z - RIM)
 			var c := Vector3(x, h - RIM, z)
@@ -970,24 +981,26 @@ static func _stone_steps(deck: float) -> ArrayMesh:
 
 
 static func _stair_block(tool: SurfaceTool, x0: float, x1: float, back: float, z: float, h: float,
-		base: float, color: Color, rim: float) -> void:
+		base: float, color: Color, rim: float, wear: float) -> void:
 	var a := Vector3(x0, h, z - rim)
 	var b := Vector3(x1, h, z - rim)
 	var c := Vector3(x0, h - rim, z)
 	var d := Vector3(x1, h - rim, z)
-	_stair_face(tool, Vector3(x0, h, back), Vector3(x1, h, back), b, a, color.lightened(0.10).srgb_to_linear())
-	_stair_face(tool, a, b, d, c, color.lightened(0.19).srgb_to_linear())
-	_stair_face(tool, c, d, Vector3(x1, base, z), Vector3(x0, base, z), color.srgb_to_linear())
+	var tread := color.lerp(Color("f2e4cd"), wear).srgb_to_linear()
+	_stair_face(tool, Vector3(x0, h, back), Vector3(x1, h, back), b, a, tread)
+	_stair_face(tool, a, b, d, c, color.lerp(Color("fff3d9"), wear * 1.35).srgb_to_linear())
+	_stair_face(tool, c, d, Vector3(x1, base, z), Vector3(x0, base, z), color.srgb_to_linear(), 0.36)
 
 
-static func _stair_face(tool: SurfaceTool, a: Vector3, b: Vector3, c: Vector3, d: Vector3, color: Color) -> void:
-	tool.set_color(color)
+static func _stair_face(tool: SurfaceTool, a: Vector3, b: Vector3, c: Vector3, d: Vector3,
+		color: Color, shade := 0.0) -> void:
+	# Мягкая тень в углу подступёнка остаётся и на низкой графике без SSAO.
+	var foot := color.darkened(shade)
 	tool.set_normal((c - a).cross(b - a).normalized())
-	for p in [a, b, c]:
+	var points := [a, b, c] if c == d else [a, b, c, a, c, d]
+	for p: Vector3 in points:
+		tool.set_color(foot if p == c or p == d else color)
 		tool.add_vertex(p)
-	if c != d:
-		for p in [a, c, d]:
-			tool.add_vertex(p)
 
 
 func _cell_local(cell: int) -> Vector3:
