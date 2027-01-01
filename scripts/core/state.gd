@@ -13,6 +13,7 @@ class Struct:
 	var hp := 0.0
 	var max_hp := 0.0
 	var tier := 1
+	var moat_fill := 0             # rwall: сколько земли уже насыпали с внешнего берега
 	var built := true
 	var blocks := true
 	var burn := 0.0                # секунд горения осталось; 0 — не горит
@@ -464,7 +465,13 @@ var _army_yards: Array[Struct] = []
 
 var block := PackedInt32Array()    # клетка -> id строения + 1, если оно стоит на клетке
 var bridge_at := PackedInt32Array()
-var moat := PackedByteArray()      # 1 — ров перед купленной секцией кольца; не стена и не вода
+const SHALLOW := 1
+const CLIFF := 2
+const CROSSING := 3
+var moat := PackedByteArray()
+var moat_owner := {}               # клетка → секция, даже у руин
+var deep_moats: Array[Struct] = []
+var _moat_shapes := {}             # износ стены и неполная насыпь не меняют сетку
 var sanctuary: Struct
 var node_block := PackedByteArray() # клетка закрыта живой залежью: для врагов
 var node_fit := PackedByteArray()   # в центре клетки герой уже задевает круг залежи: для путей своих
@@ -575,9 +582,12 @@ func struct_gap(p: Vector3, s: Struct) -> float:
 
 func ground(x: float, z: float) -> float:
 	var y := map.height(x, z)
-	var b := bridge_at[WorldMap.cell_of(x, z)]
+	var cell := WorldMap.cell_of(x, z)
+	var b := bridge_at[cell]
 	if b > 0 and structs[b - 1].alive():
 		return maxf(y, 0.6)
+	if not moat_owner.is_empty() and moat[cell] != 0:
+		return y - moat_drop(x, z, moat[cell])
 	return y
 
 
@@ -604,6 +614,8 @@ func struct_at(cell: int) -> Struct:
 
 ## Может ли герой стоять в клетке. Свои ворота и двери героя пропускают.
 func hero_can_enter(cell: int) -> bool:
+	if moat[cell] == CLIFF:
+		return false
 	if map.deep_cells > 0 and map.crater_blocks(cell):
 		return false
 	var kind := map.cells[cell]
@@ -643,36 +655,96 @@ func moat_at(cell: int) -> bool:
 
 ## Пешие и машины во рву. Летуны ров не замечают. Правило одно для хода и для подсказки скорости.
 func moat_mul(x: float, z: float, flying: bool) -> float:
-	if flying or not moat_at(WorldMap.cell_of(x, z)):
+	if flying or moat[WorldMap.cell_of(x, z)] != SHALLOW:
 		return 1.0
 	return Defs.RING_MOAT_SLOW
 
 
-## Ров выводится из купленных секций, в событие отдельным полем не входит.
+## Рельеф рва накладывается поверх воронок. Проходимость ямы при этом
+## не меняется, и рабочие не примут сам ров за заказ на засыпку.
+static func moat_drop(x: float, z: float, kind: int) -> float:
+	if kind == CLIFF:
+		return Defs.RING_CLIFF
+	if kind != SHALLOW:
+		return 0.0
+	var away := maxf(absf(x), absf(z)) - Defs.RING - Defs.CELL * 0.5
+	var along := minf(absf(x), absf(z))
+	var ends := minf(along - Defs.CELL, Defs.RING + Defs.CELL * 0.5 - along)
+	var bank := minf(away, Defs.CELL * Defs.RING_MOAT_DEPTH - away)
+	return Defs.RING_SHALLOWS * clampf(minf(bank, ends), 0.0, 1.0)
+
+
+## Одна полоса шириной с клетку напротив места, где герой строил стену.
+func moat_lane(s: Struct) -> int:
+	return WorldMap.cell_of(s.pos.x, s.pos.z)
+
+
+func _moat_shape(s: Struct) -> int:
+	return CROSSING if s.moat_fill >= Defs.RING_LOADS else s.tier - 1
+
+
+func moat_offer(s: Struct) -> Dictionary:
+	if not s.built or s.kind != "rwall":
+		return {}
+	if s.tier == 3 and s.moat_fill > 0 and not is_night():
+		return {"s": s, "what": "moat_clear", "cost": Defs.RING_CLEAR_COST, "text": "Расчистить ров · насыпь %d%% (%s)" % [moat_percent(s), Defs.cost_text(Defs.RING_CLEAR_COST)]}
+	if not s.alive():
+		return {}
+	if s.tier == 1:
+		return {"s": s, "what": "moat", "cost": Defs.RING_SHALLOWS_COST, "text": "Выкопать мелкий ров · скорость −%d%% (%s)" % [roundi((1.0 - Defs.RING_MOAT_SLOW) * 100), Defs.cost_text(Defs.RING_SHALLOWS_COST)]}
+	if s.tier == 2:
+		return {"s": s, "what": "moat", "cost": Defs.RING_CLIFF_COST, "text": "Углубить ров · пехоте придётся делать насыпь (%s)" % Defs.cost_text(Defs.RING_CLIFF_COST)}
+	return {}
+
+
+func moat_percent(s: Struct) -> int:
+	return roundi(s.moat_fill * 100.0 / Defs.RING_LOADS)
+
+
+func moat_note(s: Struct) -> String:
+	if s.tier == 1:
+		return "Стена без рва"
+	if s.tier == 2:
+		return "Мелкий ров · скорость наземных войск −%d%%" % roundi((1.0 - Defs.RING_MOAT_SLOW) * 100)
+	if s.moat_fill >= Defs.RING_LOADS:
+		return "Переход открыт · расчистите ров днём"
+	if s.moat_fill > 0:
+		return "Глубокий ров · насыпь %d%% · расчистка днём" % moat_percent(s)
+	return "Обрыв · пехота может насыпать переход"
+
+
 ## Перед воротами оставляем сухой проход на всю ширину створа.
 func _fill_moat() -> void:
 	var n := Defs.GRID * Defs.GRID
 	if moat.size() != n:
 		moat.resize(n)
 	moat.fill(0)
+	moat_owner.clear()
+	deep_moats.clear()
+	_moat_shapes.clear()
 	for s: Struct in structs:
-		if s.kind == "rwall" and s.built:
+		if s.kind == "rwall" and s.built and s.tier >= 2:
 			_moat_stamp(s)
 
 
 func _moat_stamp(s: Struct) -> void:
+	_moat_shapes[s.id] = _moat_shape(s)
 	var step := ring_out_step(ring_side(s))
-	var n := moat.size()
-	var g := Defs.GRID
-	for raw in s.cells:
-		var c := int(raw)
+	if s.tier == 3:
+		deep_moats.append(s)
+	var cells := s.cells.duplicate()
+	if absi(step) == 1:
+		# Торец у угла кольца принадлежит поперечной стене.
+		cells.append(WorldMap.cell_of(s.pos.x, signf(s.pos.z) * Defs.RING))
+	var lane := moat_lane(s)
+	for c in cells:
+		var kind := SHALLOW if s.tier == 2 else CLIFF
+		if c == lane and s.moat_fill >= Defs.RING_LOADS:
+			kind = CROSSING
 		for d in Defs.RING_MOAT_DEPTH:
 			var m := c + step * (d + 1)
-			if m < 0 or m >= n:
-				continue
-			if absi(step) == 1 and int(m / g) != int(c / g):
-				continue
-			moat[m] = 1
+			moat[m] = kind
+			moat_owner[m] = s
 
 
 ## Помещается ли герой в точке целиком: четыре угла следа и круги живых залежей.
@@ -706,7 +778,7 @@ func _outer_wall_at(x: float, z: float) -> Struct:
 
 
 func _wall_deck(s: Struct) -> float:
-	return Defs.WALL2_TOP if s.tier >= 2 else Defs.WALL_TOP
+	return Defs.WALL2_TOP if s.kind == "wall" and s.tier >= 2 else Defs.WALL_TOP
 
 
 ## Внутрь двора от сегмента. Снаружи лестницы нет: на стену поднимаются только из двора.
@@ -1195,7 +1267,7 @@ func torch_pos(i: int) -> Vector3:
 	if mount.outside:
 		return mount.base - inward * 1.24 + Vector3.UP * (deck - 2.45)
 	# На внутреннем бортике, в стороне от смолы и подальше от середины прохода.
-	return mount.base + inward * (1.38 if mount.wall.tier >= 2 else 1.06) + Vector3.UP * (deck + 0.30)
+	return mount.base + inward * (1.38 if deck > Defs.WALL_TOP else 1.06) + Vector3.UP * (deck + 0.30)
 
 
 func north_gate_open() -> bool:
@@ -3536,6 +3608,11 @@ func options_for(h: Hero) -> Dictionary:
 					site["pos"] = site_pos
 				best_use = d
 				out["use"] = site
+		elif s.kind == "rwall" and d < best_use:
+			var ditch := moat_offer(s)
+			if not ditch.is_empty():
+				best_use = d
+				out["use"] = ditch
 		elif s.kind == "bridge" and not s.alive():
 			if d < best_use:
 				best_use = d
@@ -3737,8 +3814,10 @@ func apply(ev: Array) -> void:
 			# Клетки в событие не входят: и хост, и клиент достраивают их из яруса.
 			if s.kind == "hut" and s.tier >= 2:
 				_widen_hut(s)
-			if s.kind == "rwall" or s.kind == "rgate":
-				_fill_moat()
+			if s.kind == "rwall":
+				s.moat_fill = int(ev[16]) if ev.size() > 16 else 0
+				if _moat_shapes.get(s.id, 0) != _moat_shape(s):
+					_fill_moat()
 			depots.refresh(self, s.cells)
 		"berries":
 			berries = ev[1]
@@ -3963,6 +4042,8 @@ func struct_event(s: Struct) -> Array:
 		ev.append(s.yard_shift)
 	elif s.raid_day >= 0:
 		ev.append(s.raid_day)
+	elif s.kind == "rwall":
+		ev.append(s.moat_fill)
 	return ev
 
 
@@ -4410,6 +4491,8 @@ func unpack_dynamic(data: Array, own_id: int) -> void:
 					lift = tower.top
 		e.act_seq = act
 		e.lift = lift
+		if e.alive and not moat_owner.is_empty() and flies(e) and moat_at(WorldMap.cell_of(x, z)):
+			e.pos.y = map.height(x, z)
 	# Стирать только когда пришли все части этого номера: канал без гарантии,
 	# обрывок последней части иначе сотрёт врагов потерянной первой.
 	if _snap_got.size() == int(data[2]):

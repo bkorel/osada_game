@@ -66,6 +66,16 @@ const RING_GATE_HP := 260.0
 const RING_COST := {"stone": 80, "wood": 40}
 const RING_MOAT_SLOW := 0.5
 const RING_MOAT_DEPTH := 2
+const RING_SHALLOWS_COST := {"wood": 20, "stone": 25}
+const RING_CLIFF_COST := {"wood": 30, "stone": 45}
+const RING_CLEAR_COST := {"wood": 5, "stone": 8}
+const RING_SHALLOWS := 0.62      # метров от поверхности поля до дна
+const RING_CLIFF := 3.2
+const RING_LOADS := 8            # корзин земли до сквозной переправы
+const RING_LOAD_TIME := 1.25
+const RING_WORK_REACH := 1.65
+const RING_WORK_SEEK := 8.0
+const RING_BREACH_PEN := 330     # уже отсыпанный проход к целой стене
 # Выше обхода к пустой стороне: иначе враг бьёт ворота кольца, хотя сбоку дыра.
 const RING_GATE_PEN := 1400
 const TOWER_TOP := 8.5
@@ -366,7 +376,7 @@ const STRUCT := {
 	"wall": {"name": "Стена", "hp": 900.0, "repair": "stone"},
 	"cwall": {"name": "Стена цитадели", "hp": 1000.0, "repair": "stone"},
 	# Слабее наружной стены. Второго яруса нет: это не kind wall, смола и площадки сюда не цепляются.
-	"rwall": {"name": "Секция кольца", "hp": RING_HP, "repair": "stone", "cost": RING_COST, "hint": "секция внешнего кольца и ров перед ней", "top": WALL_TOP},
+	"rwall": {"name": "Секция кольца", "hp": RING_HP, "repair": "stone", "cost": RING_COST, "hint": "стена без рва, затем можно выкопать ров", "top": WALL_TOP},
 	"rgate": {"name": "Ворота кольца", "hp": RING_GATE_HP, "repair": "wood", "top": 4.2},
 	"gate": {"name": "Ворота", "hp": 1500.0, "repair": "wood", "top": 4.7},
 	"cdoor": {"name": "Врата цитадели", "hp": 1100.0, "repair": "wood", "top": 4.44},

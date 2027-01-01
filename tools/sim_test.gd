@@ -785,6 +785,8 @@ func _suite() -> bool:
 	ok = _run("hero_look", _hero_look) and ok
 	ok = _run("hero_reconnect_cd", _hero_reconnect_cd) and ok
 	ok = _run("ring_moat", _ring_moat) and ok
+	ok = _run("moat_crossing", _moat_crossing) and ok
+	ok = _run("moat_assault", _moat_assault) and ok
 	ok = _run("ring_paths", _ring_paths) and ok
 	ok = _run("repair_paths", _repair_paths) and ok
 	ok = _run("ring_visible", _ring_visible) and ok
@@ -20736,6 +20738,8 @@ func _farm_pass() -> bool:
 		if s.kind in ["rwall", "rgate"]:
 			s.built = true
 			s.blocks = true
+			if s.kind == "rwall":
+				s.tier = 2
 	st._fill_moat()
 	var before := _path_at_spawns(sim)
 	var grid := sim._open_grid()
@@ -23213,6 +23217,9 @@ func _torch_support() -> bool:
 		if s.kind == "rwall":
 			h.pos = s.pos - st._wall_inward(s) * 4.0
 			sim.command(h.id, ["use"])
+			sim.command(h.id, ["use"])
+			if s.tier != 2:
+				return false
 			if not s.alive():
 				return false
 		elif s.kind == "wall":
@@ -24163,6 +24170,9 @@ func _ring_dry() -> bool:
 			h.pos = s.pos - st._wall_inward(s) * 4.0
 			h.pos.y = st.ground(h.pos.x, h.pos.z)
 			sim.command(h.id, ["use"])
+			sim.command(h.id, ["use"])
+			if s.tier != 2:
+				return false
 			if not s.alive():
 				print("  не построена секция ", s.pos)
 				return false
@@ -24224,6 +24234,131 @@ func _ring_round_trip(st: GameState, start: Vector3, finish: Vector3, lift: floa
 	return true
 
 
+## Ров по секциям, посередине остаётся единственная насыпь. Враг под огнём
+## погибает до её окончания. Сапёр продолжает, а днём герой расчищает ров.
+func _moat_crossing() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var sim := Sim.new(st, 7)
+	var h := sim.add_hero(1)
+	var sec := _struct_near(st, "rwall", Vector3(12, 0, Defs.RING))
+	var mid := WorldMap.cell_of(sec.pos.x, sec.pos.z)
+	var step := Defs.GRID
+	var outer := mid + step * 2
+	var station := WorldMap.cell_center(outer + step)
+	var near := WorldMap.cell_center(outer)
+	h.pos = station
+	st.stock = {"wood": 999, "stone": 999, "iron": 0, "crystal": 0}
+	sim.command(h.id, ["use"])
+	if not sec.alive() or sec.tier != 1 or st.moat_at(outer):
+		return false
+	h.pos = near
+	sim.command(h.id, ["use"])
+	if sec.tier != 2 or st.moat_mul(near.x, near.z, false) != 0.5 or h.pos.y > -0.4:
+		return false
+	sim.command(h.id, ["use"])
+	if sec.tier != 3 or not st.hero_fits(h.pos.x, h.pos.z) or st.hero_can_enter(outer):
+		return false
+	h.pos = Defs.SANCTUARY
+	sim._rebuild_fields()
+	if sim._enemy_can_enter(outer, false) or sim._enemy_can_enter(outer, true) or sim._open_grid()[outer] == 1:
+		return false
+	var gate := WorldMap.cell_of(1.0, near.z)
+	if not st.hero_can_enter(gate) or st.moat_at(gate) or not sim._enemy_can_enter(gate, false):
+		return false
+	st.phase = "night"
+	var worker := sim.spawn_enemy("orc", station)
+	var gen := sim._pass_gen
+	for i in 100:
+		sim.tick(Defs.TICK)
+	var part := sec.moat_fill
+	if part <= 0 or part >= Defs.RING_LOADS or sim._pass_gen != gen or sim._enemy_can_enter(outer, false):
+		return false
+	sim._damage_enemy(worker, worker.max_hp, "sword")
+	var ram := sim.spawn_enemy("ram", station)
+	for i in 60:
+		sim.tick(Defs.TICK)
+	if sec.moat_fill != part:
+		return false
+	ram.alive = false
+	var side := GameState.new(WorldMap.new(7))
+	side.unpack_full(bytes_to_var(var_to_bytes(st.pack_full())))
+	if side.structs[sec.id].moat_fill != part or side.hero_can_enter(outer):
+		return false
+	sim.events.clear()
+	var sapper := sim.spawn_enemy("sapper", station)
+	for i in 300:
+		sim.tick(Defs.TICK)
+		if sec.moat_fill == Defs.RING_LOADS:
+			break
+	for ev: Array in sim.events:
+		if ev[0] == "struct":
+			side.apply(bytes_to_var(var_to_bytes(ev)))
+	if sec.moat_fill != Defs.RING_LOADS or not side.hero_can_enter(outer) or not sim._enemy_can_enter(outer, false):
+		return false
+	if not sim._enemy_can_enter(mid + step, true) or not st.hero_fits(near.x, near.z) or st.hero_can_enter(outer - 1) or st.hero_can_enter(outer + 1):
+		return false
+	if st.moat_mul(near.x, near.z, false) != 1.0:
+		return false
+	h.pos = near
+	sim.command(h.id, ["use"])
+	if sec.moat_fill != Defs.RING_LOADS:
+		return false
+	sapper.alive = false
+	st.phase = "day"
+	sec.hp = 0.0
+	st.stock.wood = 0
+	sim.command(h.id, ["use"])
+	if sec.moat_fill != Defs.RING_LOADS:
+		return false
+	st.stock.wood = 100
+	var stone := int(st.stock.stone)
+	sim.command(h.id, ["use"])
+	if st.stock.wood != 100 - Defs.RING_CLEAR_COST.wood or st.stock.stone != stone - Defs.RING_CLEAR_COST.stone:
+		return false
+	side.apply(st.struct_event(sec))
+	print("  ров I–III · корзин до гибели орка %d, сапёр завершил, у руин расчищено днём" % part)
+	return sec.moat_fill == 0 and not side.hero_can_enter(outer) and not st.hero_can_enter(outer) and st.hero_fits(h.pos.x, h.pos.z)
+
+
+## В полностью закрытом кольце враг должен сам подойти к обрыву,
+## отсыпать и пересечь обе клетки, а затем ударить целую стену.
+func _moat_assault() -> bool:
+	var st := GameState.new(WorldMap.new(17))
+	var sim := Sim.new(st, 17)
+	for s: GameState.Struct in st.structs:
+		if s.kind in ["rwall", "rgate"]:
+			s.built = true
+			s.blocks = true
+			if s.kind == "rwall":
+				s.tier = 3
+			sim._struct_changed(s)
+	sim._rebuild_fields()
+	var wall := _struct_near(st, "rwall", Vector3(12, 0, Defs.RING))
+	var lane := st.moat_lane(wall) + Defs.GRID * 2
+	var center := WorldMap.cell_center(lane)
+	var orc := sim.spawn_enemy("orc", center + Vector3.BACK * 6.0)
+	st.phase = "night"
+	var entered := false
+	var before := sim._pass_gen
+	for i in 700:
+		sim.tick(Defs.TICK)
+		if st.moat_at(WorldMap.cell_of(orc.pos.x, orc.pos.z)):
+			if wall.moat_fill != Defs.RING_LOADS:
+				return false
+			entered = true
+		if wall.hp < wall.max_hp:
+			break
+	print("  штурм · %.1f с, корзин %d, прошёл %s, стена %.0f/%.0f, обновлений поля %d" % [st.time, wall.moat_fill, entered, wall.hp, wall.max_hp, sim._pass_gen - before])
+	if not entered or wall.hp == wall.max_hp or sim._pass_gen != before + 1:
+		return false
+	var level := st.ground(center.x, center.z)
+	sim._emit(["crater", center.x, center.z, 2.2, 5.0])
+	if st.hero_can_enter(lane) or sim._enemy_can_enter(lane, false) or wall.moat_fill != Defs.RING_LOADS:
+		return false
+	sim._emit(["crater", center.x, center.z, 2.2, -5.0])
+	return st.hero_can_enter(lane) and sim._enemy_can_enter(lane, false) and absf(st.ground(center.x, center.z) - level) < 0.01
+
+
 ## Внешнее кольцо: секция встаёт сразу и слабее стены, ров тормозит пешего, пустая сторона — дыра.
 func _ring_moat() -> bool:
 	var st := GameState.new(WorldMap.new(7))
@@ -24274,6 +24409,11 @@ func _ring_moat() -> bool:
 	var paid := int(st.stock["stone"]) == 200 - stone and int(st.stock["wood"]) == 200 - wood and stone > 30
 	var gate_ok := gate.built and gate.blocks and gate.hp == gate.max_hp and gate.max_hp < sec.max_hp
 	var gate_wood := String(Defs.STRUCT["rgate"]["repair"]) == "wood" and String(Defs.STRUCT["rwall"]["repair"]) == "stone"
+	if sec.tier != 1 or st.moat_at(moat_cell):
+		return false
+	sim.command(h.id, ["use"])
+	if sec.tier != 2:
+		return false
 	var ditch := st.moat_at(moat_cell) and not st.moat_at(gate_moat) and not st.moat_at(north_cell + st.ring_out_step(st.ring_side(north)))
 	var walk := sim._enemy_can_enter(moat_cell, false) and st.hero_can_enter(gate_cell) and not sim._enemy_can_enter(gate_cell, false)
 	var hole := sim._enemy_can_enter(north_cell, false) and not sim._enemy_can_enter(mid, false) and not north.built

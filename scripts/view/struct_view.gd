@@ -103,8 +103,6 @@ var _wall_ghost: Node3D
 var _preview_mat: StandardMaterial3D
 var _wall_mark: MeshInstance3D
 var _mark_craters := -1
-var water_material: ShaderMaterial
-var _moat: Node3D
 static var _stair_meshes := {}
 var _stair: MeshInstance3D
 var _stair_key := -2
@@ -902,7 +900,7 @@ func _paint_ring(mesh: ImmediateMesh, frac: float, lift: float) -> void:
 	mesh.surface_end()
 
 
-## Секция кольца — куски нынешней стены, ворота — те же створки. Ров рисуется сам, без модели.
+## Секция кольца — куски нынешней стены, ворота — те же створки. Ров остаётся в рельефе даже у руин.
 func _sync_outer() -> void:
 	if not s.built:
 		return
@@ -924,8 +922,6 @@ func _sync_outer() -> void:
 	if s.kind == "rgate":
 		_apply_planks()
 	_show_outer_hp()
-	if _moat == null:
-		_build_moat()
 
 
 ## Лестница во двор читается из правила состояния. Мёртвый сегмент и северные ворота её убирают.
@@ -1199,67 +1195,6 @@ func _show_outer_hp() -> void:
 			var mat := stone.mesh.surface_get_material(j)
 			if mat != null and mat.resource_name == "matte":
 				stone.set_surface_override_material(j, _scars[level])
-
-
-func _build_moat() -> void:
-	var step := st.ring_out_step(st.ring_side(s))
-	var n := Defs.GRID * Defs.GRID
-	var g := Defs.GRID
-	var pts: Array[Vector3] = []
-	for raw in s.cells:
-		var c := int(raw)
-		for d in Defs.RING_MOAT_DEPTH:
-			var m := c + step * (d + 1)
-			if m < 0 or m >= n or not st.moat_at(m):
-				continue
-			if absi(step) == 1 and int(m / g) != int(c / g):
-				continue
-			pts.append(_cell_local(m))
-	if pts.is_empty():
-		return
-	var min_x := pts[0].x
-	var max_x := pts[0].x
-	var min_z := pts[0].z
-	var max_z := pts[0].z
-	for p: Vector3 in pts:
-		min_x = minf(min_x, p.x)
-		max_x = maxf(max_x, p.x)
-		min_z = minf(min_z, p.z)
-		max_z = maxf(max_z, p.z)
-	var half := Defs.CELL * 0.5
-	min_x -= half
-	max_x += half
-	min_z -= half
-	max_z += half
-	var root := Node3D.new()
-	root.position = Vector3((min_x + max_x) * 0.5, 0.0, (min_z + max_z) * 0.5)
-	add_child(root)
-	var size := Vector3(max_x - min_x, 0.22, max_z - min_z)
-	var lip := MeshInstance3D.new()
-	var lip_box := BoxMesh.new()
-	lip_box.size = Vector3(size.x + 0.5, 0.1, size.z + 0.5)
-	lip.mesh = lip_box
-	lip.position.y = 0.04
-	var dirt := StandardMaterial3D.new()
-	dirt.albedo_color = Color(0.32, 0.26, 0.18)
-	dirt.roughness = 0.95
-	dirt.transparency = BaseMaterial3D.TRANSPARENCY_DISABLED
-	lip.material_override = dirt
-	root.add_child(lip)
-	var water := MeshInstance3D.new()
-	var box := BoxMesh.new()
-	box.size = size
-	water.mesh = box
-	water.position.y = 0.12
-	if water_material != null:
-		water.material_override = water_material
-	else:
-		var mat := StandardMaterial3D.new()
-		mat.albedo_color = Color(0.16, 0.34, 0.36)
-		mat.roughness = 0.18
-		water.material_override = mat
-	root.add_child(water)
-	_moat = root
 
 
 func _wants_process() -> bool:

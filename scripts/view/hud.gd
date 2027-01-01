@@ -1834,7 +1834,7 @@ func _place_goal_flag() -> void:
 	var at := pos + Vector3.UP
 	if s.alive():
 		if s.kind in ["wall", "cwall", "rwall"]:
-			var crest := Defs.WALL2_CREST if s.tier == 2 else Defs.WALL_TOP + 1.6
+			var crest := Defs.WALL2_CREST if s.kind == "wall" and s.tier == 2 else Defs.WALL_TOP + 1.6
 			at.y = s.pos.y + lerpf(1.0, crest, s.hp / s.max_hp)
 		elif s.kind == "gate":
 			at = _repair_point(s, cam)

@@ -2,6 +2,7 @@ class_name TerrainView
 extends Node3D
 ## Земля, вода и трава. Земля порезана на куски, чтобы после воронки перестраивать только задетые.
 
+const _MoatView := preload("res://scripts/view/moat_view.gd")
 const CHUNK := 24
 const GRASS_CHUNK := 48.0
 const OUTER := 120.0            # на сколько метров земля продолжается за игровым полем
@@ -13,6 +14,9 @@ var map: WorldMap
 var noise_tex: NoiseTexture2D
 
 var _chunks := {}
+var _moats := {}
+var _cuts := {}
+var _shallow_material: ShaderMaterial
 var _scorch := PackedFloat32Array()
 var _roads := PackedVector2Array()
 var _plots := PackedByteArray()
@@ -210,6 +214,8 @@ func _build_chunk(cx: int, cz: int) -> void:
 			colors.append(_color(x, z, h, slope, _scorch[j], road.x))
 	for iz in d:
 		for ix in w:
+			if not _cuts.is_empty() and _cuts.has((z0 + iz) * WorldMap.N + x0 + ix):
+				continue
 			var a := iz * (w + 1) + ix
 			var b := a + 1
 			var c := a + (w + 1)
@@ -306,6 +312,7 @@ func _update_depth(left: int, right: int) -> void:
 
 ## Часы партии останавливаются при паузе. Встроенный TIME в шейдерах продолжал бы идти.
 func tick_water(clock: float, camera: Camera3D, fog: FogView, night: float) -> void:
+	set_moat_clock(clock)
 	water_material.set_shader_parameter("clock", clock)
 	_river.set_shader_parameter("clock", clock)
 	_fish.swim(clock, camera, fog, night)
@@ -518,6 +525,9 @@ func crater(x: float, z: float, radius: float, depth: float = 1.0) -> void:
 	if _bed != null and absf(z - WATER_Z) <= WATER_HALF.y + r:
 		_update_depth(floori(x - r), ceili(x + r))
 		_bed.update(_depth)
+	for ditch: _MoatView in _moats.values():
+		if ditch.touches(x, z, r + 2.0):
+			ditch.refresh(true)
 	var x0 := maxi(int(floor(x + Defs.HALF - r)), 0)
 	var x1 := mini(int(ceil(x + Defs.HALF + r)), WorldMap.N - 1)
 	var z0 := maxi(int(floor(z + Defs.HALF - r)), 0)
@@ -552,9 +562,45 @@ func crater(x: float, z: float, radius: float, depth: float = 1.0) -> void:
 				mm.set_instance_transform(i, Transform3D(Basis().scaled(Vector3.ZERO), pts[i]))
 
 
-## Вырытый ров остаётся и после разрушения стены. Убираем растения только
-## при первой покупке секции или при подключении к уже начатой партии.
-func clear_moat(st: GameState, wall: GameState.Struct) -> void:
+## Один раз снимаем землю и траву над выемкой. Глубина, подвоз земли
+## и расчистка меняют только сетку самой секции, не всю полосу рельефа.
+func sync_moat(st: GameState, wall: GameState.Struct) -> bool:
+	var ditch: _MoatView = _moats.get(wall.id)
+	if ditch != null:
+		ditch.refresh()
+		return false
+	ditch = _MoatView.new()
+	add_child(ditch)
+	if _shallow_material == null:
+		_shallow_material = water_material.duplicate() as ShaderMaterial
+		_shallow_material.set_shader_parameter("deep", Color("397970"))
+		_shallow_material.set_shader_parameter("shallow", Color("90b789"))
+	ditch.setup(st, wall, water_material, _shallow_material)
+	_moats[wall.id] = ditch
+	var changed := {}
+	for cell: int in st.moat_owner:
+		if st.moat_owner[cell] != wall:
+			continue
+		var pos := WorldMap.cell_center(cell)
+		var gx := int(pos.x + Defs.HALF - Defs.CELL * 0.5)
+		var gz := int(pos.z + Defs.HALF - Defs.CELL * 0.5)
+		for row in int(Defs.CELL):
+			for col in int(Defs.CELL):
+				_cuts[(gz + row) * WorldMap.N + gx + col] = true
+				changed[Vector2i((gx + col) / CHUNK, (gz + row) / CHUNK)] = true
+	for key: Vector2i in changed:
+		_build_chunk(key.x, key.y)
+	ditch.refresh()
+	_clear_moat_grass(st, wall)
+	return true
+
+
+func set_moat_clock(t: float) -> void:
+	if _shallow_material != null:
+		_shallow_material.set_shader_parameter("clock", t)
+
+
+func _clear_moat_grass(st: GameState, wall: GameState.Struct) -> void:
 	var at := Vector2(wall.pos.x, wall.pos.z) + Vector2.ONE * Defs.HALF
 	var margin := (wall.cells.size() + Defs.RING_MOAT_DEPTH + 1) * Defs.CELL
 	var lo := Vector2i(((at - Vector2.ONE * margin) / GRASS_CHUNK).floor())

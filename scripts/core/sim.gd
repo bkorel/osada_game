@@ -78,6 +78,8 @@ var _field_climb := PackedInt32Array()
 var _route_stamp := 0   # растёт с пересборкой преград: нитка башни после этого устарела
 var _tower_builds := 0  # сколько раз башня искала путь; проверка смотрит, что не на каждом шаге
 var _dirty := true
+var _moat_work := {}        # секция → время работы над очередной корзиной
+var _moat_turn := {}        # на узком краю одновременно помещается один боец
 var _field_wait := 0.0
 var _nodes_dirty := false
 var _nodes_ready := 0.0          # раньше этого времени поле из-за залежей не пересобираем
@@ -1078,6 +1080,19 @@ func _use(h: GameState.Hero, opt: Dictionary = {}) -> void:
 					_open_ring_gate(s)
 				_eject(s)
 				_fx("built", s.pos, s.id)
+		"moat", "moat_clear":
+			if not _pay(h.id, opt["cost"]):
+				return
+			var closing := s.moat_fill >= Defs.RING_LOADS
+			if opt["what"] == "moat":
+				s.tier += 1
+			else:
+				s.moat_fill = 0
+				_moat_work.erase(s.id)
+			_struct_changed(s)
+			if closing or opt["what"] == "moat":
+				_settle_moat(s)
+			_fx("built", s.pos, s.id)
 		"depot":
 			if _pay(h.id, opt["cost"], true):
 				_raise_depot(s)
@@ -1125,6 +1140,33 @@ func _raise_depot(s: GameState.Struct) -> void:
 	_dirty = true
 	_eject()
 	_fx("built", s.pos, s.id)
+
+
+## Из мелкой воды можно выйти пешком. С обрыва снимаем сразу, в том числе
+## при расчистке, когда под ногами исчезает проходимая полоса.
+func _settle_moat(s: GameState.Struct) -> void:
+	if s.tier == 3:
+		_dirty = true
+		_open_gen = -1
+		_eject()
+	for h: GameState.Hero in st.heroes.values():
+		if h.alive and h.mount < 0 and st.moat_owner.get(WorldMap.cell_of(h.pos.x, h.pos.z)) == s:
+			h.pos.y = st.ground(h.pos.x, h.pos.z)
+			h.mark = h.pos
+			events.append(["warp", h.id, h.pos])
+	for u: GameState.Soldier in st.soldiers.values():
+		if u.alive and not u.hidden and st.moat_owner.get(WorldMap.cell_of(u.pos.x, u.pos.z)) == s:
+			u.pos.y = st.ground(u.pos.x, u.pos.z)
+	var step := st.ring_out_step(st.ring_side(s))
+	for e: GameState.Enemy in st.enemies.values():
+		var cell := WorldMap.cell_of(e.pos.x, e.pos.z)
+		if not e.alive or _flies(e) or st.moat_owner.get(cell) != s:
+			continue
+		if s.tier == 3:
+			while st.moat_owner.get(cell) == s:
+				cell += step
+			e.pos = _open_spot(WorldMap.cell_center(cell))
+		e.pos.y = st.ground(e.pos.x, e.pos.z)
 
 
 ## Строение стало преградой (построили, подняли из руин): героев и бойцов, оказавшихся
@@ -2848,6 +2890,8 @@ func _haul_skirt_ok(e: GameState.Enemy, p: Vector3, bump: int, here: int) -> boo
 	if st.inside_walls(p):
 		return false
 	var cell := WorldMap.cell_of(p.x, p.z)
+	if st.moat[cell] == GameState.CLIFF:
+		return false
 	# Прямо в стену, о которую упёрлись, не шагаем. Свободный выход с забора — можно.
 	if cell == bump and cell != here and _haul_own_wall(cell, e.camp):
 		return false
@@ -3016,7 +3060,7 @@ func _haul_clear(a: Vector3, b: Vector3, camp: int) -> bool:
 
 
 func _haul_ground(cell: int, camp: int) -> bool:
-	if cell < 0 or cell >= map.cells.size():
+	if cell < 0 or cell >= map.cells.size() or st.moat[cell] == GameState.CLIFF:
 		return false
 	var kind := map.cells[cell]
 	if kind == WorldMap.ROCK:
@@ -3512,6 +3556,8 @@ func _tick_enemy(e: GameState.Enemy, dt: float) -> void:
 	var x0 := e.pos.x
 	var z0 := e.pos.z
 	_move_enemy(e, d, dt)
+	if not st.moat_owner.is_empty() and _flies(e) and st.moat_at(WorldMap.cell_of(e.pos.x, e.pos.z)):
+		e.pos.y = map.height(e.pos.x, e.pos.z)
 	if d["move"] == "climb":
 		_climb_lift(e, dt)
 	_note_step(e, x0, z0)
@@ -3582,6 +3628,8 @@ func _move_enemy(e: GameState.Enemy, d: Dictionary, dt: float) -> void:
 		return
 	if e.guard_post >= 0:
 		_camp_guards.step(self, e, d, dt)
+		return
+	if not st.deep_moats.is_empty() and _fill_crossing(e, d, dt):
 		return
 	# Раньше выбора героя: иначе лучник бросит ворота и пойдёт стрелять в людей.
 	if d["role"] == "incendiary":
@@ -5142,6 +5190,49 @@ func _walk_crest(e: GameState.Enemy, d: Dictionary, dt: float) -> bool:
 	return true
 
 
+func _fill_crossing(e: GameState.Enemy, d: Dictionary, dt: float) -> bool:
+	if e.camp >= 0 or e.air or not st.is_night() or (e.kind != "sapper" and not _wave_foot(d)):
+		return false
+	var edge_distance := Defs.RING + (Defs.RING_MOAT_DEPTH + 1) * Defs.CELL
+	if absf(maxf(absf(e.pos.x), absf(e.pos.z)) - edge_distance) > Defs.RING_WORK_SEEK:
+		return false
+	for wall in st.deep_moats:
+		if wall.moat_fill >= Defs.RING_LOADS or _moat_turn.get(wall.id, -1.0) == st.time:
+			continue
+		var step := st.ring_out_step(st.ring_side(wall))
+		var edge := st.moat_lane(wall) + step * (Defs.RING_MOAT_DEPTH + 1)
+		var spot := WorldMap.cell_center(edge)
+		var dist := _xz(e.pos, spot)
+		if dist > Defs.RING_WORK_SEEK or not _enemy_can_enter(edge, false):
+			continue
+		# С внутренней стороны стены и из ворот к насыпи не тянем.
+		var lip := WorldMap.cell_center(edge - step)
+		if (e.pos - lip).dot(spot - lip) < Defs.CELL * Defs.CELL * 0.5:
+			continue
+		if map.deep_cells > 0 and (map.crater_blocks(edge - step) or map.crater_blocks(edge - step * Defs.RING_MOAT_DEPTH)):
+			continue
+		_moat_turn[wall.id] = st.time
+		if dist > Defs.RING_WORK_REACH:
+			_steer(e, d, spot, dt, 1.0)
+			return true
+		e.moving = false
+		_face(e, lip, dt)
+		var work := float(_moat_work.get(wall.id, 0.0))
+		if work == 0.0:
+			e.act_seq += 1
+		work += dt
+		if work >= Defs.RING_LOAD_TIME:
+			work = 0.0
+			wall.moat_fill += 1
+			_struct_changed(wall)
+			if wall.moat_fill == Defs.RING_LOADS:
+				_dirty = true
+				_open_gen = -1
+		_moat_work[wall.id] = work
+		return true
+	return false
+
+
 func _follow(e: GameState.Enemy, d: Dictionary, dt: float, reach: float = -1.0) -> void:
 	var climb: bool = d["move"] == "climb"
 	if climb and _walk_crest(e, d, dt):
@@ -6011,6 +6102,8 @@ func _siege_target(e: GameState.Enemy, d: Dictionary) -> int:
 
 
 func _enemy_can_enter(cell: int, climb: bool) -> bool:
+	if st.moat[cell] == GameState.CLIFF:
+		return false
 	# Живая залежь закрывает клетку и ходячим, и лазающим. Летуны сюда не заходят.
 	if st.node_blocks(cell):
 		return false
@@ -12412,6 +12505,9 @@ func _open_grid() -> PackedByteArray:
 			if s.blocks and s.alive() and s.kind != "gate" and s.kind != "cdoor" and s.kind != "rgate":
 				continue
 		grid[c] = 1
+	for c: int in st.moat_owner:
+		if st.moat[c] == GameState.CLIFF:
+			grid[c] = 2
 	_open = grid
 	_open_gen = _pass_gen
 	return _open
@@ -12727,6 +12823,8 @@ func _penalty(s: GameState.Struct) -> int:
 		"gate", "cdoor":
 			p = 150
 		"rwall":
+			if s.moat_fill >= Defs.RING_LOADS:
+				return Defs.RING_BREACH_PEN
 			# Не клетка пути. Иначе у рва сосед с меньшей ценой — сама секция, и враг бьёт её,
 			# хотя пустая сторона дешевле. Дыра и деревянные ворота в поле остаются.
 			return -1
@@ -12934,6 +13032,9 @@ func _dial_pen_of(climb: bool) -> PackedInt32Array:
 	pen.fill(-1)
 	var span := _belt_span(_OLD_RIM)
 	pen = _pen_fill(pen, climb, span.x, span.y, span.x, span.y)
+	for c: int in st.moat_owner:
+		if st.moat[c] == GameState.CLIFF:
+			pen[c] = -1
 	_belt_pen = pen.duplicate()
 	return pen
 

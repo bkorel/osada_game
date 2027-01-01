@@ -32,7 +32,6 @@ var st: GameState
 var sim: Sim
 var net: NetSession
 
-var _ditches := {}
 var terrain: TerrainView
 var nature: NatureView
 var _berry_view: BerryView
@@ -306,8 +305,6 @@ func _append_struct_views() -> void:
 		var s := st.structs[_structs.size()]
 		var view := StructView.new()
 		add_child(view)
-		if s.kind == "rwall":
-			view.water_material = terrain.water_material
 		view.setup(s, st, fx)
 		_structs.append(view)
 		if s.kind == "rwall" and not s.built:
@@ -317,9 +314,7 @@ func _append_struct_views() -> void:
 
 
 func _clear_moat(wall: GameState.Struct) -> void:
-	if wall.built and not _ditches.has(wall.id):
-		_ditches[wall.id] = true
-		terrain.clear_moat(st, wall)
+	if wall.built and wall.tier >= 2 and terrain.sync_moat(st, wall):
 		nature.clear_moat()
 
 
@@ -2838,7 +2833,15 @@ func _hover_under_cursor() -> Dictionary:
 		best_t = t
 		foe = null
 		best = _soldier_tip(u, true)
-	return _enemy_tip(foe, true) if foe != null else best
+	if foe != null:
+		return _enemy_tip(foe, true)
+	if best.is_empty() and not st.moat_owner.is_empty():
+		var hit: Variant = terrain.pick(origin, dir)
+		if hit is Vector3 and fog.seen(hit.x, hit.z):
+			var wall: GameState.Struct = st.moat_owner.get(WorldMap.cell_of(hit.x, hit.z))
+			if wall != null:
+				return _struct_tip(wall, true)
+	return best
 
 
 ## Южные ворота: их одни, северные прорубы лежат на меньшем z.
@@ -2895,7 +2898,7 @@ func _struct_tip(s: GameState.Struct, follow_mouse: bool, box := AABB()) -> Dict
 	var height := box.size.y
 	var radius := maxf(box.size.x, box.size.z) * 0.5 + 0.35
 	# Пунктир уже очерчивает участок. Общий круг у длинной секции закрыл бы полэкрана.
-	if s.kind == "rwall" and not s.built and _structs[s.id].wall_mark_visible():
+	if s.kind == "rwall" and (s.built or _structs[s.id].wall_mark_visible()):
 		radius = 0.0
 	var focus := Vector3(center.x, st.ground(center.x, center.z) + height * 0.55, center.z)
 	return {
@@ -2954,7 +2957,7 @@ func _tip_aside(view: Vector2) -> Vector2:
 
 ## Ярус только у того, что улучшается. У ворот и башни этой строки нет.
 func _struct_has_tier(info: Dictionary, kind: String) -> bool:
-	return info.has("upgrade") or info.has("forester") or kind == "wall"
+	return info.has("upgrade") or info.has("forester") or kind in ["wall", "rwall"]
 
 
 func _struct_lines(s: GameState.Struct) -> PackedStringArray:
@@ -2976,6 +2979,11 @@ func _struct_lines(s: GameState.Struct) -> PackedStringArray:
 		lines.append("Планы на рассвет · J — Лагеря")
 	if _struct_has_tier(info, s.kind):
 		lines.append("Ярус %d" % s.tier)
+	if s.kind == "rwall":
+		lines.append(st.moat_note(s))
+		var offer := st.moat_offer(s)
+		if not offer.is_empty():
+			lines.append("[E] " + String(offer.text))
 	# Орудие на башне. Стена и ворота оружия не несут — строки атаки у них нет.
 	if s.weapon != "":
 		var w: Dictionary = Defs.WEAPONS.get(s.weapon, {})
