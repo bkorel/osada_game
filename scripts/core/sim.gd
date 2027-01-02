@@ -4858,6 +4858,9 @@ func _begin(e: GameState.Enemy, hero_id: int, struct_id: int, soldier_id: int = 
 	e.target_hero = hero_id
 	e.target_soldier = soldier_id
 	e.target_struct = struct_id
+	if e.kind == "cyclops":
+		# По расчёту на высоте всегда бросок, у самой стены — удар.
+		e.cyclops_throw = struct_id >= 0 and (hero_id >= 0 or soldier_id >= 0 or _dist_to_cells(e.pos, st.structs[struct_id].cells) > float(Defs.ENEMIES[e.kind]["reach"]))
 
 
 func _strike(e: GameState.Enemy, d: Dictionary) -> void:
@@ -6597,6 +6600,8 @@ func _loose_lob(e: GameState.Enemy, d: Dictionary, aim: Vector3, struct_id: int)
 			land.y = top
 	var shot := _shot(String(d["shot"]), origin)
 	shot.foe_kind = e.kind
+	if e.kind == "cyclops":
+		shot.owner = e.id
 	shot.from = origin
 	shot.to = land
 	var flat := land - origin

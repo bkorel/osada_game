@@ -13,6 +13,7 @@ const _ArchlichView := preload("res://scripts/view/archlich_view.gd")
 const _WaveAura := preload("res://scripts/view/wave_aura.gd")
 const BerryView := preload("res://scripts/view/berry_view.gd")
 const _FlierView := preload("res://scripts/view/flier_view.gd")
+const _CyclopsView := preload("res://scripts/view/cyclops_view.gd")
 const _DragonView := preload("res://scripts/view/dragon_view.gd")
 const _CentipedeView := preload("res://scripts/view/centipede_view.gd")
 const _BurrowView := preload("res://scripts/view/burrow_view.gd")
@@ -2072,7 +2073,9 @@ func _enemy_model(e: GameState.Enemy) -> String:
 func _make_enemy(e: GameState.Enemy, model_name: String) -> UnitView:
 	var d: Dictionary = Defs.ENEMIES[e.kind]
 	var view: UnitView
-	if e.kind == "centipede":
+	if e.kind == "cyclops":
+		view = _CyclopsView.new()
+	elif e.kind == "centipede":
 		view = _CentipedeView.new(st, e.id)
 	elif d["role"] == "drake":
 		view = _DragonView.new(st, e, _structs)
@@ -2435,7 +2438,10 @@ func _sync_enemies(dt: float) -> void:
 				if e.kind == "dark_mage":
 					view.charge_spell("blob")
 				var d: Dictionary = Defs.ENEMIES[e.kind]
-				view.act(d.get("anim_attack", "attack"), float(d.get("alen", 0.7)))
+				if view is _CyclopsView:
+					view.strike(e.cyclops_throw, float(d["alen"]))
+				else:
+					view.act(d.get("anim_attack", "attack"), float(d.get("alen", 0.7)))
 				# На гребне тоже выше меча, но там укус. Высота снимка округлена до дециметра.
 				if view is _DragonView and e.lift >= float(d["alt"]) - 0.1:
 					view.breathe("frost" if e.kind == "ice_dragon" else "fire")
@@ -2663,6 +2669,7 @@ func _soldier_mark(view: UnitView, show_mark: bool) -> void:
 func _sync_shots(dt: float) -> void:
 	for id in st.shots:
 		var s: GameState.Shot = st.shots[id]
+		var pos := _CyclopsView.flight(s) if s.foe_kind == "cyclops" else s.pos
 		var node: Node3D = _shots.get(id)
 		if node == null:
 			node = _make_shot(s.kind)
@@ -2670,9 +2677,13 @@ func _sync_shots(dt: float) -> void:
 			if s.kind == "boulder" or ((s.foe or sim == null) and s.kind in ["arrow", "fire_arrow", "blob"]):
 				node.set_meta("incoming", s)
 			add_child(node)
-			node.position = s.pos
+			node.position = pos
 			_shots[id] = node
-		node.position = node.position.lerp(s.pos, minf(dt * 40.0, 1.0)) if sim == null else s.pos
+			if s.foe_kind == "cyclops":
+				var caster := _enemies.get(s.owner) as _CyclopsView
+				if is_instance_valid(caster):
+					caster.release(dt)
+		node.position = node.position.lerp(pos, minf(dt * 40.0, 1.0)) if sim == null else pos
 		if s.kind == "curse":
 			(node as _ArchlichView).sync(s, st, fog)
 			continue

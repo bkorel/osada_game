@@ -700,6 +700,7 @@ func _suite() -> bool:
 	ok = _run("mage_spire", _mage_spire) and ok
 	ok = _run("cyclops_lob", _cyclops_lob) and ok
 	ok = _run("cyclops_club", _cyclops_club) and ok
+	ok = _run("cyclops_animation", _cyclops_animation) and ok
 	ok = _run("cyclops_goblin", _cyclops_goblin) and ok
 	ok = _run("knight_shield", _knight_shield) and ok
 	ok = _run("knight_floor", _knight_floor) and ok
@@ -18946,6 +18947,48 @@ func _cyclops_lob() -> bool:
 	var wall_lost := wall0 - wall.hp
 	print("  циклоп, навес: рост %.1f, стена u=%.2f глыба %.1f верх %.1f, человек −%.0f, стена −%.0f, на башню %s" % [height, cross, high, top, drop, wall_lost, on_tower])
 	return shot != null and shot.arc > 0.0 and cross > 0.15 and cross < 0.8 and high > top and _near(drop, dmg) and wall_lost == 0.0 and on_tower and hand and height == 5.5
+
+
+## При смене цели у напарника вместе со счётчиком приходит тот же замах.
+func _cyclops_animation() -> bool:
+	var stage := _cyclops_yard()
+	var sim: Sim = stage.sim
+	var st: GameState = stage.st
+	var peer := GameState.new(WorldMap.new(7))
+	var wall := _struct_near(st, "wall", Vector3(12.0, 0.0, Defs.WALL))
+	var giant := _plant(sim, "cyclops", stage.spot)
+	var shield := _plant(sim, "shieldbearer", Vector3(5.0, 0.0, 40.0))
+	shield.shield_down = true
+	var ok := true
+	for i in 3:
+		giant.cd = 0.0
+		giant.pos = wall.pos + Vector3(0.0, 0.0, 3.2) if i == 1 else stage.spot
+		if i == 0:
+			sim._begin(giant, stage.hero.id, stage.turret.id)
+		else:
+			sim._begin(giant, -1, wall.id)
+		for part: Array in st.pack_dynamic():
+			peer.unpack_dynamic(part, 1)
+		var copy: GameState.Enemy = peer.enemies[giant.id]
+		var lob := i != 1
+		ok = ok and giant.cyclops_throw == lob and copy.cyclops_throw == lob
+		ok = ok and copy.act_seq == giant.act_seq and not copy.shield_down and not copy.bridge_builder
+		ok = ok and peer.enemies[shield.id].shield_down
+	sim._strike(giant, Defs.ENEMIES["cyclops"])
+	if st.shots.size() != 1:
+		return false
+	var stone: GameState.Shot = st.shots.values()[0]
+	stone.t = 0.18
+	var friendly := sim._shot("boulder", Vector3.ZERO)
+	friendly.owner = giant.id
+	for part: Array in st.pack_dynamic():
+		peer.unpack_dynamic(part, 1)
+	var remote: GameState.Shot = peer.shots[stone.id]
+	ok = ok and remote.foe and remote.foe_kind == "cyclops" and remote.owner == giant.id
+	ok = ok and remote.from.is_equal_approx(stone.from) and _near(remote.t, stone.t)
+	ok = ok and not peer.shots[friendly.id].foe and peer.shots[friendly.id].foe_kind == ""
+	print("  циклоп, навес на башню, дубина и навес на стену совпадают у напарника: ", ok)
+	return ok
 
 
 ## Вплотную дубина бьёт стену, глыбы нет.

@@ -13,7 +13,7 @@ import os
 import sys
 
 import bpy
-from mathutils import Vector
+from mathutils import Matrix, Vector
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from kit import P, export, preview, reset, rock  # noqa: E402
@@ -26,7 +26,7 @@ NAME = "restyle_necro/cyclops_meshy"
 FPS = 30
 LENGTH = 48
 REL = 32  # кадр удара = hit 32/48 из Defs
-RR = 0.55  # радиус глыбы, м (циклоп 5.5 м)
+RR = 0.42  # радиус глыбы, м (циклоп 5.5 м)
 
 reset()
 scene = bpy.context.scene
@@ -81,7 +81,7 @@ rock_mesh = rock(RR, col=P.stone, seed=11, scale=(1.05, 0.95, 0.9), flat_bottom=
 rock_mesh.parent = arm
 rock_mesh.parent_type = "BONE"
 rock_mesh.parent_bone = "rock"
-rock_mesh.location = (0.0, 0.0, 0.0)
+rock_mesh.location = (0.0, -arm.data.bones["rock"].length, 0.0)
 rock_mesh.rotation_euler = (0.0, 0.0, 0.0)
 rock_mesh.scale = (1.0, 1.0, 1.0)
 arm.pose.bones["rock"].scale = (0.001, 0.001, 0.001)
@@ -128,20 +128,6 @@ for nm in ("idle", "walk", "attack", "death"):
 
 
 # ---------- новый throw ----------
-# У этого рига (Meshy + поворот 180°) локальный −X позвоночника = замах назад.
-# Мировые цели: +Y вперёд (после поворота арматуры).
-
-KEY_ROCK = [
-	# frame, rock_world (x,y,z), scale, spine_pitch_deg (− назад / + вперёд), hip_dz
-	(0, Vector((0.0, 0.50, 3.50)), 0.001, 0.0, 0.0),
-	(5, Vector((0.0, 0.60, 3.70)), 1.0, -4.0, 0.0),
-	(14, Vector((0.0, 0.05, 4.95)), 1.0, -16.0, -0.06),
-	(24, Vector((0.0, -0.55, 5.55)), 1.0, -26.0, -0.10),
-	(REL, Vector((0.0, 2.20, 4.40)), 0.001, 14.0, 0.08),
-	(40, Vector((0.0, 2.35, 3.70)), 0.001, 8.0, 0.04),
-	(LENGTH, Vector((0.0, 0.50, 3.50)), 0.001, 0.0, 0.0),
-]
-
 old = bpy.data.actions.get("throw")
 ad = arm.animation_data
 if old:
@@ -156,168 +142,120 @@ act = bpy.data.actions.new("throw")
 ad.action = act
 
 
-def empty(nm, loc):
-	o = bpy.data.objects.new(nm, None)
-	o.empty_display_size = 0.15
-	scene.collection.objects.link(o)
-	o.location = loc
-	return o
+# Камень идёт от пояса наружу, затем над головой. Отдельная дуга возврата
+# разводит руки мимо лица и грудной клетки. Координаты в метрах в мире Blender.
+# Кадр, вынос и высота глыбы, наклон ладони, полуширина захвата,
+# наклон спины, подъём ключиц, направление локтей (вперёд и вверх).
+KEYS = [
+	(0, 0.89, 2.92, -28, 0.73, 0, 0, -0.4, -0.6),
+	(7, 1.25, 3.16, -14, 0.52, 15, 0, -0.3, -0.8),
+	(11, 1.43, 3.91, 22, 0.51, 10, 1, 0.0, -1.0),
+	(15, 1.47, 4.84, 52, 0.51, 0, 7, 0.1, -1.0),
+	(19, 1.04, 5.68, 72, 0.51, -9, 16, 0.65, -0.68),
+	(23, 0.16, 6.00, 93, 0.51, -14, 22, 1.0, 0),
+	(26, -0.53, 5.96, 118, 0.51, -16, 23, 1.25, 0.2),
+	(28, -0.64, 5.92, 122, 0.51, -15, 23, 1.2, 0.2),
+	(30, -0.18, 6.02, 108, 0.51, -8, 24, 1.15, 0.15),
+	(REL, 0.85, 6.13, 74, 0.51, 3, 24, 0.95, -0.3),
+	(35, 1.97, 5.06, 20, 0.75, 19, 9, 0.15, -0.8),
+	(39, 1.63, 3.79, -21, 1.02, 23, -3, -0.34, -0.75),
+	(44, 1.09, 2.93, -38, 1.10, 10, -5, -0.65, -0.5),
+	(LENGTH, 0.92, 2.78, -43, 1.06, 0, 0, -0.65, -0.5),
+]
 
 
-tgt_l = empty("ik_hand_l", Vector((-0.6, 0.5, 3.5)))
-tgt_r = empty("ik_hand_r", Vector((0.6, 0.5, 3.5)))
-pole_l = empty("ik_pole_l", Vector((-1.4, 0.0, 3.8)))
-pole_r = empty("ik_pole_r", Vector((1.4, 0.0, 3.8)))
+def sample(frame):
+	i = next(i for i in range(len(KEYS) - 1) if frame <= KEYS[i + 1][0])
+	a, b = KEYS[i], KEYS[i + 1]
+	before, after = KEYS[max(i - 1, 0)], KEYS[min(i + 2, len(KEYS) - 1)]
+	span = b[0] - a[0]
+	t = (frame - a[0]) / span
+	# Общая касательная в соседних интервалах, включая короткий разгон на выпуске.
+	for j in range(1, len(a)):
+		m = span * (b[j] - before[j]) / (b[0] - before[0])
+		n = span * (after[j] - a[j]) / (after[0] - a[0])
+		yield a[j] + (b[j] - a[j]) * t*t*(3 - 2*t) + t*(1-t) * ((1-t)*m - t*n)
 
 
-def clear_ik():
-	for bn in ("hand_l", "hand_r"):
-		pb = arm.pose.bones[bn]
-		for c in list(pb.constraints):
-			pb.constraints.remove(c)
+def axes(along, across):
+	"""+Y идёт вдоль кости. Общая ось сгиба +X не даёт предплечью крутиться вокруг себя."""
+	y = along.normalized()
+	z = across.cross(y).normalized()
+	return Matrix((y.cross(z), y, z)).transposed().to_quaternion()
 
 
-def setup_ik():
-	clear_ik()
-	for bn, tgt, pole in (("hand_l", tgt_l, pole_l), ("hand_r", tgt_r, pole_r)):
-		pb = arm.pose.bones[bn]
-		c = pb.constraints.new("IK")
-		c.target = tgt
-		c.pole_target = pole
-		c.chain_count = 3
-		c.influence = 1.0
+def rotate(bn, q):
+	pb = arm.pose.bones[bn]
+	parent = pb.parent
+	local = parent.bone.matrix_local.inverted() @ pb.bone.matrix_local
+	rest_q = (arm.matrix_world @ parent.matrix @ local).to_quaternion()
+	pb.rotation_quaternion = rest_q.rotation_difference(q)
+	bpy.context.view_layer.update()
 
 
-def set_spine_pitch(deg, hip_dz):
-	"""deg < 0 — замах назад, deg > 0 — бросок вперёд (локальный X этого рига)."""
-	w = (0.30, 0.40, 0.30)
-	rad = math.radians(deg)
-	for name, k in zip(("Spine02", "Spine01", "Spine"), w):
-		pb = arm.pose.bones.get(name)
-		if pb is None:
-			continue
-		pb.rotation_mode = "XYZ"
-		pb.rotation_euler = (rad * k, 0.0, 0.0)
-	arm.pose.bones["Hips"].location = (0.0, 0.0, hip_dz)
-	head = arm.pose.bones.get("head")
-	if head:
-		head.rotation_mode = "XYZ"
-		# голова чуть против наклона, чтобы глаз смотрел на цель, а не уходил в грудь
-		head.rotation_euler = (-rad * 0.25, 0.0, 0.0)
-	neck = arm.pose.bones.get("neck")
-	if neck:
-		neck.rotation_mode = "XYZ"
-		neck.rotation_euler = (-rad * 0.15, 0.0, 0.0)
+def rotation(deg, axis="X"):
+	return Matrix.Rotation(math.radians(deg), 3, axis).to_quaternion()
 
 
-def set_rock_world(world, sc):
-	pb = arm.pose.bones["rock"]
-	arm_space = arm.matrix_world.inverted() @ world
-	M = pb.matrix.copy()
-	M.translation = arm_space
-	pb.matrix = M
-	sc = max(float(sc), 0.001)
-	pb.scale = (sc, sc, sc)
+def aim_arm(side, hand, sign, center, angle, spread, front, up, weight):
+	upper, fore = side + "Arm", side + "ForeArm"
+	arm_bone = arm.pose.bones[upper]
+	s = arm.matrix_world @ arm_bone.head
+	a, b = arm_bone.length, arm.pose.bones[fore].length
+	tilt = math.radians(angle)
+	fingers = Vector((-0.16 * sign, math.cos(tilt), math.sin(tilt))).normalized()
+	wrist = center + Vector((sign * spread, 0, -0.04)) - fingers * (0.50 if sign < 0 else 0.45)
+	# Начало и конец совпадают с покоем. Правая кисть в покое за спиной,
+	# поэтому по пути к камню обходит бок снаружи.
+	wrist = base[hand].translation.lerp(wrist, weight)
+	wrist.x += sign * 0.40 * math.sin(math.pi * weight)
+	axis = (wrist - s).normalized()
+	dist = min((wrist - s).length, a + b - 0.025)
+	wrist = s + axis * dist
+	# Пересечение сфер с центрами в плече и запястье. Проекция опоры
+	# на плоскость сгиба оставляет локоть с наружной стороны корпуса.
+	pole = Vector((0.72 * sign, front, up))
+	pole = (base[fore].translation - base[upper].translation).normalized().lerp(pole, weight)
+	bend = (pole - axis * pole.dot(axis)).normalized()
+	along = (a*a + dist*dist - b*b) / (2*dist)
+	elbow = s + axis * along + bend * math.sqrt(max(0, a*a - along*along))
+	hinge = bend.cross(axis)
+	rotate(upper, base[upper].to_quaternion().slerp(axes(elbow - s, hinge), weight))
+	rotate(fore, base[fore].to_quaternion().slerp(axes(wrist - elbow, hinge), weight))
+	rotate(hand, base[hand].to_quaternion().slerp(axes(fingers, Vector((1, 0, 0))), weight))
+
+
+ad.action = bpy.data.actions["idle"]
+scene.frame_set(0)
+bpy.context.view_layer.update()
+base = {pb.name: arm.matrix_world @ pb.matrix for pb in arm.pose.bones}
+ad.action = act
+for pb in arm.pose.bones:
 	pb.rotation_mode = "QUATERNION"
-	pb.rotation_quaternion = (1.0, 0.0, 0.0, 0.0)
-	M = pb.matrix.copy()
-	M.translation = arm_space
-	pb.matrix = M
-	pb.scale = (sc, sc, sc)
 
-
-IK_CHAIN = (
-	"LeftShoulder", "RightShoulder",
-	"LeftArm", "RightArm",
-	"LeftForeArm", "RightForeArm",
-	"hand_l", "hand_r",
-)
-
-
-def bake_ik_visual():
-	bpy.context.view_layer.update()
-	mats = {}
-	for bn in IK_CHAIN:
-		pb = arm.pose.bones.get(bn)
-		if pb:
-			mats[bn] = pb.matrix.copy()
-	clear_ik()
-	for bn in IK_CHAIN:
-		pb = arm.pose.bones.get(bn)
-		if pb and bn in mats:
-			pb.matrix = mats[bn]
-	bpy.context.view_layer.update()
-
-
-def key_all(frame):
+for frame in range(LENGTH + 1):
+	y, z, angle, spread, pitch, lift, front, up = sample(frame)
+	center = Vector((0, y, z))
+	phase = min(1.0, frame / 7.0, (LENGTH - frame) / 9.0)
+	weight = phase * phase * (3 - 2 * phase)
+	# Поворачивается грудная клетка, опорная нога остаётся на месте.
+	for bone, part in (("Spine02", 0.36), ("Spine01", 0.72), ("Spine", 1.0), ("neck", 0.64), ("head", 0.35)):
+		rot = rotation(-pitch * part) @ rotation(18 * weight * part, "Z")
+		rotate(bone, rot @ base[bone].to_quaternion())
+	for side, hand, sign in (("Left", "hand_l", -1), ("Right", "hand_r", 1)):
+		name = side + "Shoulder"
+		rot = rotation(-pitch) @ rotation(18 * weight, "Z") @ rotation(-sign * lift, "Y")
+		rotate(name, rot @ base[name].to_quaternion())
+		aim_arm(side, hand, sign, center, angle, spread, front, up, weight)
+	pb = arm.pose.bones["rock"]
+	pb.matrix = arm.matrix_world.inverted() @ Matrix.Translation(center)
+	# Глыба остаётся полноразмерной между кадрами 31 и 32. Когда
+	# снаряд появляется, CyclopsView скрывает её в том же кадре.
+	size = 1.0 if 7 <= frame <= REL else 0.001
+	pb.scale = (size, size, size)
 	for pb in arm.pose.bones:
-		pb.rotation_mode = "QUATERNION"
-		pb.keyframe_insert("location", frame=frame)
-		pb.keyframe_insert("rotation_quaternion", frame=frame)
-		pb.keyframe_insert("scale", frame=frame)
-
-
-idle = bpy.data.actions.get("idle")
-base_pose = {}
-if idle:
-	ad.action = idle
-	scene.frame_set(0)
-	bpy.context.view_layer.update()
-	for pb in arm.pose.bones:
-		base_pose[pb.name] = (
-			pb.location.copy(),
-			pb.rotation_quaternion.copy(),
-			pb.scale.copy(),
-		)
-	ad.action = act
-
-
-def restore_base():
-	for name, (loc, quat, sc) in base_pose.items():
-		pb = arm.pose.bones.get(name)
-		if pb is None:
-			continue
-		pb.location = loc
-		pb.rotation_mode = "QUATERNION"
-		pb.rotation_quaternion = quat
-		pb.scale = sc
-
-
-setup_ik()
-
-for frame, rock_w, sc, pitch, hip_dz in KEY_ROCK:
-	restore_base()
-	set_spine_pitch(pitch, hip_dz)
-	set_rock_world(rock_w, sc)
-	half = RR * 0.92
-	# кисти по бокам глыбы, чуть снизу — читаемый захват
-	tgt_l.location = rock_w + Vector((-half, 0.05, -0.08))
-	tgt_r.location = rock_w + Vector((half, 0.05, -0.08))
-	pole_l.location = rock_w + Vector((-1.5, -0.5, -0.1))
-	pole_r.location = rock_w + Vector((1.5, -0.5, -0.1))
-	bpy.context.view_layer.update()
-	if frame >= REL:
-		# выпуск: кисти чуть впереди и врозь от исчезнувшей глыбы
-		tgt_l.location = rock_w + Vector((-half * 1.2, 0.25, -0.12))
-		tgt_r.location = rock_w + Vector((half * 1.2, 0.25, -0.12))
-		bpy.context.view_layer.update()
-	for bn in ("Spine02", "Spine01", "Spine", "head", "neck", "Hips"):
-		pb = arm.pose.bones.get(bn)
-		if pb is None:
-			continue
-		if pb.rotation_mode != "QUATERNION":
-			q = pb.rotation_euler.to_quaternion()
-			pb.rotation_mode = "QUATERNION"
-			pb.rotation_quaternion = q
-	bake_ik_visual()
-	key_all(frame)
-	setup_ik()
-	print("КЛЮЧ throw f%d rock=(%.2f,%.2f,%.2f) sc=%.3f pitch=%.0f" % (
-		frame, rock_w.x, rock_w.y, rock_w.z, sc, pitch))
-
-clear_ik()
-for o in (tgt_l, tgt_r, pole_l, pole_r):
-	bpy.data.objects.remove(o, do_unlink=True)
+		for path in ("location", "rotation_quaternion", "scale"):
+			pb.keyframe_insert(path, frame=frame)
 
 for fc in all_fcurves(act):
 	for kp in fc.keyframe_points:

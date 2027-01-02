@@ -196,6 +196,7 @@ class Enemy:
 	var step_x := 0.0              # куда шагнул за последний тик; хост, в снимок не входит
 	var step_z := 0.0
 	var act_seq := 0               # растёт с каждой атакой — отрисовка запускает анимацию
+	var cyclops_throw := false     # замах с камнем или ближний удар этого же счётчика
 	var attack_t := -1.0
 	var hit_done := false
 	var cd := 0.0
@@ -352,7 +353,7 @@ class Shot:
 	var hang := 0.0                # облако лича: секунд висит после дуги; хост, в снимок не входит
 	var speed := 0.0
 	var foe := false               # выпущен врагом
-	var foe_kind := ""             # вид метателя при выпуске валуна, только у хоста
+	var foe_kind := ""             # вид метателя при выпуске валуна, клиенту нужен у циклопа
 	var burn_rank := 0             # урон огня определён в момент выстрела
 	var dmg := 0.0
 	var struct_dmg := 0.0
@@ -4567,6 +4568,9 @@ func pack_dynamic() -> Array:
 			ss.append([s.id, s.kind, s.pos, s.dir, s.from, s.radius, s.t, s.dur])
 		elif s.kind == "cloud":
 			ss.append([s.id, s.kind, s.pos, s.dir, s.arc, s.radius, s.t, s.dur])
+		elif s.kind == "boulder" and s.foe_kind == "cyclops":
+			# Даже если первый снимок потерялся, не начинать полёт заново у рук.
+			ss.append([s.id, s.kind, s.pos, s.dir, s.owner, s.from, s.t])
 		elif s.enchant != "" and s.soldier_id >= 0:
 			ss.append([s.id, s.kind, s.pos, s.dir, s.enchant, day, s.soldier_id])
 		else:
@@ -4588,8 +4592,8 @@ func pack_dynamic() -> Array:
 			buf.put_u8(int(fposmod(e.yaw, TAU) / TAU * 255.0))
 			buf.put_u8(int(clampf(e.hp / e.max_hp, 0.0, 1.0) * 255.0))
 			# биты флагов: 1 — жив, 2 — идёт, 4 — держит позу удара, 8 — летит мышью, 16 — волчья форма, 32 — щит опущен, 64 — охрана базы или засада, 128 — дозор на вышке
-			# У скелета нет опускаемого щита, бит 32 отличает строителя без роста пакета.
-			buf.put_u8((1 if e.alive else 0) | (2 if e.moving else 0) | (4 if e.pose else 0) | (8 if e.air else 0) | (16 if e.form else 0) | (32 if e.shield_down or e.bridge_builder else 0) | (64 if e.guard_post >= 0 or e.ambusher or e.trophy_guard else 0) | (128 if e.watch_id >= 0 else 0))
+			# У скелета бит щита отмечает строителя, у циклопа — бросок вместо удара.
+			buf.put_u8((1 if e.alive else 0) | (2 if e.moving else 0) | (4 if e.pose else 0) | (8 if e.air else 0) | (16 if e.form else 0) | (32 if e.shield_down or e.bridge_builder or e.cyclops_throw else 0) | (64 if e.guard_post >= 0 or e.ambusher or e.trophy_guard else 0) | (128 if e.watch_id >= 0 else 0))
 			buf.put_u8(e.act_seq & 0xff)
 			buf.put_u8(int(clampf(e.lift, 0.0, 25.0) * 10.0))
 			if e.wave_rank > 0:
@@ -4894,7 +4898,8 @@ func unpack_dynamic(data: Array, own_id: int) -> void:
 		e.air = (flags & 8) != 0
 		e.form = (flags & 16) != 0
 		e.bridge_builder = e.kind == "skeleton" and (flags & 32) != 0
-		e.shield_down = not e.bridge_builder and (flags & 32) != 0
+		e.cyclops_throw = e.kind == "cyclops" and (flags & 32) != 0
+		e.shield_down = not e.bridge_builder and not e.cyclops_throw and (flags & 32) != 0
 		# Стрелки остатка волны в тумане проверяют camp. Номер базы и путь клиенту не нужны.
 		e.guard_post = 0 if (flags & 64) != 0 else -1
 		e.camp = Defs.NECROPOLIS if e.bridge_builder else e.guard_post
@@ -4989,6 +4994,12 @@ func _unpack_shots(list: Array) -> void:
 		seen[s.id] = true
 		s.pos = a[2]
 		s.dir = a[3]
+		if s.kind == "boulder" and a.size() >= 7:
+			s.foe = true
+			s.foe_kind = "cyclops"
+			s.owner = a[4]
+			s.from = a[5]
+			s.t = a[6]
 		if s.kind == "arrow":
 			s.enchant = a[4] if a.size() >= 7 and a[5] == day else ""
 			s.soldier_id = a[6] if s.enchant != "" else -1
