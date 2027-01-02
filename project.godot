@@ -20,6 +20,8 @@ window/size/viewport_height=900
 window/stretch/mode="canvas_items"
 window/stretch/aspect="expand"
 window/handheld/orientation=0
+; Swappy срывает первый кадр Vulkan на эмуляторе x86_64 (Godot #121035).
+window/frame_pacing/android/enable_frame_pacing.x86_64=false
 
 [physics]
 
