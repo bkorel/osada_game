@@ -13,8 +13,8 @@ esac
 # запускаем один и тот же подписанный APK с x86_64 и arm64-v8a.
 export ANDROID_AVD_HOME="$RUNNER_TEMP/osada-$1"
 mkdir -p "$ANDROID_AVD_HOME" build/evidence
-# Такой же чистый Android 17 без Google Play, как на локальных ARM-эмуляторах.
-image='system-images;android-37.0;default;x86_64'
+# В образе API 37 для x86_64 системная служба падает при установке APK.
+image='system-images;android-35;google_apis;x86_64'
 sdkmanager --install 'platform-tools' 'emulator' "$image"
 echo no | avdmanager create avd --name osada --package "$image" --device "$profile"
 ini="$ANDROID_AVD_HOME/osada.avd/config.ini"
@@ -34,7 +34,8 @@ emulator -accel-check
 adb start-server
 # На SwiftShader отправка первого кадра Godot в очередь Vulkan падает
 # ещё до появления меню. Для того же APK и рендера Mobile используем Mesa.
-emulator -avd osada -port 5554 -gpu lavapipe -no-window -no-snapshot -no-boot-anim -no-audio -no-metrics \
+# На Linux одного выбора GPU недостаточно для доступа гостевой системы к Vulkan.
+emulator -avd osada -port 5554 -feature Vulkan -gpu lavapipe -no-window -no-snapshot -no-boot-anim -no-audio -no-metrics \
 	-camera-back none -camera-front none >build/evidence/emulator.log 2>&1 &
 pid=$!
 trap 'kill "$pid" 2>/dev/null || true' EXIT
@@ -43,6 +44,7 @@ for _ in $(seq 1 120); do
 	if [ "$(adb -s "$serial" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" = 1 ]; then
 		adb -s "$serial" shell wm size | grep -F "${width}x${height}"
 		adb -s "$serial" shell wm density | grep -F "$density"
+		adb -s "$serial" shell getprop ro.hardware.vulkan
 		# Тестовый телефон держим горизонтально. Часть образов игнорирует
 		# запрошенный приложением поворот, если датчик остаётся вертикальным.
 		if [ "$1" = phone ]; then adb -s "$serial" shell wm user-rotation lock 1; fi
