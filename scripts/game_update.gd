@@ -56,6 +56,7 @@ static func installed_history(items: Array) -> String:
 	return versions_text(history, Defs.VERSION).replace("Игроку: ", "• ")
 
 
+const _Android := preload("res://scripts/android_update.gd")
 const _API := "https://api.github.com/repos/bkorel/osada_game/releases/tags/build"
 const _LIST_API := "https://api.github.com/repos/bkorel/osada_game/releases?per_page=3"
 const _ASSET_WIN := "Osada-windows.zip"
@@ -92,6 +93,14 @@ var _file_size := 0
 var _is_patch := false
 var _stage := ""
 var _ops := ""
+var _apk: Dictionary = {}
+var _delta: Dictionary = {}
+var _version := ""
+var _worker: Thread
+
+
+func _ready() -> void:
+	set_process(false)
 
 
 func start_check() -> void:
@@ -100,6 +109,11 @@ func start_check() -> void:
 	if _done:
 		return
 	_done = true
+	if OS.has_feature("android"):
+		# Остаток прерванного скачивания или файл уже установленной версии.
+		_wipe(_Android.BASE)
+		_wipe(_Android.DELTA)
+		_wipe(_Android.OUTPUT)
 	if _asset_name() == "":
 		return
 	_request_list()
@@ -122,6 +136,11 @@ func notes_text() -> String:
 
 
 func _exit_tree() -> void:
+	if _worker != null:
+		_worker.wait_to_finish()
+		_worker = null
+		_wipe(_Android.DELTA)
+		_wipe(_Android.OUTPUT)
 	# Запрос оборвался вместе с узлом — не оставлять «смотрю» следующему меню.
 	if _list_pending:
 		_list_pending = false
@@ -152,6 +171,9 @@ func _request_tag() -> void:
 
 
 func _arm_api(http: HTTPRequest) -> void:
+	if OS.has_feature("android"):
+		# SHA-256 берём только у API репозитория. Редирект на CDN разрешаем файлу.
+		http.max_redirects = 0
 	http.timeout = 15.0
 	http.accept_gzip = true
 	http.body_size_limit = 1024 * 1024
@@ -159,10 +181,18 @@ func _arm_api(http: HTTPRequest) -> void:
 
 
 func start_download(url: String) -> void:
-	if _mode == "file" or _closing:
+	if _mode in ["file", "verify"] or _closing:
 		return
 	if not _url_ok(url):
 		failed.emit(FAIL_DOWNLOAD)
+		return
+	if OS.has_feature("android"):
+		var picked := _delta if _is_patch else _apk
+		if picked.get("url") != url or _apk.is_empty():
+			failed.emit(FAIL_DOWNLOAD)
+			return
+		_zip = _Android.DELTA if _is_patch else _Android.OUTPUT
+		_request_file(url)
 		return
 	var dir := _install_dir()
 	# Игру не закрываем, если в папку установки нечем писать: архив ещё не трогаем.
@@ -170,6 +200,10 @@ func start_download(url: String) -> void:
 		failed.emit(FAIL_APPLY)
 		return
 	_zip = OS.get_temp_dir().path_join("osada-update-%d.zip" % OS.get_process_id())
+	_request_file(url)
+
+
+func _request_file(url: String) -> void:
 	_wipe(_zip)
 	_cancelled = false
 	_mode = "file"
@@ -177,16 +211,28 @@ func start_download(url: String) -> void:
 	# Сжатие выключили: иначе размер файла не совпадёт с Content-Length.
 	http.timeout = 0.0
 	http.accept_gzip = false
-	http.body_size_limit = -1
+	if OS.has_feature("android"):
+		http.max_redirects = 3
+		http.timeout = 600.0
+		http.body_size_limit = _file_size
+	else:
+		http.body_size_limit = -1
 	http.download_file = _zip
 	var err := http.request(url, _file_headers())
 	if err != OK:
+		if OS.has_feature("android"):
+			_android_failed(FAIL_DOWNLOAD)
+			return
 		_mode = ""
 		_wipe(_zip)
 		failed.emit(FAIL_DOWNLOAD)
 
 
 func cancel_download() -> void:
+	if _mode == "verify":
+		# Рабочий поток ещё пишет APK. Удаляем его только после окончания записи.
+		_cancelled = true
+		return
 	if _closing or _mode != "file":
 		return
 	_cancelled = true
@@ -272,6 +318,12 @@ func _read_release(result: int, code: int, body: PackedByteArray) -> void:
 	_is_patch = bool(picked.get("patch", false))
 	if _file_size <= 0:
 		return
+	if OS.has_feature("android"):
+		if data.get("tag_name") != "build" or data.get("draft") != false or data.get("prerelease") != false or _Android.version_code(remote) <= 0:
+			return
+		_apk = _asset_file(data.assets, _Android.APK)
+		_delta = _asset_file(data.assets, _Android.PATCH) if _is_patch else {}
+		_version = remote
 	offer.emit(remote, url)
 
 
@@ -383,6 +435,19 @@ static func _format_items(items: Array, local: String, mark: bool) -> String:
 
 
 func _read_file(result: int, code: int, headers: PackedStringArray) -> void:
+	if OS.has_feature("android"):
+		if result != HTTPRequest.RESULT_SUCCESS or code != 200 or not _length_ok(headers, _zip):
+			_android_failed(FAIL_DOWNLOAD)
+			return
+		var base := _Android.installed_path() if _is_patch else ""
+		_mode = "verify"
+		_worker = Thread.new()
+		if _worker.start(_Android.stage.bind(base, _Android.OUTPUT, _Android.DELTA, _apk, _delta)) != OK:
+			_worker = null
+			_android_failed(FAIL_APPLY)
+			return
+		set_process(true)
+		return
 	if result != HTTPRequest.RESULT_SUCCESS or code != 200 or not _length_ok(headers, _zip):
 		_mode = ""
 		_wipe(_zip)
@@ -406,6 +471,40 @@ func _read_file(result: int, code: int, headers: PackedStringArray) -> void:
 	# Дать помощнику войти в ожидание pid, и только потом закрыть игру.
 	await get_tree().create_timer(0.4).timeout
 	download_ready.emit()
+
+
+func _process(_dt: float) -> void:
+	if _worker == null or _worker.is_alive():
+		return
+	set_process(false)
+	var ok: bool = _worker.wait_to_finish()
+	_worker = null
+	_mode = ""
+	_wipe(_Android.DELTA)
+	if _cancelled:
+		_wipe(_Android.OUTPUT)
+	elif not ok:
+		_android_failed(FAIL_APPLY)
+	elif not _Android.install(_version):
+		# Если сам APK с верным хешем не прошёл проверку подписи или версии,
+		# повторная загрузка тех же байтов не поможет.
+		_wipe(_Android.OUTPUT)
+		failed.emit(FAIL_APPLY)
+	else:
+		download_ready.emit()
+
+
+func _android_failed(reason: String) -> void:
+	_mode = ""
+	_wipe(_Android.DELTA)
+	_wipe(_Android.OUTPUT)
+	if _is_patch and not _cancelled:
+		_is_patch = false
+		_delta = {}
+		_file_size = _apk["size"]
+		start_download(_apk.url)
+	else:
+		failed.emit(reason)
 
 
 ## Патч или полный zip. url пустой — вопроса нет.
@@ -433,6 +532,8 @@ static func choose_download(assets: Variant, releases: Variant, local: String, z
 
 
 static func _patch_name_for(zip_name: String) -> String:
+	if zip_name == _Android.APK:
+		return _Android.PATCH
 	if zip_name == _ASSET_WIN:
 		return _PATCH_WIN
 	if zip_name == _ASSET_MAC:
@@ -453,6 +554,11 @@ static func _asset_file(assets: Variant, want: String) -> Dictionary:
 			continue
 		var url := String(item.get("browser_download_url", ""))
 		var size := _whole_size(item.get("size", null))
+		if want == _Android.APK or want == _Android.PATCH:
+			var sha := _Android.digest(item, want, size)
+			if sha == "":
+				return none
+			return {"ok": true, "url": url, "size": size, "sha256": sha}
 		if _url_ok(url) and size > 0:
 			return {"ok": true, "url": url, "size": size}
 	return none
@@ -491,6 +597,8 @@ static func _whole_size(v: Variant) -> int:
 
 
 func _asset_name() -> String:
+	if OS.has_feature("android"):
+		return _Android.APK
 	if OS.has_feature("windows"):
 		return _ASSET_WIN
 	if OS.has_feature("macos"):
