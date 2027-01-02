@@ -388,6 +388,7 @@ func _build_ui() -> void:
 
 
 class Honours extends Control:
+	const Mobile := preload("res://scripts/view/mobile_ui.gd")
 	const GOLD := Color("#f3c470")
 	const CREAM := Color("#fff1cc")
 	var result: Result
@@ -442,11 +443,31 @@ class Honours extends Control:
 			proceed.grab_focus()
 		else:
 			back.grab_focus()
+		if Mobile.enabled:
+			Mobile.button(back)
+			back.flat = false
+			back.add_theme_font_size_override("font_size", 29)
+			for state: String in ["font_color", "font_hover_color", "font_pressed_color", "font_focus_color"]:
+				back.add_theme_color_override(state, CREAM)
+			if result.can_continue:
+				Mobile.button(proceed, true)
+				proceed.add_theme_font_size_override("font_size", 30)
+				for state: String in ["font_color", "font_hover_color", "font_pressed_color", "font_focus_color"]:
+					proceed.add_theme_color_override(state, CREAM)
 		resized.connect(_fit)
 		_fit()
 
 	func _fit() -> void:
-		if result.can_continue:
+		if Mobile.enabled:
+			var width := maxf(320, back.get_combined_minimum_size().x)
+			var height := Mobile.height()
+			var left := (size.x - width - (340 if result.can_continue else 0)) * 0.5
+			back.size = Vector2(width, height)
+			back.position = Vector2(left, size.y - height - 20)
+			if result.can_continue:
+				proceed.size = Vector2(320, height)
+				proceed.position = back.position + Vector2(width + 20, 0)
+		elif result.can_continue:
 			proceed.size = Vector2(244, 48)
 			proceed.position = Vector2(size.x * 0.5 + 330, size.y - 103)
 			back.size = Vector2(244, 36)
@@ -466,7 +487,8 @@ class Honours extends Control:
 		if result.can_continue or result.guest:
 			var note := "Замок выстоял! Впереди бесконечные волны." if result.can_continue else "Замок выстоял! Продолжить осаду может ведущий."
 			_text(get_theme_default_font(), note, Vector2(0, 75), 22, CREAM, 3)
-		draw_set_transform(Vector2(size.x * 0.5, size.y - 62))
+		var buttons := Mobile.height() + 16 if Mobile.enabled else 0
+		draw_set_transform(Vector2(size.x * 0.5, size.y - 62 - buttons))
 		if not result.ending.is_empty():
 			draw_rect(Rect2(-621, -191, 1242, 141), Color("#0b1722e8"))
 			_text(get_theme_default_font(), result.ending[0], Vector2(0, -159), 26, GOLD, 2)
@@ -486,7 +508,7 @@ class Honours extends Control:
 		facts.append(["Камень души", "%d / %d" % [result.hp, result.max_hp] if result.max_hp > 0 else "Устоял"])
 		var step := 884.0 / facts.size()
 		for i in facts.size():
-			var x := -588.0 + (i + 0.5) * step
+			var x := (-442.0 if Mobile.enabled else -588.0) + (i + 0.5) * step
 			_text(get_theme_default_font(), facts[i][0], Vector2(x, -10), 20, GOLD, 2)
 			_text(get_theme_default_font(), facts[i][1], Vector2(x, 26), 29, CREAM, 2)
 			if i > 0:

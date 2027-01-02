@@ -1725,7 +1725,14 @@ func show_end(result: String, button_text: String = "В меню") -> void:
 	panel.add_child(box)
 	var again := Button.new()
 	again.text = button_text
-	again.add_theme_font_size_override("font_size", 20)
+	if touch:
+		preload("res://scripts/view/mobile_ui.gd").button(again, true)
+		box.custom_minimum_size.x = 720
+		box.add_theme_constant_override("separation", 16)
+		for label: Label in box.find_children("*", "Label", true, false):
+			label.add_theme_font_size_override("font_size", 44 if label == box.get_child(0) else 29)
+	else:
+		again.add_theme_font_size_override("font_size", 20)
 	again.pressed.connect(func() -> void: restart_pressed.emit())
 	box.add_child(again)
 	again.grab_focus()

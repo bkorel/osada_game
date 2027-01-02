@@ -300,7 +300,23 @@ func _run() -> void:
 			break
 	_tap("horn")
 	_assert(game.log.back()[0] == "horn", "Рог")
+	game.st.fall_report = {"night": 1, "first": 108.0, "damage": {"goblin": 988.0, "orc": 512.0}, "last": "goblin"}
+	game.hud.show_end("defeat")
+	await _shot("поражение")
+	var again := game.hud.get_child(-1).find_children("*", "Button", true, false)[0] as Button
+	_assert(again.size.y >= 88 and root.get_visible_rect().encloses(again.get_global_rect()), "Кнопка меню после поражения")
 	game.queue_free()
+	root.size = Vector2i(2340, 1080)
+	var victory := VictoryScene.Honours.new()
+	victory.result = VictoryScene.Result.new()
+	victory.result.can_continue = true
+	victory.result.levels = {"hero_meshy": 16, "hero_red": 14}
+	root.add_child(victory)
+	await _shot("продолжение")
+	var a := victory.back.get_global_rect()
+	var b := victory.proceed.get_global_rect()
+	_assert(a.size.y >= 100 and b.size.y >= 100 and not a.intersects(b) and root.get_visible_rect().encloses(a.merge(b)), "Отдельные кнопки продолжения и возврата в меню")
+	victory.queue_free()
 	var until := Time.get_ticks_msec() + 250
 	while Time.get_ticks_msec() < until:
 		await process_frame
