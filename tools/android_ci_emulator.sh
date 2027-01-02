@@ -13,7 +13,8 @@ esac
 # запускаем один и тот же подписанный APK с x86_64 и arm64-v8a.
 export ANDROID_AVD_HOME="$RUNNER_TEMP/osada-$1"
 mkdir -p "$ANDROID_AVD_HOME" build/evidence
-image='system-images;android-35;google_apis;x86_64'
+# Такой же чистый Android 17 без Google Play, как на локальных ARM-эмуляторах.
+image='system-images;android-37.0;default;x86_64'
 sdkmanager --install 'platform-tools' 'emulator' "$image"
 echo no | avdmanager create avd --name osada --package "$image" --device "$profile"
 ini="$ANDROID_AVD_HOME/osada.avd/config.ini"
@@ -23,7 +24,7 @@ cat >> "$ini" <<EOF
 hw.lcd.width=$width
 hw.lcd.height=$height
 hw.lcd.density=$density
-hw.ramSize=3072
+hw.ramSize=4096
 skin.name=${width}x${height}
 skin.path=_no_skin
 showDeviceFrame=no
@@ -31,7 +32,9 @@ EOF
 serial=emulator-5554
 emulator -accel-check
 adb start-server
-emulator -avd osada -port 5554 -gpu swiftshader -no-window -no-snapshot -no-boot-anim -no-audio -no-metrics \
+# На SwiftShader отправка первого кадра Godot в очередь Vulkan падает
+# ещё до появления меню. Для того же APK и рендера Mobile используем Mesa.
+emulator -avd osada -port 5554 -gpu lavapipe -no-window -no-snapshot -no-boot-anim -no-audio -no-metrics \
 	-camera-back none -camera-front none >build/evidence/emulator.log 2>&1 &
 pid=$!
 trap 'kill "$pid" 2>/dev/null || true' EXIT
@@ -46,7 +49,13 @@ for _ in $(seq 1 120); do
 		# Только на одноразовом эмуляторе исключаем сайт обновлений из проверки.
 		adb -s "$serial" shell svc wifi disable
 		adb -s "$serial" shell svc data disable
-		python3 tools/native_smoke.py build/android/Osada.apk --emulator "$serial"
+		if ! python3 tools/native_smoke.py build/android/Osada.apk --emulator "$serial"; then
+			# Даже если приложение закрылось до pidof, оставляем причину сбоя.
+			adb -s "$serial" logcat -d -b crash >build/evidence/crash.log || true
+			adb -s "$serial" logcat -d -s godot Godot AndroidRuntime >build/evidence/startup.log || true
+			adb -s "$serial" exec-out screencap -p >build/evidence/stopped.png || true
+			exit 1
+		fi
 		exit 0
 	fi
 	sleep 2
