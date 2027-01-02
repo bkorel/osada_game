@@ -7,9 +7,9 @@ enum Icon {
 	BOOT, SWAP, SPIN, SHIELD,
 	RALLY, FAN, RECOIL, RAIN,
 	HEAL, METEOR, SIGHT, HAMMER,
-	SOLO, DUO, SETTINGS, DAWN
+	SOLO, DUO, SETTINGS, DAWN, PAUSE
 }
-const ROUND_KEYS := [Icon.PLAN, Icon.BOOK, Icon.BOLT, Icon.BOOT]
+const ROUND_KEYS := [Icon.PLAN, Icon.BOOK, Icon.BOLT, Icon.BOOT, Icon.PAUSE, Icon.SETTINGS]
 const SHORT := {
 	Icon.SPIN: "Удар", Icon.SHIELD: "Щит", Icon.RALLY: "Клич",
 	Icon.FAN: "Веер", Icon.RECOIL: "Отскок", Icon.RAIN: "Дождь",
@@ -134,7 +134,13 @@ func _draw() -> void:
 	draw_style_box(_frame, face)
 	draw_style_box(_inset, face.grow(-7 * _k))
 	var center := face.get_center()
-	if icon != Icon.NONE:
+	if icon == Icon.PAUSE:
+		var k := _k * (0.91 if _pressed else 1.0)
+		for offset: float in [-16.0, 16.0]:
+			var bar := Rect2(center + Vector2(offset - 9, -26) * k, Vector2(18, 52) * k)
+			draw_rect(bar, ICE if _pressed else GOLD)
+			draw_rect(Rect2(bar.position, Vector2(bar.size.x, 5 * k)), IVORY)
+	elif icon != Icon.NONE:
 		var d := 83.0 if _side or not _caption.visible else 68.0
 		if _side:
 			center.x = 58 * _k

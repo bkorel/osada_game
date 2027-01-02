@@ -23,6 +23,7 @@ var aim_dir := Vector2.ZERO
 var cursor := NONE
 var depot_at := NONE
 var growth := false
+var network_game := false
 var prompts: Array = []
 var revive := false
 var safe := Rect2()
@@ -278,6 +279,9 @@ func refresh(hud: Hud, h: GameState.Hero) -> void:
 	var base := center.y - 145.0 * k
 	var span := minf(1020.0 * k, safe.size.x - 828.0 * k)
 	_weapon.visible = next == "combat"
+	var corner := Vector2(hud.minimap.position.x - 134 * k, safe.position.y + 18)
+	_button("pause", Rect2(corner, Vector2.ONE * 120 * k),
+		"Настройки" if network_game else "Пауза", false, true, 24, Icon.SETTINGS if network_game else Icon.PAUSE)
 	if growth:
 		_progress(st, h, hud.abilities.auto_mask)
 	else:

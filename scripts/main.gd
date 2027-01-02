@@ -173,6 +173,7 @@ func _start(mode: String, dawn: Dictionary = {}) -> void:
 	if _net != null:
 		_net.game = _game
 	_game.finished.connect(_restart)
+	_game.pause_requested.connect(_open_pause.bind(true))
 	if dawn.is_empty():
 		_game.start(mode, _seed())
 	else:
@@ -192,9 +193,11 @@ func _report_solo(game: Game) -> void:
 		if not is_instance_valid(game) or game != _game:
 			return
 		var pad := game.hud.touch
-		if pad != null and pad.rects.has("plan"):
-			var point: Vector2 = pad.get_viewport().get_screen_transform() * pad.get_global_transform_with_canvas() * pad.rects.plan.get_center()
-			print("OSADA_TAP_PLAN ", roundi(point.x), " ", roundi(point.y))
+		if pad != null:
+			for id: String in ["plan", "pause"]:
+				if pad.rects.has(id):
+					var point: Vector2 = pad.get_viewport().get_screen_transform() * pad.get_global_transform_with_canvas() * pad.rects[id].get_center()
+					print("OSADA_TAP_", id.to_upper(), " ", roundi(point.x), " ", roundi(point.y))
 		print("OSADA_SOLO_READY ", Defs.VERSION)
 
 
@@ -308,6 +311,7 @@ func _on_pick_wait(look: String) -> void:
 	add_child(_game)
 	_net.game = _game
 	_game.finished.connect(_restart)
+	_game.pause_requested.connect(_open_pause.bind(true))
 	_game.entered.connect(_drop_pick)
 	# Порт слушает, день не идёт, пока друг не нажмёт «В бой».
 	_game.start("host", _seed(), true)
@@ -365,6 +369,7 @@ func _on_welcome(full: Dictionary, id: int) -> void:
 		add_child(_game)
 		_net.game = _game
 		_game.finished.connect(_restart)
+		_game.pause_requested.connect(_open_pause.bind(true))
 		_game.start_client(full, id)
 		return
 	if _menu != null:
@@ -376,6 +381,7 @@ func _on_welcome(full: Dictionary, id: int) -> void:
 	add_child(_game)
 	_net.game = _game
 	_game.finished.connect(_restart)
+	_game.pause_requested.connect(_open_pause.bind(true))
 	_game.entered.connect(_drop_pick)
 	_game.start_client(full, id, true)
 	var taken := ""
@@ -407,6 +413,8 @@ func _restart() -> void:
 
 
 func _process(dt: float) -> void:
+	if _pause != null and _game != null and _game.st.over != "":
+		_close_pause()
 	_poll_lan()
 	if _pick != null and not _pick_shot and _args.has("pick") and _args.has("shot"):
 		_pick_time += dt
@@ -438,11 +446,16 @@ func _unhandled_input(event: InputEvent) -> void:
 			_open_pause()
 
 
-## Дерево на паузе: партия, свет суток, ролики и ввод в игру стоят.
+## В одиночной игре останавливаем партию, свет суток, ролики и ввод.
 ## Само меню — PROCESS_MODE_ALWAYS, иначе кнопки тоже замрут.
-func _open_pause() -> void:
-	if _pause != null or _game == null or _victory != null or _game.mode != "solo" or _game.st.over != "":
+func _open_pause(from_touch := false) -> void:
+	if _pause != null or _game == null or _victory != null or _game.st == null or _game.st.over != "":
 		return
+	if _game.mode != "solo" and not from_touch:
+		return
+	if _game.hud.touch:
+		_game.hud.touch.reset()
+		_game.touch_menu_open = true
 	var menu := PauseMenu.new()
 	menu.name = "Pause"
 	menu.on_resume = _close_pause
@@ -459,6 +472,11 @@ func _open_pause() -> void:
 	hold.set_anchors_preset(Control.PRESET_FULL_RECT)
 	hold.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.add_child(hold)
+	# В сети останавливаем только ввод этого игрока. Симуляция и обмен идут дальше.
+	if _game.mode != "solo":
+		_game.drop_look()
+		_open_settings(hold, null)
+		return
 	var panel := _menu_panel()
 	hold.add_child(panel)
 	var box := VBoxContainer.new()
@@ -475,7 +493,9 @@ func _open_pause() -> void:
 	var resume := _button("Продолжить", _close_pause)
 	box.add_child(resume)
 	_Mobile.log_button(resume, "RESUME")
-	box.add_child(_button("Настройки", func() -> void: _open_settings(hold, panel)))
+	var settings := _button("Настройки", func() -> void: _open_settings(hold, panel))
+	box.add_child(settings)
+	_Mobile.log_button(settings, "PAUSE_SETTINGS")
 	box.add_child(_button("Заново", _replay))
 	box.add_child(_button("В главное меню", _to_menu))
 	box.add_child(_button("Выйти", _quit))
@@ -488,6 +508,8 @@ func _close_pause() -> void:
 	get_tree().paused = false
 	if _pause == null:
 		return
+	if _game != null:
+		_game.touch_menu_open = false
 	_versions_panel = null
 	_pause.set_process(false)
 	_pause.set_process_input(false)
@@ -931,7 +953,8 @@ func _button(text: String, action: Callable) -> Button:
 ## Панель настроек поверх меню или паузы: графика и громкость музыки.
 ## Старую панель прячем, «Назад» возвращает. Смена действует сразу.
 func _open_settings(host: Control, back_to: Control) -> void:
-	back_to.visible = false
+	if back_to != null:
+		back_to.visible = false
 	var panel := _menu_panel()
 	host.add_child(panel)
 	var box := VBoxContainer.new()
@@ -947,6 +970,8 @@ func _open_settings(host: Control, back_to: Control) -> void:
 	box.add_child(title)
 	var sub := Label.new()
 	sub.text = "Густота травы, тени, дальность прорисовки,\nсглаживание и масштаб картинки."
+	if back_to == null:
+		sub.text = "Сетевая игра продолжается.\nИзменения видны только вам."
 	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	sub.add_theme_font_size_override("font_size", 18)
 	sub.add_theme_color_override("font_color", Color(0.86, 0.82, 0.74))
@@ -978,11 +1003,16 @@ func _open_settings(host: Control, back_to: Control) -> void:
 	slider.value_changed.connect(_on_music_volume)
 	box.add_child(slider)
 	box.add_child(_button("Версии", func() -> void: _open_versions(host, panel)))
-	_settings_back = _button("Назад", func() -> void:
+	_settings_back = _button("Вернуться в бой" if back_to == null else "Назад", func() -> void:
+		if back_to == null:
+			_close_pause()
+			return
 		panel.queue_free()
 		back_to.visible = true
 	)
 	box.add_child(_settings_back)
+	if _pause != null:
+		_Mobile.log_button(_settings_back, "SETTINGS_BACK")
 
 
 ## Три последние выкладки на той же панели, что и графика. Назад — снова настройки.

@@ -5,6 +5,7 @@ extends Node3D
 ## client — подключён к хосту; server — выделенный сервер без графики.
 
 signal finished
+signal pause_requested
 ## Лобби выбора собрало вид партии: меню убирает экран фигур.
 signal entered
 
@@ -33,6 +34,7 @@ const _SoloSave := preload("res://scripts/core/solo_save.gd")
 const _AutoTechniques := preload("res://scripts/core/auto_techniques.gd")
 
 var mode := "solo"
+var touch_menu_open := false
 var my_id := 1
 var args := {}
 ## Пусто — как ключи запуска: первый герой рыцарь. Экран выбора пишет модель сам.
@@ -444,6 +446,7 @@ func _build_view(local: Dictionary = {}) -> void:
 	add_child(hud)
 	hud.setup(st, fog, my_id, OS.has_feature("android") or args.has("touch"))
 	if hud.touch:
+		hud.touch.network_game = mode != "solo"
 		hud.touch.action.connect(_touch_action)
 		hud.touch.field.connect(_touch_field)
 		hud.touch.pan.connect(_touch_pan)
@@ -1038,6 +1041,8 @@ func _press_horn() -> void:
 
 
 func _key(code: Key) -> bool:
+	if touch_menu_open:
+		return false
 	if hud.touch and hud.touch.held(code):
 		return true
 	return code not in _held_in_menu and Input.is_physical_key_pressed(code)
@@ -1414,6 +1419,8 @@ func _touch_action(id: String) -> void:
 		return
 	var t := hud.touch
 	match id:
+		"pause":
+			pause_requested.emit()
 		"cancel":
 			touch_back()
 		"plan":
@@ -1505,7 +1512,7 @@ func _touch_pinch(ratio: float, turn: int) -> void:
 
 
 func _input(event: InputEvent) -> void:
-	if not _shown:
+	if touch_menu_open or not _shown:
 		return
 	if hud.touch and (event is InputEventScreenTouch or event is InputEventScreenDrag or event is InputEventMouse):
 		# Окнам оставляем штатные события Control. Эмуляцию мыши в бою не опрашиваем.
@@ -1596,7 +1603,7 @@ func drop_look() -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	if st == null or mode == "server" or not _shown:
+	if touch_menu_open or st == null or mode == "server" or not _shown:
 		return
 	if hud.touch and event is InputEventMouse:
 		return

@@ -4,6 +4,11 @@ extends SceneTree
 
 const Art := preload("res://scripts/view/touch_key.gd")
 
+class Shell extends "res://scripts/main.gd":
+	func _ready() -> void:
+		pass
+
+
 class Match extends Game:
 	var log: Array[Array] = []
 
@@ -229,6 +234,52 @@ func _close_tower(screen: String) -> void:
 	_tick()
 
 
+func _pause_menu(network: bool) -> void:
+	var shell := Shell.new()
+	shell._game = game
+	root.add_child(shell)
+	shell.set_process(false)
+	game.pause_requested.connect(shell._open_pause.bind(true))
+	game.mode = "host" if network else "solo"
+	t.network_game = network
+	_tick()
+	var ok := t.rects.has("pause") and not t.rects.pause.intersects(game.hud.minimap.get_rect())
+	_assert(ok, "Кнопка меню рядом с миникартой")
+	if ok:
+		_finger(0, t.rects.move.get_center() + Vector2.RIGHT * 75, true)
+		_tap("pause")
+		await _shot("сеть-настройки" if network else "пауза")
+		_assert(paused != network and game.touch_menu_open and t.move_dir == Vector2.ZERO, "Пауза только в одиночной игре, стик отпущен")
+		_finger(0, t.rects.attack.get_center(), false)
+		if shell._pause != null:
+			if network:
+				var before := game.log.size()
+				_tap("attack")
+				_assert(game.log.size() == before, "Касание настроек не проходит в бой")
+				await _press_button(shell._settings_back)
+			else:
+				for b: Button in shell._pause.find_children("*", "Button", true, false):
+					if b.text == "Настройки":
+						await _press_button(b)
+						break
+				await _shot("пауза-настройки")
+				if is_instance_valid(shell._settings_back):
+					await _press_button(shell._settings_back)
+				else:
+					_assert(false, "Настройки открылись из паузы")
+				for b: Button in shell._pause.find_children("*", "Button", true, false):
+					if b.text == "Продолжить":
+						await _press_button(b)
+						break
+		_assert(not paused and not game.touch_menu_open and shell._pause == null, "Возврат в бой касанием")
+		if shell._pause != null:
+			shell._close_pause()
+	game.mode = "solo"
+	t.network_game = false
+	shell.free()
+	_tick()
+
+
 func _run() -> void:
 	preload("res://scripts/view/mobile_ui.gd").enabled = true
 	root.content_scale_mode = Window.CONTENT_SCALE_MODE_CANVAS_ITEMS
@@ -246,6 +297,7 @@ func _run() -> void:
 	_tick()
 	await _shot("телефон")
 	_layout("Телефон")
+	await _pause_menu(false)
 	for id: String in ["book", "plan", "shoot", "dodge"]:
 		var button := t._buttons[id]
 		_assert(button.icon != Art.Icon.NONE and not button._caption.visible and not button.accessibility_name.is_empty(), id + " · значок с названием")
@@ -391,6 +443,7 @@ func _run() -> void:
 	root.size = Vector2i(2560, 1600)
 	await _shot("планшет")
 	_layout("Планшет")
+	await _pause_menu(true)
 	_skills([Art.Icon.SPIN, Art.Icon.SHIELD, Art.Icon.RALLY, Art.Icon.HEAL], "Рыцарь")
 	_assert(t._buttons["1"]._timer != "" and t._buttons["4"]._caption.text == "Ночью", "Время до приёма и условие чар")
 	var previous := h.look

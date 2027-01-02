@@ -93,20 +93,20 @@ def android(apk: Path, serial: str, evidence: Path) -> None:
 		print(f"{name} {width} × {height}")
 		return width, height
 
-	def wait(marker: str, button: str = "") -> None:
+	def wait(marker: str, button: str = "", occurrence: int = 1) -> None:
 		deadline = time.monotonic() + 180
 		while time.monotonic() < deadline:
 			logs = adb("logcat", "-d", "--pid=" + pid).decode("utf-8", "replace")
 			(evidence / "game.log").write_text(logs, encoding="utf-8")
 			if ERRORS.search(logs) or shell("pidof", "-s", PACKAGE) != pid:
 				raise SystemExit("Ошибка игры или перезапуск процесса во время " + marker)
-			match = re.search(r"\b" + re.escape(marker) + r"(?![\d.])", logs)
+			matches = re.findall(r"\b" + re.escape(marker) + r"(?![\d.])", logs)
 			tap = re.search(r"\b" + button + r"\s+(\d+)\s+(\d+)\b", logs) if button else None
-			if match and (not button or tap):
+			if len(matches) >= occurrence and (not button or tap):
 				time.sleep(2)
 				if button == "OSADA_TAP_SOLO":
 					dismiss_immersive()
-				size = frame(marker.split()[0])
+				size = frame(marker.split()[0] + (f"-{occurrence}" if occurrence > 1 else ""))
 				if tap:
 					x, y = map(int, tap.groups())
 					if not (0 < x < size[0] and 0 < y < size[1]):
@@ -129,19 +129,23 @@ def android(apk: Path, serial: str, evidence: Path) -> None:
 	wait("OSADA_SOLO_READY " + version, "OSADA_TAP_PLAN")
 	wait("OSADA_PLAN_OPEN")
 	shell("input", "keyevent", "KEYCODE_BACK")
-	wait("OSADA_PLAN_CLOSED")
+	wait("OSADA_PLAN_CLOSED", "OSADA_TAP_PAUSE")
+	wait("OSADA_TAP_PAUSE_SETTINGS", "OSADA_TAP_PAUSE_SETTINGS")
+	wait("OSADA_TAP_SETTINGS_BACK", "OSADA_TAP_SETTINGS_BACK")
+	wait("OSADA_TAP_RESUME", "OSADA_TAP_RESUME")
+	wait("OSADA_RESUMED")
 	shell("input", "keyevent", "KEYCODE_HOME")
 	time.sleep(2)
 	if launch() != pid:
 		raise SystemExit("При возврате Android заново запустил игру")
-	wait("OSADA_TAP_RESUME", "OSADA_TAP_RESUME")
-	wait("OSADA_RESUMED")
+	wait("OSADA_TAP_RESUME", "OSADA_TAP_RESUME", 2)
+	wait("OSADA_RESUMED", occurrence=2)
 	frame("resume")
 	logs = adb("logcat", "-d", "--pid=" + pid).decode("utf-8", "replace")
 	(evidence / "game.log").write_text(logs, encoding="utf-8")
 	if ERRORS.search(logs) or shell("pidof", "-s", PACKAGE) != pid:
 		raise SystemExit("Сбой при возврате в игру")
-	print("Android — меню, выбор героя, одиночная партия, план, системный возврат, пауза и продолжение OK")
+	print("Android — меню, выбор героя, одиночная партия, план, системный возврат, пауза кнопкой, настройки, сворачивание и продолжение OK")
 
 
 if __name__ == "__main__":
