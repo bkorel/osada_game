@@ -26,6 +26,7 @@ func _check(ok: bool, what: String) -> void:
 
 func _run() -> void:
 	var host := "lan_host" in OS.get_cmdline_user_args()
+	var slow := "lan_slow" in OS.get_cmdline_user_args()
 	var main := Main.new()
 	main.name = "Main"
 	main._beacon = LocalBeacon.new()
@@ -39,6 +40,9 @@ func _run() -> void:
 	if host:
 		main._open_pick("host")
 		main._on_pick_wait("hero_meshy")
+		if slow:
+			# От входа в мир до отправки match_begin у ведущего нет сетевых кадров.
+			main._game.entered.connect(func() -> void: OS.delay_msec(7500))
 		await process_frame
 		_check(main._lan_role == "host", "Ожидающий ведущий отвечает на поиск")
 		print("LAN_WAIT")
@@ -68,11 +72,18 @@ func _run() -> void:
 			await RenderingServer.frame_post_draw
 			root.get_texture().get_image().save_png(OS.get_environment("OSADA_LAN_SHOT"))
 		main._nearby.pressed.emit()
-	var deadline := Time.get_ticks_msec() + 16000
+	var deadline := Time.get_ticks_msec() + 30000
 	while Time.get_ticks_msec() < deadline:
 		await process_frame
 		if main._game != null and main._game.st.heroes.size() == 2 and main._lan_role.is_empty():
 			_check(host or main._pick_role == "guest", "Два героя в партии, поиск остановлен")
+			if slow:
+				if not host:
+					main._on_pick_go("hero_red")
+				while not main._game._shown and Time.get_ticks_msec() < deadline:
+					await process_frame
+				_check(main._game._shown and main._game.st.heroes.size() == 2, "Оба вошли в день после долгой загрузки")
+				print("LAN_DAY ok")
 			print("LAN_MENU ok")
 			# Хозяин ждёт выхода гостя, пока его выбор героя ещё строится.
 			while host and main._game.st.heroes.size() == 2 and Time.get_ticks_msec() < deadline:
@@ -80,8 +91,7 @@ func _run() -> void:
 			main._drop_pick()
 			main._drop_game()
 			main.queue_free()
-			await process_frame
-			await process_frame
+			await create_timer(0.4).timeout
 			quit(0)
 			return
 	_check(false, "Нет второго героя в лобби")

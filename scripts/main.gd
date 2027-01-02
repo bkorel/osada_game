@@ -278,7 +278,7 @@ func _drop_pick() -> void:
 func _on_pick_go(look: String) -> void:
 	if _pick_role == "guest":
 		if _net != null:
-			_net.rpc_id(1, "lobby_ready")
+			_net.ready_to_play()
 		if _pick != null:
 			_pick.call("hold_button")
 		return

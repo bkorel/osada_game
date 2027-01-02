@@ -183,10 +183,29 @@ func welcome(full: Dictionary, id: int) -> void:
 	welcomed.emit(full, id)
 
 
+## При первом запуске на телефоне сборка двора может занять несколько секунд.
+## В это время поток Godot не успевает подтверждать сетевые пакеты.
+func _allow_loading(id: int) -> void:
+	var enet := multiplayer.multiplayer_peer as ENetMultiplayerPeer
+	if enet == null or id not in multiplayer.get_peers():
+		return
+	var remote := enet.get_peer(id)
+	remote.set_timeout(0, 20000, 30000)
+	await get_tree().create_timer(30.0).timeout
+	if multiplayer.multiplayer_peer == enet and id in multiplayer.get_peers() and enet.get_peer(id) == remote:
+		remote.set_timeout(0, 0, 0)
+
+
+func ready_to_play() -> void:
+	_allow_loading(1)
+	lobby_ready.rpc_id(1)
+
+
 ## Друг на экране выбора нажал «В бой». Анимацию выбора по сети не шлём.
 @rpc("any_peer", "call_remote", "reliable")
 func lobby_ready() -> void:
 	if is_host() and game != null:
+		_allow_loading(multiplayer.get_remote_sender_id())
 		game.begin_match()
 
 
