@@ -4,11 +4,12 @@
 Почти весь билд лежит в одном pck (на Windows он внутри exe). Список хешей
 файлов тогда почти всегда говорит «заменить всё». Здесь файл сравнивается
 по блокам: совпавший кусок копируется из прошлого файла, остальное дописывается.
-Клиент патч пока не скачивает — вложение готовится заранее.
+У Android сравнивается подписанный APK целиком, включая подпись и разметку.
 
 Полный архив:
   Osada-windows.zip — Osada.exe в корне, без установщика.
   Osada-macos.zip — содержимое .app, в корне Contents/, без вложенного Osada.app.
+  Osada.apk — подписанный пакет Android. Команда apk СТАРЫЙ НОВЫЙ ПАТЧ.
 
 Патч (.patch) — тоже zip:
   manifest.json: {"format": "osada-bindiff-1", "files": [ ... ]}
@@ -21,7 +22,7 @@
   байт 2 — конец
 
 Неизменённый файл в патч не входит. Класть файл на релиз нужно, только если
-он меньше половины соответствующего zip: код 0 — патч записан, код 3 — нет.
+он меньше половины соответствующего zip или APK: код 0 — патч записан, код 3 — нет.
 """
 from __future__ import annotations
 
@@ -33,6 +34,7 @@ import struct
 import sys
 import tempfile
 import zipfile
+from pathlib import Path
 
 BLOCK = 4096
 _MOD = 1 << 16
@@ -341,7 +343,7 @@ def _load(root: str) -> dict[str, tuple]:
 	return found
 
 
-def write_patch(old_root: str, new_root: str, out_path: str, zip_size: int) -> int:
+def write_patch(old_root: str, new_root: str, out_path: str, zip_size: int, *, apk: bool = False) -> int:
 	old = _load(old_root)
 	new = _load(new_root)
 	limit = zip_size // 2
@@ -382,6 +384,14 @@ def write_patch(old_root: str, new_root: str, out_path: str, zip_size: int) -> i
 		items.append({"path": name, "op": "diff", "blob": blob_name, "mode": n[2]})
 
 	manifest = {"format": _FORMAT, "files": items}
+	if apk:
+		if not items:
+			return 3
+		manifest.update(
+			base_sha256=hashlib.sha256(old["Osada.apk"][1]).hexdigest(),
+			target_sha256=hashlib.sha256(new["Osada.apk"][1]).hexdigest(),
+			target_size=zip_size,
+		)
 	parent = os.path.dirname(out_path)
 	if parent:
 		os.makedirs(parent, exist_ok=True)
@@ -476,12 +486,45 @@ def cmd_diff(old_zip: str, new_zip: str, out_path: str) -> int:
 		return write_patch(old_root, new_root, out_path, zip_size)
 
 
+def cmd_apk(previous: str, current: str, out_path: str) -> int:
+	"""Сохраняем оригинальную подпись: распаковка и повторная упаковка APK её нарушат."""
+	import shutil
+
+	if not os.path.isfile(current) or not os.path.getsize(current):
+		raise SystemExit("нет нового APK")
+	if not os.path.isfile(previous) or not os.path.getsize(previous):
+		print("патч не кладу: нет предыдущего APK")
+		return 3
+	with tempfile.TemporaryDirectory() as tmp:
+		old = Path(tmp, "old")
+		new = Path(tmp, "new")
+		for folder, src in [(old, previous), (new, current)]:
+			folder.mkdir()
+			shutil.copyfile(src, folder / "Osada.apk")
+			(folder / "Osada.apk").chmod(0o644)
+		patch = str(Path(tmp, "Osada-android.patch"))
+		result = write_patch(str(old), str(new), patch, os.path.getsize(current), apk=True)
+		if result:
+			return result
+		restored = Path(tmp, "restored")
+		apply_patch(str(old), patch, str(restored))
+		if not _same_tree(str(new), str(restored)):
+			raise SystemExit("патч Android не восстановил подписанный APK побайтно")
+		Path(out_path).parent.mkdir(parents=True, exist_ok=True)
+		shutil.move(patch, out_path)
+		return 0
+
+
 def main(argv: list[str]) -> int:
 	if not argv or argv[0] in ("-h", "--help"):
 		print(__doc__)
 		return 0
 	if argv[0] == "--self-test":
 		return _self_test()
+	if argv[0] == "apk":
+		if len(argv) != 4:
+			raise SystemExit("apk: нужны старый APK, новый APK и путь к патчу")
+		return cmd_apk(*argv[1:])
 	if argv[0] == "zip":
 		src = ""
 		out = ""
@@ -563,6 +606,30 @@ def _self_test() -> int:
 		shift_new = b"INSERT-30-BYTES-PADDING!!" + shift_old
 		other_old = rng.randbytes(80000)
 		other_new = rng.randbytes(80000)
+
+		old_apk = Path(tmp, "previous.apk")
+		new_apk = Path(tmp, "current.apk")
+		delta = Path(tmp, "Osada-android.patch")
+		new_apk.write_bytes(new_b)
+		for previous in [None, other_old, bytes(new_b)]:
+			if previous is not None:
+				old_apk.write_bytes(previous)
+			if cmd_apk(str(old_apk), str(new_apk), str(delta)) != 3 or delta.exists():
+				_fail("пустая, другая или идентичная база не должна публиковать патч APK")
+		old_apk.write_bytes(old_b)
+		if cmd_apk(str(old_apk), str(new_apk), str(delta)) != 0:
+			_fail("нет патча APK")
+		with zipfile.ZipFile(delta) as archive:
+			manifest = json.loads(archive.read("manifest.json"))
+			if manifest != {
+				"format": _FORMAT,
+				"base_sha256": hashlib.sha256(old_b).hexdigest(),
+				"target_sha256": hashlib.sha256(new_b).hexdigest(),
+				"target_size": len(new_b),
+				"files": [{"path": "Osada.apk", "op": "diff", "blob": "blobs/0", "mode": 0o644}],
+			} or apply_ops(old_b, archive.read("blobs/0")) != new_b:
+				_fail("неверный манифест или восстановление APK")
+		print("метаданные и побайтовое восстановление APK проверены")
 
 		def tree(path: str, exe: bytes, extra: str | None, link: str | None) -> None:
 			os.makedirs(os.path.join(path, "Contents", "MacOS"), exist_ok=True)

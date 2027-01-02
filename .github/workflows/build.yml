@@ -1,20 +1,25 @@
-# Сборка установщиков и архивов обновления на раннерах GitHub. Локально не гоняется.
-# Запускается только пушем тега build. Имя релиза — номер из Defs.VERSION.
-# Тег build остаётся на этом коммите, предыдущий релиз остаётся под своим именем.
-# На GitHub три последних релиза. Патч кладётся, только если он меньше половины zip.
 name: Сборка
 
 on:
+  pull_request:
   push:
+    branches: ['**']
     tags:
       - build
   # Пуш тега по https сборку не поднимает. Ручной запуск с этого тега — запасной.
   workflow_dispatch:
 
-# Повторный пуш тега не стоит в очереди за предыдущей сборкой.
+permissions:
+  contents: read
+
+# Параллельная проверка ветки не прерывает публикацию тега.
 concurrency:
-  group: build-tag
-  cancel-in-progress: true
+  group: osada-build-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/tags/build' }}
+
+env:
+  PYTHONUTF8: "1"
+  BUILD_TOOLS: "36.0.0"
 
 jobs:
   package:
@@ -31,6 +36,12 @@ jobs:
             editor: Godot_v4.7.1-stable_win64.exe
             preset: Windows Desktop
             export: build/windows/Osada.exe
+          - os: ubuntu-24.04
+            label: Android
+            editor_zip: Godot_v4.7.1-stable_linux.x86_64.zip
+            editor: Godot_v4.7.1-stable_linux.x86_64
+            preset: Android
+            export: build/android/Osada.apk
           # У ARM-машин очередь срывала выпуск. Редактор и экспорт игры остаются Universal.
           - os: macos-15-intel
             label: macOS
@@ -58,6 +69,11 @@ jobs:
             python -m zipfile -e editor.zip .
             python -m zipfile -e templates.tpz tpl
             TPL="${APPDATA}/Godot/export_templates/${VER}.stable"
+          elif [[ "${{ runner.os }}" == "Linux" ]]; then
+            unzip -q editor.zip
+            chmod +x "${{ matrix.editor }}"
+            unzip -q templates.tpz 'templates/android*' -d tpl
+            TPL="$HOME/.local/share/godot/export_templates/${VER}.stable"
           else
             unzip -q editor.zip
             unzip -q templates.tpz -d tpl
@@ -67,19 +83,55 @@ jobs:
           cp -R tpl/templates/. "$TPL/"
           echo "GODOT_BIN=${ROOT}/${{ matrix.editor }}" >> "$GITHUB_ENV"
 
+      - uses: actions/setup-java@v4
+        if: runner.os == 'Linux'
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Подготовка SDK и версии APK
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "build-tools;$BUILD_TOOLS" 'platform-tools'
+          echo "$ANDROID_HOME/build-tools/$BUILD_TOOLS" >> "$GITHUB_PATH"
+          mkdir -p "$HOME/.config/godot"
+          cat > "$HOME/.config/godot/editor_settings-4.7.tres" <<EOF
+          [gd_resource type="EditorSettings" format=3]
+
+          [resource]
+          export/android/java_sdk_path = "$JAVA_HOME"
+          export/android/android_sdk_path = "$ANDROID_HOME"
+          EOF
+          python3 tools/android_version.py
+
       - name: Импорт проекта
+        timeout-minutes: 12
         shell: bash
         run: |
           set -euo pipefail
-          "$GODOT_BIN" --headless --path . --import --quit
+          "$GODOT_BIN" --headless --path . --import --quit 2>&1 | tee "$RUNNER_TEMP/import.log"
+          if grep -E 'SCRIPT ERROR|Parse Error:|Failed to load script' "$RUNNER_TEMP/import.log"; then exit 1; fi
 
-      - name: Экспорт
+      - name: Экспорт для компьютера
+        if: runner.os != 'Linux'
+        timeout-minutes: 12
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p "$(dirname "${{ matrix.export }}")"
-          "$GODOT_BIN" --headless --path . --export-release "${{ matrix.preset }}" "${{ matrix.export }}"
+          "$GODOT_BIN" --headless --path . --export-release "${{ matrix.preset }}" "${{ matrix.export }}" 2>&1 | tee "$RUNNER_TEMP/export.log"
+          if grep -E 'SCRIPT ERROR|Parse Error:|Failed to load script' "$RUNNER_TEMP/export.log"; then exit 1; fi
           test -e "${{ matrix.export }}"
+
+      - name: Экспорт и проверка подписи Android
+        if: runner.os == 'Linux'
+        timeout-minutes: 15
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ github.ref == 'refs/tags/build' && secrets.ANDROID_KEYSTORE_BASE64 || '' }}
+          ANDROID_KEY_ALIAS: ${{ github.ref == 'refs/tags/build' && secrets.ANDROID_KEY_ALIAS || '' }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ github.ref == 'refs/tags/build' && secrets.ANDROID_KEYSTORE_PASSWORD || '' }}
+        run: bash tools/android_ci_export.sh
 
       - name: Установщик Windows
         if: runner.os == 'Windows'
@@ -121,6 +173,22 @@ jobs:
           COPYFILE_DISABLE=1 tar -C "$STAGE" -cf build/upload-mac/Osada-app.tar Osada.app
           test -f build/upload-mac/Osada-app.tar
 
+      - name: Третья ночь из сборки Windows
+        if: runner.os == 'Windows'
+        run: python tools/native_smoke.py build/upload-win/Osada.exe
+
+      - name: Третья ночь из подписанного приложения macOS
+        if: runner.os == 'macOS'
+        run: python3 tools/native_smoke.py "$RUNNER_TEMP/dmg/Osada.app/Contents/MacOS/Osada"
+
+      - name: Артефакт Android
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: osada-Android
+          if-no-files-found: error
+          path: build/android/Osada.apk
+
       - name: Артефакт Windows
         if: runner.os == 'Windows'
         uses: actions/upload-artifact@v4
@@ -137,9 +205,49 @@ jobs:
           if-no-files-found: error
           path: build/upload-mac
 
+  android-smoke:
+    name: Android · ${{ matrix.device }}
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        device: [phone, tablet]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: osada-Android
+          path: build/android
+      - name: Аппаратное ускорение Android
+        run: |
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+      - name: Установка APK, касания и возврат в игру
+        run: bash tools/android_ci_emulator.sh "${{ matrix.device }}"
+      - name: Кадры и логи эмулятора
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: checks-${{ matrix.device }}
+          path: build/evidence
+          retention-days: 7
+
+  release-tests:
+    name: Патчи и пробная публикация без сети
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          python3 tools/make_patch.py --self-test
+          python3 tools/release_plan.py --self-test
+          bash tools/publish_release_test.sh
+
   publish:
     name: Релиз на GitHub
-    needs: package
+    needs: [package, android-smoke, release-tests]
     if: github.ref == 'refs/tags/build'
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -157,6 +265,11 @@ jobs:
           pattern: osada-*
           path: dist
           merge-multiple: false
+
+      - name: Проверка инструментов подписи
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "build-tools;$BUILD_TOOLS"
+          echo "$ANDROID_HOME/build-tools/$BUILD_TOOLS" >> "$GITHUB_PATH"
 
       - name: Опубликовать релиз
         env:

@@ -11,16 +11,23 @@ cd "$(dirname "$0")/.."
 # В workflow_dispatch нет before. План берёт SHA из заметок прошлой выкладки.
 : "${GITHUB_EVENT_BEFORE:=0000000000000000000000000000000000000000}"
 
-test -f dist/osada-Windows/Osada-Setup.exe
-test -f dist/osada-Windows/Osada.exe
-test -f dist/osada-macOS/Osada-macOS.dmg
-test -f dist/osada-macOS/Osada-app.tar
+test -s dist/osada-Windows/Osada-Setup.exe
+test -s dist/osada-Windows/Osada.exe
+test -s dist/osada-macOS/Osada-macOS.dmg
+test -s dist/osada-macOS/Osada-app.tar
+
+if [ ! -s dist/osada-Android/Osada.apk ]; then
+	echo "нет полной сборки Android" >&2
+	exit 1
+fi
 
 VER=$(python3 tools/release_plan.py version scripts/core/defs.gd)
 echo "версия $VER"
 
 rm -rf out work
 mkdir -p out work/mac
+cp dist/osada-Android/Osada.apk out/Osada.apk
+python3 tools/check_android_apk.py "$VER" out/Osada.apk
 
 gh api --paginate --slurp "repos/${GH_REPO}/releases?per_page=100" > out/releases_api.json
 python3 tools/release_plan.py from-api out/releases_api.json > out/releases.json
@@ -47,7 +54,11 @@ try_patch() {
 	local old="$1" new="$2" out="$3"
 	local rc=0
 	set +e
-	python3 tools/make_patch.py diff --old-zip "$old" --new-zip "$new" --out "$out"
+	if [ "$new" = out/Osada.apk ]; then
+		python3 tools/make_patch.py apk "$old" "$new" "$out"
+	else
+		python3 tools/make_patch.py diff --old-zip "$old" --new-zip "$new" --out "$out"
+	fi
 	rc=$?
 	set -e
 	if [ "$rc" -eq 0 ]; then
@@ -66,6 +77,17 @@ mkdir -p work/prev
 if [ -n "$PATCH_FROM" ]; then
 	gh release download "$PATCH_FROM" --dir work/prev --pattern 'Osada-windows.zip' --clobber || true
 	gh release download "$PATCH_FROM" --dir work/prev --pattern 'Osada-macos.zip' --clobber || true
+	# На первом выпуске Android прежнего APK нет. Если же он есть, сбой
+	# загрузки не должен позволить пропустить сверку ключа и versionCode.
+	has_apk=$(jq -r --arg tag "$PATCH_FROM" 'any(flatten[] | select(.tag_name == $tag) | .assets[]?; .name == "Osada.apk")' out/releases_api.json)
+	if [ "$has_apk" = true ]; then
+		gh release download "$PATCH_FROM" --dir work/prev --pattern Osada.apk --clobber || {
+			echo "не загружен предыдущий APK для проверки обновления" >&2
+			exit 1
+		}
+		python3 tools/check_android_apk.py "$VER" out/Osada.apk work/prev/Osada.apk
+		try_patch work/prev/Osada.apk out/Osada.apk out/Osada-android.patch
+	fi
 	try_patch work/prev/Osada-windows.zip out/Osada-windows.zip out/Osada-windows.patch
 	try_patch work/prev/Osada-macos.zip out/Osada-macos.zip out/Osada-macos.patch
 fi
@@ -77,6 +99,14 @@ check_tags() {
 }
 
 mode=$(python3 tools/release_plan.py field out/plan.json mode)
+if [ "$mode" = "replace" ]; then
+	# Под тем же номером нельзя подменить базу патча у тех, кто уже обновился.
+	gh release download build --dir work/prev --pattern Osada.apk --clobber
+	cmp -s work/prev/Osada.apk out/Osada.apk || {
+		echo "тот же номер выпуска, но APK изменился. Повысьте Defs.VERSION" >&2
+		exit 1
+	}
+fi
 drop=$(python3 tools/release_plan.py field out/plan.json drop)
 demote_line=$(python3 tools/release_plan.py field out/plan.json demote)
 check_tags
@@ -89,11 +119,15 @@ if [ -n "$demote_line" ]; then
 fi
 
 files=(
+	out/Osada.apk
 	out/Osada-Setup.exe
 	out/Osada-macOS.dmg
 	out/Osada-windows.zip
 	out/Osada-macos.zip
 )
+if [ -f out/Osada-android.patch ]; then
+	files+=(out/Osada-android.patch)
+fi
 if [ -f out/Osada-windows.patch ]; then
 	files+=(out/Osada-windows.patch)
 fi
