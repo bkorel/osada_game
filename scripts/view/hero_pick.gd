@@ -51,13 +51,13 @@ func release() -> void:
 		_cam.current = false
 
 
-## Хост нажал «Ждать друга»: выбор заперт, на экране адрес для поля «Присоединиться».
+## Хост нажал «Ждать друга»: выбор заперт, на экране адрес для ручного входа.
 func lock(address: String) -> void:
 	_locked = true
 	if _go != null:
 		_go.visible = false
 	if _note != null:
-		_note.text = "Друг вписывает в «Присоединиться»: %s" % address
+		_note.text = "Ждём друга в локальной сети\nАдрес для входа вручную · %s" % address
 		_note.visible = true
 
 

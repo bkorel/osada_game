@@ -35,6 +35,8 @@ extends Node
 const _Mobile := preload("res://scripts/view/mobile_ui.gd")
 const _TitleScene := preload("res://scripts/view/title_scene.gd")
 const _TitleAudio := preload("res://scripts/view/title_audio.gd")
+const _LanBeacon := preload("res://scripts/net/lan_beacon.gd")
+const _LAN_SEARCH := "Поиск игры в локальной сети…"
 const _HeroPick := preload("res://scripts/view/hero_pick.gd")
 const _VictoryScene := preload("res://scripts/view/victory_scene.gd")
 const _ModelAdmin := preload("res://scripts/view/model_admin.gd")
@@ -46,6 +48,12 @@ var _net: NetSession
 var _menu: Control
 var _status: Label
 var _address: LineEdit
+var _beacon := _LanBeacon.new()
+var _lan_role := ""
+var _nearby: Button
+var _next_host: Button
+var _servers := PackedStringArray()
+var _selected_host := ""
 var _args := {}
 var _menu_time := 0.0
 var _menu_shot := false
@@ -225,6 +233,8 @@ func _android_back() -> void:
 
 
 func _join(address: String) -> void:
+	if _net != null:
+		return
 	_left_menu = true
 	_make_net()
 	if _net.join(address) != OK:
@@ -317,7 +327,7 @@ func _on_pick_back() -> void:
 	_build_menu()
 
 
-## Адрес, который друг вписывает в «Присоединиться». Порт у поля свой.
+## Запасной адрес на случай, если роутер не пропускает запросы поиска.
 func _lan_address() -> String:
 	var other := ""
 	for raw in IP.get_local_addresses():
@@ -397,6 +407,7 @@ func _restart() -> void:
 
 
 func _process(dt: float) -> void:
+	_poll_lan()
 	if _pick != null and not _pick_shot and _args.has("pick") and _args.has("shot"):
 		_pick_time += dt
 		if _pick_time >= float(_args.get("at", "3")):
@@ -505,6 +516,7 @@ func _quit() -> void:
 
 
 func _drop_game() -> void:
+	_stop_lan()
 	if _net != null:
 		# Иначе обрыв в том же кадре ещё зовёт sim, который уже уходит.
 		_net.game = null
@@ -523,6 +535,10 @@ func _drop_game() -> void:
 
 
 func _drop_menu() -> void:
+	_stop_lan()
+	_nearby = null
+	_next_host = null
+	_network_page = null
 	_home = null
 	_offer = null
 	_offer_text = null
@@ -698,12 +714,13 @@ func _build_menu() -> void:
 		box.add_child(_button("Продолжить с рассвета", _continue_solo))
 	box.add_child(_button("Играть одному", func() -> void: _open_pick("solo")))
 	box.add_child(_button("Создать игру на двоих", func() -> void: _open_pick("host")))
+	_add_lan_row(box)
 	_address = LineEdit.new()
 	_address.placeholder_text = "адрес хоста, например 192.168.1.20"
 	_address.text = "127.0.0.1"
 	_address.add_theme_font_size_override("font_size", 18)
 	box.add_child(_address)
-	box.add_child(_button("Присоединиться", func() -> void: _join(_address.text.strip_edges())))
+	box.add_child(_button("Войти по адресу", func() -> void: _join(_address.text.strip_edges())))
 	box.add_child(_button("Настройки", func() -> void: _open_settings(_menu, panel)))
 	box.add_child(_button("Выйти", _quit))
 	_status = Label.new()
@@ -746,6 +763,79 @@ func _touch_home(box: VBoxContainer, sub: Label) -> void:
 		_open_settings(_menu, _home)
 
 
+## Отдельная строка поиска не трогает адрес, который игрок вводит вручную.
+func _add_lan_row(box: VBoxContainer) -> void:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 10)
+	box.add_child(row)
+	_nearby = _button(_LAN_SEARCH, _join_nearby)
+	if _Mobile.enabled:
+		_Mobile.button(_nearby, true)
+	_nearby.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_nearby.disabled = true
+	row.add_child(_nearby)
+	_next_host = _button("Ещё", _cycle_host)
+	_next_host.hide()
+	row.add_child(_next_host)
+
+
+func _stop_lan() -> void:
+	_beacon.stop()
+	_lan_role = ""
+	_servers.clear()
+	_selected_host = ""
+	if is_instance_valid(_nearby):
+		_nearby.disabled = true
+		_nearby.text = _LAN_SEARCH
+		_next_host.hide()
+
+
+func _poll_lan() -> void:
+	var role := ""
+	if _net == null and _nearby != null and _nearby.is_visible_in_tree():
+		role = "client"
+	elif _game != null and _game.mode in ["host", "server"] and _game.st != null:
+		if _game.st.heroes.size() < 2 and _game.st.over.is_empty():
+			role = "host"
+	if role != _lan_role:
+		_stop_lan()
+		_lan_role = role
+		if role == "host":
+			_beacon.start_host()
+		elif role == "client" and not _beacon.start_client():
+			_nearby.text = "Поиск недоступен · введите адрес"
+	if role.is_empty():
+		return
+	var live := _beacon.poll()
+	# Не подменяем партию под пальцем, даже если за это время ответил второй ведущий.
+	if role == "client" and live != _servers and not _nearby.button_pressed:
+		_show_hosts(live)
+
+
+func _show_hosts(live: PackedStringArray) -> void:
+	_servers = live
+	if _selected_host not in live:
+		_selected_host = "" if live.is_empty() else live[0]
+	_nearby.disabled = live.is_empty()
+	_nearby.text = _LAN_SEARCH if live.is_empty() else "Войти · " + _selected_host
+	_next_host.visible = live.size() > 1
+
+
+func _cycle_host() -> void:
+	if _servers.size() > 1:
+		_selected_host = _servers[(_servers.find(_selected_host) + 1) % _servers.size()]
+		_show_hosts(_servers)
+
+
+func _join_nearby() -> void:
+	if _selected_host.is_empty() or _net != null:
+		return
+	var address := _selected_host
+	if _Mobile.enabled:
+		_leave_network()
+	_join(address)
+
+
 func _show_network() -> void:
 	_home.hide()
 	if is_instance_valid(_network_page):
@@ -758,13 +848,14 @@ func _show_network() -> void:
 	stack.add_theme_constant_override("separation", 20)
 	_network_page.add_child(stack)
 	stack.add_child(_button("Создать игру", func() -> void: _open_pick("host")))
+	_add_lan_row(stack)
 	_address = LineEdit.new()
 	_address.placeholder_text = "Адрес ведущего, например 192.168.1.20"
 	_address.add_theme_font_size_override("font_size", 29)
 	_address.custom_minimum_size.y = _Mobile.height()
 	_address.text_submitted.connect(func(_text: String) -> void: _address.release_focus())
 	stack.add_child(_address)
-	stack.add_child(_button("Присоединиться", func() -> void:
+	stack.add_child(_button("Войти по адресу", func() -> void:
 		var ip := _address.text.strip_edges()
 		if not ip.is_empty():
 			_leave_network()
@@ -776,6 +867,7 @@ func _show_network() -> void:
 
 
 func _leave_network() -> void:
+	_stop_lan()
 	_network_page.hide()
 	_home.show()
 
