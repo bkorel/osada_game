@@ -17,7 +17,7 @@ const HIGH_SHADOW_SIZE := 4096
 const LOW_SHADOW_SIZE := 2048
 
 ## Действует сразу после смены, до конца запуска.
-static var level := HIGH
+static var level := LOW if OS.has_feature("android") else HIGH
 
 ## Линейная громкость музыки 0…1; ноль — тишина.
 static var music_volume := 0.55
@@ -54,7 +54,7 @@ const LEVELS := {
 static func load_from_disk() -> void:
 	var cfg := ConfigFile.new()
 	if cfg.load(PATH) == OK:
-		level = clampi(int(cfg.get_value("gfx", "level", HIGH)), LOW, HIGH)
+		level = clampi(int(cfg.get_value("gfx", "level", level)), LOW, HIGH)
 		music_volume = clampf(float(cfg.get_value("audio", "music", 0.55)), 0.0, 1.0)
 
 

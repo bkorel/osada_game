@@ -25,12 +25,14 @@ const _RELOAD_Y := 16.0
 const ArmyPanel := preload("res://scripts/view/army_panel.gd")
 const HeroPanel := preload("res://scripts/view/hero_panel.gd")
 const AbilityBar := preload("res://scripts/view/ability_bar.gd")
+const TouchControls := preload("res://scripts/view/touch_controls.gd")
 const PrimaryWeaponButton := preload("res://scripts/view/primary_weapon_button.gd")
 const BATTLE_HELP := "ЛКМ / P — %s · ПКМ / O — выстрел · V — оружие · Пробел — рывок"
 const HELP := "WASD — идти · " + BATTLE_HELP + " · Q — рог · Колесо / − / = — масштаб"
 
 var abilities: AbilityBar
 var primary_button: PrimaryWeaponButton
+var touch: TouchControls
 var ranged_primary := false
 var gather_dir := Vector3.ZERO
 var shoot_only := false
@@ -184,6 +186,8 @@ class Roster:
 	var _order := ""
 	var _archers := PackedStringArray()
 	var _choices := 0
+	var touch := false
+	var inset := Vector2.ZERO
 	var _t := 0.0
 
 	func _ready() -> void:
@@ -223,7 +227,7 @@ class Roster:
 		if shared:
 			h += _row_span(_archers)
 		# На низком экране под списком должны помещаться приёмы и мастерство.
-		_battle = st.is_night() and st.over == "" and _hover_time < HOVER_DELAY
+		_battle = touch or (st.is_night() and st.over == "" and _hover_time < HOVER_DELAY)
 		_compact = _battle or PANEL_TOP + h + 220.0 > screen_height
 		var width := PANEL_W
 		if _compact:
@@ -236,9 +240,9 @@ class Roster:
 				h += COMPACT_ROW
 		elif shared:
 			_show.append({"kind": "archer", "lines": _archers, "training": false})
-		offset_left = -20.0 - width
-		offset_right = -20.0
-		offset_top = PANEL_TOP
+		offset_left = -20.0 - inset.x - width
+		offset_right = -20.0 - inset.x
+		offset_top = PANEL_TOP + inset.y
 		offset_bottom = offset_top + h
 		_update_opacity(dt)
 
@@ -594,7 +598,9 @@ func _notification(what: int) -> void:
 		label.self_modulate.a = alpha
 
 
-func setup(p_state: GameState, p_fog: FogView, p_id: int) -> void:
+func setup(p_state: GameState, p_fog: FogView, p_id: int, touch_enabled := false) -> void:
+	if touch_enabled:
+		touch = TouchControls.new()
 	st = p_state
 	_fog = p_fog
 	my_id = p_id
@@ -884,7 +890,7 @@ func setup(p_state: GameState, p_fog: FogView, p_id: int) -> void:
 	_depot_title = _label(20, INK)
 	_depot_hint = _label(17, DIM)
 	var keys := _label(15, DIM)
-	keys.text = "ЛКМ — построить   ·   WASD или миникарта — обзор   ·   Esc / ПКМ — отмена"
+	keys.text = "Коснитесь земли для выбора места · Стик или миникарта для обзора" if touch else "ЛКМ — построить   ·   WASD или миникарта — обзор   ·   Esc / ПКМ — отмена"
 	for label: Label in [_depot_title, _depot_hint, keys]:
 		label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		depot_box.add_child(label)
@@ -953,20 +959,43 @@ func setup(p_state: GameState, p_fog: FogView, p_id: int) -> void:
 	_tip_box.add_theme_constant_override("separation", 2)
 	content.add_child(_tip_box)
 	_tip_repair = _label(16, Color("ffdb88"))
-	_tip_repair.text = "[R]  Цель ремонта"
+	_tip_repair.text = "Цель ремонта" if touch else "[R]  Цель ремонта"
 	_tip_repair.hide()
 	content.add_child(_tip_repair)
 	# При смене текста контейнер может уточнить размер уже после hover_tip.
 	_tip.resized.connect(_place_tip)
 	bottom.sort_children.connect(_place_tip)
 
+	if touch:
+		root.add_child(touch)
+		_roster.touch = true
+		hero_panel.hide()
+		_help.hide()
+		_prompts.hide()
+		abilities.hide()
+		primary_button.hide()
+		# Под сообщением оставляем место для ряда приёмов и стройки.
+		var layout := func() -> void:
+			var area := touch.safe
+			var inset := root.size - area.end
+			left.position = area.position + Vector2(16, 14)
+			minimap.position = Vector2(area.end.x - 236, area.position.y + 18)
+			_roster.inset = Vector2(inset.x, area.position.y)
+			top.position.y = area.position.y + 10
+			bottom.offset_bottom = -inset.y - 292.0 * touch._scale
+		touch.resized.connect(layout)
+		layout.call()
+		for label: Label in [_harvest, _carry, goal, tale, _soul_text, _sub, _horn]:
+			label.add_theme_font_size_override("font_size", 20)
 	_setup_choice(root)
 	_gear = HeroPanel.new()
+	_gear.touch = touch != null
 	_gear.hide()
 	root.add_child(_gear)
 	_gear.requested.connect(growth_requested.emit)
 	_gear.closed.connect(close_choice)
 	_army = ArmyPanel.new()
+	_army.touch = touch != null
 	_army.hide()
 	root.add_child(_army)
 	_army.requested.connect(army_requested.emit)
@@ -994,8 +1023,8 @@ func _setup_choice(root: Control) -> void:
 		if kind in Defs.CANNONS:
 			continue
 		var button := Button.new()
-		button.custom_minimum_size = Vector2(410, 84)
-		button.add_theme_font_size_override("font_size", 17)
+		button.custom_minimum_size = Vector2(590, 120) if touch else Vector2(410, 84)
+		button.add_theme_font_size_override("font_size", 22 if touch else 17)
 		var focus := StyleBoxFlat.new()
 		focus.bg_color = Color(0.9, 0.65, 0.2, 0.12)
 		focus.border_color = Color("edbd68")
@@ -1010,6 +1039,14 @@ func _setup_choice(root: Control) -> void:
 	help.text = "На карте — дальность без учёта преград.\nКрасным отмечена мёртвая зона.\n↑ ↓  Выбор      Enter  Установить      Esc  Отмена"
 	help.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(help)
+	if touch:
+		help.text = help.text.get_slice("\n↑", 0)
+		var cancel := Button.new()
+		cancel.text = "Отмена"
+		cancel.custom_minimum_size.y = 106
+		cancel.add_theme_font_size_override("font_size", 24)
+		cancel.pressed.connect(close_choice)
+		box.add_child(cancel)
 
 
 func _place_primary() -> void:
@@ -1191,6 +1228,8 @@ func number_panels() -> Array[Control]:
 
 
 func over_panel(at: Vector2) -> bool:
+	if touch and touch.visible and touch.target(at) != "":
+		return true
 	# При выборе места для мини-склада нужна вся свободная часть карты.
 	if choice_open() and not placing_depot():
 		return true
@@ -1318,8 +1357,8 @@ func close_choice() -> void:
 	_choice.hide()
 	_gear.hide()
 	_army.hide()
-	_prompts.show()
-	_help.show()
+	_prompts.visible = touch == null
+	_help.visible = touch == null
 	choice_closed.emit()
 
 
@@ -1533,7 +1572,7 @@ func bell() -> void:
 
 func dawn() -> void:
 	_dawn_text.text = plan.dawn()
-	_dawn_hint.text = "Рассвет  ·  [Tab] План двора"
+	_dawn_hint.text = "Рассвет  ·  План двора" if touch else "Рассвет  ·  [Tab] План двора"
 	if not st.night_report.is_empty():
 		_dawn_hint.text += "  →  Итоги ночи %d" % st.night_report.night
 	_dawn_t = 6.0
@@ -2071,9 +2110,16 @@ func _process(dt: float) -> void:
 	_refresh_bag_hint(h, carried, capacity, dt)
 	_place_gather_mark(gather)
 	_refresh_enchant(h)
-	primary_button.visible = _can_switch_primary(h)
-	abilities.refresh(st, h, choice_open() or st.over != "")
-	if not choice_open():
+	if touch:
+		if h == null or not h.alive or h.mount >= 0 or choice_open() or st.over != "" \
+				or (abilities.selected in [1, 2, 3] and not HeroTechniques.ready(h, abilities.selected)) \
+				or (abilities.selected == 4 and not st.can_cast_spell(h)):
+			abilities.selected = 0
+		touch.refresh(self, h)
+	else:
+		primary_button.visible = _can_switch_primary(h)
+		abilities.refresh(st, h, choice_open() or st.over != "")
+	if not touch and not choice_open():
 		_prompts.visible = abilities.selected == 0
 		if abilities.selected == 4:
 			_help.text = "ЛКМ по видимой земле — применить заклинание · Esc / ПКМ — отменить"
@@ -2102,6 +2148,8 @@ func _process(dt: float) -> void:
 		_sub.text = "до заката %d:%02d" % [left / 60, left % 60]
 		_clock.add_theme_color_override("font_color", INK if left > Defs.BELL_BEFORE else Color(1.0, 0.7, 0.4))
 	_horn.text = st.horn_offer(my_id).text
+	if touch:
+		_horn.text = _horn.text.replace("Q — ", "Рог · ")
 	_horn.visible = _horn.text != ""
 	_update_escort_time()
 	# Предупреждение видно весь отсчёт, даже если на экране уже есть сообщение о бое.
@@ -2321,6 +2369,10 @@ func _update_prompts(h: GameState.Hero, got: Dictionary) -> void:
 	# перекрываем его подсказкой дальней вышки. Стройка под ногами выше.
 	if lines.is_empty() and _toast_t <= 0.0:
 		_watch_prompt(h, lines)
+	if touch:
+		touch.prompts = lines
+		touch.revive = opts.has("revive")
+		return
 	while _prompts.get_child_count() < lines.size():
 		var label := _label(19, INK)
 		label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER

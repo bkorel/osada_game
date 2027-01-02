@@ -68,6 +68,9 @@ static func site_for(opts: Dictionary) -> GameState.Struct:
 	return site if site.kind == "workshop" else null
 
 
+var touch := false
+
+
 func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	color = Color("100c0985")
@@ -121,6 +124,8 @@ func _ready() -> void:
 	_decoy = _button(footer, "", 520, 42)
 	_decoy.add_theme_font_size_override("font_size", 18)
 	_decoy.tooltip_text = "Плотники поставят обманку у южных ворот.\nНочью зажгите фонарь [E] перед первым налётом.\nОгонь горит %d с. Успейте, и Феникс опустится под мечи на %d с." % [Defs.DECOY_BURN, Defs.DECOY_HOLD]
+	if touch:
+		_decoy.tooltip_text = _decoy.tooltip_text.replace(" [E]", "")
 	_decoy.pressed.connect(_buy_decoy)
 	_close = _button(footer, "Закрыть   ·   Esc", 230, 42)
 	_close.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
@@ -149,6 +154,8 @@ func _ready() -> void:
 func _fit_panel() -> void:
 	# Высоту задаёт окно, длинный список бойцов прокручивается внутри вкладки.
 	var limit := Vector2(1200, 736) if _tabs.visible else Vector2(1062, 0)
+	if touch:
+		limit = Vector2(1300, 848) if _tabs.visible else Vector2(1120, 0)
 	_main.custom_minimum_size = (size - Vector2(24, 24)).clamp(Vector2.ZERO, limit)
 
 
@@ -189,8 +196,12 @@ func _style(fill: Color, edge: Color) -> StyleBoxFlat:
 
 func _button(parent: Control, text: String, width: int, height: int) -> Button:
 	var button := Button.new()
-	button.text = text
+	button.text = text.trim_suffix("   ·   Esc") if touch else text
 	button.custom_minimum_size = Vector2(width, height)
+	if touch:
+		button.custom_minimum_size.y = maxf(height, 100)
+		if width == 40:
+			button.custom_minimum_size.x = 106
 	button.add_theme_font_size_override("font_size", 20)
 	button.add_theme_color_override("font_color", INK)
 	button.add_theme_color_override("font_disabled_color", Color("ad9e88"))
@@ -205,7 +216,7 @@ func _button(parent: Control, text: String, width: int, height: int) -> Button:
 
 func _tab(main: VBoxContainer, group: ButtonGroup, page: VBoxContainer, text: String) -> Button:
 	var tab := _button(_tabs, text, 0, 44)
-	tab.add_theme_font_size_override("font_size", 17)
+	tab.add_theme_font_size_override("font_size", 21 if touch else 17)
 	tab.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	tab.toggle_mode = true
 	tab.button_group = group

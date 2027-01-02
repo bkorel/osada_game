@@ -7,6 +7,7 @@ signal go(look: String)
 signal wait_friend(look: String)
 signal cancelled
 
+const _Mobile := preload("res://scripts/view/mobile_ui.gd")
 const PortraitPose := preload("res://scripts/view/hero_portrait_pose.gd")
 const _GAP := 5.0
 const _TITLES := {
@@ -383,6 +384,12 @@ func _build_ui() -> void:
 		plaque.content_margin_bottom = 9
 		panel.add_theme_stylebox_override("panel", plaque)
 		root.add_child(panel)
+		if _Mobile.enabled:
+			panel.mouse_filter = Control.MOUSE_FILTER_STOP
+			panel.gui_input.connect(func(event: InputEvent) -> void:
+				if event is InputEventMouseButton and event.pressed:
+					_choose(look)
+			)
 		_plaques[look] = panel
 		var column := VBoxContainer.new()
 		column.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -432,12 +439,26 @@ func _build_ui() -> void:
 	_go = _button(go_text, _on_go)
 	row.add_child(_go)
 	row.add_child(_button("Назад", _on_back))
+	if _Mobile.enabled:
+		row.offset_left = -420
+		row.offset_right = 420
+		row.offset_top = -_Mobile.height() - 34
+		row.offset_bottom = -34
+		note.offset_top = row.offset_top - 82
+		note.offset_bottom = row.offset_top - 4
+		note.add_theme_font_size_override("font_size", 28)
+		_Mobile.log_button(_go, "GO")
 
 
 func _button(text: String, action: Callable) -> Button:
 	var b := Button.new()
 	b.text = text
 	b.custom_minimum_size = Vector2(210, 52)
+	if _Mobile.enabled:
+		_Mobile.button(b, action == _on_go)
+		b.custom_minimum_size.x = 360
+		b.pressed.connect(action)
+		return b
 	b.add_theme_font_size_override("font_size", 22)
 	for state: String in ["normal", "hover", "pressed", "disabled"]:
 		var panel := StyleBoxFlat.new()

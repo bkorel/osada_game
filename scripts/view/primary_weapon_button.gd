@@ -10,6 +10,7 @@ const STEEL := Color("8ba6c8")
 const SILVER := Color("e6faff")
 
 var _ranged := false
+var icon_only := false
 
 
 func _init() -> void:
@@ -63,7 +64,8 @@ func _draw() -> void:
 	else:
 		_draw_sword()
 	draw_set_transform(Vector2.ZERO, 0, Vector2.ONE)
-	_draw_key(k)
+	if not icon_only:
+		_draw_key(k)
 	if disabled:
 		draw_rect(Rect2(Vector2(2, 2), size - Vector2(4, 4)), Color("17151399"))
 

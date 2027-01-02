@@ -1,6 +1,7 @@
 extends Node
 ## Вход в игру: меню и запуск партии.
 ## Ключи запуска (после «--»): solo, host, join=адрес, server, seed=число.
+## touch (сенсорная раскладка), также на компьютере для проверки.
 ## Для проверки: shot=путь at=секунды (снимок и выход), night (сразу ночь), day=N (начать с дня N, от 1 до числа ночей),
 ## reveal (без тумана), cam=x,z,масштаб, hero=x,z,масштаб (поставить героя), auto=catapult|ballista|chop|mine|fight|keys|horn|die (сценарий без игрока),
 ## army (казармы мечников и лучников построены, склад полон, по шесть бойцов уже стоят),
@@ -31,6 +32,7 @@ extends Node
 ## perf (раз в секунду статистика длины кадра, кадры длиннее 33 мс — строкой сразу).
 ## models (просмотр моделей из assets/models без партии: ряд копий, обзор, свет, анимации; model=имя ставит её сразу; вместе с shot= и at= снимает кадр и выходит).
 
+const _Mobile := preload("res://scripts/view/mobile_ui.gd")
 const _TitleScene := preload("res://scripts/view/title_scene.gd")
 const _TitleAudio := preload("res://scripts/view/title_audio.gd")
 const _HeroPick := preload("res://scripts/view/hero_pick.gd")
@@ -52,6 +54,9 @@ var _victory_time := 0.0
 var _victory_shot := false
 var _pause: CanvasLayer
 var _home: Control
+var _network_page: Control
+var _settings_back: Button
+var _versions_back: Button
 var _offer: Control
 var _offer_text: Label
 var _offer_update: Button
@@ -72,6 +77,9 @@ func _ready() -> void:
 	for a in OS.get_cmdline_user_args():
 		var kv := a.trim_prefix("--").split("=", true, 1)
 		_args[kv[0]] = kv[1] if kv.size() > 1 else "1"
+	if OS.has_feature("android"):
+		get_tree().quit_on_go_back = false
+		DisplayServer.screen_set_orientation(DisplayServer.SCREEN_SENSOR_LANDSCAPE)
 	GfxSettings.load_from_disk()
 	if _args.has("gfx"):
 		GfxSettings.set_level_key(String(_args["gfx"]))
@@ -161,9 +169,59 @@ func _start(mode: String, dawn: Dictionary = {}) -> void:
 		_game.start(mode, _seed())
 	else:
 		_game.resume_solo(dawn.sim, dawn.local)
+	if mode == "solo" and OS.has_feature("android"):
+		_report_solo(_game)
 	if mode == "solo" and _args.has("pause"):
 		_game.ready_view()
 		_open_pause()
+
+
+func _report_solo(game: Game) -> void:
+	while is_instance_valid(game) and game == _game and not game._shown:
+		await get_tree().process_frame
+	if is_instance_valid(game) and game == _game:
+		await RenderingServer.frame_post_draw
+		if not is_instance_valid(game) or game != _game:
+			return
+		var pad := game.hud.touch
+		if pad != null and pad.rects.has("plan"):
+			var point: Vector2 = pad.get_viewport().get_screen_transform() * pad.get_global_transform_with_canvas() * pad.rects.plan.get_center()
+			print("OSADA_TAP_PLAN ", roundi(point.x), " ", roundi(point.y))
+		print("OSADA_SOLO_READY ", Defs.VERSION)
+
+
+func _notification(what: int) -> void:
+	if not OS.has_feature("android") or not is_inside_tree():
+		return
+	if what == NOTIFICATION_APPLICATION_PAUSED:
+		if _game != null and _game.st != null and _game._shown:
+			# При рассылке уведомления дерево временно запрещает добавлять окно.
+			_open_pause.call_deferred()
+	if what == NOTIFICATION_WM_GO_BACK_REQUEST:
+		_android_back.call_deferred()
+
+
+func _android_back() -> void:
+	for back in [_versions_back, _settings_back]:
+		if is_instance_valid(back) and back.is_visible_in_tree():
+			back.pressed.emit()
+			return
+	if _pause != null:
+		_close_pause()
+	elif _pick != null:
+		_on_pick_back()
+	elif _offer != null:
+		if not _updating:
+			_dismiss_update()
+	elif is_instance_valid(_network_page) and _network_page.visible:
+		_leave_network()
+	elif _game != null:
+		if _game.has_method("touch_back") and _game.call("touch_back"):
+			return
+		if _game.mode == "solo" and _game.st != null and _game._shown:
+			_open_pause()
+	elif _menu != null:
+		_quit()
 
 
 func _join(address: String) -> void:
@@ -403,7 +461,9 @@ func _open_pause() -> void:
 	title.add_theme_color_override("font_color", Color(0.96, 0.9, 0.76))
 	_menu_outline(title, 10)
 	box.add_child(title)
-	box.add_child(_button("Продолжить", _close_pause))
+	var resume := _button("Продолжить", _close_pause)
+	box.add_child(resume)
+	_Mobile.log_button(resume, "RESUME")
 	box.add_child(_button("Настройки", func() -> void: _open_settings(hold, panel)))
 	box.add_child(_button("Заново", _replay))
 	box.add_child(_button("В главное меню", _to_menu))
@@ -422,6 +482,8 @@ func _close_pause() -> void:
 	_pause.set_process_input(false)
 	_pause.queue_free()
 	_pause = null
+	if OS.has_feature("android"):
+		print("OSADA_RESUMED")
 
 
 ## Та же одиночная партия с тем же зерном и теми же ключами запуска.
@@ -513,13 +575,16 @@ func _open_update_offer(version: String, url: String) -> void:
 	_menu_outline(title, 10)
 	box.add_child(title)
 	var sub := Label.new()
-	sub.text = "Есть версия %s." % version
+	sub.text = "Установить версию %s через Android?" % version if _Mobile.enabled else "Есть версия %s." % version
 	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	sub.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	sub.custom_minimum_size = Vector2(440, 0)
 	sub.add_theme_font_size_override("font_size", 18)
 	sub.add_theme_color_override("font_color", Color(0.86, 0.82, 0.74))
 	_menu_outline(sub, 5)
+	if _Mobile.enabled:
+		sub.add_theme_font_size_override("font_size", 27)
+		sub.custom_minimum_size.x = 760
 	box.add_child(sub)
 	_offer_text = sub
 	var notes := ""
@@ -556,6 +621,10 @@ func _on_update_failed(reason: String) -> void:
 
 
 func _on_update_ready() -> void:
+	if OS.has_feature("android"):
+		# При отмене системного диалога вернёмся в прежнюю игру.
+		_close_offer()
+		return
 	get_tree().quit()
 
 
@@ -594,7 +663,7 @@ func _build_menu() -> void:
 	var version := Label.new()
 	version.text = "Версия %s" % Defs.VERSION
 	version.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	version.add_theme_font_size_override("font_size", 18)
+	version.add_theme_font_size_override("font_size", 30 if _Mobile.enabled else 18)
 	version.add_theme_color_override("font_color", Color(0.96, 0.9, 0.76))
 	_menu_outline(version, 5)
 	_menu.add_child(version)
@@ -622,6 +691,9 @@ func _build_menu() -> void:
 	sub.add_theme_color_override("font_color", Color(0.86, 0.82, 0.74))
 	_menu_outline(sub, 5)
 	box.add_child(sub)
+	if _Mobile.enabled:
+		_touch_home(box, sub)
+		return
 	if FileAccess.file_exists(_SoloSave.PATH):
 		box.add_child(_button("Продолжить с рассвета", _continue_solo))
 	box.add_child(_button("Играть одному", func() -> void: _open_pick("solo")))
@@ -643,6 +715,66 @@ func _build_menu() -> void:
 		_open_versions(_menu, panel)
 	elif _args.has("settings"):
 		_open_settings(_menu, panel)
+
+
+func _touch_home(box: VBoxContainer, sub: Label) -> void:
+	var small := _Mobile.compact()
+	box.custom_minimum_size.x = 750 if small else 650
+	box.add_theme_constant_override("separation", 16)
+	sub.add_theme_font_size_override("font_size", 28 if small else 25)
+	sub.custom_minimum_size.x = box.custom_minimum_size.x
+	if FileAccess.file_exists(_SoloSave.PATH):
+		box.add_child(_button("Продолжить с рассвета", _continue_solo))
+	var solo := _button("Играть одному", func() -> void: _open_pick("solo"))
+	_Mobile.button(solo, true)
+	box.add_child(solo)
+	box.add_child(_button("Играть вдвоём", _show_network))
+	box.add_child(_button("Настройки", func() -> void: _open_settings(_menu, _home)))
+	_status = Label.new()
+	_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_status.add_theme_font_size_override("font_size", 26)
+	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_status.add_theme_color_override("font_color", Color("#ffb273"))
+	box.add_child(_status)
+	_Mobile.log_button(solo, "SOLO")
+	if _args.has("versions"):
+		_open_versions(_menu, _home)
+	elif _args.has("settings"):
+		_open_settings(_menu, _home)
+
+
+func _show_network() -> void:
+	_home.hide()
+	if is_instance_valid(_network_page):
+		_network_page.show()
+		return
+	_network_page = _menu_panel()
+	_menu.add_child(_network_page)
+	var stack := VBoxContainer.new()
+	stack.custom_minimum_size.x = 740
+	stack.add_theme_constant_override("separation", 20)
+	_network_page.add_child(stack)
+	stack.add_child(_button("Создать игру", func() -> void: _open_pick("host")))
+	_address = LineEdit.new()
+	_address.placeholder_text = "Адрес ведущего, например 192.168.1.20"
+	_address.add_theme_font_size_override("font_size", 29)
+	_address.custom_minimum_size.y = _Mobile.height()
+	_address.text_submitted.connect(func(_text: String) -> void: _address.release_focus())
+	stack.add_child(_address)
+	stack.add_child(_button("Присоединиться", func() -> void:
+		var ip := _address.text.strip_edges()
+		if not ip.is_empty():
+			_leave_network()
+			_join(ip)
+		else:
+			_address.grab_focus()
+	))
+	stack.add_child(_button("Назад", _leave_network))
+
+
+func _leave_network() -> void:
+	_network_page.hide()
+	_home.show()
 
 
 func _menu_outline(label: Label, size: int) -> void:
@@ -675,7 +807,7 @@ func _menu_panel() -> PanelContainer:
 	panel.grow_horizontal = Control.GROW_DIRECTION_BOTH
 	panel.grow_vertical = Control.GROW_DIRECTION_BOTH
 	var style := StyleBoxFlat.new()
-	style.bg_color = Color(0.04, 0.045, 0.06, 0.58)
+	style.bg_color = Color(0.04, 0.045, 0.06, 0.84 if _Mobile.enabled else 0.58)
 	style.set_corner_radius_all(12)
 	style.content_margin_left = 32
 	style.content_margin_right = 32
@@ -696,6 +828,8 @@ func _button(text: String, action: Callable) -> Button:
 	b.custom_minimum_size = Vector2(0, 48)
 	b.add_theme_font_size_override("font_size", 22)
 	b.pressed.connect(action)
+	if _Mobile.enabled:
+		_Mobile.button(b)
 	return b
 
 
@@ -723,8 +857,16 @@ func _open_settings(host: Control, back_to: Control) -> void:
 	sub.add_theme_color_override("font_color", Color(0.86, 0.82, 0.74))
 	_menu_outline(sub, 5)
 	box.add_child(sub)
+	var choices: Container = box
+	if _Mobile.enabled:
+		choices = HBoxContainer.new()
+		choices.add_theme_constant_override("separation", 12)
+		box.add_child(choices)
+		sub.add_theme_font_size_override("font_size", 27)
 	for lvl in [GfxSettings.HIGH, GfxSettings.MED, GfxSettings.LOW]:
-		box.add_child(_button(_gfx_label(lvl), func() -> void: _pick_gfx(lvl, host, panel, back_to)))
+		var choice := _button(_gfx_label(lvl), func() -> void: _pick_gfx(lvl, host, panel, back_to))
+		choice.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		choices.add_child(choice)
 	var music_label := Label.new()
 	music_label.text = "Музыка"
 	music_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -737,14 +879,15 @@ func _open_settings(host: Control, back_to: Control) -> void:
 	slider.max_value = 1.0
 	slider.step = 0.05
 	slider.value = GfxSettings.music_volume
-	slider.custom_minimum_size = Vector2(0, 28)
+	slider.custom_minimum_size = Vector2(0, 86 if _Mobile.enabled else 28)
 	slider.value_changed.connect(_on_music_volume)
 	box.add_child(slider)
 	box.add_child(_button("Версии", func() -> void: _open_versions(host, panel)))
-	box.add_child(_button("Назад", func() -> void:
+	_settings_back = _button("Назад", func() -> void:
 		panel.queue_free()
 		back_to.visible = true
-	))
+	)
+	box.add_child(_settings_back)
 
 
 ## Три последние выкладки на той же панели, что и графика. Назад — снова настройки.
@@ -774,12 +917,13 @@ func _open_versions(host: Control, back_to: Control) -> void:
 	slot.name = "Slot"
 	box.add_child(slot)
 	_fill_version_slot(slot)
-	box.add_child(_button("Назад", func() -> void:
+	_versions_back = _button("Назад", func() -> void:
 		_versions_panel = null
 		panel.queue_free()
 		if is_instance_valid(back_to):
 			back_to.visible = true
-	))
+	)
+	box.add_child(_versions_back)
 
 
 func _on_releases_ready() -> void:

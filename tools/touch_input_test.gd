@@ -1,0 +1,308 @@
+extends SceneTree
+## После импорта: -s tools/touch_input_test.gd [-- каталог_кадров].
+## Два пальца проходят через Viewport, команды исполняет настоящая одиночная партия.
+
+class Match extends Game:
+	var log: Array[Array] = []
+
+	func _cmd(cmd: Array) -> void:
+		log.append(cmd)
+		super._cmd(cmd)
+
+var game := Match.new()
+var t: Hud.TouchControls
+var h: GameState.Hero
+var failures := 0
+
+
+func _initialize() -> void:
+	_run.call_deferred()
+
+
+func _assert(ok: bool, what: String) -> void:
+	if not ok:
+		failures += 1
+		printerr("ОШИБКА ", what)
+	else:
+		print("Проверено · ", what)
+
+
+func _finger(index: int, at: Vector2, down: bool, cancel := false) -> void:
+	var event := InputEventScreenTouch.new()
+	event.index = index
+	event.position = at
+	event.pressed = down
+	event.canceled = cancel
+	root.push_input(event, true)
+
+
+func _drag(index: int, at: Vector2) -> void:
+	var event := InputEventScreenDrag.new()
+	event.index = index
+	event.position = at
+	root.push_input(event, true)
+
+
+func _click(point: Vector2) -> void:
+	for down: bool in [true, false]:
+		var mouse := InputEventMouseButton.new()
+		mouse.device = InputEvent.DEVICE_ID_EMULATION
+		mouse.button_index = MOUSE_BUTTON_LEFT
+		mouse.position = point
+		mouse.pressed = down
+		root.push_input(mouse, true)
+
+
+func _tap(id: String) -> void:
+	if not t.rects.has(id):
+		_assert(false, "Не найдена кнопка " + id)
+		return
+	var at := t.rects[id].get_center()
+	_finger(1, at, true)
+	_finger(1, at, false)
+	_tick()
+
+
+func _tick() -> void:
+	game._input_frame(0.016)
+	t.next_frame()
+	game.hud._process(0.016)
+
+
+func _shot(name: String) -> void:
+	await process_frame
+	await process_frame
+	await RenderingServer.frame_post_draw
+	var args := OS.get_cmdline_user_args()
+	if args.size() > 0:
+		var path := args[0].path_join(name + ".png")
+		var im := root.get_texture().get_image()
+		_assert(im.save_png(path) == OK, "Кадр %s %s" % [name, im.get_size()])
+
+
+func _layout(screen: String) -> void:
+	var fits := true
+	for id in t.rects:
+		if not t.safe.encloses(t.rects[id]):
+			fits = false
+		for other in t.rects:
+			if id != other and t.rects[id].intersects(t.rects[other]):
+				fits = false
+				printerr("Пересечение ", id, " и ", other)
+	_assert(fits, "%s %s · все кнопки в пределах экрана и без пересечений" % [screen, t.safe.size])
+
+
+func _run() -> void:
+	preload("res://scripts/view/mobile_ui.gd").enabled = true
+	root.content_scale_mode = Window.CONTENT_SCALE_MODE_CANVAS_ITEMS
+	root.content_scale_aspect = Window.CONTENT_SCALE_ASPECT_EXPAND
+	root.content_scale_size = Vector2i(1600, 900)
+	root.size = Vector2i(2340, 1080)
+	root.add_child(game)
+	game.args = {"touch": "1"}
+	game.start("solo", 7)
+	t = game.hud.touch
+	h = game.st.heroes[1]
+	for i in 5:
+		await process_frame
+	game.set_process(false)
+	_tick()
+	await _shot("телефон")
+	_layout("Телефон")
+	var left := t.rects.move.get_center()
+	var right := t.rects.attack.get_center()
+	var center := root.get_visible_rect().get_center()
+	game._cam_yaw = PI / 2
+	_finger(0, left, true)
+	_drag(0, left + Vector2.UP * 70)
+	_finger(4, right, true)
+	_drag(4, right + Vector2.RIGHT * 70)
+	_tick()
+	_assert(game._movement_input().is_equal_approx(Vector3.LEFT), "Направление шага при повороте камеры на 90°")
+	_assert(game.log.size() == 1 and game.log[0][0] == "atk" and game.log[0][1].is_equal_approx(Vector3.FORWARD), "Второй палец бьёт вправо от шага")
+	_finger(4, right, false, true)
+	_tick()
+	_assert(t.move_dir != Vector2.ZERO and not t.held(KEY_P), "Отмена атаки не отпускает левый стик")
+	_finger(0, t.rects.horn.get_center(), false)
+	_assert(t.move_dir == Vector2.ZERO and game.log.size() == 1, "Отпускание стика над рогом не меняет день")
+	game.log.clear()
+	game._cam_yaw = 0
+	for down: bool in [true, false]:
+		var mouse := InputEventMouseButton.new()
+		mouse.device = InputEvent.DEVICE_ID_EMULATION
+		mouse.button_index = MOUSE_BUTTON_LEFT
+		mouse.position = right
+		mouse.pressed = down
+		root.push_input(mouse, true)
+	_tick()
+	_assert(game.log.is_empty() and not t.held(KEY_P), "Эмулированная мышь не создаёт вторую атаку")
+	_tap("swap")
+	_assert(game.hud.ranged_primary and game.log.is_empty(), "Смена оружия без выстрела")
+	_tap("attack")
+	_assert(game.log.size() == 1 and game.log[0][0] == "shoot", "Короткий тап арбалета между кадрами")
+	_tap("swap")
+	_tap("dodge")
+	_assert(game.log.back()[0] == "dodge", "Рывок")
+	game._dodge = 0
+	game.sim._tick_heroes(1.0)
+	game.log.clear()
+	_finger(0, left + Vector2.RIGHT * 75, true)
+	_finger(4, right + Vector2.DOWN * 75, true)
+	game._notification(Node.NOTIFICATION_APPLICATION_FOCUS_OUT)
+	_tick()
+	_assert(t.move_dir == Vector2.ZERO and not t.held(KEY_P) and not t.held(KEY_O), "Потеря фокуса сбрасывает оба стика")
+	_finger(7, center, true)
+	_drag(7, center + Vector2.RIGHT * 65)
+	_finger(7, center + Vector2.RIGHT * 65, false)
+	_assert(game._look_back > 0 and game.touch_back(), "Обзор и возврат к герою")
+	var zoom := game._zoom
+	_finger(0, center, true)
+	_finger(1, center + Vector2.RIGHT * 100, true)
+	_drag(1, center + Vector2.RIGHT * 137)
+	_finger(1, center + Vector2.RIGHT * 137, false)
+	_finger(0, center, false)
+	_assert(game._zoom < zoom and game.log.is_empty(), "Масштаб пальцами без удара")
+	_tap("plan")
+	await _shot("план")
+	var plan := game.hud.plan
+	var house := game.st.yards.houses[0]
+	_click(plan.position + plan._button(0).get_center())
+	await process_frame
+	await process_frame
+	_assert(plan._hover == house and plan.target == null, "Касание показывает дом до подтверждения")
+	_click(plan._tap_buttons.goal.get_global_rect().get_center())
+	_assert(plan.target == house, "Выбранное строение отмечено")
+	_click(plan.position + CastlePlan.ORIGIN + Vector2(house.pos.x, house.pos.z) * CastlePlan.SCALE)
+	await _shot("выбор-места")
+	_click(plan._tap_buttons.place.get_global_rect().get_center())
+	_assert(plan._site.is_finite(), "Поставлен флажок")
+	_click(plan._tap_buttons.goal.get_global_rect().get_center())
+	_assert(plan.target == null, "Снята цель стройки")
+	_finger(0, right, true)
+	_tick()
+	_finger(0, right, false)
+	_assert(game.hud.plan.visible and game.log.is_empty() and game.touch_back(), "План закрывается без атаки")
+	_tick()
+	_tap("book")
+	await _shot("дневник")
+	_assert(game.hud.journal.visible and game.touch_back(), "Дневник и возврат")
+	_tick()
+	_tap("E")
+	await _shot("камень")
+	_assert(game.hud.choice_open() and game.log.is_empty() and game.touch_back(), "Контекст Камня души и возврат")
+	_tick()
+	game.sim._hero_xp(h, Defs.HERO_LEVEL_XP[3])
+	_tap("growth")
+	await _shot("развитие")
+	_layout("Развитие")
+	_tap("up1")
+	_assert(h.ability_levels[1] == 1 and game.log.back()[0] == "ability_up", "Рост героя оплачивается в Sim")
+	_tap("auto1")
+	_assert(game.hud.abilities.auto_mask == 2, "Автоматический приём")
+	_tap("auto1")
+	_tap("cancel")
+	_tap("1")
+	_assert(game.hud.abilities.selected == 1, "Выбор приёма")
+	_finger(0, center, true)
+	_finger(1, center + Vector2.RIGHT * 140, true)
+	_drag(1, center + Vector2.RIGHT * 110)
+	_finger(1, center + Vector2.RIGHT * 110, false)
+	_finger(0, center, false)
+	_assert(game.hud.abilities.selected == 1, "Изменение масштаба не применяет приём")
+	_tap("cancel")
+	_assert(game.hud.abilities.selected == 0, "Отмена без применения")
+	_tap("1")
+	_finger(0, center, true)
+	_finger(0, center, false)
+	_tick()
+	_assert(game.log.back()[0] == "ability", "Касание земли применяет приём")
+	h.ability_levels[2] = 1
+	h.spell = "heal"
+	root.size = Vector2i(2560, 1600)
+	await _shot("планшет")
+	_layout("Планшет")
+	game.sim._tick_heroes(1.0)
+	h.attack_cd = 0
+	game.log.clear()
+	right = t.rects.attack.get_center()
+	_finger(0, right + Vector2.UP * 52, true)
+	_finger(0, right + Vector2.UP * 52, false)
+	_tick()
+	_assert(game.log.size() == 1 and game.log[0][0] == "atk" and game.log[0][1].is_equal_approx(Vector3.FORWARD), "Сверхбыстрый удар сохраняет направление")
+	var wall := game._south_gate()
+	if wall != null:
+		h.pos = wall.pos + Vector3.FORWARD
+		wall.hp = wall.max_hp * 0.4
+		_tick()
+		_layout("У стены")
+		if t.rects.has("R"):
+			var hp := wall.hp
+			var key := t.rects.R.get_center()
+			var resource: String = Defs.STRUCT[wall.kind].repair
+			var stock: int = game.st.stock[resource]
+			_finger(2, key, true)
+			for i in 32:
+				_tick()
+				game.st.time += 0.016
+				game.sim._tick_heroes(0.016)
+			_finger(2, key, false)
+			var until := h.repair_until
+			for i in 18:
+				_tick()
+				game.st.time += 0.016
+				game.sim._tick_heroes(0.016)
+			_assert(wall.hp > hp and int(game.st.stock[resource]) < stock and until == h.repair_until and not t.held(KEY_R), "Удержание ремонта тратит ресурсы, отпускание останавливает")
+		else:
+			_assert(false, "Нет действия ремонта рядом с повреждённой стеной")
+	for tower in game.st.structs:
+		if tower.kind != "tower":
+			continue
+		tower.weapon = "catapult"
+		tower.cd = 0.0
+		h.pos = tower.pos
+		h.mount = tower.id
+		_tick()
+		_assert(t.rects.has("attack") and not t.rects.has("swap") and not t.rects.has("shoot"), "Орудие заменяет оружие героя")
+		_finger(0, center, true)
+		_finger(0, center, false)
+		_tap("attack")
+		_assert(game.log.back()[0] == "fire", "Выстрел из орудия")
+		_tap("E")
+		_assert(h.mount < 0, "Отойти от орудия")
+		break
+	for s in game.st.structs:
+		if s.kind == "storehouse":
+			s.tier = 2
+			s.built = true
+			s.hp = s.max_hp
+			h.pos = s.pos + Vector3.FORWARD
+			_tick()
+			_tap("E")
+			_assert(game.hud.placing_depot() and t.rects.has("place"), "Предпросмотр мини-склада")
+			if game.hud.placing_depot():
+				_layout("Мини-склад")
+				_tap("cancel")
+				_assert(not game.hud.choice_open(), "Отмена стройки")
+			break
+	for s in game.st.structs:
+		if s.kind == "barracks_bow":
+			s.built = true
+			s.hp = s.max_hp
+			h.pos = s.pos + Vector3.FORWARD
+			_tick()
+			_tap("E")
+			_assert(game.hud._army.visible, "Управление гарнизоном")
+			if game.hud._army.visible:
+				await _shot("гарнизон")
+				_assert(root.get_visible_rect().encloses(game.hud._army._main.get_global_rect()), "Окно гарнизона помещается в экран")
+				game.touch_back()
+				_tick()
+			break
+	_tap("horn")
+	_assert(game.log.back()[0] == "horn", "Рог")
+	game.queue_free()
+	var until := Time.get_ticks_msec() + 250
+	while Time.get_ticks_msec() < until:
+		await process_frame
+	print("TOUCH_INPUT ", "ok" if failures == 0 else "FAIL")
+	quit(0 if failures == 0 else 1)

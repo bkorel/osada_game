@@ -5,6 +5,7 @@ extends Control
 signal requested(cmd: Array)
 signal dismissed
 
+const Mobile := preload("res://scripts/view/mobile_ui.gd")
 const WildView := preload("res://scripts/view/wild_view.gd")
 const PAPER := Color("#f3e6cc")
 const HONEY := Color("#edbd72")
@@ -45,7 +46,7 @@ var _index := 0
 var _hot := -1
 var _areas: Array[Rect2] = []
 var _buttons: Array[Rect2] = []
-var _exit := Rect2(PAGE.x - 113, 14, 99, 45)
+var _exit := Rect2(PAGE.x - 140, 5, 135, 60) if Mobile.enabled else Rect2(PAGE.x - 113, 14, 99, 45)
 var _cooldown := 0.0
 var _day := 0
 var _target := Vector3.INF
@@ -103,7 +104,7 @@ func _trail_labels(cam: Camera3D) -> void:
 		else:
 			if q == WildQuests.HUNT:
 				title += " · %d/%d" % [data.get("step", 0) + 1, st.wild_sites[q].size()]
-			title = "[J] " + title
+			title = ("" if Mobile.enabled else "[J] ") + title
 		var r := Rect2(point + Vector2(-104, -41), Vector2(208, 31))
 		var color: Color = WildView.TINT[q]
 		_landmark.draw_rect(r, Color("#101921e3"))
@@ -123,7 +124,7 @@ func _draw_landmark() -> void:
 	if not st.mason.is_empty() and st.mason.step < 5 and not st.mason.sites.is_empty():
 		var step: int = st.mason.step
 		var p: Vector3 = st.mason.sites[MasonQuest.STOPS[step]]
-		var title: String = "[J] " + MasonQuest.LABELS[step]
+		var title: String = ("" if Mobile.enabled else "[J] ") + MasonQuest.LABELS[step]
 		if step == 2 and st.mason.rope < 3:
 			p = MasonQuest.rope_tip(st, st.mason.rope + 1)
 			title = "Пройти по кромке"
@@ -305,7 +306,7 @@ func refresh(h: GameState.Hero, dt: float) -> void:
 			text = "Поднять перо" if active else "Перо Феникса · " + (bearing if bearing != "" else _direction(_target - h.pos))
 		elif st.fire_oaths[h.look].stage == "active":
 			text = "Клятва огня · %d/%d" % [st.fire_oaths[h.look].count, Defs.OATH_RESCUES]
-	hint.text = "[J]  " + text
+	hint.text = ("" if Mobile.enabled else "[J]  ") + text
 	hint.add_theme_color_override("font_color", JADE if active else HONEY)
 	if visible:
 		queue_redraw()
@@ -356,8 +357,12 @@ func _pin() -> void:
 		_mark.draw_polyline(shape, HONEY, 2.2, true)
 
 
+func _zoom() -> float:
+	return minf(1.58, minf((size.x - 100) / PAGE.x, (size.y - 50) / PAGE.y)) if Mobile.enabled else 1.0
+
+
 func _origin() -> Vector2:
-	return ((size - PAGE) * 0.5).round()
+	return ((size - PAGE * _zoom()) * 0.5).round()
 
 
 func _item(p: Vector2) -> int:
@@ -374,7 +379,7 @@ func _item(p: Vector2) -> int:
 
 func _gui_input(event: InputEvent) -> void:
 	if event is InputEventMouseMotion or event is InputEventMouseButton:
-		_hot = _item(event.position - _origin())
+		_hot = _item((event.position - _origin()) / _zoom())
 		mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND if _hot >= 0 else Control.CURSOR_ARROW
 		queue_redraw()
 	if not event is InputEventMouseButton or not event.pressed:
@@ -406,6 +411,8 @@ func _line(p: Vector2, txt: String, px: int, color: Color, width: float = -1.0) 
 
 
 func _wrap(p: Vector2, txt: String, px: int, color: Color, width: float, lines: int) -> void:
+	if Mobile.enabled:
+		txt = txt.replace("нажмите E", "коснитесь действия").replace("Нажми E", "Коснись действия")
 	var font := get_theme_default_font()
 	while px > 13 and font.get_multiline_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, width, px).y > lines * font.get_height(px) + 2.0:
 		px -= 1
@@ -419,7 +426,7 @@ func _relic(p: Vector2, slot: int, scale_by: float, ink: Color) -> void:
 		return
 	var item: Dictionary = HeroRelics.ITEMS[h.look][slot]
 	var rank := HeroRelics.stage(h, slot)
-	draw_set_transform(_origin() + p, 0.0, Vector2.ONE * scale_by)
+	draw_set_transform(_origin() + p * _zoom(), 0.0, Vector2.ONE * _zoom() * scale_by)
 	var light := ink if rank > 0 else ASH
 	var dark := light.darkened(0.44)
 	match item.key:
@@ -448,7 +455,7 @@ func _relic(p: Vector2, slot: int, scale_by: float, ink: Color) -> void:
 				var off := Vector2(2.4, -2) * i
 				draw_line(Vector2(-2, -3) + off, Vector2(2, 2) + off, light, 1.4, true)
 			draw_arc(Vector2(4, 7), 4, -0.6, 3.4, 12, light, 1.2, true)
-	draw_set_transform(_origin())
+	draw_set_transform(_origin(), 0.0, Vector2.ONE * _zoom())
 	if scale_by > 1.0:
 		for i in 4:
 			var at := p + Vector2((i - 1.5) * 14, 33)
@@ -456,7 +463,7 @@ func _relic(p: Vector2, slot: int, scale_by: float, ink: Color) -> void:
 
 
 func _wood_seal(p: Vector2, page: Dictionary, k: float, ink: Color) -> void:
-	draw_set_transform(_origin() + p, 0.0, Vector2.ONE * k)
+	draw_set_transform(_origin() + p * _zoom(), 0.0, Vector2.ONE * _zoom() * k)
 	var tint := JADE if page.done else ink
 	match page.wild:
 		WildQuests.HUNT:
@@ -477,7 +484,7 @@ func _wood_seal(p: Vector2, page: Dictionary, k: float, ink: Color) -> void:
 			draw_colored_polygon(gem, tint)
 			draw_colored_polygon(PackedVector2Array([gem[0], gem[1], gem[2]]), tint.darkened(0.37))
 			draw_line(Vector2(-9, 8), Vector2(9, 8), tint, 2.5, true)
-	draw_set_transform(_origin())
+	draw_set_transform(_origin(), 0.0, Vector2.ONE * _zoom())
 
 
 func _wheel(canvas: Control, center: Vector2, radius: float, ink: Color) -> void:
@@ -575,7 +582,7 @@ func _draw() -> void:
 	if _sheets.is_empty():
 		return
 	draw_rect(Rect2(Vector2.ZERO, size), Color("#07121c88"))
-	draw_set_transform(_origin())
+	draw_set_transform(_origin(), 0.0, Vector2.ONE * _zoom())
 	draw_rect(Rect2(Vector2(6, 8), PAGE), Color("#00000066"))
 	draw_rect(Rect2(Vector2.ZERO, PAGE), INK)
 	draw_rect(Rect2(0, 0, LEFT, PAGE.y), Color("#101921"))
@@ -583,7 +590,11 @@ func _draw() -> void:
 	draw_line(Vector2(LEFT, 0), Vector2(LEFT, PAGE.y), EDGE)
 	_line(Vector2(24, 45), "ДНЕВНИК ОСАДЫ", 22, HONEY)
 	_line(Vector2(24, 76), st.phase_caption(), 17, ASH)
-	_line(Vector2(_exit.position.x + 14, 43), "J   /   Esc", 17, PAPER if _hot == 100 else ASH)
+	if Mobile.enabled:
+		draw_rect(_exit, Color("314956"))
+		_line(_exit.position + Vector2(20, 38), "Закрыть", 21, PAPER)
+	else:
+		_line(Vector2(_exit.position.x + 14, 43), "J   /   Esc", 17, PAPER if _hot == 100 else ASH)
 	_buttons.clear()
 	_areas.clear()
 	for i in _sheets.size():

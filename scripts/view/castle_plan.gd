@@ -1,6 +1,10 @@
 class_name CastlePlan
 extends Control
 ## Личная цель хранится у игрока. Щелчок на плане не тратит общий запас.
+signal touch_command(cmd: Array)
+
+const Mobile := preload("res://scripts/view/mobile_ui.gd")
+const RAIL := 360.0
 const EXTENT := Vector2(1160, 784)
 const REPORT_BUTTON := Rect2(751, 56, 377, 40)
 const ORIGIN := Vector2(362, 410)
@@ -26,6 +30,8 @@ const PREV_ROUTES := Rect2(986, 105, 40, 38)
 const NEXT_ROUTES := Rect2(1088, 105, 40, 38)
 const ROUTES_PER_PAGE := 3
 
+var _tap_buttons: Dictionary[String, Button] = {}
+var _selection: Label
 var target: GameState.Struct
 var _site := Vector3.INF
 var _pointer := Vector2.ZERO
@@ -55,6 +61,11 @@ func setup(st: GameState, my_id: int, hint: Label, fog: FogView) -> void:
 	hide()
 	mouse_filter = MOUSE_FILTER_STOP
 	size = EXTENT
+	if Mobile.enabled:
+		_touch_tools()
+		if OS.has_feature("android"):
+			visibility_changed.connect(func() -> void:
+				print("OSADA_PLAN_OPEN" if visible else "OSADA_PLAN_CLOSED"))
 	get_viewport().size_changed.connect(_place)
 	_place()
 	for s in st.structs:
@@ -65,7 +76,99 @@ func setup(st: GameState, my_id: int, hint: Label, fog: FogView) -> void:
 
 
 func _place() -> void:
-	position = ((get_viewport_rect().size - size) * 0.5).round()
+	var wide := Vector2(RAIL + 18, 0) if Mobile.enabled else Vector2.ZERO
+	position = ((get_viewport_rect().size - size - wide) * 0.5).round()
+
+
+## Пальцем сначала рассматриваем участок. Отдельная кнопка отдаёт приказ,
+## чтобы соседнее касание при выборе ворот не уводило стрелков со стены.
+func _touch_tools() -> void:
+	var strip := VBoxContainer.new()
+	strip.position = Vector2(size.x + 18, 0)
+	strip.size = Vector2(RAIL, size.y)
+	strip.add_theme_constant_override("separation", 14)
+	add_child(strip)
+	_selection = Label.new()
+	_selection.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_selection.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_selection.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_selection.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_selection.add_theme_font_size_override("font_size", 30)
+	_selection.add_theme_color_override("font_color", PAPER)
+	var backing := StyleBoxFlat.new()
+	backing.bg_color = Color("151c22ed")
+	backing.set_corner_radius_all(12)
+	backing.content_margin_left = 14
+	backing.content_margin_right = 14
+	_selection.add_theme_stylebox_override("normal", backing)
+	strip.add_child(_selection)
+	for key: String in ["goal", "place", "order", "close"]:
+		var b := Button.new()
+		Mobile.button(b, key == "close")
+		b.add_theme_font_size_override("font_size", 29)
+		b.pressed.connect(_press_tool.bind(key))
+		strip.add_child(b)
+		_tap_buttons[key] = b
+	_tap_buttons.close.text = "Вернуться в бой"
+
+
+func _press_tool(key: String) -> void:
+	match key:
+		"close":
+			hide()
+		"goal":
+			if _hover == null or _preview(_pointer).is_finite() or _price(_hover).is_empty() or (not _st.cannon_unlocked and _hover in [_st.cannon_site, _st.field_site]):
+				target = null
+				_site = Vector3.INF
+				_update_hint()
+			else:
+				pin(_pointer)
+		"place", "order":
+			var cmd := command_at(_pointer)
+			if not cmd.is_empty():
+				touch_command.emit(cmd)
+	queue_redraw()
+
+
+func _touch_status() -> void:
+	var preview := _preview(_pointer)
+	var choosing := preview.is_finite()
+	var tile := target if choosing else _hover
+	var can_pin := tile != null and not _price(tile).is_empty() and (_st.cannon_unlocked or tile not in [_st.cannon_site, _st.field_site])
+	_tap_buttons.goal.visible = can_pin or target != null
+	_tap_buttons.goal.text = "Снять цель" if not can_pin or tile == target else "Отметить цель"
+	_tap_buttons.place.visible = choosing
+	_tap_buttons.place.text = "Поставить флажок"
+	_tap_buttons.place.disabled = choosing and _st.yards.reason(_st, target, preview) != ""
+	# Внутри двора command_at меняет точку постройки. Здесь только проверяем стену.
+	var order := [] if choosing else command_at(_pointer)
+	_tap_buttons.order.visible = not order.is_empty()
+	if not order.is_empty():
+		_tap_buttons.order.text = order_label(order[1]).replace(" до рассвета", "").replace("Лучники  ·  Автооборона", "Автооборона")
+	if choosing:
+		if _tap_buttons.place.disabled:
+			_selection.text = _st.yards.reason(_st, target, preview)
+		elif preview == _site:
+			_selection.text = "Место выбрано. Подойди к флажку и начни стройку."
+		else:
+			_selection.text = _title(target) + "\nВыбери место во дворе и поставь флажок."
+	elif tile != null:
+		_selection.text = _title(tile)
+	elif _choosing():
+		_selection.text = "Коснись свободного места во дворе."
+	else:
+		_selection.text = "Коснись стены или постройки, чтобы увидеть действия."
+
+
+func _gui_input(event: InputEvent) -> void:
+	if not Mobile.enabled or not event is InputEventMouseButton or not event.pressed or event.button_index != MOUSE_BUTTON_LEFT:
+		return
+	accept_event()
+	var point: Vector2 = event.position
+	if REPORT_BUTTON.has_point(point) or SUPPLY.has_point(point) or (_supply and (PREV_ROUTES.has_point(point) or NEXT_ROUTES.has_point(point))):
+		pin(point)
+	inspect(point)
+
 
 
 func open_plan() -> void:
@@ -73,7 +176,7 @@ func open_plan() -> void:
 	_place()
 	show()
 	_refresh = 0.0
-	inspect(get_local_mouse_position())
+	inspect(Vector2.ZERO if Mobile.enabled else get_local_mouse_position())
 
 
 func inspect(point: Vector2) -> void:
@@ -279,6 +382,8 @@ func _repair_cost(sections: Array[GameState.Struct]) -> Dictionary:
 
 
 func _process(dt: float) -> void:
+	if visible and Mobile.enabled:
+		_touch_status()
 	if _st.over != "":
 		hide()
 		_hint.hide()
@@ -475,15 +580,18 @@ func _update_hint() -> void:
 		target = null
 	var report_hint := "  ·  Итоги ночи" if _has_report() else ""
 	if target == null:
-		_hint.text = "[Tab]  План двора" + report_hint
+		_hint.text = ("План двора" if Mobile.enabled else "[Tab]  План двора") + report_hint
 		return
 	var name_text := _title(target)
 	if target.kind in WALLS:
 		name_text += " · " + _side(target)
 	var lines := _remaining(_price(target), target.built, true)
 	if _choosing():
-		lines.insert(0, "Подойди к флажку и нажми E" if goal_position().is_finite() else "На плане укажи место ПКМ")
-	_hint.text = "[Tab]  %s%s\n%s" % [name_text, report_hint, "\n".join(lines)]
+		if Mobile.enabled:
+			lines.insert(0, "Строй у флажка" if goal_position().is_finite() else "Выбери место на плане")
+		else:
+			lines.insert(0, "Подойди к флажку и нажми E" if goal_position().is_finite() else "На плане укажи место ПКМ")
+	_hint.text = ("" if Mobile.enabled else "[Tab]  ") + "%s%s\n%s" % [name_text, report_hint, "\n".join(lines)]
 
 
 func _side(s: GameState.Struct) -> String:
@@ -588,6 +696,8 @@ func _draw() -> void:
 		draw_circle(here, 8, Color("142634"))
 		draw_circle(here, 5, Color("63c9ff"))
 	var guide := "ЛКМ  ·  личная цель       ПКМ  ·  лучники к стене       Отпусти Tab для выхода"
+	if Mobile.enabled:
+		guide = "Коснись участка, затем выбери действие справа"
 	var tone := PAPER
 	if preview.is_finite():
 		var rect := _plot_rect(target, preview)
@@ -596,6 +706,8 @@ func _draw() -> void:
 		draw_rect(rect, Color(tone, 0.24))
 		draw_rect(rect, tone, false, 3.0)
 		guide = reason if reason != "" else "ПКМ  ·  выбрать место        Затем отпусти Tab и нажми E у флажка"
+		if Mobile.enabled and reason == "":
+			guide = "Поставь флажок и подойди к нему для стройки"
 	_draw_info(target if preview.is_finite() or _hover == null else _hover)
 	_text(Vector2(36, 762), 660, guide, 16, tone)
 
@@ -706,6 +818,8 @@ func _draw_info(s: GameState.Struct) -> void:
 	if _st.can_order_bows() or _st.bow_side >= 0:
 		_text(Vector2(751, 731), 380, order_label(_st.bow_side), 18, MINT)
 		var prompt := "ПКМ по стене, чтобы отдать приказ" if _st.bow_side < 0 else "Ещё раз по той же стене — автооборона"
+		if Mobile.enabled:
+			prompt = "Коснись стены и выбери приказ справа"
 		_text(Vector2(751, 756), 380, prompt, 16, MUTED)
 	else:
 		_text(Vector2(751, 731), 380, "Нужна казарма или свободный лучник", 16, MUTED)
@@ -714,13 +828,13 @@ func _draw_info(s: GameState.Struct) -> void:
 func _draw_store(s: GameState.Struct) -> void:
 	if s == null:
 		_text(Vector2(751, 132), 380, "Стройка и ремонт", 26, PAPER)
-		_text(Vector2(751, 175), 380, "ЛКМ закрепит цель на плане.", 19, MUTED)
-		_text(Vector2(751, 205), 380, "Повторный щелчок снимет её.", 19, MUTED)
+		_text(Vector2(751, 175), 380, "Отметь цель кнопкой справа." if Mobile.enabled else "ЛКМ закрепит цель на плане.", 19, MUTED)
+		_text(Vector2(751, 205), 380, "Повторное нажатие снимет её." if Mobile.enabled else "Повторный щелчок снимет её.", 19, MUTED)
 		_text(Vector2(751, 259), 380, "До первой постройки", 20, GOLD)
 		_text(Vector2(751, 291), 380, "Выбери здание на плане или в списке.", 18, PAPER)
-		_text(Vector2(751, 321), 380, "ПКМ укажи свободное место во дворе.", 18, PAPER)
-		_text(Vector2(751, 351), 380, "Отпусти Tab и нажми E у флажка.", 18, PAPER)
-		_text(Vector2(751, 401), 380, "Руины восстанавливай на месте по R.", 18, MUTED)
+		_text(Vector2(751, 321), 380, "Укажи свободное место во дворе." if Mobile.enabled else "ПКМ укажи свободное место во дворе.", 18, PAPER)
+		_text(Vector2(751, 351), 380, "Начни стройку у флажка." if Mobile.enabled else "Отпусти Tab и нажми E у флажка.", 18, PAPER)
+		_text(Vector2(751, 401), 380, "Руины восстанавливай на месте." if Mobile.enabled else "Руины восстанавливай на месте по R.", 18, MUTED)
 	else:
 		_draw_details(s)
 	for i in _st.yards.houses.size():
@@ -786,10 +900,12 @@ func _draw_details(s: GameState.Struct) -> void:
 		_text(Vector2(751, 442), 380, "Сначала доставь трофей в замок", 17, GOLD)
 	elif s.kind in YardSites.KINDS and not s.built:
 		action = "ЛКМ снять цель  ·  ПКМ выбрать место" if s == target else "ЛКМ выбрать  ·  ПКМ указать место"
+		if Mobile.enabled:
+			action = "Коснись места во дворе" if s == target else "Отметь цель и укажи место"
 		_text(Vector2(751, 442), 380, action, 17, GOLD)
-		_text(Vector2(751, 466), 380, "После выбора нажми E у флажка", 16, MUTED)
+		_text(Vector2(751, 466), 380, "После выбора подойди к флажку" if Mobile.enabled else "После выбора нажми E у флажка", 16, MUTED)
 	else:
-		_text(Vector2(751, 442), 380, "ЛКМ   ·   " + action, 20, GOLD)
+		_text(Vector2(751, 442), 380, action if Mobile.enabled else "ЛКМ   ·   " + action, 20, GOLD)
 
 
 func _draw_cost_breakdown(cost: Dictionary, repair: bool, y: int) -> void:
@@ -901,7 +1017,7 @@ func depot_tip(s: GameState.Struct) -> PackedStringArray:
 		"В телеге %d · дерево %d, камень %d, железо %d" % [cart.x + cart.y + cart.z, cart.x, cart.y, cart.z],
 		_load_rule() if _st.last_cart_trip() else "Рейс от %d ед. · %s" % [Defs.DEPOT_CART_CAP, _to_load(amount)],
 		_route_status(s, u, amount),
-		"[Tab]  План двора · Снабжение",
+		"План двора · Снабжение" if Mobile.enabled else "[Tab]  План двора · Снабжение",
 	])
 
 

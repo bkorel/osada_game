@@ -44,6 +44,9 @@ var _selected := _style("1d3831", "70b99c")
 var _focus := _style("ffffff08", "ffcf74")
 
 
+var touch := false
+
+
 func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_STOP
@@ -59,7 +62,7 @@ func _ready() -> void:
 	panel.add_theme_stylebox_override("panel", frame)
 	center.add_child(panel)
 	var box := VBoxContainer.new()
-	box.custom_minimum_size.x = 828
+	box.custom_minimum_size.x = 1130 if touch else 828
 	box.add_theme_constant_override("separation", 12)
 	panel.add_child(box)
 	var header := HBoxContainer.new()
@@ -87,7 +90,7 @@ func _ready() -> void:
 	box.add_child(footer)
 	_help = _label(footer, 16, DIM)
 	_help.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_close = _button(footer, "Закрыть   ·   Esc", 40)
+	_close = _button(footer, "Закрыть" if touch else "Закрыть   ·   Esc", 40)
 	_close.size_flags_horizontal = Control.SIZE_SHRINK_END
 	_close.custom_minimum_size.x = 200
 	_close.pressed.connect(closed.emit)
@@ -127,7 +130,7 @@ func _style(bg: String, edge: String) -> StyleBoxFlat:
 func _label(parent: Control, font_size: int, color: Color) -> Label:
 	var label := Label.new()
 	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	label.add_theme_font_size_override("font_size", font_size)
+	label.add_theme_font_size_override("font_size", maxi(21, font_size) if touch else font_size)
 	label.add_theme_color_override("font_color", color)
 	parent.add_child(label)
 	return label
@@ -135,9 +138,9 @@ func _label(parent: Control, font_size: int, color: Color) -> Label:
 
 func _button(parent: Control, text: String, height: int, button: Button = Button.new()) -> Button:
 	button.text = text
-	button.custom_minimum_size.y = height
+	button.custom_minimum_size.y = (180 if height > 100 else 104) if touch else height
 	button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	button.add_theme_font_size_override("font_size", 18)
+	button.add_theme_font_size_override("font_size", 24 if touch else 18)
 	button.add_theme_color_override("font_color", INK)
 	button.add_theme_color_override("font_pressed_color", GOLD)
 	button.add_theme_stylebox_override("normal", _normal)
@@ -157,6 +160,8 @@ func open(st: GameState, my_id: int, opts: Dictionary, spells: bool) -> void:
 	_help.text = "↑ ↓  Выбор      Enter  Подтвердить"
 	if not spells:
 		_help.text = "← →  Вкладки      " + _help.text
+	if touch:
+		_help.text = "Коснитесь карточки для выбора"
 	_switch("spells" if spells else "hero_gear", opts)
 
 
@@ -221,6 +226,8 @@ func refresh(opts: Dictionary) -> bool:
 			keys.append("knives")
 		"spells":
 			_hint.text = "Днём купите один заряд на ночь   ·   Ночью нажмите 4 и щёлкните по видимой земле"
+			if touch:
+				_hint.text = "Днём купите заряд на ночь. Ночью выберите заклинание и коснитесь видимой земли."
 			keys.push_front("soul")
 	for i in _cards.size():
 		var card := _cards[i]

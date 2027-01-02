@@ -442,7 +442,15 @@ func _build_view(local: Dictionary = {}) -> void:
 	castle_torches.build(st, fog)
 	hud = Hud.new()
 	add_child(hud)
-	hud.setup(st, fog, my_id)
+	hud.setup(st, fog, my_id, OS.has_feature("android") or args.has("touch"))
+	if hud.touch:
+		hud.touch.action.connect(_touch_action)
+		hud.touch.field.connect(_touch_field)
+		hud.touch.pan.connect(_touch_pan)
+		hud.touch.pinch.connect(_touch_pinch)
+		get_window().focus_exited.connect(hud.touch.reset)
+		hud.choice_closed.connect(hud.touch.reset)
+		hud.plan.touch_command.connect(_cmd)
 	hud.in_close_combat = _wall_in_combat
 	_numbers.panels = hud.number_panels()
 	hud.hero_rects = _numbers.hero_rects
@@ -601,6 +609,8 @@ static func save_shot(from: Node, path: String, tail: String = "") -> void:
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_PAUSED or what == NOTIFICATION_APPLICATION_FOCUS_OUT or what == NOTIFICATION_APPLICATION_FOCUS_IN:
 		_frame_start_us = 0
+		if hud != null and hud.touch != null:
+			hud.touch.reset()
 
 
 ## В обычном запуске оставляем в журнале только заметные задержки.
@@ -673,6 +683,8 @@ func _process(dt: float) -> void:
 	if args.has("perf"):
 		_perf(dt)
 	_input_frame(dt)
+	if hud.touch:
+		hud.touch.next_frame()
 	if args.has("auto"):
 		_auto()
 	if sim != null:
@@ -1026,6 +1038,8 @@ func _press_horn() -> void:
 
 
 func _key(code: Key) -> bool:
+	if hud.touch and hud.touch.held(code):
+		return true
 	return code not in _held_in_menu and Input.is_physical_key_pressed(code)
 
 
@@ -1036,6 +1050,8 @@ func _clear_ability_mouse() -> void:
 func _movement_input() -> Vector3:
 	var arrows := not hud.choice_open()
 	var dir := Vector3.ZERO
+	if hud.touch:
+		dir = Vector3(hud.touch.move_dir.x, 0, hud.touch.move_dir.y)
 	if _key(KEY_W) or (arrows and _key(KEY_UP)):
 		dir.z -= 1.0
 	if _key(KEY_S) or (arrows and _key(KEY_DOWN)):
@@ -1156,7 +1172,9 @@ func _input_frame(dt: float) -> void:
 	hud.crossbow_cursor = Vector2.INF
 	if h == null or st.over != "":
 		return
-	if not hud.placing_depot() and hud.abilities.selected == 0 and (_key(KEY_P) or _key(KEY_O)):
+	if hud.touch:
+		_kb_aim = hud.abilities.selected == 0
+	elif not hud.placing_depot() and hud.abilities.selected == 0 and (_key(KEY_P) or _key(KEY_O)):
 		_kb_aim = true
 	# Пока камера догоняет метку, неподвижный курсор не должен выбирать новую цель.
 	var hold_target := h.mount >= 0 and st.structs[h.mount].weapon == "catapult" and not _kb_aim and _following()
@@ -1183,11 +1201,18 @@ func _input_frame(dt: float) -> void:
 			var tower := st.structs[h.mount]
 			var reach := st.gun_range(tower) if tower.weapon != "" else 40.0
 			var off := Vector3(_aim.x - tower.pos.x, 0, _aim.z - tower.pos.z) + dir * 34.0 * dt
+			if hud.touch and hud.touch.aim_dir != Vector2.ZERO:
+				var axis := hud.touch.aim_dir
+				off = Vector3(axis.x, 0, axis.y).rotated(Vector3.UP, _cam_yaw) * maxf(1.0, off.length())
 			off = off.limit_length(reach)
 			_aim = Vector3(tower.pos.x + off.x, 0, tower.pos.z + off.z)
 		else:
 			# пешком без мыши герой бьёт и стреляет туда, куда смотрит
-			_aim = h.pos + Vector3(-sin(h.yaw), 0, -cos(h.yaw)) * 6.0
+			var forward := Vector3(-sin(h.yaw), 0, -cos(h.yaw))
+			if hud.touch and hud.touch.aim_dir != Vector2.ZERO:
+				var axis := hud.touch.aim_dir
+				forward = Vector3(axis.x, 0, axis.y).rotated(Vector3.UP, _cam_yaw)
+			_aim = h.pos + forward * 6.0
 		_aim.y = st.ground(_aim.x, _aim.z)
 		if ((hud.ranged_primary and h.mount < 0) or (h.mount >= 0 and st.structs[h.mount].weapon in Defs.CANNONS)) and not cam.is_position_behind(_aim):
 			hud.crossbow_cursor = cam.unproject_position(_aim)
@@ -1235,11 +1260,11 @@ func _input_frame(dt: float) -> void:
 		h.shoot_cd = maxf(h.shoot_cd - dt, 0.0)
 		h.dodge_cd = maxf(h.dodge_cd - dt, 0.0)
 	# GUI поглощает события, но опрос Input продолжает видеть зажатую кнопку.
-	var left := Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT)
-	var right := Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT)
+	var left := not hud.touch and Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT)
+	var right := not hud.touch and Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT)
 	if not left and not right:
 		_wait_mouse_release = false
-	if not h.alive or hud.choice_open():
+	if not h.alive or hud.choice_open() or (hud.touch and hud.touch.growth):
 		return
 	_auto_ability(h, dt, dir)
 	if hud.plan.visible:
@@ -1285,6 +1310,47 @@ func _input_frame(dt: float) -> void:
 		fx.puff(h.pos + Vector3(0, 0.3, 0), Color(0.6, 0.55, 0.45), 6, 1.2, 0.5)
 
 
+func _bell_or_breech() -> void:
+	var h: GameState.Hero = st.heroes.get(my_id)
+	if h != null:
+		var action := st.bell_action(h)
+		if action.has("cmd"):
+			_cmd(action.cmd)
+		else:
+			var gun := st.breech_target(h)
+			if gun != null and gun.id != st.breech:
+				_cmd(["breech", gun.id])
+
+
+func _use_nearby() -> void:
+	var h: GameState.Hero = st.heroes.get(my_id)
+	if h == null or st.over != "":
+		return
+	var opts := hud.plan.options_for(h)
+	if opts.has("weapons"):
+		drop_look()
+		hud.open_choice(opts["weapons"])
+	elif hud.offers_army(opts):
+		drop_look()
+		hud.open_army(opts)
+	elif hud.offers_spells(opts):
+		drop_look()
+		hud.open_spells(opts)
+	elif hud.offers_storehouse(opts):
+		_storehouse_action(h, opts.storehouse)
+	elif hud.offers_gear(opts):
+		drop_look()
+		hud.open_forge(opts)
+	elif not opts.has("revive") and opts.has("use"):
+		_cmd(opts.use.get("cmd", ["use"]))
+
+
+func _upgrade_nearby() -> void:
+	var h: GameState.Hero = st.heroes.get(my_id)
+	if h != null and st.upgrade_offer(h).get("what", "") != "forge":
+		_cmd(["upgrade"])
+
+
 func _storehouse_action(h: GameState.Hero, storehouse: GameState.Struct) -> void:
 	if storehouse.tier < 2:
 		var offer: Dictionary = st.storehouse_offer(h)
@@ -1307,15 +1373,144 @@ func _depot_click(event: InputEventMouseButton) -> void:
 		if hud.minimap.get_global_rect().has_point(event.position):
 			_cam_at = hud.depot_map_point(event.position)
 			return
-		# Перепроверяем под самим щелчком, даже если мышь не двигалась с прошлого кадра.
-		var offer := _placement.preview(hud, terrain, cam, event.position, true)
-		if offer.get("ok", false):
-			hud.close_choice()
-			_cmd(offer.cmd)
+		_place_depot(event.position)
+
+
+func _place_depot(point: Vector2) -> void:
+	# Перепроверяем под самим щелчком, даже если мышь не двигалась с прошлого кадра.
+	var offer := _placement.preview(hud, terrain, cam, point, true)
+	if offer.get("ok", false):
+		hud.close_choice()
+		_cmd(offer.cmd)
+
+
+## Системная кнопка «Назад» сначала закрывает верхний слой управления.
+func touch_back() -> bool:
+	if hud == null or not hud.touch:
+		return false
+	hud.touch.reset()
+	if hud.plan.visible:
+		hud.plan.hide()
+	elif hud.choice_open():
+		hud.cancel_choice()
+	elif hud.touch.growth:
+		hud.touch.growth = false
+	elif hud.abilities.selected != 0:
+		hud.abilities.selected = 0
+		_clear_ability_mouse()
+	elif _look_back > 0 or _look or _yaw_back > 0:
+		drop_look()
+		_yaw_back = 0
+	else:
+		return false
+	return true
+
+
+func _touch_action(id: String) -> void:
+	var h: GameState.Hero = st.heroes.get(my_id)
+	if h == null or st.over != "" or hud.plan.visible:
+		return
+	var t := hud.touch
+	match id:
+		"cancel":
+			touch_back()
+		"plan":
+			t.reset()
+			drop_look()
+			hud.plan.open_plan()
+		"book":
+			t.reset()
+			drop_look()
+			hud.open_journal()
+		"growth":
+			t.reset()
+			t.growth = true
+		"swap":
+			hud.toggle_primary()
+		"horn":
+			_press_horn()
+		"E":
+			_use_nearby()
+		"F":
+			_upgrade_nearby()
+		"B":
+			_bell_or_breech()
+		"C":
+			_cmd(["crew"])
+		"place":
+			if hud.placing_depot() and t.depot_at.is_finite():
+				_place_depot(t.depot_at)
+		"1", "2", "3":
+			var slot := int(id)
+			if HeroTechniques.ready(h, slot):
+				if slot == 2 and h.look != "hero_red":
+					_shield_dash()
+				else:
+					hud.abilities.selected = slot
+					_clear_ability_mouse()
+		"4":
+			_select_spell()
+			_clear_ability_mouse()
+		"up0", "up1", "up2", "master0", "master1", "master2":
+			var i := int(id.right(1))
+			var offer := st.ability_offer(h, i + 1) if id.begins_with("up") else st.mastery_offer(h, ["health", "damage", "recovery"][i])
+			if t.growth and offer.ok:
+				_cmd(offer.cmd)
+		"auto0", "auto1", "auto2":
+			var i := int(id.right(1))
+			if t.growth and h.ability_levels[i] > 0:
+				hud.abilities.auto_mask ^= 1 << i
+
+
+func _touch_field(point: Vector2, released: bool) -> void:
+	if hud.placing_depot():
+		if hud.minimap.get_global_rect().has_point(point):
+			_cam_at = hud.depot_map_point(point)
+			hud.touch.depot_at = get_viewport().get_visible_rect().get_center()
+		elif not hud.over_panel(point):
+			hud.touch.depot_at = point
+		return
+	if hud.over_panel(point):
+		return
+	if hud.abilities.selected != 0:
+		_ability_mouse = point
+		_kb_aim = false
+		if released:
+			if hud.abilities.selected == 4:
+				_cast_spell(point)
+			else:
+				_cast_ability(hud.abilities.selected, point, true)
+		return
+	var h: GameState.Hero = st.heroes.get(my_id)
+	if h != null and h.mount >= 0:
+		var hit: Variant = _combat_point(point)
+		if hit != null:
+			_aim = hit
+
+
+func _touch_pan(delta: Vector2) -> void:
+	var shift := Vector3(delta.x, 0, delta.y).rotated(Vector3.UP, _cam_yaw) * (0.0016 * _zoom)
+	_cam_at.x = clampf(_cam_at.x - shift.x, -200.0, 200.0)
+	_cam_at.z = clampf(_cam_at.z - shift.z, -200.0, 200.0)
+	_look_back = 10.0
+
+
+func _touch_pinch(ratio: float, turn: int) -> void:
+	_zoom = clampf(_zoom * ratio, 16.0, 52.0)
+	if turn != 0 and not hud.placing_depot():
+		_cam_yaw_goal += turn * PI / 4.0
+		_yaw_back = 10.0
 
 
 func _input(event: InputEvent) -> void:
 	if not _shown:
+		return
+	if hud.touch and (event is InputEventScreenTouch or event is InputEventScreenDrag or event is InputEventMouse):
+		# Окнам оставляем штатные события Control. Эмуляцию мыши в бою не опрашиваем.
+		if not _live or st.over != "" or hud.plan.visible or (hud.choice_open() and not hud.placing_depot()):
+			return
+		get_viewport().set_input_as_handled()
+		hud.touch.handle(event)
 		return
 	if event is InputEventKey and not event.echo:
 		_held_in_menu.erase(event.physical_keycode)
@@ -1401,6 +1596,8 @@ func drop_look() -> void:
 func _unhandled_input(event: InputEvent) -> void:
 	if st == null or mode == "server" or not _shown:
 		return
+	if hud.touch and event is InputEventMouse:
+		return
 	if hud.choice_open():
 		if not hud.placing_depot():
 			return
@@ -1459,40 +1656,11 @@ func _unhandled_input(event: InputEvent) -> void:
 				else:
 					_cmd(["crew"])
 			KEY_B:
-				var h: GameState.Hero = st.heroes.get(my_id)
-				if h != null:
-					var action := st.bell_action(h)
-					if action.has("cmd"):
-						_cmd(action.cmd)
-					else:
-						var gun := st.breech_target(h)
-						if gun != null and gun.id != st.breech:
-							_cmd(["breech", gun.id])
+				_bell_or_breech()
 			KEY_E:
-				var h: GameState.Hero = st.heroes.get(my_id)
-				if h == null or st.over != "":
-					return
-				var opts := hud.plan.options_for(h)
-				if opts.has("weapons"):
-					drop_look()
-					hud.open_choice(opts["weapons"])
-				elif hud.offers_army(opts):
-					drop_look()
-					hud.open_army(opts)
-				elif hud.offers_spells(opts):
-					drop_look()
-					hud.open_spells(opts)
-				elif hud.offers_storehouse(opts):
-					_storehouse_action(h, opts.storehouse)
-				elif hud.offers_gear(opts):
-					drop_look()
-					hud.open_forge(opts)
-				elif not opts.has("revive") and opts.has("use"):
-					_cmd(opts.use.get("cmd", ["use"]))
+				_use_nearby()
 			KEY_F:
-				var h: GameState.Hero = st.heroes.get(my_id)
-				if h != null and st.upgrade_offer(h).get("what", "") != "forge":
-					_cmd(["upgrade"])
+				_upgrade_nearby()
 			KEY_Q:
 				_press_horn()
 			KEY_MINUS:
@@ -3183,17 +3351,19 @@ func _update_hover() -> void:
 		_hover_ring.visible = false
 		hud.hover_tip(PackedStringArray(), Vector2.ZERO)
 		return
-	var mouse := get_viewport().get_mouse_position()
+	var mouse := hud.touch.cursor if hud.touch else get_viewport().get_mouse_position()
 	if hud.placing_depot():
 		_hover_ring.visible = false
 		hud.depot_focus = _cam_at
+		if hud.touch:
+			mouse = hud.touch.depot_at if hud.touch.depot_at.is_finite() else get_viewport().get_visible_rect().get_center()
 		_placement.preview(hud, terrain, cam, mouse)
 		return
 	if hud.abilities.visible and hud.abilities.get_global_rect().has_point(mouse):
 		_hover_ring.visible = false
 		hud.hover_tip(hud.abilities.tip_at(st.heroes.get(my_id), mouse, st), mouse)
 		return
-	var blocked := hud.choice_open() or hud.abilities.selected != 0 or hud.over_panel(mouse)
+	var blocked := hud.choice_open() or hud.abilities.selected != 0 or hud.over_panel(mouse) or (hud.touch and (hud.touch.growth or not mouse.is_finite()))
 	var pick := {} if blocked else _hover_pick()
 	if pick.is_empty():
 		_hover_ring.visible = false
@@ -3230,7 +3400,7 @@ func _hover_pick() -> Dictionary:
 
 
 func _hover_under_cursor() -> Dictionary:
-	var mouse := get_viewport().get_mouse_position()
+	var mouse := hud.touch.cursor if hud.touch else get_viewport().get_mouse_position()
 	var origin := cam.project_ray_origin(mouse)
 	var dir := cam.project_ray_normal(mouse)
 	var best_t := 1.0e9
@@ -3381,7 +3551,7 @@ func _soldier_tip(u: GameState.Soldier, follow_mouse: bool) -> Dictionary:
 
 func _tip_anchor(focus: Vector3, follow_mouse: bool) -> Vector2:
 	if follow_mouse:
-		return get_viewport().get_mouse_position()
+		return hud.touch.cursor if hud.touch else get_viewport().get_mouse_position()
 	var view := get_viewport().get_visible_rect().size
 	# Цель за краем кадра: не прижимать панель к ресурсам в левом углу.
 	# Объявление дня и ночи висит по центру, свободное место — под миникартой.
