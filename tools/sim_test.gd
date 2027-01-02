@@ -480,6 +480,7 @@ func _suite() -> bool:
 	ok = _run("veteran_nights", _veteran_nights) and ok
 	ok = _run("veteran_net", _veteran_net) and ok
 	ok = _run("hero_gate", _hero_gate) and ok
+	ok = _run("hero_detour", _hero_detour) and ok
 	ok = _run("north_gate", _north_gate) and ok
 	ok = _run("friend_paths", _friend_paths) and ok
 	ok = _run("army_sortie", _army_sortie) and ok
@@ -7355,6 +7356,65 @@ func _army_snap() -> bool:
 		same = got_kind == kind and int(got.home) == home and int(got.squad) == squad
 	print("  снимок: было %d, стало %d, вид %s, место %.2f, здоровье %.1f" % [n, back.size(), got_kind, place, hp])
 	return n == 1 and back.size() == 1 and same and place <= 0.02 and absf(hp - 73.5) <= 0.02
+
+
+## Та же команда движения, что при удержании стика. В каждом кадре проверяем
+## весь след героя, а не только конечную точку за препятствием.
+func _hero_detour() -> bool:
+	var st := GameState.new(WorldMap.new(7))
+	var game := Game.new()
+	game.st = st
+	var node := GameState.ResNode.new()
+	node.id = st.nodes.size()
+	node.kind = "tree"
+	node.left = 10
+	node.pos = Vector3(17, 0, 17)
+	st.nodes.append(node)
+	st._index_nodes()
+	var ok := true
+	for kind: String in ["tree", "rock"]:
+		node.kind = kind
+		for dir: Vector3 in [Vector3.RIGHT, Vector3.FORWARD, Vector3(-1, 0, 1).normalized(), Vector3(0.08, 0, 1).normalized(), Vector3.RIGHT.rotated(Vector3.UP, deg_to_rad(15.0))]:
+			for fps in [30, 120]:
+				var p := node.pos - dir * 3.5
+				var step := dir * (Defs.HERO_SPEED / float(fps))
+				var clear := true
+				for i in int(1.1 * fps):
+					var next := game._slide(p, step)
+					clear = clear and st.hero_fits(next.x, next.z) and _xy(p, next) <= step.length() + 0.00001
+					p = next
+				if not clear or (p - node.pos).dot(dir) < 1.7 or game._slide(p, Vector3.ZERO) != p:
+					print("  не обошёл ", kind, " с шагом ", step, ", конец ", p)
+					ok = false
+	var start := node.pos - Vector3.RIGHT * (Defs.HERO_RADIUS + st.node_radius(node) + 0.01)
+	var short := Vector3.RIGHT * 0.1
+	var dodge := game._slide(start, short, true) == start
+	var shifted := game._slide(start, short)
+	var stop := shifted != start and game._slide(shifted, Vector3.ZERO) == shifted and game._slide(shifted, -short).is_equal_approx(shifted - short)
+	node.left = 0
+	var open := game._slide(start, short).is_equal_approx(start + short)
+	var forge := _struct_near(st, "forge", node.pos)
+	forge.built = true
+	forge.blocks = true
+	forge.hp = forge.max_hp
+	var before := Vector3(13.5, 0, 17.4)
+	var client := GameState.new(WorldMap.new(7))
+	client.unpack_full(st.pack_full())
+	var p := before
+	var route := true
+	for i in 110:
+		var next := game._slide(p, short)
+		route = route and client.hero_walk_step(p, short).is_equal_approx(next)
+		route = route and st.hero_fits(next.x, next.z) and _xy(p, next) <= short.length() + 0.00001
+		p = next
+	route = route and p.x > 20.5 and p.z > 20.4
+	var wall := Vector3(9.0, 0, -26.5)
+	var held := game._slide(wall, Vector3.BACK * 0.1) == wall
+	print("  кузница: ", before, " → ", p, ", по ближнему краю у ведущего и на копии клиента ", route, ", у стены стоит ", held)
+	ok = ok and route and held
+	game.free()
+	print("  обход дерева и валуна ", ok, ", рывок упёрся ", dodge, ", остановка ", stop, ", свободный шаг ", open)
+	return ok and dodge and stop and open
 
 
 ## Две пары ворот на одной прямой. Со старта боковой шаг не нужен вовсе,

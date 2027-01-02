@@ -1248,6 +1248,8 @@ func _input_frame(dt: float) -> void:
 		var yaw := h.yaw
 		if _face_lock > 0.0:
 			yaw = atan2(-aim_dir.x, -aim_dir.z)
+		elif h.moving:
+			yaw = atan2(from.x - pos.x, from.z - pos.z)
 		elif move.length() > 0.1:
 			yaw = atan2(-move.x, -move.z)
 		h.yaw = lerp_angle(h.yaw, yaw, minf(dt * 16.0, 1.0))
@@ -1671,7 +1673,7 @@ func _unhandled_input(event: InputEvent) -> void:
 
 ## Шаг героя: земля, лестница во двор и верх стены. Правило одно с сервером.
 func _slide(pos: Vector3, step: Vector3, dodging := false) -> Vector3:
-	var to := st.hero_try_step(pos, step)
+	var to := st.hero_try_step(pos, step) if dodging else st.hero_walk_step(pos, step)
 	if dodging or st.craters.is_empty() or st.on_wall_walk(pos):
 		return to
 	return st.crater_step(pos, to)

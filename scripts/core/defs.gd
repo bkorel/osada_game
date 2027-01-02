@@ -211,6 +211,7 @@ const TROPHY_CLEARANCE := 7.0   # при гибели орудия на стен
 
 const HERO_SPEED := 8.2
 const HERO_RADIUS := 0.45
+const HERO_DETOUR := 4.0      # до края ближайшей преграды, м
 const HERO_GATE_SLIDE := 0.15   # максимальная боковая поправка у косяка, м
 const HERO_SIGHT_DAY := 24.0
 const HERO_SIGHT_NIGHT := 15.0

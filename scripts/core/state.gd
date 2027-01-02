@@ -997,6 +997,64 @@ func _stair_meets(from: Vector3, wall: Struct) -> bool:
 	return stair == wall and _stair_t_on(stair, from.x, from.z) >= 0.72
 
 
+## Только обычная ходьба. Для рывков, отскока и проверки прямой дороги остаётся hero_try_step.
+func hero_walk_step(pos: Vector3, step: Vector3) -> Vector3:
+	var direct := hero_try_step(pos, step)
+	if step.is_zero_approx() or direct == pos + step:
+		return direct
+	# У косого шага уже есть скольжение. Помогаем, когда вдоль
+	# препятствия остаётся меньше половины обычной скорости.
+	if (direct - pos).length_squared() >= step.length_squared() * 0.25 or on_wall_walk(pos):
+		return direct
+	if direct != pos and (is_zero_approx(step.x) or is_zero_approx(step.z)):
+		return direct # уже выравниваемся в створе ворот
+	var forward := step.normalized()
+	var side := Vector3(-forward.z, 0, forward.x)
+	if not _hits_node(pos.x + step.x, pos.z + step.z):
+		if not _walk_building(pos + step):
+			return direct
+		# Вдоль фасада держим касательную, чтобы не отводить героя назад.
+		side = Vector3.RIGHT if absf(step.z) >= absf(step.x) else Vector3.BACK
+		if side.dot(step) < 0.0:
+			side = -side
+	var gap := Defs.HERO_RADIUS * 0.5
+	var best := INF
+	var turn := Vector3.ZERO
+	for axis: Vector3 in [side, -side]:
+		var distance := gap
+		while distance < best and distance <= Defs.HERO_DETOUR:
+			var at := pos + axis * distance
+			if not hero_fits(at.x, at.z):
+				break
+			# За углом должен помещаться герой. Не заводим его в тупик
+			# между двумя соседними деревьями, где нет шага вперёд.
+			var ahead := gap
+			while ahead <= Defs.CELL:
+				var probe := at + forward * ahead
+				if not hero_fits(probe.x, probe.z):
+					break
+				ahead += gap
+			if ahead > Defs.CELL:
+				best = distance
+				turn = axis
+				break
+			distance += gap
+	if turn == Vector3.ZERO:
+		return direct
+	var next := pos + turn * minf(best, step.length())
+	return next if hero_fits(next.x, next.z) and _stair_t(next.x, next.z) < 0.0 else direct
+
+
+## У берега, рва и крепостной стены герой ждёт поворота игрока.
+func _walk_building(at: Vector3) -> bool:
+	var r := Defs.HERO_RADIUS
+	for off in [Vector2(r, r), Vector2(-r, r), Vector2(r, -r), Vector2(-r, -r)]:
+		var s := struct_at(WorldMap.cell_of(at.x + off.x, at.z + off.y))
+		if s != null and s.blocks and s.alive() and not s.is_gate() and s.kind not in ["wall", "cwall", "rwall", "gatetower", "tower", "turret"]:
+			return true
+	return false
+
+
 ## Шаг героя. Стена проходима только по верху своей стороны и только с её лестницы.
 ## С середины лестницы во двор не сходят: вниз — по ней же. Упор внизу лестницы — как у двора.
 func hero_try_step(pos: Vector3, step: Vector3) -> Vector3:
