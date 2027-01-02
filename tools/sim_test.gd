@@ -275,6 +275,7 @@ func _suite() -> bool:
 	ok = _run("long_snap", _long_snap) and ok
 	ok = _run("late_nights", _late_nights) and ok
 	ok = _run("solo_dawn", _solo_dawn) and ok
+	ok = _run("dawn_schema", _dawn_schema) and ok
 	ok = _run("continue_victory", _continue_victory) and ok
 	ok = _run("dawn_tally", _dawn_tally) and ok
 	ok = _run("fall_tally", _fall_tally) and ok
@@ -32745,3 +32746,88 @@ func _installed_notes() -> bool:
 	ok = ok and online.begins_with(offline) and online.contains("Поднять мост.") and not online.contains("Повтор")
 	print("  Встроенное описание ", Defs.VERSION, " · ", offline.length(), " знаков")
 	return ok and not online.contains("Игроку:")
+
+
+## Один и тот же рассвет после обновления клиента. Пишем настоящие файлы,
+## чтобы проверка заголовка не подменяла проверку данных и контрольной суммы.
+func _dawn_schema() -> bool:
+	var path := "user://test-dawn-schema-%d-%d" % [OS.get_process_id(), Time.get_ticks_usec()]
+	var ok := _check_dawn_schema(path)
+	if FileAccess.file_exists(path):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+	return ok
+
+
+func _check_dawn_schema(path: String) -> bool:
+	const Save := preload("res://scripts/core/solo_save.gd")
+	var save := Save.new()
+	var sim := Sim.new(GameState.new(WorldMap.new(93)), 93)
+	var h := sim.add_hero(1, "hero_meshy")
+	sim.st.day = 2
+	sim.st.phase = "day"
+	sim.st.phase_left = Defs.DAY_LEN
+	h.xp = 173
+	var enemy := sim.spawn_enemy("cyclops", Vector3(3, 0, 57))
+	var known := PackedByteArray()
+	known.resize(Defs.GRID * Defs.GRID)
+	var data := Save.Snapshot.new().capture(sim)
+	data.local = {"known": known, "auto": 2, "ranged": true, "target": -1}
+	var original: String = data.version
+	data.version = "0.1.1" if original != "0.1.1" else "0.1.2"
+	if not save._store(data, path):
+		return false
+	var loaded := save.read(path)
+	if loaded.is_empty():
+		print("  другая сборка с той же схемой не открывается")
+		return false
+	var other: Sim = loaded.sim
+	if loaded.local != data.local or var_to_bytes(Save.Snapshot.new().capture(other)) != var_to_bytes(Save.Snapshot.new().capture(sim)):
+		return false
+	print("  номер игры меняется, состояние партии и местные настройки совпадают")
+	data.version = original
+	var schema: Variant = data.get("state_schema")
+	if not schema is int:
+		return false
+	for invalid: Variant in [schema + 1, str(schema), null, float(schema)]:
+		data.state_schema = invalid
+		if not save._store(data, path) or not save.read(path).is_empty():
+			return false
+	data.erase("state_schema")
+	if not save._store(data, path) or not save.read(path).is_empty():
+		return false
+	data.state_schema = schema
+	var enemy_kind := Save.Snapshot.new()._types.find(GameState.Enemy)
+	if not data.schema.has(enemy_kind):
+		return false
+	var names: Array = data.schema[enemy_kind]
+	var field := names.find("cyclops_throw")
+	if field >= 0:
+		# Только первый формат с совпадающей версией может не знать этого поля.
+		names.remove_at(field)
+		for row: Array in data.rows:
+			if row[0] == enemy_kind:
+				row.remove_at(field + 1)
+		if not save._store(data, path) or not save.read(path).is_empty():
+			return false
+	data.format = "Osada dawn 1"
+	if not save._store(data, path) or not save.read(path).is_empty():
+		return false
+	data.erase("state_schema")
+	if not save._store(data, path):
+		return false
+	loaded = save.read(path)
+	if loaded.is_empty() or not loaded.sim.st.enemies.has(enemy.id):
+		return false
+	if field >= 0 and not is_same(loaded.sim.st.enemies[enemy.id].get("cyclops_throw"), false):
+		return false
+	data.version = original + ".1"
+	if not save._store(data, path) or not save.read(path).is_empty() or save.error != Save.OLD:
+		return false
+	data.version = original
+	var missing := names.find("attack_t")
+	names.remove_at(missing)
+	for row: Array in data.rows:
+		if row[0] == enemy_kind:
+			row.remove_at(missing + 1)
+	print("  прежний формат привязан к версии, пропуск произвольного поля запрещён")
+	return save._store(data, path) and save.read(path).is_empty() and save.error == Save.BAD

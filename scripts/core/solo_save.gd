@@ -3,7 +3,11 @@ extends RefCounted
 ## путей, недолетевших снарядов, очередей и личных таймеров ведущего.
 
 const PATH := "user://dawn.sav"
-const FORMAT := "Osada dawn 1"
+const LEGACY_FORMAT := "Osada dawn 1"
+const FORMAT := "Osada dawn 2"
+# Меняем при несовместимых правках правил, генерации карты или смысла полей,
+# даже если их имена совпадают. Номер выпуска игры меняется независимо.
+const STATE_SCHEMA := 1
 const LIMIT := 64 * 1024 * 1024
 const BAD := "Не удалось прочитать сохранение"
 const OLD := "Сохранение от другой версии игры"
@@ -89,7 +93,7 @@ func read(path: String = PATH) -> Dictionary:
 	var data: Variant = bytes_to_var(raw)
 	if not data is Dictionary:
 		return {}
-	if data.get("format") != FORMAT or data.get("version") != Defs.VERSION:
+	if not Snapshot.compatible(data):
 		error = OLD
 		return {}
 	if not data.get("local") is Dictionary or not _valid_local(data.local):
@@ -113,6 +117,15 @@ class Snapshot:
 	var _ids := {}
 	var _fields := {}
 	var _ok := true
+
+
+	static func compatible(data: Dictionary) -> bool:
+		var version: Variant = data.get("version")
+		if not version is String or version.strip_edges().is_empty():
+			return false
+		if data.get("format") == LEGACY_FORMAT:
+			return not data.has("state_schema") and version == Defs.VERSION
+		return data.get("format") == FORMAT and data.get("state_schema") is int and data.state_schema == STATE_SCHEMA
 
 
 	func _names(script: Script) -> Array:
@@ -193,7 +206,7 @@ class Snapshot:
 			for key in names:
 				row.append(_pack(obj.get(key)))
 			rows.append(row)
-		return {"format": FORMAT, "version": Defs.VERSION, "seed": sim.map.seed_value,
+		return {"format": FORMAT, "version": Defs.VERSION, "state_schema": STATE_SCHEMA, "seed": sim.map.seed_value,
 			"rng": sim.rng.state, "rng_seed": sim.rng.seed, "schema": schema, "rows": rows, "fans": _fans(sim.st.shots)}
 
 
@@ -214,11 +227,22 @@ class Snapshot:
 
 
 	func restore(data: Dictionary) -> Sim:
-		if not data.get("schema") is Dictionary or not data.get("rows") is Array \
+		if not compatible(data) or not data.get("schema") is Dictionary or not data.get("rows") is Array \
 				or not data.get("seed") is int or not data.get("rng") is int or not data.get("rng_seed") is int:
 			return null
 		for kind in data.schema:
-			if not kind is int or kind < 0 or kind >= _types.size() or data.schema[kind] != _names(_types[kind]):
+			if not kind is int or kind < 0 or kind >= _types.size() or not data.schema[kind] is Array:
+				return null
+			var names := _names(_types[kind])
+			if data.schema[kind] == names:
+				continue
+			# До разделения анимаций у врагов не было признака замаха с камнем.
+			# Только для старого рассвета той же версии оставляем штатное false.
+			if data.format != LEGACY_FORMAT or _types[kind] != GameState.Enemy:
+				return null
+			var previous := names.duplicate()
+			previous.erase("cyclops_throw")
+			if data.schema[kind] != previous:
 				return null
 		var rows: Array = data.rows
 		if rows.size() < 3:
@@ -245,7 +269,7 @@ class Snapshot:
 			for n in names.size():
 				var key: String = names[n]
 				var v: Variant = _unpack(row[n + 1])
-				if not _ok:
+				if not _ok or (key == "cyclops_throw" and not v is bool):
 					return null
 				var current: Variant = obj.get(key)
 				if current is Array or current is Dictionary:
