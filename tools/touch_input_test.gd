@@ -105,6 +105,130 @@ func _skills(icons: Array, who: String) -> void:
 	_assert(fit, who + " · четыре значка и полные подписи в одну строку")
 
 
+## Между нажатием и отпусканием меню успевает обновить доступность покупок и фокус.
+func _press_button(b: Button) -> void:
+	var area := b.get_global_rect()
+	_assert(b.is_visible_in_tree() and not b.disabled and t.safe.encloses(area), "Доступна кнопка «" + b.text.get_slice("\n", 0) + "»")
+	for down: bool in [true, false]:
+		var mouse := InputEventMouseButton.new()
+		mouse.device = InputEvent.DEVICE_ID_EMULATION
+		mouse.button_index = MOUSE_BUTTON_LEFT
+		mouse.position = area.get_center()
+		mouse.pressed = down
+		root.push_input(mouse, true)
+		await process_frame
+		await process_frame
+	_tick()
+
+
+func _close_sites(screen: String) -> void:
+	var start := h.pos
+	var stock := game.st.stock.duplicate()
+	var before := game.log.size()
+	for kind: String in ["forge", "workshop", "barracks_bow"]:
+		for s in game.st.structs:
+			if s.kind != kind:
+				continue
+			var built := s.built
+			var hp := s.hp
+			s.built = true
+			s.hp = s.max_hp
+			h.pos = s.pos + Vector3.FORWARD
+			for resource in stock:
+				game.st.stock[resource] = 0
+			var panel: Control = game.hud._gear if kind == "forge" else game.hud._army
+			var tabs := game.hud._gear._tabs if kind == "forge" else game.hud._army._tabs
+			var close := game.hud._gear._close if kind == "forge" else game.hud._army._close
+			var count := 1 if kind == "workshop" else tabs.get_child_count()
+			for tab in count:
+				_tick()
+				_tap("E")
+				_assert(panel.visible, "Открыто " + kind)
+				if not panel.visible:
+					break
+				await process_frame
+				await process_frame
+				if tab != 0:
+					await _press_button(tabs.get_child(tab))
+				await _shot("%s-%s-%d" % [screen, kind, tab])
+				await _press_button(close)
+				_assert(not game.hud.choice_open() and game.log.size() == before, "Выход без покупки · %s · %s · %d" % [screen, kind, tab])
+				if game.hud.choice_open():
+					game.touch_back()
+			if kind == "workshop":
+				game.st.stock.merge(Defs.WORKSHOP_PATH_COST, true)
+				_tick()
+				_tap("E")
+				var army := game.hud._army
+				await process_frame
+				await process_frame
+				await _press_button(army._paths[0])
+				_assert(army._dialog.visible, "Мастерская · подтверждение выбора")
+				await _shot(screen + "-подтверждение")
+				await _press_button(army._back)
+				_assert(army._main.visible and not army._dialog.visible, "Назад из подтверждения без покупки")
+				await _press_button(close)
+				_assert(not game.hud.choice_open() and game.log.size() == before, "Выход из мастерской после отмены")
+			s.built = built
+			s.hp = hp
+			break
+	h.pos = start
+	game.st.stock.merge(stock, true)
+	_tick()
+
+
+func _close_tower(screen: String) -> void:
+	var tower: GameState.Struct
+	var workshop: GameState.Struct
+	for s in game.st.structs:
+		if s.kind == "workshop":
+			workshop = s
+		if s.kind == "tower" and s.weapon == "":
+			tower = s
+	if not tower or not workshop:
+		_assert(false, "Нет пустой башни или мастерской")
+		return
+	var start := h.pos
+	var built := workshop.built
+	var hp := workshop.hp
+	var iron: int = game.st.stock.iron
+	workshop.built = true
+	workshop.hp = workshop.max_hp
+	game.st.stock.iron = 0
+	h.pos = tower.pos
+	_tick()
+	var before := game.log.size()
+	_tap("E")
+	var hud := game.hud
+	_assert(hud.choosing_weapon(), screen + " · выбор орудия открыт")
+	if hud.choosing_weapon():
+		await _shot("выбор-орудия-" + screen)
+		for kind: String in hud._weapons:
+			_assert(game.st.weapon_blocked(kind) == "Не хватает ресурсов", "Недоступно · " + kind)
+			_click(hud._weapons[kind].get_global_rect().get_center())
+			_tick()
+		_assert(hud.choosing_weapon() and game.log.size() == before, "Без железа списания и установки нет")
+		var close := hud._choice.find_child("CloseChoice", true, false) as Button
+		_assert(close != null and close.is_visible_in_tree() and not close.disabled, screen + " · доступно закрытие без системной кнопки")
+		if close != null:
+			var area := close.get_global_rect()
+			_assert(t.safe.encloses(area) and area.size.y >= 88 and area.end.y <= hud._weapons.ballista.get_global_rect().position.y, "Кнопка в шапке помещается на экране")
+			await _press_button(close)
+		else:
+			game.touch_back()
+			_tick()
+		_assert(not hud.choice_open(), "Меню орудий закрылось после удержания")
+		_assert(hud.minimap.weapon_kind == "" and t.rects.has("attack"), "Закрытие снимает радиус и возвращает управление")
+		_assert(tower.weapon.is_empty() and game.log.size() == before and game.st.stock.iron == 0, "Касание не уходит в бой или покупку")
+		_tap("E")
+		_assert(hud.choosing_weapon() and game.touch_back(), "Повторный вход и системная отмена")
+	h.pos = start
+	workshop.built = built
+	workshop.hp = hp
+	game.st.stock.iron = iron
+	_tick()
+
+
 func _run() -> void:
 	preload("res://scripts/view/mobile_ui.gd").enabled = true
 	root.content_scale_mode = Window.CONTENT_SCALE_MODE_CANVAS_ITEMS
@@ -213,14 +337,29 @@ func _run() -> void:
 	_finger(0, right, false)
 	_assert(game.hud.plan.visible and game.log.is_empty() and game.touch_back(), "План закрывается без атаки")
 	_tick()
+	_tap("plan")
+	await process_frame
+	await process_frame
+	await _press_button(plan._tap_buttons.close)
+	_assert(not plan.visible, "Возврат в бой с плана касанием")
 	_tap("book")
 	await _shot("дневник")
+	var book := game.hud.journal
+	_click(book._origin() + book._exit.get_center() * book._zoom())
+	_tick()
+	_assert(not book.visible, "Дневник закрывается касанием")
+	_tap("book")
 	_assert(game.hud.journal.visible and game.touch_back(), "Дневник и возврат")
 	_tick()
 	_tap("E")
 	await _shot("камень")
+	await _press_button(game.hud._gear._close)
+	_assert(not game.hud.choice_open(), "Камень души закрывается касанием")
+	_tap("E")
 	_assert(game.hud.choice_open() and game.log.is_empty() and game.touch_back(), "Контекст Камня души и возврат")
 	_tick()
+	await _close_tower("телефон")
+	await _close_sites("телефон")
 	game.sim._hero_xp(h, Defs.HERO_LEVEL_XP[3])
 	_tap("growth")
 	await _shot("развитие")
@@ -302,6 +441,8 @@ func _run() -> void:
 			_assert(wall.hp > hp and int(game.st.stock[resource]) < stock and until == h.repair_until and not t.held(KEY_R), "Удержание ремонта тратит ресурсы, отпускание останавливает")
 		else:
 			_assert(false, "Нет действия ремонта рядом с повреждённой стеной")
+	await _close_tower("планшет")
+	await _close_sites("планшет")
 	for tower in game.st.structs:
 		if tower.kind != "tower":
 			continue

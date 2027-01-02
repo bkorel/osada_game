@@ -1015,10 +1015,25 @@ func _setup_choice(root: Control) -> void:
 	var box := VBoxContainer.new()
 	box.add_theme_constant_override("separation", 12)
 	_choice.add_child(box)
-	var title := _label(23, INK)
+	var title := _label(30 if touch else 23, INK)
 	title.text = "Орудие для башни"
-	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	box.add_child(title)
+	if touch:
+		var header := HBoxContainer.new()
+		box.add_child(header)
+		title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		header.add_child(title)
+		var close := Button.new()
+		close.name = "CloseChoice"
+		close.text = "×  Закрыть"
+		preload("res://scripts/view/mobile_ui.gd").button(close, true)
+		# Фокус оставляем орудию на миникарте. Иначе _refresh_choice
+		# вернёт его до отпускания пальца и прервёт нажатие на «Закрыть».
+		close.focus_mode = Control.FOCUS_NONE
+		close.pressed.connect(close_choice)
+		header.add_child(close)
+	else:
+		title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		box.add_child(title)
 	for kind: String in Defs.WEAPONS:
 		if kind in Defs.CANNONS:
 			continue
@@ -1035,18 +1050,12 @@ func _setup_choice(root: Control) -> void:
 		button.mouse_entered.connect(button.grab_focus)
 		box.add_child(button)
 		_weapons[kind] = button
-	var help := _label(15, DIM)
-	help.text = "На карте — дальность без учёта преград.\nКрасным отмечена мёртвая зона.\n↑ ↓  Выбор      Enter  Установить      Esc  Отмена"
+	var help := _label(20 if touch else 15, DIM)
+	help.text = "На карте — дальность без учёта преград.\nКрасным отмечена мёртвая зона."
+	if not touch:
+		help.text += "\n↑ ↓  Выбор      Enter  Установить      Esc  Отмена"
 	help.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(help)
-	if touch:
-		help.text = help.text.get_slice("\n↑", 0)
-		var cancel := Button.new()
-		cancel.text = "Отмена"
-		cancel.custom_minimum_size.y = 106
-		cancel.add_theme_font_size_override("font_size", 24)
-		cancel.pressed.connect(close_choice)
-		box.add_child(cancel)
 
 
 func _place_primary() -> void:
