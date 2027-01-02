@@ -50,10 +50,11 @@ func _draw() -> void:
 	var glow := Color("ff873206") if _ranged else Color("57aeff06")
 	for radius in range(41, 8, -2):
 		draw_circle(Vector2.ZERO, radius, glow, true, -1, true)
-	draw_arc(Vector2.ZERO, 39, 0, TAU, 64, Color("f5c67055"), 1.2, true)
-	for corner in [Vector2(-40, -40), Vector2(40, -40), Vector2(-40, 40)]:
-		draw_circle(corner, 2.8, BRONZE, true, -1, true)
-		draw_circle(corner - Vector2(0.5, 0.7), 1.8, LIGHT, true, -1, true)
+	if not icon_only:
+		draw_arc(Vector2.ZERO, 39, 0, TAU, 64, Color("f5c67055"), 1.2, true)
+		for corner in [Vector2(-40, -40), Vector2(40, -40), Vector2(-40, 40)]:
+			draw_circle(corner, 2.8, BRONZE, true, -1, true)
+			draw_circle(corner - Vector2(0.5, 0.7), 1.8, LIGHT, true, -1, true)
 
 	var offset := Vector2(0, 2) if down else Vector2.ZERO
 	if _ranged:

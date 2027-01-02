@@ -724,12 +724,15 @@ func _touch_home(box: VBoxContainer, sub: Label) -> void:
 	sub.add_theme_font_size_override("font_size", 28 if small else 25)
 	sub.custom_minimum_size.x = box.custom_minimum_size.x
 	if FileAccess.file_exists(_SoloSave.PATH):
-		box.add_child(_button("Продолжить с рассвета", _continue_solo))
+		var dawn := _button("Продолжить с рассвета", _continue_solo)
+		box.add_child(_Mobile.emblem(dawn, _Mobile.KeyArt.Icon.DAWN))
 	var solo := _button("Играть одному", func() -> void: _open_pick("solo"))
 	_Mobile.button(solo, true)
-	box.add_child(solo)
-	box.add_child(_button("Играть вдвоём", _show_network))
-	box.add_child(_button("Настройки", func() -> void: _open_settings(_menu, _home)))
+	box.add_child(_Mobile.emblem(solo, _Mobile.KeyArt.Icon.SOLO))
+	var duo := _button("Играть вдвоём", _show_network)
+	box.add_child(_Mobile.emblem(duo, _Mobile.KeyArt.Icon.DUO))
+	var settings := _button("Настройки", func() -> void: _open_settings(_menu, _home))
+	box.add_child(_Mobile.emblem(settings, _Mobile.KeyArt.Icon.SETTINGS))
 	_status = Label.new()
 	_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_status.add_theme_font_size_override("font_size", 26)

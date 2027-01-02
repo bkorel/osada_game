@@ -7,10 +7,11 @@ signal field(point: Vector2, released: bool)
 signal pan(delta: Vector2)
 signal pinch(ratio: float, turn: int)
 
+const TouchKey := preload("res://scripts/view/touch_key.gd")
+const Icon := TouchKey.Icon
 const Weapon := preload("res://scripts/view/primary_weapon_button.gd")
 const HELD := {"attack": KEY_P, "shoot": KEY_O, "dodge": KEY_SPACE, "R": KEY_R, "revive": KEY_E}
 const GOLD := Color("efbc6b")
-const INK := Color("ffeed1")
 const CYAN := Color("91e6ef")
 const NONE := Vector2.INF
 const DEAD := 0.15
@@ -33,13 +34,9 @@ var _look_until := 0
 var _turn := 0.0
 var _layout := ""
 var _scale := 1.0
-var _buttons: Dictionary[String, Label] = {}
-var _base := _style("211b18e6", "937049")
-var _hot := _style("46321df5", "f6bf62")
-var _down := _style("224052f5", "8ce9ff")
+var _buttons: Dictionary[String, TouchKey] = {}
 var _weapon := Weapon.new()
 var _cd := 0.0
-var _health: ColorRect
 var _mounted := false
 
 
@@ -47,6 +44,7 @@ func _ready() -> void:
 	mouse_filter = MOUSE_FILTER_IGNORE
 	set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 	_weapon.icon_only = true
+	_weapon.add_theme_stylebox_override("normal", StyleBoxEmpty.new())
 	_weapon.mouse_filter = MOUSE_FILTER_IGNORE
 	add_child(_weapon)
 	resized.connect(_resize)
@@ -225,45 +223,18 @@ func _release(index: int, at: Vector2, canceled: bool) -> void:
 			action.emit(id)
 
 
-func _style(bg: String, line: String) -> StyleBoxFlat:
-	var box := StyleBoxFlat.new()
-	box.bg_color = Color(bg)
-	box.border_color = Color(line)
-	box.set_border_width_all(2)
-	box.set_corner_radius_all(16)
-	box.shadow_color = Color("110b0770")
-	box.shadow_size = 5
-	return box
-
-
-func _button(id: String, box: Rect2, title: String, hot := false, enabled := true, font := 24) -> void:
+func _button(id: String, box: Rect2, title: String, hot := false, enabled := true, font := 24,
+		icon := Icon.NONE, caption := "", timer := "") -> void:
 	if id not in _buttons:
-		var label := Label.new()
-		label.mouse_filter = MOUSE_FILTER_IGNORE
-		label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-		label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-		label.clip_text = true
-		add_child(label)
-		_buttons[id] = label
-	var button := _buttons[id]
+		var key := TouchKey.new()
+		add_child(key)
+		_buttons[id] = key
 	var pressed := false
 	for f: Dictionary in _fingers.values():
 		if f.id == id:
 			pressed = true
-	var style := _down if pressed else (_hot if hot else _base)
-	if button.get_theme_stylebox("normal") != style:
-		button.add_theme_stylebox_override("normal", style)
-		button.add_theme_color_override("font_color", CYAN if pressed else (GOLD if hot else INK))
-	var px := roundi(font * _scale)
-	if button.get_theme_font_size("font_size") != px:
-		button.add_theme_font_size_override("font_size", px)
-	button.text = title
-	button.position = box.position
-	button.size = box.size
-	button.modulate.a = 1.0 if enabled else 0.72
-	button.show()
+	_buttons[id].present(box, _scale, title, icon, title if icon == Icon.NONE else caption,
+		pressed, hot, enabled, font, timer)
 	rects[id] = box
 
 
@@ -315,16 +286,24 @@ func refresh(hud: Hud, h: GameState.Hero) -> void:
 		if next == "depot":
 			if not depot_at.is_finite():
 				depot_at = size * 0.5
-			_button("place", Rect2(center + Vector2(-270, -150) * k, Vector2(275, 120) * k), "Построить", true, depot_at.is_finite())
+			_button("place", Rect2(center + Vector2(-270, -150) * k, Vector2(275, 120) * k), "Построить", true, depot_at.is_finite(), 24, Icon.HAMMER, "Построить")
 			_button("cancel", Rect2(center + Vector2(20, -150) * k, Vector2(250, 120) * k), "Отмена")
 		elif next == "target":
 			_button("cancel", Rect2(right + Vector2(-330, -196) * k, Vector2(286, 126) * k), "Отмена", true)
 			_button("hint", Rect2(middle - span / 2, base, span, height), "Коснитесь земли, чтобы выбрать цель\nОтпустите палец для применения")
 		else:
-			_button("plan", Rect2(left + Vector2(24, -444) * k, Vector2(126, 120) * k), "План")
-			_button("book", Rect2(left + Vector2(161, -444) * k, Vector2(140, 120) * k), "Дневник")
-			if not st.horn_offer(h.id).cmd.is_empty():
-				_button("horn", Rect2(left + Vector2(314, -444) * k, Vector2(126, 120) * k), "Рог\nЗакат", true)
+			_button("plan", Rect2(left + Vector2(24, -444) * k, Vector2(126, 120) * k), "План двора", false, true, 24, Icon.PLAN)
+			_button("book", Rect2(left + Vector2(161, -444) * k, Vector2(140, 120) * k), "Дневник", false, true, 24, Icon.BOOK)
+			var horn: Array = st.horn_offer(h.id).cmd
+			if not horn.is_empty():
+				var caption := "Закат"
+				if horn.back() == "cancel":
+					caption = "Отмена"
+				elif horn.back() == "confirm":
+					caption = "Принять"
+				var title := "Рог · Закат" if caption == "Закат" else caption + " · Закат"
+				_button("horn", Rect2(left + Vector2(314, -444) * k, Vector2(126, 120) * k),
+					title, true, true, 22, Icon.HORN, caption)
 			if h.alive:
 				var pad := Rect2(right + Vector2(-274, -276) * k, Vector2.ONE * 228 * k)
 				rects.attack = pad
@@ -334,16 +313,24 @@ func refresh(hud: Hud, h: GameState.Hero) -> void:
 					_cd = gun.cd / maxf(0.001, st.weapon_reload(gun.weapon))
 				else:
 					_weapon.set_weapon(hud.ranged_primary)
-					_weapon.size = Vector2.ONE * 108 * k
+					_weapon.size = Vector2.ONE * 139 * k
 					_weapon.position = pad.get_center() - _weapon.size * 0.5
-					_button("shoot", Rect2(right + Vector2(-240, -444) * k, Vector2(155, 120) * k), "Выстрел" if h.shoot_cd <= 0 else "Выстрел\n%.1f с" % h.shoot_cd)
-					_button("dodge", Rect2(right + Vector2(-404, -284) * k, Vector2(126, 120) * k), "Рывок" if h.dodge_cd <= 0 else "Рывок\n%.1f с" % h.dodge_cd, false, h.dodge_cd <= 0)
-					_button("swap", Rect2(right + Vector2(-404, -150) * k, Vector2(126, 120) * k), "Взять\nмеч" if hud.ranged_primary else "Взять\nарбалет", false, true, 22)
+					_button("shoot", Rect2(right + Vector2(-240, -444) * k, Vector2(155, 120) * k),
+						"Выстрел", false, h.shoot_cd <= 0, 24, Icon.BOLT, "", _seconds(h.shoot_cd))
+					_button("dodge", Rect2(right + Vector2(-404, -284) * k, Vector2(126, 120) * k),
+						"Рывок", false, h.dodge_cd <= 0, 24, Icon.BOOT, "", _seconds(h.dodge_cd))
+					var weapon := "Меч" if hud.ranged_primary else "Арбалет"
+					_button("swap", Rect2(right + Vector2(-404, -150) * k, Vector2(126, 120) * k),
+						"Взять " + weapon.to_lower(), false, true, 21, Icon.SWAP, weapon)
 				_combat(hud, h, span, base)
 	for id in _buttons:
 		if id not in rects:
 			_buttons[id].hide()
 	queue_redraw()
+
+
+func _seconds(left: float) -> String:
+	return "%.1f" % (ceilf(left * 10.0) / 10.0) if left > 0 else ""
 
 
 func _combat(hud: Hud, h: GameState.Hero, span: float, base: float) -> void:
@@ -379,29 +366,30 @@ func _combat(hud: Hud, h: GameState.Hero, span: float, base: float) -> void:
 		var status := "Развитие" if points == 0 else "Развитие +%d" % points
 		var hp := "%d / %d" % [ceili(h.hp), ceili(h.max_hp)]
 		_button("growth", Rect2(x, base, 199 * k, 120 * k), "%s\nУр. %d · %s" % [status, p.level, hp], points > 0, true, 22)
-		if not _health:
-			_health = ColorRect.new()
-			_health.color = Color("f4654e")
-			_health.mouse_filter = MOUSE_FILTER_IGNORE
-			_buttons.growth.add_child(_health)
-		_health.position = Vector2(12, 11) * k
-		_health.size = Vector2(175.0 * clampf(h.hp / h.max_hp, 0.0, 1.0), 9) * k
+		_buttons.growth.health(clampf(h.hp / h.max_hp, 0.0, 1.0))
 		x += 209 * k
 		for slot: int in spells:
 			var title := ""
+			var caption := ""
+			var timer := ""
+			var icon := Icon.NONE
 			var ready := false
 			if slot == 4:
-				title = ("Лечение" if width < 164 * k else "Исцеление") if h.spell == "heal" else "Метеорит"
-				title += "\n" + ("Потрачено" if h.spell_spent else ("Ночью" if not st.is_night() else "1 заряд"))
+				icon = Icon.HEAL if h.spell == "heal" else Icon.METEOR
+				caption = "Потрачено" if h.spell_spent else ("Ночью" if not st.is_night() else "1 заряд")
+				title = ("Исцеление" if h.spell == "heal" else "Метеорит") + " · " + caption
 				ready = st.can_cast_spell(h)
 			else:
+				icon = TouchKey.technique(h.look, slot)
 				title = HeroTechniques.title(h.look, slot)
+				caption = "Рывок щитом" if icon == Icon.SHIELD else title
 				ready = HeroTechniques.ready(h, slot)
 				if h.ability_cd[slot - 1] > 0:
-					title += "\n%d с" % ceili(h.ability_cd[slot - 1])
+					timer = "%d с" % ceili(h.ability_cd[slot - 1])
 				elif hud.abilities.auto_mask & (1 << (slot - 1)):
-					title += "\nАвто"
-			_button(str(slot), Rect2(x, base, width - 10 * k, 120 * k), title, false, ready, 20 if width < 175 * k else 23)
+					caption = "Авто"
+			_button(str(slot), Rect2(x, base, width - 10 * k, 120 * k), title, false, ready,
+				20 if width < 180 * k else 22, icon, caption, timer)
 			x += width
 	if not cells.is_empty():
 		var width := minf(536 * k, span / cells.size())
@@ -424,7 +412,9 @@ func _progress(st: GameState, h: GameState.Hero, mask: int) -> void:
 	for i in 3:
 		var offer := st.ability_offer(h, i + 1)
 		var at := pos + Vector2(0, 135 + 135 * i) * k
-		_button("up%d" % i, Rect2(at, Vector2(898, 120) * k), "%s · Ур. %d\n%s" % [offer.title, offer.level, offer.text], offer.ok, offer.ok)
+		var ability := "%s · Ур. %d\n%s" % [offer.title, offer.level, offer.text]
+		_button("up%d" % i, Rect2(at, Vector2(898, 120) * k), ability, offer.ok, offer.ok, 25,
+			TouchKey.technique(h.look, i + 1), ability)
 		_button("auto%d" % i, Rect2(at + Vector2(912, 0) * k, Vector2(240, 120) * k), "Авто вкл." if mask & (1 << i) else "Авто выкл.", false, offer.level > 0)
 		if st.day > Defs.NIGHTS:
 			var m := st.mastery_offer(h, ["health", "damage", "recovery"][i])
@@ -440,20 +430,30 @@ func _draw() -> void:
 		var center := rects[id].get_center()
 		var radius := rects[id].size.x * 0.5
 		var axis := move_dir if id == "move" else aim_dir
-		draw_circle(center, radius, Color("1c1714aa"), true, -1, true)
-		draw_arc(center, radius - 8, 0, TAU, 64, Color("ffe0ac96"), 2.0, true)
+		var k := _scale
+		var lit := CYAN if axis else GOLD
+		draw_circle(center, radius, Color("091624ad"), true, -1, true)
+		draw_arc(center, radius - 3 * k, 0, TAU, 80, Color("dbbd84b0"), 3 * k, true)
+		draw_arc(center, radius - 13 * k, 0, TAU, 80, Color("dbbd8458"), 2 * k, true)
 		for i in 4:
 			var d := Vector2.UP.rotated(i * PI / 2)
-			var edge := center + d * (radius - 22)
-			var side := d.orthogonal() * 11
-			draw_polyline([edge + side, edge + d * 10, edge - side], GOLD, 4.0, true)
+			var edge := center + d * (radius - 26 * k)
+			var side := d.orthogonal() * 12 * k
+			draw_colored_polygon([edge + side, edge + d * 16 * k, edge - side, edge + d * 4 * k], lit)
+		var knob := center + axis * radius * 0.53 if id == "move" else center
+		var r := (48 if id == "move" else 70) * k
+		draw_circle(knob, r, Color("122a3df5"), true, -1, true)
+		draw_circle(knob, r, lit, false, 3 * k, true)
+		draw_circle(knob, r - 7 * k, Color(lit, 0.38), false, 2 * k, true)
 		if id == "move":
-			var knob := center + axis * radius * 0.58
-			draw_circle(knob, 49 * _scale, Color("33271dec"), true, -1, true)
-			draw_circle(knob, 49 * _scale, CYAN if axis else GOLD, false, 3, true)
+			draw_set_transform(knob, PI / 4, Vector2.ONE * k)
+			draw_rect(Rect2(-12, -12, 24, 24), lit, false, 3, true)
+			draw_rect(Rect2(-6, -6, 12, 12), lit)
+			draw_set_transform(Vector2.ZERO)
 		else:
-			draw_arc(center, radius, -PI / 2, -PI / 2 + TAU * clampf(1 - _cd, 0, 1), 64, GOLD, 6, true)
+			draw_arc(center, radius - 3 * k, -PI / 2, -PI / 2 + TAU * clampf(1 - _cd, 0, 1), 80, GOLD, 6 * k, true)
 			if _mounted:
-				draw_string(get_theme_default_font(), center + Vector2(-radius, 9), "Огонь", HORIZONTAL_ALIGNMENT_CENTER, radius * 2, 32, INK)
+				var extent := Vector2.ONE * 92 * k
+				draw_texture_rect_region(TouchKey.SHEET, Rect2(center - extent / 2, extent), TouchKey.region(Icon.SIGHT))
 		if axis != Vector2.ZERO:
-			draw_arc(center, radius - 2, axis.angle() - 0.28, axis.angle() + 0.28, 16, CYAN, 9, true)
+			draw_arc(center, radius - 2 * k, axis.angle() - 0.28, axis.angle() + 0.28, 16, CYAN, 9 * k, true)

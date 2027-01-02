@@ -1,0 +1,161 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="640" height="800" viewBox="0 0 400 500">
+ <defs>
+  <linearGradient id="gold" x2=".3" y2="1">
+   <stop stop-color="#fff8c4"/><stop offset=".54" stop-color="#ffcb62"/><stop offset="1" stop-color="#cb7833"/>
+  </linearGradient>
+  <linearGradient id="steel" x2=".5" y2="1">
+   <stop stop-color="#ffffff"/><stop offset=".5" stop-color="#c5f2ff"/><stop offset="1" stop-color="#6799c4"/>
+  </linearGradient>
+  <linearGradient id="ruby" x2=".3" y2="1">
+   <stop stop-color="#ff9662"/><stop offset=".4" stop-color="#e34c3f"/><stop offset="1" stop-color="#7d2138"/>
+  </linearGradient>
+  <linearGradient id="blue" x2=".3" y2="1">
+   <stop stop-color="#80ebff"/><stop offset=".4" stop-color="#299dd7"/><stop offset="1" stop-color="#163970"/>
+  </linearGradient>
+  <path id="arrow" fill="url(#steel)" stroke="#13223a" stroke-width="2.5" d="M50 3 64 31 54 27V69L62 78V95L50 85 38 95V78L46 69V27L36 31Z"/>
+  <g id="helm">
+   <path d="M25 37Q27 10 57 14Q81 17 83 40L71 51 72 74 53 87 21 70Z" fill="url(#steel)" stroke="#151723" stroke-width="5"/>
+   <path d="M30 37Q35 21 47 20L38 37Z" fill="white"/>
+   <path d="M56 58 78 41 70 50 71 73 53 85Z" fill="#4978a1"/>
+   <path d="M21 39 57 43 83 37 80 51 55 64 19 53Z" fill="#152137"/>
+   <path d="M19 38 56 41 85 35 82 41 56 48 18 44ZM51 43 59 43 55 87 48 81Z" fill="url(#gold)"/>
+   <path d="M29 59 28 69M37 62 36 73" stroke="#344365" stroke-width="4"/>
+   <path d="M60 11Q30 -5 12 18L3 35 20 29Q25 9 53 19Z" fill="url(#ruby)" stroke="#241624" stroke-width="3"/>
+   <circle cx="54" cy="17" r="6" fill="url(#gold)"/>
+  </g>
+ </defs>
+ <g stroke-linejoin="round" stroke-linecap="round">
+  <!-- План двора -->
+  <g transform="translate(0 0)">
+   <path d="M7 25 36 13 64 24 93 13 89 78 61 90 35 79 6 89Z" fill="#d89a4a" stroke="#131526" stroke-width="6"/>
+   <path d="M7 22 36 11 64 22 93 11 89 74 61 86 35 75 6 85Z" fill="#fff1bd" stroke="#ffe5a0" stroke-width="3"/>
+   <path d="M36 11 64 22 61 86 35 75Z" fill="#d79c59"/>
+   <path d="M14 57 26 37 34 52 42 41 55 61Z" fill="#648579"/>
+   <path d="M17 71Q34 54 50 70T76 54" fill="none" stroke="#704339" stroke-dasharray="4 7" stroke-width="4"/>
+   <path d="M71 7A18 18 0 0 0 54 25Q54 37 71 57Q89 36 89 25A18 18 0 0 0 71 7" stroke="#712638" stroke-width="3" fill="url(#ruby)"/>
+   <circle cx="71" cy="25" r="7" fill="#fff3c9"/>
+  </g>
+  <!-- Дневник -->
+  <g transform="translate(100 0) rotate(-10 50 50)">
+   <path d="M18 13Q18 7 29 7H82V90H26Q15 90 15 79Z" fill="#733043" stroke="#120e1e" stroke-width="6"/>
+   <path d="M23 72H79V86H23Q14 80 23 72" fill="#fff1c9"/>
+   <path d="M33 78H74" stroke="#c28a56" stroke-width="3"/>
+   <path d="M54 77H67V97L61 92 54 96Z" fill="#ef5442"/>
+   <path d="M16 78V16Q16 7 26 7H82V71H26Q19 71 16 78" fill="url(#ruby)" stroke="#f8ba61" stroke-width="3"/>
+   <path d="M30 8V70M16 24H29M16 54H29M69 8 82 21M69 70 82 57" stroke="#ffdb88" stroke-width="4"/>
+   <path fill="url(#gold)" d="M54 14 60 32 72 39 60 45 54 64 48 45 36 39 48 32Z"/>
+   <path fill="#661f37" d="M54 31 59 39 54 46 49 39Z"/>
+   <rect x="72" y="32" width="14" height="16" rx="3" fill="url(#gold)" stroke="#742435" stroke-width="2"/>
+  </g>
+  <!-- Сигнальный рог -->
+  <g transform="translate(200 0)">
+   <path d="M14 64Q70 100 72 40" fill="none" stroke="#d38539" stroke-width="5"/>
+   <path d="M9 59Q46 64 55 14L90 52Q48 83 9 68Z" fill="url(#gold)" stroke="#301d26" stroke-width="5"/>
+   <path d="M18 61Q47 62 56 28L60 36Q44 65 18 64" fill="#fff8d0"/>
+   <path d="M38 55 46 72M49 41 65 64M12 56 10 71" stroke="#814032" stroke-width="9"/>
+   <path d="M38 55 46 72M49 41 65 64M12 56 10 71" stroke="url(#gold)" stroke-width="5"/>
+   <ellipse cx="71" cy="33" rx="13" ry="30" transform="rotate(-43 71 33)" fill="#66263a" stroke="#ffc769" stroke-width="6"/>
+   <path d="M54 15Q65 3 91 41" fill="none" stroke="#fff2ad" stroke-width="4"/>
+  </g>
+  <!-- Быстрый выстрел -->
+  <g transform="translate(300 0)">
+   <path d="M6 57 54 17 30 45ZM44 84 85 43 60 75Z" fill="#55c5ff"/>
+   <path d="M11 65 30 60 36 70 30 89 26 74 9 71Z" fill="#ff9d51" stroke="#621c1b" stroke-width="3"/>
+   <path d="M15 84 76 23" stroke="#ffe38d" stroke-width="7"/>
+   <path d="M95 5 76 52 67 33 47 24Z" fill="url(#steel)" stroke="#142033" stroke-width="4"/>
+   <path d="M93 7 76 47 68 32Z" fill="#61b4e3"/>
+  </g>
+  <!-- Рывок -->
+  <g transform="translate(0 100)">
+   <path d="M4 40H39L32 46H13ZM8 58H29L25 64H16ZM2 73H33L27 80H11Z" fill="#92dcff"/>
+   <path d="M48 17 83 28 62 59 78 65Q94 64 92 79L84 84 47 82 37 74 32 77 20 65Z" fill="#a9512c" stroke="#1c101a" stroke-width="5"/>
+   <path d="M46 19 73 29 54 60 28 52Z" fill="url(#steel)"/>
+   <path d="M39 32 58 40M34 43 51 49" stroke="#4c6b8a" stroke-width="5"/>
+   <path d="M42 12 88 25 80 37 34 24ZM30 50 62 60 59 68 25 57ZM21 62 49 76 92 76 89 84 47 83 18 69Z" fill="url(#gold)"/>
+   <circle cx="48" cy="61" r="6" fill="#fff7c1" stroke="#984322" stroke-width="3"/>
+  </g>
+  <!-- Поменять основное оружие -->
+  <g transform="translate(100 100)">
+   <path d="M6 47Q20 5 67 20L70 5 95 37 57 46 63 32Q31 18 6 47" fill="url(#steel)"/>
+   <path d="M94 53Q80 95 33 80L30 95 5 63 43 54 37 68Q69 82 94 53" fill="url(#gold)"/>
+  </g>
+  <!-- Круговой удар -->
+  <g transform="translate(200 100)">
+   <path d="M45 27C-14 33 4 66 80 53L79 42 99 56 78 76 79 65C-13 83 -23 29 45 27" fill="url(#gold)"/>
+   <path d="M21 85 42 60" stroke="#ffae61" stroke-width="10"/>
+   <path d="M30 55 76 10 94 6 87 28 44 68Z" fill="url(#steel)" stroke="#132239" stroke-width="4"/>
+   <path d="M39 61 90 10 85 26 44 66Z" fill="#559cdb"/>
+   <path d="M22 48 51 77" stroke="#fde8a9" stroke-width="8"/>
+   <circle cx="18" cy="86" r="8" fill="url(#gold)"/>
+  </g>
+  <!-- Щит -->
+  <g transform="translate(300 100)">
+   <path d="M2 38H42L33 45H13ZM4 57H40L32 65H19Z" fill="#c6f3ff"/>
+   <path d="M31 18 62 7 95 18Q94 68 62 92Q29 68 31 18" fill="url(#blue)" stroke="#10182a" stroke-width="12"/>
+   <path d="M31 18 62 7 95 18Q94 68 62 92Q29 68 31 18" fill="none" stroke="url(#gold)" stroke-width="7"/>
+   <path d="M62 16V83Q89 58 88 23Z" fill="#114285"/>
+   <path d="M62 21 68 39 83 45 68 51 62 72 56 51 41 45 56 39Z" fill="url(#gold)"/>
+  </g>
+  <!-- Боевой клич -->
+  <g transform="translate(0 200)">
+   <path d="M27 21Q40 10 62 22T93 19L82 40 91 59Q76 70 55 58T27 59Z" fill="url(#ruby)" stroke="#ffcc70" stroke-width="4"/>
+   <path d="M25 15 21 92" stroke="url(#gold)" stroke-width="7"/>
+   <path d="M18 15 26 2 34 15 25 23ZM51 22 56 34 72 41 56 45 51 54 45 42 34 36 45 33Z" fill="#fff2b5"/>
+   <path d="M11 66Q-7 84 47 84T72 68" fill="none" stroke="#ffc151" stroke-width="5"/>
+  </g>
+  <!-- Приёмы Следопытки -->
+  <g transform="translate(100 200)">
+   <use xlink:href="#arrow" transform="rotate(-32 50 82)"/>
+   <use xlink:href="#arrow" transform="rotate(32 50 82)"/>
+   <use xlink:href="#arrow"/>
+   <path d="M38 78 50 66 62 78 62 95 50 85 38 95Z" fill="url(#gold)"/>
+  </g>
+  <g transform="translate(200 200)">
+   <use xlink:href="#arrow" transform="rotate(90 50 50) translate(-17 0)"/>
+   <path d="M91 70H42V54L8 76 42 96V81H77Z" fill="url(#gold)"/>
+  </g>
+  <g transform="translate(300 200)">
+   <path d="M15 80H92L64 86 86 94H13L35 87Z" fill="#4ccaff"/>
+   <use xlink:href="#arrow" transform="translate(4 73) rotate(199) scale(.72) translate(-50 -4)"/>
+   <use xlink:href="#arrow" transform="translate(65 73) rotate(199) scale(.72) translate(-50 -4)"/>
+   <use xlink:href="#arrow" transform="translate(32 94) rotate(199) scale(.9) translate(-50 -4)"/>
+  </g>
+  <!-- Чары -->
+  <g transform="translate(0 300)">
+   <circle cx="50" cy="50" r="38" stroke="#49ba91" stroke-width="5" fill="#145853"/>
+   <path d="M37 10H63V37H90V63H63V90H37V63H10V37H37Z" fill="#80ffc3" stroke="#eeffdb" stroke-width="4"/>
+   <path d="M50 24 55 45 76 50 55 55 50 76 45 55 24 50 45 45Z" fill="#ffffed"/>
+  </g>
+  <g transform="translate(100 300)">
+   <path d="M13 55 48 9 44 30 94 4 78 49 96 41 58 87Q22 99 13 55" fill="url(#ruby)" stroke="#601637" stroke-width="4"/>
+   <path d="M18 53 65 30 51 48 78 43 54 81 22 77Z" fill="#ffab38"/>
+   <circle cx="34" cy="67" r="24" stroke="#fff38f" stroke-width="6" fill="url(#ruby)"/>
+   <path d="M13 65 26 52 39 58 42 71 27 84Z" fill="#722836"/>
+  </g>
+  <!-- Прицел и молот -->
+  <g transform="translate(200 300)" stroke="url(#gold)" stroke-width="8" fill="none">
+   <circle cx="50" cy="50" r="31"/>
+   <path d="M50 5V31M50 69V95M5 50H31M69 50H95"/>
+   <circle cx="50" cy="50" r="8" fill="#ff9763" stroke="none"/>
+  </g>
+  <g transform="translate(300 300) rotate(42 50 50)">
+   <rect x="43" y="24" width="14" height="72" fill="#ac542b" stroke="#ffcb6b" stroke-width="4"/>
+   <path d="M13 12H80L88 38 12 40Z" fill="url(#steel)" stroke="#142336" stroke-width="5"/>
+   <path d="M22 12V40M72 12V40" stroke="url(#gold)" stroke-width="8"/>
+  </g>
+  <!-- Главное меню -->
+  <g transform="translate(0 400)"><use xlink:href="#helm"/></g>
+  <g transform="translate(100 400)">
+   <use xlink:href="#helm" transform="translate(40 0) scale(.7)"/>
+   <use xlink:href="#helm" transform="translate(-5 19) scale(.86)"/>
+  </g>
+  <g transform="translate(200 400)">
+   <path d="M41 5H59L62 17 70 20 80 14 89 26 82 36 86 44 97 46V60L85 62 81 70 86 80 74 89 64 83 57 86 54 97H40L38 85 30 81 20 87 10 75 17 65 14 57 3 54V40L16 38 19 30 14 20 26 10 35 17 40 15Z" fill="url(#steel)" stroke="#172139" stroke-width="4"/>
+   <circle cx="50" cy="50" r="22" fill="#183248" stroke="url(#gold)" stroke-width="7"/>
+  </g>
+  <g transform="translate(300 400)">
+   <path d="M5 63H95M15 76H74M33 89H56M50 5V16M12 24 22 33M88 24 78 33" stroke="#ffcf73" stroke-width="7"/>
+   <path d="M19 56A31 31 0 0 1 81 56Z" fill="url(#gold)"/>
+  </g>
+ </g>
+</svg>

@@ -2,6 +2,8 @@ extends SceneTree
 ## После импорта: -s tools/touch_input_test.gd [-- каталог_кадров].
 ## Два пальца проходят через Viewport, команды исполняет настоящая одиночная партия.
 
+const Art := preload("res://scripts/view/touch_key.gd")
+
 class Match extends Game:
 	var log: Array[Array] = []
 
@@ -92,6 +94,17 @@ func _layout(screen: String) -> void:
 	_assert(fits, "%s %s · все кнопки в пределах экрана и без пересечений" % [screen, t.safe.size])
 
 
+func _skills(icons: Array, who: String) -> void:
+	var fit := true
+	for i in icons.size():
+		var key := t._buttons[str(i + 1)]
+		var label := key._caption
+		var font := label.get_theme_font("font")
+		var width := font.get_string_size(label.text, HORIZONTAL_ALIGNMENT_LEFT, -1, label.get_theme_font_size("font_size")).x
+		fit = fit and key.icon == icons[i] and label.visible and width <= label.size.x and label.get_line_count() == 1
+	_assert(fit, who + " · четыре значка и полные подписи в одну строку")
+
+
 func _run() -> void:
 	preload("res://scripts/view/mobile_ui.gd").enabled = true
 	root.content_scale_mode = Window.CONTENT_SCALE_MODE_CANVAS_ITEMS
@@ -109,6 +122,20 @@ func _run() -> void:
 	_tick()
 	await _shot("телефон")
 	_layout("Телефон")
+	for id: String in ["book", "plan", "shoot", "dodge"]:
+		var button := t._buttons[id]
+		_assert(button.icon != Art.Icon.NONE and not button._caption.visible and not button.accessibility_name.is_empty(), id + " · значок с названием")
+	_assert(t._buttons.horn._caption.text == "Закат", "Подпись предупреждает о смене дня")
+	var knight := t._buttons["1"].icon
+	game.st.heroes[2] = GameState.Hero.new()
+	for proposer: int in [1, 2]:
+		game.st.horn_by = proposer
+		t.refresh(game.hud, h)
+		var caption := t._buttons.horn._caption
+		_assert(caption.text == ("Отмена" if proposer == 1 else "Принять") and caption.get_line_count() == 1, "Рог · " + caption.text)
+	game.st.heroes.erase(2)
+	game.st.horn_by = 0
+	t.refresh(game.hud, h)
 	var left := t.rects.move.get_center()
 	var right := t.rects.attack.get_center()
 	var center := root.get_visible_rect().get_center()
@@ -138,11 +165,14 @@ func _run() -> void:
 	_assert(game.log.is_empty() and not t.held(KEY_P), "Эмулированная мышь не создаёт вторую атаку")
 	_tap("swap")
 	_assert(game.hud.ranged_primary and game.log.is_empty(), "Смена оружия без выстрела")
+	_assert(t._buttons.swap._caption.text == "Меч" and t._buttons.shoot.icon == Art.Icon.BOLT, "Быстрый выстрел и возврат к мечу различаются")
+	await _shot("арбалет")
 	_tap("attack")
 	_assert(game.log.size() == 1 and game.log[0][0] == "shoot", "Короткий тап арбалета между кадрами")
 	_tap("swap")
 	_tap("dodge")
 	_assert(game.log.back()[0] == "dodge", "Рывок")
+	_assert(t._buttons.dodge._timer != "" and t._buttons.shoot._timer != "", "Время до рывка и выстрела видно на значках")
 	game._dodge = 0
 	game.sim._tick_heroes(1.0)
 	game.log.clear()
@@ -195,6 +225,7 @@ func _run() -> void:
 	_tap("growth")
 	await _shot("развитие")
 	_layout("Развитие")
+	_assert(knight == Art.Icon.SPIN and t._buttons.up0.icon == knight, "Приём отмечен одинаково в бою и развитии")
 	_tap("up1")
 	_assert(h.ability_levels[1] == 1 and game.log.back()[0] == "ability_up", "Рост героя оплачивается в Sim")
 	_tap("auto1")
@@ -221,6 +252,23 @@ func _run() -> void:
 	root.size = Vector2i(2560, 1600)
 	await _shot("планшет")
 	_layout("Планшет")
+	_skills([Art.Icon.SPIN, Art.Icon.SHIELD, Art.Icon.RALLY, Art.Icon.HEAL], "Рыцарь")
+	_assert(t._buttons["1"]._timer != "" and t._buttons["4"]._caption.text == "Ночью", "Время до приёма и условие чар")
+	var previous := h.look
+	h.look = "hero_red"
+	h.spell = "meteor"
+	h.spell_spent = true
+	root.size = Vector2i(1440, 1080)
+	await _shot("следопытка")
+	_layout("Планшет 4:3")
+	_skills([Art.Icon.FAN, Art.Icon.RECOIL, Art.Icon.RAIN, Art.Icon.METEOR], "Следопытка")
+	h.look = previous
+	h.spell = "heal"
+	h.spell_spent = false
+	root.size = Vector2i(2560, 1600)
+	await process_frame
+	await process_frame
+	_tick()
 	game.sim._tick_heroes(1.0)
 	h.attack_cd = 0
 	game.log.clear()
@@ -262,6 +310,7 @@ func _run() -> void:
 		h.pos = tower.pos
 		h.mount = tower.id
 		_tick()
+		await _shot("орудие")
 		_assert(t.rects.has("attack") and not t.rects.has("swap") and not t.rects.has("shoot"), "Орудие заменяет оружие героя")
 		_finger(0, center, true)
 		_finger(0, center, false)
@@ -280,6 +329,7 @@ func _run() -> void:
 			_tap("E")
 			_assert(game.hud.placing_depot() and t.rects.has("place"), "Предпросмотр мини-склада")
 			if game.hud.placing_depot():
+				await _shot("мини-склад")
 				_layout("Мини-склад")
 				_tap("cancel")
 				_assert(not game.hud.choice_open(), "Отмена стройки")
